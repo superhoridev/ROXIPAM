@@ -1,0 +1,17 @@
+/vendor/
+
+.env
+
+/storage/cache/*
+/storage/logs/*
+!/storage/**/.gitkeep
+
+/public/uploads/branding/*
+!/public/uploads/branding/.gitkeep
+
+.DS_Store
+*.swp
+
+/data/*.db
+/data/*.sqlite
+/data/*.sqlite3

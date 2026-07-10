@@ -1,0 +1,196 @@
+SET NAMES utf8mb4;
+SET FOREIGN_KEY_CHECKS = 0;
+
+CREATE TABLE IF NOT EXISTS ip_groups (
+    id          INT AUTO_INCREMENT PRIMARY KEY,
+    name        VARCHAR(191) NOT NULL UNIQUE,
+    color       VARCHAR(32)  DEFAULT '#6c63ff',
+    description TEXT,
+    created_at  DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+CREATE TABLE IF NOT EXISTS users (
+    id            INT AUTO_INCREMENT PRIMARY KEY,
+    username      VARCHAR(191) NOT NULL UNIQUE,
+    password_hash VARCHAR(255) NOT NULL,
+    role          VARCHAR(32)  NOT NULL DEFAULT 'viewer',
+    group_id      INT NULL,
+    created_at    DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    last_login_at DATETIME NULL,
+    CONSTRAINT fk_users_group FOREIGN KEY (group_id)
+        REFERENCES ip_groups(id) ON DELETE SET NULL
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+CREATE TABLE IF NOT EXISTS subnets (
+    id           INT AUTO_INCREMENT PRIMARY KEY,
+    name         VARCHAR(191) NOT NULL,
+    cidr         VARCHAR(191) NOT NULL UNIQUE,
+    description  TEXT,
+    vlan_id      INT NULL,
+    created_at   DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    last_scan_at DATETIME NULL
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+CREATE TABLE IF NOT EXISTS ip_addresses (
+    id               INT AUTO_INCREMENT PRIMARY KEY,
+    subnet_id        INT NOT NULL,
+    ip               VARCHAR(45) NOT NULL,
+    hostname         VARCHAR(255) DEFAULT '',
+    status           VARCHAR(32)  NOT NULL DEFAULT 'free',
+    os               VARCHAR(64)  NOT NULL DEFAULT 'unknown',
+    last_seen        DATETIME NULL,
+    notes            TEXT,
+    open_ports       TEXT,
+    latency          INT NULL,
+    scan_reason      VARCHAR(191) NULL,
+    virtualizor_link VARCHAR(512) NULL,
+    UNIQUE KEY uniq_subnet_ip (subnet_id, ip),
+    CONSTRAINT fk_ip_subnet FOREIGN KEY (subnet_id)
+        REFERENCES subnets(id) ON DELETE CASCADE
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+CREATE TABLE IF NOT EXISTS scan_jobs (
+    id            INT AUTO_INCREMENT PRIMARY KEY,
+    target        VARCHAR(191) NOT NULL,
+    scan_type     VARCHAR(32)  NOT NULL DEFAULT 'quick',
+    status        VARCHAR(32)  NOT NULL DEFAULT 'pending',
+    progress      INT NOT NULL DEFAULT 0,
+    progress_text VARCHAR(255) DEFAULT '',
+    started_at    DATETIME NULL,
+    completed_at  DATETIME NULL,
+    created_by    INT NULL,
+    error_message TEXT,
+    CONSTRAINT fk_scan_user FOREIGN KEY (created_by)
+        REFERENCES users(id) ON DELETE SET NULL
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+CREATE TABLE IF NOT EXISTS settings (
+    `key`  VARCHAR(191) PRIMARY KEY,
+    value  TEXT NOT NULL
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+CREATE TABLE IF NOT EXISTS ip_group_members (
+    id       INT AUTO_INCREMENT PRIMARY KEY,
+    group_id INT NOT NULL,
+    ip_id    INT NOT NULL,
+    UNIQUE KEY uniq_group_ip (group_id, ip_id),
+    CONSTRAINT fk_igm_group FOREIGN KEY (group_id)
+        REFERENCES ip_groups(id) ON DELETE CASCADE,
+    CONSTRAINT fk_igm_ip FOREIGN KEY (ip_id)
+        REFERENCES ip_addresses(id) ON DELETE CASCADE
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+CREATE TABLE IF NOT EXISTS audit_log (
+    id         INT AUTO_INCREMENT PRIMARY KEY,
+    user_id    INT NULL,
+    username   VARCHAR(191) NOT NULL DEFAULT 'system',
+    action     VARCHAR(128) NOT NULL,
+    target     VARCHAR(255) NOT NULL DEFAULT '',
+    details    TEXT,
+    created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+CREATE TABLE IF NOT EXISTS ip_history (
+    id         INT AUTO_INCREMENT PRIMARY KEY,
+    ip_id      INT NOT NULL,
+    old_status VARCHAR(32) NULL,
+    new_status VARCHAR(32) NOT NULL,
+    old_os     VARCHAR(64) NULL,
+    new_os     VARCHAR(64) NULL,
+    changed_by VARCHAR(191) DEFAULT 'scanner',
+    details    TEXT,
+    created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    CONSTRAINT fk_history_ip FOREIGN KEY (ip_id)
+        REFERENCES ip_addresses(id) ON DELETE CASCADE
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+CREATE TABLE IF NOT EXISTS notifications (
+    id         INT AUTO_INCREMENT PRIMARY KEY,
+    type       VARCHAR(64)  NOT NULL,
+    title      VARCHAR(255) NOT NULL,
+    message    TEXT,
+    severity   VARCHAR(32)  NOT NULL DEFAULT 'info',
+    `read`     TINYINT NOT NULL DEFAULT 0,
+    target_url VARCHAR(512) DEFAULT '',
+    created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+CREATE TABLE IF NOT EXISTS api_keys (
+    id         INT AUTO_INCREMENT PRIMARY KEY,
+    name       VARCHAR(191) NOT NULL,
+    key_hash   VARCHAR(191) NOT NULL UNIQUE,
+    prefix     VARCHAR(64)  NOT NULL,
+    user_id    INT NOT NULL,
+    last_used  DATETIME NULL,
+    created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    CONSTRAINT fk_apikey_user FOREIGN KEY (user_id)
+        REFERENCES users(id) ON DELETE CASCADE
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+CREATE TABLE IF NOT EXISTS tags (
+    id    INT AUTO_INCREMENT PRIMARY KEY,
+    name  VARCHAR(191) NOT NULL UNIQUE,
+    color VARCHAR(32) DEFAULT '#6c63ff'
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+CREATE TABLE IF NOT EXISTS ip_tags (
+    id     INT AUTO_INCREMENT PRIMARY KEY,
+    ip_id  INT NOT NULL,
+    tag_id INT NOT NULL,
+    UNIQUE KEY uniq_ip_tag (ip_id, tag_id),
+    CONSTRAINT fk_iptag_ip FOREIGN KEY (ip_id)
+        REFERENCES ip_addresses(id) ON DELETE CASCADE,
+    CONSTRAINT fk_iptag_tag FOREIGN KEY (tag_id)
+        REFERENCES tags(id) ON DELETE CASCADE
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+CREATE TABLE IF NOT EXISTS ping_targets (
+    id          INT AUTO_INCREMENT PRIMARY KEY,
+    ip_id       INT NOT NULL UNIQUE,
+    enabled     TINYINT NOT NULL DEFAULT 1,
+    interval_ms INT NOT NULL DEFAULT 60000,
+    created_at  DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    CONSTRAINT fk_pingtarget_ip FOREIGN KEY (ip_id)
+        REFERENCES ip_addresses(id) ON DELETE CASCADE
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+CREATE TABLE IF NOT EXISTS ping_history (
+    id         INT AUTO_INCREMENT PRIMARY KEY,
+    ip_id      INT NOT NULL,
+    latency    INT NULL,
+    reachable  TINYINT NOT NULL DEFAULT 0,
+    checked_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    CONSTRAINT fk_pinghist_ip FOREIGN KEY (ip_id)
+        REFERENCES ip_addresses(id) ON DELETE CASCADE
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+CREATE TABLE IF NOT EXISTS custom_ports (
+    id         INT AUTO_INCREMENT PRIMARY KEY,
+    port       VARCHAR(32) NOT NULL UNIQUE,
+    service    VARCHAR(128) NOT NULL,
+    product    VARCHAR(191) NOT NULL,
+    created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+CREATE INDEX idx_ip_subnet          ON ip_addresses(subnet_id);
+CREATE INDEX idx_ip_status          ON ip_addresses(status);
+CREATE INDEX idx_scan_status        ON scan_jobs(status);
+CREATE INDEX idx_scan_started       ON scan_jobs(started_at);
+CREATE INDEX idx_scan_completed     ON scan_jobs(completed_at);
+CREATE INDEX idx_group_members_grp  ON ip_group_members(group_id);
+CREATE INDEX idx_group_members_ip   ON ip_group_members(ip_id);
+CREATE INDEX idx_audit_created      ON audit_log(created_at);
+CREATE INDEX idx_audit_action       ON audit_log(action);
+CREATE INDEX idx_audit_username     ON audit_log(username);
+CREATE INDEX idx_ip_history_ip      ON ip_history(ip_id);
+CREATE INDEX idx_ip_history_created ON ip_history(created_at);
+CREATE INDEX idx_ip_history_status  ON ip_history(new_status);
+CREATE INDEX idx_notif_read         ON notifications(`read`);
+CREATE INDEX idx_notif_severity     ON notifications(severity);
+CREATE INDEX idx_notif_type         ON notifications(type);
+CREATE INDEX idx_ping_history_ip    ON ping_history(ip_id);
+CREATE INDEX idx_ping_history_time  ON ping_history(checked_at);
+CREATE INDEX idx_ip_tags_ip         ON ip_tags(ip_id);
+CREATE INDEX idx_ip_tags_tag        ON ip_tags(tag_id);
+
+SET FOREIGN_KEY_CHECKS = 1;

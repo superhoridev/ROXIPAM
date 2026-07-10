@@ -1,0 +1,199 @@
+<?php
+
+declare(strict_types=1);
+
+require dirname(__DIR__) . '/bootstrap.php';
+
+use App\Scanner\Scanner;
+use App\Support\Database;
+use App\Support\IpUtils;
+use App\Support\Settings;
+
+$poll = max(2, (int) env('WORKER_POLL_SECONDS', 5));
+$stuckTimeoutMin = max(1, (int) env('STUCK_SCAN_TIMEOUT_MIN', 30));
+$canFork = function_exists('pcntl_fork') && function_exists('pcntl_waitpid');
+
+$children = [];
+
+echo "╔══════════════════════════════════════════════╗\n";
+echo "║   Acme Hosting IPAM — scan worker started       ║\n";
+echo "║   poll={$poll}s  stuck_timeout={$stuckTimeoutMin}m  fork=" . ($canFork ? 'yes' : 'no ') . "   ║\n";
+echo "╚══════════════════════════════════════════════╝\n";
+
+Database::run(
+    "UPDATE scan_jobs SET status = 'failed', error_message = 'Scan interrupted (worker restarted)', completed_at = UTC_TIMESTAMP() WHERE status = 'running'"
+);
+
+$running = true;
+if (function_exists('pcntl_signal')) {
+    pcntl_async_signals(true);
+    $stop = function () use (&$running) {
+        echo "\n[Worker] Shutdown signal received, finishing...\n";
+        $running = false;
+    };
+    pcntl_signal(SIGTERM, $stop);
+    pcntl_signal(SIGINT, $stop);
+}
+
+while ($running) {
+    try {
+        reapChildren($children, $canFork);
+        recoverStuckScans($stuckTimeoutMin, $children);
+        enqueueAutoScans();
+        processQueue($children, $canFork);
+    } catch (\Throwable $e) {
+        echo '[Worker] Loop error: ' . $e->getMessage() . "\n";
+    }
+    sleep($poll);
+}
+
+while (!empty($children) && $canFork) {
+    reapChildren($children, $canFork);
+    usleep(200_000);
+}
+exit(0);
+
+function reapChildren(array &$children, bool $canFork): void
+{
+    if (!$canFork || empty($children)) {
+        return;
+    }
+    foreach ($children as $pid => $jobId) {
+        $res = pcntl_waitpid($pid, $status, WNOHANG);
+        if ($res === $pid || $res === -1) {
+            unset($children[$pid]);
+        }
+    }
+}
+
+function recoverStuckScans(int $timeoutMin, array $children): void
+{
+    $stuck = Database::all("SELECT * FROM scan_jobs WHERE status IN ('pending','running')");
+    foreach ($stuck as $job) {
+        $ref = $job['started_at'] ?: $job['created_at'] ?? gmdate('Y-m-d H:i:s');
+        $elapsedMin = (time() - strtotime($ref . ' UTC')) / 60;
+
+        if ($elapsedMin > $timeoutMin && !in_array((int) $job['id'], $children, true)) {
+            echo "[Worker] Recovering stuck scan #{$job['id']} ({$job['target']}), stuck ~" . round($elapsedMin) . "m\n";
+            Database::run(
+                "UPDATE scan_jobs SET status = 'failed', completed_at = UTC_TIMESTAMP(), progress = 100, error_message = ? WHERE id = ?",
+                ['Scan timed out after ' . round($elapsedMin) . ' minutes (auto-recovered)', $job['id']]
+            );
+        }
+    }
+}
+
+function enqueueAutoScans(): void
+{
+    $settings = Settings::all();
+    if (($settings['auto_scan_enabled'] ?? '') !== 'true') {
+        return;
+    }
+    $intervalStr = $settings['auto_scan_interval'] ?? 'disabled';
+    if ($intervalStr === 'disabled') {
+        return;
+    }
+    $hours = (int) str_replace('h', '', $intervalStr);
+    if ($hours <= 0) {
+        return;
+    }
+    $intervalSec = $hours * 3600;
+    $now = time();
+
+    foreach (Database::all('SELECT * FROM subnets') as $subnet) {
+        $shouldScan = false;
+        if (empty($subnet['last_scan_at'])) {
+            $shouldScan = true;
+        } else {
+            $last = strtotime($subnet['last_scan_at'] . ' UTC');
+            if ($intervalStr === '24h') {
+                [$h, $m] = array_map('intval', explode(':', $settings['auto_scan_time'] ?? '03:00'));
+                $isTime = (int) gmdate('G') === $h && (int) gmdate('i') === $m;
+                if ($isTime && ($now - $last) >= 23 * 3600) {
+                    $shouldScan = true;
+                }
+            } elseif (($now - $last) >= $intervalSec) {
+                $shouldScan = true;
+            }
+        }
+        if (!$shouldScan) {
+            continue;
+        }
+        $exists = Database::get("SELECT id FROM scan_jobs WHERE target = ? AND status IN ('pending','running')", [$subnet['cidr']]);
+        if ($exists) {
+            continue;
+        }
+        echo "[Worker] Auto-scan enqueued for {$subnet['cidr']} ({$subnet['name']})\n";
+        Database::run(
+            'INSERT INTO scan_jobs (target, scan_type, created_by) VALUES (?, ?, NULL)',
+            [$subnet['cidr'], $settings['default_scan_type'] ?? 'quick']
+        );
+    }
+}
+
+function processQueue(array &$children, bool $canFork): void
+{
+    $maxConcurrent = max(1, (int) (Settings::get('max_concurrent_scans') ?? 3));
+
+    if ($canFork) {
+        while (count($children) < $maxConcurrent) {
+            $job = claimNextPending();
+            if (!$job) {
+                break;
+            }
+            $pid = pcntl_fork();
+            if ($pid === -1) {
+                echo "[Worker] fork() failed; running scan #{$job['id']} inline\n";
+                runScanSafely((int) $job['id']);
+            } elseif ($pid === 0) {
+
+                try {
+                    Scanner::runScan((int) $job['id']);
+                } catch (\Throwable $e) {
+                    echo "[Worker] child scan #{$job['id']} failed: {$e->getMessage()}\n";
+                }
+                exit(0);
+            } else {
+                $children[$pid] = (int) $job['id'];
+                echo "[Worker] Started scan #{$job['id']} ({$job['target']}) in child pid {$pid}\n";
+            }
+        }
+    } else {
+
+        $running = (int) Database::scalar("SELECT COUNT(*) FROM scan_jobs WHERE status = 'running'", [], 0);
+        if ($running >= $maxConcurrent) {
+            return;
+        }
+        $job = claimNextPending();
+        if ($job) {
+            echo "[Worker] Running scan #{$job['id']} ({$job['target']}) synchronously\n";
+            runScanSafely((int) $job['id']);
+        }
+    }
+}
+
+function claimNextPending(): ?array
+{
+    $job = Database::get("SELECT * FROM scan_jobs WHERE status = 'pending' ORDER BY id ASC LIMIT 1");
+    if (!$job) {
+        return null;
+    }
+    $claimed = Database::run(
+        "UPDATE scan_jobs SET status = 'running', started_at = UTC_TIMESTAMP() WHERE id = ? AND status = 'pending'",
+        [$job['id']]
+    );
+    return $claimed->changes === 1 ? $job : null;
+}
+
+function runScanSafely(int $jobId): void
+{
+    try {
+        Scanner::runScan($jobId);
+    } catch (\Throwable $e) {
+        echo "[Worker] scan #{$jobId} failed: {$e->getMessage()}\n";
+        Database::run(
+            "UPDATE scan_jobs SET status = 'failed', completed_at = UTC_TIMESTAMP(), error_message = ? WHERE id = ?",
+            [$e->getMessage(), $jobId]
+        );
+    }
+}

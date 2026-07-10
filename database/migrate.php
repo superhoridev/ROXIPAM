@@ -1,0 +1,76 @@
+<?php
+
+declare(strict_types=1);
+
+require dirname(__DIR__) . '/bootstrap.php';
+
+use App\Support\Database;
+
+fwrite(STDOUT, "→ Applying schema...\n");
+$schema = file_get_contents(__DIR__ . '/schema.sql');
+if ($schema === false) {
+    fwrite(STDERR, "Cannot read schema.sql\n");
+    exit(1);
+}
+
+try {
+
+    Database::exec($schema);
+} catch (\Throwable $e) {
+
+    if (!str_contains($e->getMessage(), 'Duplicate key name') && !str_contains($e->getMessage(), 'already exists')) {
+        fwrite(STDERR, 'Schema error: ' . $e->getMessage() . "\n");
+        exit(1);
+    }
+}
+fwrite(STDOUT, "  schema OK\n");
+
+if (in_array('--schema-only', $argv, true)) {
+    fwrite(STDOUT, "✓ Schema ready (seeding skipped).\n");
+    exit(0);
+}
+
+$admin = Database::get('SELECT id FROM users WHERE username = ?', ['admin']);
+if (!$admin) {
+    $hash = password_hash('admin', PASSWORD_BCRYPT);
+    Database::run('INSERT INTO users (username, password_hash, role) VALUES (?, ?, ?)', ['admin', $hash, 'admin']);
+    fwrite(STDOUT, "  seeded default admin (admin/admin) — change this immediately\n");
+}
+
+$defaultSettings = [
+    'default_scan_type' => 'standard',
+    'max_concurrent_scans' => '3',
+    'scan_timeout' => '30',
+    'timezone' => 'UTC',
+    'date_format' => 'YYYY-MM-DD HH:mm',
+    'auto_scan_enabled' => 'false',
+    'auto_scan_interval' => 'disabled',
+    'auto_scan_time' => '03:00',
+    'theme' => 'dark',
+    'alert_subnet_threshold' => '80',
+    'alert_offline_critical' => 'true',
+    'discord_webhook' => '',
+    'ping_monitor_enabled' => 'false',
+    'ping_monitor_interval' => '60',
+    'ripe_atlas_enabled' => 'false',
+    'ripe_atlas_api_key' => '',
+    'ripe_atlas_probe_count' => '5',
+    'ripe_atlas_min_confirm' => '3',
+    'ripe_atlas_use_for_ambiguous' => 'true',
+];
+foreach ($defaultSettings as $k => $v) {
+    Database::run('INSERT IGNORE INTO settings (`key`, value) VALUES (?, ?)', [$k, $v]);
+}
+fwrite(STDOUT, "  seeded default settings\n");
+
+$defaultTags = [
+    ['production', '#ef4444'], ['staging', '#f59e0b'], ['development', '#22c55e'],
+    ['game-server', '#8b5cf6'], ['web-server', '#3b82f6'], ['database', '#06b6d4'],
+    ['backup', '#64748b'], ['monitoring', '#ec4899'],
+];
+foreach ($defaultTags as [$name, $color]) {
+    Database::run('INSERT IGNORE INTO tags (name, color) VALUES (?, ?)', [$name, $color]);
+}
+fwrite(STDOUT, "  seeded default tags\n");
+
+fwrite(STDOUT, "✓ Migration complete.\n");

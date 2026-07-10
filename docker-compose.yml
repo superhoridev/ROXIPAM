@@ -1,0 +1,69 @@
+services:
+  db:
+    image: mariadb:11
+    restart: unless-stopped
+    environment:
+      MARIADB_DATABASE: ${DB_DATABASE:-acme_ipam}
+      MARIADB_USER: ${DB_USERNAME:-acme_ipam}
+      MARIADB_PASSWORD: ${DB_PASSWORD:-change-me}
+      MARIADB_ROOT_PASSWORD: ${DB_ROOT_PASSWORD:-change-me-root}
+    volumes:
+      - db_data:/var/lib/mysql
+    healthcheck:
+      test: ["CMD", "healthcheck.sh", "--connect", "--innodb_initialized"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+
+  app:
+    build: .
+    restart: unless-stopped
+    depends_on:
+      db:
+        condition: service_healthy
+    environment:
+      DB_HOST: db
+      DB_PORT: "3306"
+    env_file: .env
+    ports:
+      - "${APP_PORT:-8080}:80"
+    volumes:
+      - ./public/uploads:/var/www/html/public/uploads
+      - ./frontend/out:/var/www/html/frontend/out:ro
+      - ./storage:/var/www/html/storage
+    command: >
+      bash -c "php database/migrate.php && apache2-foreground"
+
+  worker:
+    build: .
+    restart: unless-stopped
+    depends_on:
+      db:
+        condition: service_healthy
+    environment:
+      DB_HOST: db
+      DB_PORT: "3306"
+    env_file: .env
+    volumes:
+      - ./storage:/var/www/html/storage
+    cap_add:
+      - NET_RAW
+      - NET_ADMIN
+    command: ["php", "bin/worker.php"]
+
+  ping-monitor:
+    build: .
+    restart: unless-stopped
+    depends_on:
+      db:
+        condition: service_healthy
+    environment:
+      DB_HOST: db
+      DB_PORT: "3306"
+    env_file: .env
+    cap_add:
+      - NET_RAW
+    command: ["php", "bin/ping-monitor.php"]
+
+volumes:
+  db_data:
