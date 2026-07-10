@@ -6,7 +6,7 @@ final class Branding
 {
 
     public const DEFAULTS = [
-        'site_name'       => 'ACME IPAM',
+        'site_name'       => 'Roxy IPAM',
         'tagline'         => 'Network Manager',
         'primary_color'   => '#6c63ff',
         'accent_color'    => '#8b5cf6',
@@ -17,6 +17,8 @@ final class Branding
     ];
 
     public const UPLOAD_DIR = 'public/uploads/branding';
+    public const DEFAULT_LOGO = 'public/assets/brand/logo.gif';
+    public const DEFAULT_FAVICON = 'public/assets/brand/favicon.ico';
 
     public static function all(): array
     {
@@ -38,7 +40,7 @@ final class Branding
     public static function title(): string
     {
         $b = self::all();
-        return $b['tagline'] !== '' ? "{$b['site_name']} — {$b['tagline']}" : $b['site_name'];
+        return $b['tagline'] !== '' ? "{$b['site_name']} - {$b['tagline']}" : $b['site_name'];
     }
 
     public static function save(array $data): void
@@ -53,21 +55,27 @@ final class Branding
     public static function logoPath(): ?string
     {
         $file = self::get('logo_file');
-        if ($file === '') {
-            return null;
+        if ($file !== '') {
+            $path = base_path(self::UPLOAD_DIR . '/' . basename($file));
+            if (is_file($path)) {
+                return $path;
+            }
         }
-        $path = base_path(self::UPLOAD_DIR . '/' . basename($file));
-        return is_file($path) ? $path : null;
+        $default = base_path(self::DEFAULT_LOGO);
+        return is_file($default) ? $default : null;
     }
 
     public static function faviconPath(): ?string
     {
         $file = self::get('favicon_file');
-        if ($file === '') {
-            return null;
+        if ($file !== '') {
+            $path = base_path(self::UPLOAD_DIR . '/' . basename($file));
+            if (is_file($path)) {
+                return $path;
+            }
         }
-        $path = base_path(self::UPLOAD_DIR . '/' . basename($file));
-        return is_file($path) ? $path : null;
+        $default = base_path(self::DEFAULT_FAVICON);
+        return is_file($default) ? $default : null;
     }
 
     public static function publicPayload(): array

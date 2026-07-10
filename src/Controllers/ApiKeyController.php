@@ -42,7 +42,7 @@ final class ApiKeyController
             'name' => $name,
             'key' => $rawKey,
             'prefix' => $prefix,
-            'message' => 'Save this key now — it will not be shown again.',
+            'message' => 'Save this key now - it will not be shown again.',
         ], 201);
     }
 

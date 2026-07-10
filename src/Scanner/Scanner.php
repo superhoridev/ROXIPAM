@@ -433,7 +433,7 @@ final class Scanner
             $lc = strtolower($err);
             $retryable = !$retryStealth && (str_contains($lc, 'too many') || str_contains($lc, 'refused') || str_contains($lc, 'blocked') || str_contains($lc, 'connection') || str_contains($lc, 'timeout'));
             if ($retryable) {
-                echo "[Scan {$jobId}] Target blocked/limited — retrying stealthily...\n";
+                echo "[Scan {$jobId}] Target blocked/limited - retrying stealthily...\n";
                 self::executeChunk($jobId, $chunk, $scanType, $targetSubnet, $isCustomPool, true);
                 return;
             }
@@ -667,7 +667,7 @@ final class Scanner
             return;
         }
         if (!in_array($job['status'], ['pending', 'running'], true)) {
-            echo "[Scan {$jobId}] Skipping — status is '{$job['status']}'\n";
+            echo "[Scan {$jobId}] Skipping - status is '{$job['status']}'\n";
             return;
         }
 

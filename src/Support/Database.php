@@ -47,12 +47,35 @@ final class Database
         return self::$pdo;
     }
 
+    public static function disconnect(): void
+    {
+        self::$pdo = null;
+    }
+
+    private static function isGoneAway(PDOException $e): bool
+    {
+        $code = $e->errorInfo[1] ?? null;
+        return in_array($code, [2006, 2013], true)
+            || str_contains($e->getMessage(), 'server has gone away')
+            || str_contains($e->getMessage(), 'Lost connection');
+    }
+
     private static function prepared(string $sql, array $params): PDOStatement
     {
-
-        $stmt = self::connection()->prepare($sql);
-        $stmt->execute($params);
-        return $stmt;
+        try {
+            $stmt = self::connection()->prepare($sql);
+            $stmt->execute($params);
+            return $stmt;
+        } catch (PDOException $e) {
+            $inTransaction = self::$pdo instanceof PDO && self::$pdo->inTransaction();
+            if (self::isGoneAway($e) && !$inTransaction) {
+                self::$pdo = null;
+                $stmt = self::connection()->prepare($sql);
+                $stmt->execute($params);
+                return $stmt;
+            }
+            throw $e;
+        }
     }
 
     public static function get(string $sql, array $params = []): ?array

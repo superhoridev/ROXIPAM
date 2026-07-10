@@ -15,10 +15,10 @@ $canFork = function_exists('pcntl_fork') && function_exists('pcntl_waitpid');
 
 $children = [];
 
-echo "╔══════════════════════════════════════════════╗\n";
-echo "║   Acme Hosting IPAM — scan worker started       ║\n";
-echo "║   poll={$poll}s  stuck_timeout={$stuckTimeoutMin}m  fork=" . ($canFork ? 'yes' : 'no ') . "   ║\n";
-echo "╚══════════════════════════════════════════════╝\n";
+echo "================================================\n";
+echo "  Roxy IPAM scan worker started\n";
+echo "  poll={$poll}s  stuck_timeout={$stuckTimeoutMin}m  fork=" . ($canFork ? 'yes' : 'no') . "\n";
+echo "================================================\n";
 
 Database::run(
     "UPDATE scan_jobs SET status = 'failed', error_message = 'Scan interrupted (worker restarted)', completed_at = UTC_TIMESTAMP() WHERE status = 'running'"
@@ -141,12 +141,12 @@ function processQueue(array &$children, bool $canFork): void
             if (!$job) {
                 break;
             }
+            Database::disconnect();
             $pid = pcntl_fork();
             if ($pid === -1) {
                 echo "[Worker] fork() failed; running scan #{$job['id']} inline\n";
                 runScanSafely((int) $job['id']);
             } elseif ($pid === 0) {
-
                 try {
                     Scanner::runScan((int) $job['id']);
                 } catch (\Throwable $e) {

@@ -34,7 +34,7 @@ $admin = Database::get('SELECT id FROM users WHERE username = ?', ['admin']);
 if (!$admin) {
     $hash = password_hash('admin', PASSWORD_BCRYPT);
     Database::run('INSERT INTO users (username, password_hash, role) VALUES (?, ?, ?)', ['admin', $hash, 'admin']);
-    fwrite(STDOUT, "  seeded default admin (admin/admin) — change this immediately\n");
+    fwrite(STDOUT, "  seeded default admin (admin/admin) - change this immediately\n");
 }
 
 $defaultSettings = [

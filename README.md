@@ -1,4 +1,4 @@
-# Acme Hosting IPAM — PHP Edition
+# Roxy IPAM - PHP Edition
 
 A self-hosted IP Address Management system: subnet and IP tracking, a
 confidence-scored network scanner (nmap + TCP/ICMP + RIPE Atlas), ping
@@ -12,8 +12,8 @@ instead of SQLite.
 
 There are two ways to run it:
 
-- **Bare metal / VM** with nginx + PHP-FPM and systemd services — full walkthrough below.
-- **Docker Compose** — the whole stack (app, database, scan worker, ping monitor) in one command.
+- **Bare metal / VM** with nginx + PHP-FPM and systemd services - full walkthrough below.
+- **Docker Compose** - the whole stack (app, database, scan worker, ping monitor) in one command.
 
 Both are documented in full. Use whichever you prefer.
 
@@ -23,8 +23,8 @@ Both are documented in full. Use whichever you prefer.
 
 - [What changed from the Node version](#what-changed-from-the-node-version)
 - [Requirements](#requirements)
-- [Installation — bare metal (nginx + PHP-FPM + systemd)](#installation--bare-metal-nginx--php-fpm--systemd)
-- [Installation — Docker Compose](#installation--docker-compose)
+- [Installation - bare metal (nginx + PHP-FPM + systemd)](#installation--bare-metal-nginx--php-fpm--systemd)
+- [Installation - Docker Compose](#installation--docker-compose)
 - [Importing existing data (SQLite to MySQL)](#importing-existing-data-sqlite-to-mysql)
 - [Rebranding (white-label) panel](#rebranding-white-label-panel)
 - [Configuration reference](#configuration-reference)
@@ -70,7 +70,7 @@ Fixes and hardening carried over during the rewrite:
 
 ---
 
-## Installation — bare metal (nginx + PHP-FPM + systemd)
+## Installation - bare metal (nginx + PHP-FPM + systemd)
 
 This walkthrough assumes Debian or Ubuntu, an install path of `/var/www/ipam`,
 and that the app runs as the `www-data` user. Adjust to taste.
@@ -284,7 +284,7 @@ Notes specific to this app:
   the app. The `location /_next/` block lets nginx serve those immutable,
   content-hashed assets directly for speed; everything else goes through the
   front controller. Do not add a static alias for `/logo.png` or `/favicon.ico`
-  — those must pass through PHP so the rebranding panel can override them.
+  - those must pass through PHP so the rebranding panel can override them.
 - The live scan output and traceroute endpoints stream their responses and send
   `X-Accel-Buffering: no`, so nginx does not buffer them. No extra config needed.
 
@@ -298,7 +298,7 @@ checks. Create both units.
 
 ```ini
 [Unit]
-Description=ACME IPAM scan worker
+Description=Roxy IPAM scan worker
 After=network-online.target mariadb.service
 Wants=network-online.target
 
@@ -323,7 +323,7 @@ WantedBy=multi-user.target
 
 ```ini
 [Unit]
-Description=ACME IPAM ping monitor
+Description=Roxy IPAM ping monitor
 After=network-online.target mariadb.service
 Wants=network-online.target
 
@@ -368,7 +368,7 @@ immediately from the user menu.
 
 ---
 
-## Installation — Docker Compose
+## Installation - Docker Compose
 
 The compose stack runs four services: the app (Apache + PHP), MariaDB, the scan
 worker, and the ping monitor. The app image already contains nmap, mtr and ping.
@@ -428,7 +428,7 @@ the bare-metal nginx config above.
 Migrate your production data from the old SQLite database into MySQL. The importer
 ensures the schema exists (without seeding), clears existing rows so the import
 replaces the target, then copies every table in FK-safe order, preserving primary
-keys and normalising timestamps. It is idempotent — re-running it re-imports
+keys and normalising timestamps. It is idempotent - re-running it re-imports
 cleanly. It needs the `pdo_sqlite` extension.
 
 **Your original SQLite database is bundled with this package at `data/acme.db`.**
@@ -471,7 +471,7 @@ Import complete. 44052 rows across 15 tables.
 ```
 
 After importing, the default `admin` / `admin` account is replaced by your real
-users — log in with your existing credentials.
+users - log in with your existing credentials.
 
 ---
 
@@ -494,17 +494,17 @@ defaults" restores the original identity and removes uploaded images.
 
 All configuration is in `.env` (see `.env.example`). Key settings:
 
-- `APP_ENV`, `APP_DEBUG` — set `APP_DEBUG=true` to include stack traces in error responses.
-- `APP_PORT` — port the built-in server / container listens on.
-- `SESSION_SECRET` — set to a long random string in production.
-- `SESSION_LIFETIME`, `SESSION_COOKIE` — session cookie tuning.
-- `DB_HOST`, `DB_PORT`, `DB_DATABASE`, `DB_USERNAME`, `DB_PASSWORD`, `DB_CHARSET` — database connection.
-- `NMAP_PATH`, `MTR_PATH`, `PING_PATH` — tool locations for the worker.
-- `SCAN_CHUNK_SIZE` — IPs per nmap invocation.
-- `WORKER_POLL_SECONDS` — how often the worker checks the queue.
-- `STUCK_SCAN_TIMEOUT_MIN` — a running job older than this is auto-failed.
-- `CORS_ORIGINS` — comma-separated allowed origins for the dev SPA.
-- `VIRTUALIZOR_n_NAME` / `_IP` / `_KEY` / `_PASS` — one block per Virtualizor server, numbered from 1. Leave blank to disable sync.
+- `APP_ENV`, `APP_DEBUG` - set `APP_DEBUG=true` to include stack traces in error responses.
+- `APP_PORT` - port the built-in server / container listens on.
+- `SESSION_SECRET` - set to a long random string in production.
+- `SESSION_LIFETIME`, `SESSION_COOKIE` - session cookie tuning.
+- `DB_HOST`, `DB_PORT`, `DB_DATABASE`, `DB_USERNAME`, `DB_PASSWORD`, `DB_CHARSET` - database connection.
+- `NMAP_PATH`, `MTR_PATH`, `PING_PATH` - tool locations for the worker.
+- `SCAN_CHUNK_SIZE` - IPs per nmap invocation.
+- `WORKER_POLL_SECONDS` - how often the worker checks the queue.
+- `STUCK_SCAN_TIMEOUT_MIN` - a running job older than this is auto-failed.
+- `CORS_ORIGINS` - comma-separated allowed origins for the dev SPA.
+- `VIRTUALIZOR_n_NAME` / `_IP` / `_KEY` / `_PASS` - one block per Virtualizor server, numbered from 1. Leave blank to disable sync.
 
 Runtime scanner behaviour (auto-scan interval, RIPE Atlas keys, ping monitor
 toggle, concurrency limit, and so on) lives in the Settings table and is edited

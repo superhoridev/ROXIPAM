@@ -40,7 +40,7 @@ ob_start(); ?>
             <label class="field">
                 <span>Tagline</span>
                 <input type="text" name="tagline" id="f_tagline" value="<?= e($branding['tagline']) ?>" maxlength="120">
-                <small class="muted">Appears after the name, e.g. "<?= e($branding['site_name']) ?> — <?= e($branding['tagline'] ?: 'Network Manager') ?>".</small>
+                <small class="muted">Appears after the name, e.g. "<?= e($branding['site_name']) ?> - <?= e($branding['tagline'] ?: 'Network Manager') ?>".</small>
             </label>
 
             <label class="field">
@@ -120,7 +120,7 @@ ob_start(); ?>
 
             <div class="card">
                 <h2 class="card-title">Reset</h2>
-                <p class="muted">Restore the default ACME identity and remove uploaded images.</p>
+                <p class="muted">Restore the default Roxy IPAM identity and remove uploaded images.</p>
                 <form method="post" action="/admin/branding/reset" onsubmit="return confirm('Reset branding to defaults? Uploaded logos will be deleted.');">
                     <button type="submit" class="btn btn-danger">Reset to defaults</button>
                 </form>
@@ -149,7 +149,7 @@ ob_start(); ?>
         const name = $('f_site_name').value || 'Site';
         const tag = $('f_tagline').value;
         $('p_name').textContent = name;
-        $('p_title').textContent = tag ? (name + ' — ' + tag) : name;
+        $('p_title').textContent = tag ? (name + ' - ' + tag) : name;
     }
     $('f_site_name').addEventListener('input', updateText);
     $('f_tagline').addEventListener('input', updateText);
