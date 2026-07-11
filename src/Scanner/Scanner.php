@@ -8,6 +8,7 @@ use App\Support\IpUtils;
 
 final class Scanner
 {
+    private static array $nmapOutputBuffer = [];
 
     private const VERIFY_PORTS = [
         ['port' => 22,   'service' => 'ssh'],
@@ -209,10 +210,12 @@ final class Scanner
     private static function buildNmapArgs(array $targets, string $scanType, int $jobId, bool $retryStealth = false, ?array $customParams = null): array
     {
         $xmlFile = sys_get_temp_dir() . "/nmap-{$jobId}-" . (int) (microtime(true) * 1000) . '.xml';
+        $normalFile = $xmlFile . '.txt';
 
         if ($scanType === 'custom' && $customParams !== null) {
             $args = ScanProfile::buildArgs($customParams, $xmlFile, $targets);
-            return ['args' => $args, 'xmlFile' => $xmlFile];
+            array_splice($args, 2, 0, ['-oN', $normalFile]);
+            return ['args' => $args, 'xmlFile' => $xmlFile, 'normalFile' => $normalFile];
         }
 
         $commonPorts = '21,22,25,53,80,110,143,443,465,993,995,3306,5432,27017';
@@ -231,12 +234,23 @@ final class Scanner
         }
 
         $args = array_merge(
-            ['-oX', $xmlFile],
+            ['-oX', $xmlFile, '-oN', $normalFile],
             $timing,
             ['--host-timeout', '5m', '-Pn', '-sT', '-sV', '--version-intensity', $versionIntensity, '-p', $ports],
             $targets
         );
-        return ['args' => $args, 'xmlFile' => $xmlFile];
+        return ['args' => $args, 'xmlFile' => $xmlFile, 'normalFile' => $normalFile];
+    }
+
+    private static function argsNeedPrivilege(array $args): bool
+    {
+        $privilegedFlags = ['-sS', '-sA', '-sF', '-sN', '-sX', '-sU', '-O', '-PE', '-PP', '-PM', '-PS', '-PA', '-PO'];
+        foreach ($args as $arg) {
+            if (in_array($arg, $privilegedFlags, true)) {
+                return true;
+            }
+        }
+        return false;
     }
 
     private const KNOWN_PORTS = [
@@ -425,13 +439,17 @@ final class Scanner
 
     private static function executeChunk(int $jobId, array $chunk, string $scanType, ?array $targetSubnet, bool $isCustomPool, bool $retryStealth = false, ?array $customParams = null): void
     {
-        ['args' => $args, 'xmlFile' => $xmlFile] = self::buildNmapArgs($chunk, $scanType, $jobId, $retryStealth, $customParams);
+        ['args' => $args, 'xmlFile' => $xmlFile, 'normalFile' => $normalFile] = self::buildNmapArgs($chunk, $scanType, $jobId, $retryStealth, $customParams);
         $nmap = (string) env('NMAP_PATH', '/usr/bin/nmap');
 
-        $command = array_merge([$nmap], $args);
-        if (filter_var(env('NMAP_SUDO', false), FILTER_VALIDATE_BOOLEAN)) {
+        $needsPrivilege = self::argsNeedPrivilege($args);
+        $useSudo = filter_var(env('NMAP_SUDO', false), FILTER_VALIDATE_BOOLEAN);
+
+        if ($useSudo) {
             $sudo = (string) env('SUDO_PATH', '/usr/bin/sudo');
-            $command = array_merge([$sudo, '-n', $nmap], $args);
+            $command = array_merge([$sudo, '-n', $nmap], $needsPrivilege ? ['--privileged'] : [], $args);
+        } else {
+            $command = array_merge([$nmap], $needsPrivilege ? ['--privileged'] : [], $args);
         }
         echo "[Scan {$jobId}] Chunk running: " . implode(' ', $command) . "\n";
 
@@ -441,6 +459,16 @@ final class Scanner
         if (is_file($xmlFile)) {
             $xmlOutput = (string) @file_get_contents($xmlFile);
             @unlink($xmlFile);
+        }
+
+        $normalOutput = '';
+        if (is_file($normalFile)) {
+            $normalOutput = (string) @file_get_contents($normalFile);
+            @unlink($normalFile);
+        }
+        if (trim($normalOutput) !== '') {
+            $existing = self::$nmapOutputBuffer[$jobId] ?? '';
+            self::$nmapOutputBuffer[$jobId] = $existing === '' ? $normalOutput : $existing . "\n\n" . $normalOutput;
         }
 
         if ($code !== 0 && $xmlOutput === '') {
@@ -681,6 +709,7 @@ final class Scanner
         if (!$job) {
             return;
         }
+        self::$nmapOutputBuffer[$jobId] = '';
         if (!in_array($job['status'], ['pending', 'running'], true)) {
             echo "[Scan {$jobId}] Skipping - status is '{$job['status']}'\n";
             return;
@@ -751,7 +780,7 @@ final class Scanner
             $final = Database::get('SELECT status FROM scan_jobs WHERE id = ?', [$jobId]);
             if ($final && $final['status'] === 'running') {
                 $completedAt = gmdate('Y-m-d H:i:s');
-                $summary = self::buildResultSummary($targetIps, $targetName);
+                $summary = self::buildResultSummary($targetIps, $targetName, $jobId);
                 Database::run(
                     'UPDATE scan_jobs SET status = ?, completed_at = ?, progress = 100, progress_text = ?, result_summary = ? WHERE id = ?',
                     ['completed', $completedAt, "[{$targetName}] Scan complete. Checked " . count($targetIps) . ' IPs.', json_encode($summary), $jobId]
@@ -766,12 +795,14 @@ final class Scanner
         }
     }
 
-    private static function buildResultSummary(array $targetIps, string $targetName): array
+    private static function buildResultSummary(array $targetIps, string $targetName, int $jobId): array
     {
         $hosts = [];
         $upCount = 0;
         $portCount = 0;
         $osCounts = [];
+        $nmapOutput = self::$nmapOutputBuffer[$jobId] ?? '';
+        unset(self::$nmapOutputBuffer[$jobId]);
 
         foreach ($targetIps as $ip) {
             $rec = Database::get('SELECT id, ip, hostname, status, os, open_ports, latency, scan_reason, last_seen FROM ip_addresses WHERE ip = ?', [$ip]);
@@ -813,6 +844,7 @@ final class Scanner
             'total_open_ports' => $portCount,
             'os_breakdown' => $osCounts,
             'hosts' => $hosts,
+            'nmap_output' => $nmapOutput,
             'generated_at' => gmdate('Y-m-d H:i:s'),
         ];
     }

@@ -203,15 +203,19 @@
 
       const hasResults = s.result_summary && s.result_summary.hosts !== undefined;
       const hasParams = s.scan_params && typeof s.scan_params === 'object';
+      const nmapOut = (s.result_summary && s.result_summary.nmap_output) ? s.result_summary.nmap_output : '';
+      const hasNmap = nmapOut.trim() !== '';
 
       let body = '<div class="tabs">';
       body += '<div class="tab active" data-tab="ov">Overview</div>';
       if (hasResults) body += '<div class="tab" data-tab="res">Results</div>';
       if (hasParams) body += '<div class="tab" data-tab="par">Parameters</div>';
+      if (hasNmap) body += '<div class="tab" data-tab="raw">Nmap Output</div>';
       body += '</div>';
       body += `<div data-panel="ov">${overview}</div>`;
       if (hasResults) body += `<div data-panel="res" style="display:none">${resultsTable(s.result_summary)}</div>`;
       if (hasParams) body += `<div data-panel="par" style="display:none">${paramTable(s.scan_params)}</div>`;
+      if (hasNmap) body += `<div data-panel="raw" style="display:none"><pre class="nmap-output">${esc(nmapOut)}</pre></div>`;
 
       const m = Modal.open('Scan #' + s.id + ' Details', body,
         `<button class="btn btn-ghost" onclick="Modal.close()">Close</button>`, { large: true });

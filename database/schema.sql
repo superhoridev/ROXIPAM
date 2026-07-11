@@ -44,6 +44,9 @@ CREATE TABLE IF NOT EXISTS ip_addresses (
     latency          INT NULL,
     scan_reason      VARCHAR(191) NULL,
     virtualizor_link VARCHAR(512) NULL,
+    vmid             VARCHAR(32)  NULL,
+    vname            VARCHAR(255) NULL,
+    vserver          VARCHAR(191) NULL,
     UNIQUE KEY uniq_subnet_ip (subnet_id, ip),
     CONSTRAINT fk_ip_subnet FOREIGN KEY (subnet_id)
         REFERENCES subnets(id) ON DELETE CASCADE

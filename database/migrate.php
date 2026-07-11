@@ -37,6 +37,9 @@ $addColumn = static function (string $table, string $column, string $definition)
 };
 $addColumn('scan_jobs', 'scan_params', 'TEXT NULL');
 $addColumn('scan_jobs', 'result_summary', 'MEDIUMTEXT NULL');
+$addColumn('ip_addresses', 'vmid', 'VARCHAR(32) NULL');
+$addColumn('ip_addresses', 'vname', 'VARCHAR(255) NULL');
+$addColumn('ip_addresses', 'vserver', 'VARCHAR(191) NULL');
 
 if (in_array('--schema-only', $argv, true)) {
     fwrite(STDOUT, "✓ Schema ready (seeding skipped).\n");

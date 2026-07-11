@@ -73,10 +73,12 @@
       const d = await API.get('/api/virtualizor/synced');
       const box = document.getElementById('synced-list');
       if (!d.ips.length) { box.innerHTML = '<div class="empty"><i class="fa-solid fa-network-wired"></i>No synced IPs yet. Run a sync.</div>'; return; }
-      let html = '<div class="table-wrap"><table class="grid"><thead><tr><th>IP</th><th>Hostname</th><th>OS</th><th>Subnet</th><th style="text-align:right">Manage</th></tr></thead><tbody>';
+      let html = '<div class="table-wrap"><table class="grid"><thead><tr><th>IP</th><th>Server</th><th>vName</th><th>Hostname (rDNS)</th><th>OS</th><th>Subnet</th><th style="text-align:right">Manage</th></tr></thead><tbody>';
       d.ips.forEach(ip => {
         html += `<tr>
           <td class="ip-cell clickable" onclick="window.location='/ip/detail?id=${ip.id}'">${esc(ip.ip)}</td>
+          <td>${ip.vserver ? `<span class="badge badge-blue"><i class="fa-solid fa-server" style="margin-right:5px"></i>${esc(ip.vserver)}</span>` : '<span class="muted">-</span>'}</td>
+          <td>${ip.vname ? `<span style="color:var(--magenta)">${esc(ip.vname)}</span>` : '<span class="muted">-</span>'}</td>
           <td>${esc(ip.hostname || '') || '<span class="muted">-</span>'}</td>
           <td>${osBadge(ip.os)}</td>
           <td class="muted">${esc(ip.subnet_name || '-')}</td>

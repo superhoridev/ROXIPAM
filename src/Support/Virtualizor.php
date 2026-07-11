@@ -47,7 +47,7 @@ final class Virtualizor
                 'ip'   => $s['ip'],
                 'panel_url' => "https://{$s['ip']}:4085/",
                 'linked_ips' => (int) Database::scalar(
-                    "SELECT COUNT(*) FROM ip_addresses WHERE scan_reason = 'virtualizor-sync' AND virtualizor_link LIKE ?",
+                    "SELECT COUNT(*) FROM ip_addresses WHERE vmid IS NOT NULL AND vmid != '' AND virtualizor_link LIKE ?",
                     ['%' . $s['ip'] . '%'],
                     0
                 ),
@@ -91,9 +91,9 @@ final class Virtualizor
     public static function syncedIps(): array
     {
         return Database::all(
-            "SELECT ia.id, ia.ip, ia.hostname, ia.os, ia.status, ia.virtualizor_link, s.name AS subnet_name
+            "SELECT ia.id, ia.ip, ia.hostname, ia.vname, ia.vmid, ia.vserver, ia.os, ia.status, ia.virtualizor_link, s.name AS subnet_name
              FROM ip_addresses ia LEFT JOIN subnets s ON s.id = ia.subnet_id
-             WHERE ia.scan_reason = 'virtualizor-sync' ORDER BY ia.hostname"
+             WHERE ia.vmid IS NOT NULL AND ia.vmid != '' ORDER BY ia.vserver, ia.vname, ia.ip"
         );
     }
 
@@ -102,13 +102,13 @@ final class Virtualizor
         $host = $server['ip'];
         $key = rawurlencode($server['key']);
         $pass = rawurlencode($server['pass']);
-        $url = "https://{$host}:4085/index.php?act=vs&api=json&apikey={$key}&apipass={$pass}";
+        $url = "https://{$host}:4085/index.php?adminapikey={$key}&adminapipass={$pass}&act=vs&api=json&apikey={$key}&apipass={$pass}";
 
         $ch = curl_init($url);
         curl_setopt_array($ch, [
             CURLOPT_RETURNTRANSFER => true,
             CURLOPT_FOLLOWLOCATION => true,
-            CURLOPT_TIMEOUT        => 20,
+            CURLOPT_TIMEOUT        => 25,
             CURLOPT_CONNECTTIMEOUT => 10,
             CURLOPT_SSL_VERIFYPEER => false,
             CURLOPT_SSL_VERIFYHOST => 0,
@@ -125,15 +125,20 @@ final class Virtualizor
 
         $json = json_decode((string) $body, true);
         if (!is_array($json)) {
-            error_log("[Virtualizor] {$server['name']} ({$host}) returned non-JSON (check API key/pass and that it is an Admin API key).");
+            error_log("[Virtualizor] {$server['name']} ({$host}) returned non-JSON (check Admin API key/pass).");
             return [];
         }
 
-        $list = [];
+        $list = null;
         if (isset($json['vs']) && is_array($json['vs'])) {
             $list = $json['vs'];
-        } elseif (isset($json['vps']) && is_array($json['vps'])) {
-            $list = $json['vps'];
+        } else {
+            $list = [];
+            foreach ($json as $k => $v) {
+                if (is_array($v) && (isset($v['vpsid']) || isset($v['vps_name']) || isset($v['hostname']))) {
+                    $list[$k] = $v;
+                }
+            }
         }
 
         return self::normalizeVpsList($list);
@@ -149,9 +154,8 @@ final class Virtualizor
             $ips = [];
             if (isset($vps['ips'])) {
                 if (is_array($vps['ips'])) {
-                    foreach ($vps['ips'] as $k => $v) {
-                        $candidate = is_string($v) && $v !== '' ? $v : (is_string($k) ? $k : '');
-                        foreach (explode(',', $candidate) as $part) {
+                    foreach ($vps['ips'] as $v) {
+                        foreach (explode(',', (string) $v) as $part) {
                             $clean = trim($part);
                             if ($clean !== '') {
                                 $ips[] = $clean;
@@ -170,8 +174,8 @@ final class Virtualizor
             $out[] = [
                 'vpsid'    => $vps['vpsid'] ?? $vpsid,
                 'hostname' => $vps['hostname'] ?? ($vps['vps_name'] ?? ''),
-                'os_name'  => $vps['os_name'] ?? '',
-                'status'   => $vps['status'] ?? ($vps['vps_status'] ?? 0),
+                'os_name'  => $vps['os_distro'] ?? ($vps['os_name'] ?? ''),
+                'status'   => isset($vps['suspended']) ? ((int) $vps['suspended'] === 0 ? 1 : 0) : (int) ($vps['status'] ?? 1),
                 'ips'      => array_values(array_unique($ips)),
             ];
         }
@@ -207,8 +211,10 @@ final class Virtualizor
                         continue;
                     }
                     $osName = self::detectOs((string) ($vps['os_name'] ?? ''));
-                    $hostname = $vps['hostname'] ?? '';
-                    $link = "https://{$srv['ip']}:4085/index.php?act=vpsmanage&vpsid=" . ($vps['vpsid'] ?? '');
+                    $vname = (string) ($vps['hostname'] ?? '');
+                    $vmid = (string) ($vps['vpsid'] ?? '');
+                    $vserver = (string) $srv['name'];
+                    $link = "https://{$srv['ip']}:4085/index.php?act=vpsmanage&vpsid=" . $vmid;
 
                     foreach ($vps['ips'] as $ipStr) {
                         {
@@ -219,8 +225,8 @@ final class Virtualizor
 
                             if (isset($existing[$cleanIp])) {
                                 Database::run(
-                                    "UPDATE ip_addresses SET status = 'in_use', hostname = ?, os = ?, scan_reason = 'virtualizor-sync', virtualizor_link = ? WHERE ip = ?",
-                                    [$hostname, $osName, $link, $cleanIp]
+                                    "UPDATE ip_addresses SET status = 'in_use', os = ?, virtualizor_link = ?, vmid = ?, vname = ?, vserver = ? WHERE ip = ?",
+                                    [$osName, $link, $vmid, $vname, $vserver, $cleanIp]
                                 );
                                 $updated++;
                                 continue;
@@ -239,11 +245,11 @@ final class Virtualizor
                             }
 
                             Database::run(
-                                "INSERT INTO ip_addresses (subnet_id, ip, status, hostname, os, scan_reason, virtualizor_link)
-                                 VALUES (?, ?, 'in_use', ?, ?, 'virtualizor-sync', ?)
-                                 ON DUPLICATE KEY UPDATE status = 'in_use', hostname = VALUES(hostname), os = VALUES(os),
-                                     scan_reason = 'virtualizor-sync', virtualizor_link = VALUES(virtualizor_link)",
-                                [$subnetId, $cleanIp, $hostname, $osName, $link]
+                                "INSERT INTO ip_addresses (subnet_id, ip, status, hostname, os, scan_reason, virtualizor_link, vmid, vname, vserver)
+                                 VALUES (?, ?, 'in_use', '', ?, 'virtualizor-sync', ?, ?, ?, ?)
+                                 ON DUPLICATE KEY UPDATE status = 'in_use', os = VALUES(os),
+                                     virtualizor_link = VALUES(virtualizor_link), vmid = VALUES(vmid), vname = VALUES(vname), vserver = VALUES(vserver)",
+                                [$subnetId, $cleanIp, $osName, $link, $vmid, $vname, $vserver]
                             );
                             $existing[$cleanIp] = true;
                             $added++;
