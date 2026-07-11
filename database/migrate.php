@@ -25,6 +25,19 @@ try {
 }
 fwrite(STDOUT, "  schema OK\n");
 
+$addColumn = static function (string $table, string $column, string $definition): void {
+    $exists = Database::get(
+        'SELECT COLUMN_NAME FROM INFORMATION_SCHEMA.COLUMNS WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = ? AND COLUMN_NAME = ?',
+        [$table, $column]
+    );
+    if (!$exists) {
+        Database::exec("ALTER TABLE {$table} ADD COLUMN {$column} {$definition}");
+        fwrite(STDOUT, "  added column {$table}.{$column}\n");
+    }
+};
+$addColumn('scan_jobs', 'scan_params', 'TEXT NULL');
+$addColumn('scan_jobs', 'result_summary', 'MEDIUMTEXT NULL');
+
 if (in_array('--schema-only', $argv, true)) {
     fwrite(STDOUT, "✓ Schema ready (seeding skipped).\n");
     exit(0);

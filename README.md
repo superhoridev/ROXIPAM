@@ -5,9 +5,9 @@ confidence-scored network scanner (nmap + TCP/ICMP + RIPE Atlas), ping
 monitoring, IP history, audit logging, API keys, role-based access, Virtualizor
 sync, and a white-label admin panel.
 
-This is a PHP rewrite of the original Node.js/Express application. The compiled
-frontend (a Next.js single-page app) is served unchanged, so the existing
-dashboard works as-is against the new backend. Data lives in MySQL/MariaDB
+This is a PHP rewrite of the original Node.js/Express application. The frontend
+is server-rendered PHP with a vanilla-JS layer that talks to the JSON API, so
+there is no Node build step and nothing to compile. Data lives in MySQL/MariaDB
 instead of SQLite.
 
 There are two ways to run it:
@@ -43,7 +43,7 @@ Both are documented in full. Use whichever you prefer.
 | Config | mixed / hard-coded | `.env` via vlucas/phpdotenv |
 | Background scans | in-process scheduler | `bin/worker.php` (CLI daemon, pcntl concurrency) |
 | Ping monitor | in-process | `bin/ping-monitor.php` (CLI daemon) |
-| Rebranding | none | `/admin` panel (name, colours, logo, favicon) |
+| Rebranding | none | in-app **Branding** page (name, colours, logo, favicon) |
 
 Fixes and hardening carried over during the rewrite:
 
@@ -126,8 +126,8 @@ APP_ENV=production
 APP_URL=https://ipam.example.com
 SESSION_SECRET=<a long random string>
 DB_HOST=127.0.0.1
-DB_DATABASE=acme_ipam
-DB_USERNAME=acme_ipam
+DB_DATABASE=roxy_ipam
+DB_USERNAME=roxy_ipam
 DB_PASSWORD=<a strong password>
 ```
 
@@ -157,9 +157,9 @@ Create the database and application user (use the password you put in `.env`):
 
 ```bash
 sudo mysql <<'SQL'
-CREATE DATABASE acme_ipam CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;
-CREATE USER 'acme_ipam'@'127.0.0.1' IDENTIFIED BY 'the password from .env';
-GRANT ALL PRIVILEGES ON acme_ipam.* TO 'acme_ipam'@'127.0.0.1';
+CREATE DATABASE roxy_ipam CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;
+CREATE USER 'roxy_ipam'@'127.0.0.1' IDENTIFIED BY 'the password from .env';
+GRANT ALL PRIVILEGES ON roxy_ipam.* TO 'roxy_ipam'@'127.0.0.1';
 FLUSH PRIVILEGES;
 SQL
 ```
@@ -236,10 +236,10 @@ server {
     add_header X-Frame-Options DENY;
     add_header Referrer-Policy same-origin;
 
-    location /_next/ {
-        alias /var/www/ipam/frontend/out/_next/;
-        expires 1y;
-        add_header Cache-Control "public, immutable";
+    location /assets/ {
+        alias /var/www/ipam/public/assets/;
+        expires 7d;
+        add_header Cache-Control "public";
         access_log off;
     }
 
@@ -280,11 +280,13 @@ Notes specific to this app:
 
 - The document root is `public/`; every request is routed through
   `public/index.php`.
-- The SPA build lives in `frontend/out/` (outside the web root) and is served by
-  the app. The `location /_next/` block lets nginx serve those immutable,
-  content-hashed assets directly for speed; everything else goes through the
-  front controller. Do not add a static alias for `/logo.png` or `/favicon.ico`
-  - those must pass through PHP so the rebranding panel can override them.
+- The frontend is server-rendered PHP. Page views live in `src/views/app/` and
+  the CSS/JS live in `public/assets/` (`app.css`, `app.js`, and one file per page
+  under `public/assets/pages/`). Each page is a thin shell whose JavaScript calls
+  the JSON API. The `location /assets/` block lets nginx serve those static files
+  directly for speed; everything else goes through the front controller. Do not
+  add a static alias for `/logo.png` or `/favicon.ico` - those must pass through
+  PHP so the rebranding panel can override them.
 - The live scan output and traceroute endpoints stream their responses and send
   `X-Accel-Buffering: no`, so nginx does not buffer them. No extra config needed.
 
@@ -312,12 +314,47 @@ Restart=always
 RestartSec=5
 KillMode=mixed
 TimeoutStopSec=30
-AmbientCapabilities=CAP_NET_RAW
-CapabilityBoundingSet=CAP_NET_RAW
+AmbientCapabilities=CAP_NET_RAW CAP_NET_ADMIN
+CapabilityBoundingSet=CAP_NET_RAW CAP_NET_ADMIN
 
 [Install]
 WantedBy=multi-user.target
 ```
+
+### Privileged scans (SYN, OS detection, ICMP ping)
+
+The preset scans (Quick, Standard, Deep) use a TCP connect scan (`-sT`) and do
+not need elevated privileges. A Custom scan that selects a raw technique (SYN,
+ACK, FIN, Null, Xmas), OS detection (`-O`), or ICMP host discovery needs raw
+socket access, and nmap will otherwise print "You are not root" and quit.
+
+The worker runs as `www-data`, so grant nmap the capabilities it needs. Two
+options, pick one:
+
+1. Capabilities on the nmap binary (simplest). This lets any invocation of nmap
+   use raw sockets:
+
+   ```bash
+   sudo setcap cap_net_raw,cap_net_admin,cap_net_bind_service+eip $(which nmap)
+   ```
+
+   The `AmbientCapabilities` lines in the unit above also pass these to the
+   worker process. With either of these in place, no further config is needed.
+
+2. Run nmap through sudo. Add a locked-down sudoers rule that only allows nmap,
+   with no password:
+
+   ```bash
+   echo 'www-data ALL=(root) NOPASSWD: /usr/bin/nmap' | sudo tee /etc/sudoers.d/ipam-nmap
+   sudo chmod 440 /etc/sudoers.d/ipam-nmap
+   ```
+
+   Then set `NMAP_SUDO=true` in `.env`. The worker will prefix nmap with
+   `sudo -n`. Arguments are still passed as an argument array, never a shell
+   string, and the sudoers rule is scoped to the nmap binary only.
+
+If you do neither, preset scans still work; only the privileged custom options
+will fail with the "not root" message.
 
 `/etc/systemd/system/ipam-ping-monitor.service`:
 
@@ -423,6 +460,36 @@ the bare-metal nginx config above.
 
 ---
 
+## Scan types and custom scans
+
+The Scan page offers four scan types. Quick, Standard, and Deep are presets with
+fixed port sets and detection levels. Custom exposes a builder where every nmap
+parameter is a typed field, a toggle, or a dropdown:
+
+- Scan technique (dropdown): TCP Connect, SYN, ACK, FIN, Null, or Xmas. The raw
+  socket techniques (SYN/ACK/FIN/Null/Xmas) need the worker to have CAP_NET_RAW.
+- Timing template (dropdown): T0 through T5.
+- Host discovery (dropdown): skip (-Pn), ICMP, TCP SYN, or TCP ACK ping.
+- Port selection (dropdown): common, service, web, database, game, top 100, top
+  1000, or all 65535.
+- Custom ports (typed): a comma-separated list of ports and ranges such as
+  `22,80,443,8000-8100` that overrides the port dropdown when set.
+- Flags (toggles): service/version detection (-sV), OS detection (-O), and no
+  DNS resolution (-n).
+- Version intensity (slider), host timeout, and max retries (typed).
+
+A live preview shows the exact nmap command as you build it. Every value is
+validated server-side against a strict allowlist before it reaches nmap: only
+known flags, valid port numbers and ranges, and clamped numeric bounds are
+accepted, so no arbitrary arguments or shell input can be injected. Arguments are
+passed to nmap as an argument array (never a shell string).
+
+Every completed scan stores a result summary (hosts found, open ports, OS
+breakdown, per-host detail). Open it from the Info button on any row in Recent
+Scans; the details dialog has Overview, Results, and Parameters tabs.
+
+---
+
 ## Importing existing data (SQLite to MySQL)
 
 Migrate your production data from the old SQLite database into MySQL. The importer
@@ -475,11 +542,14 @@ users - log in with your existing credentials.
 
 ---
 
-## Rebranding (white-label) panel
+## Rebranding (white-label)
 
-Browse to `/admin` and sign in with an admin account. You can change:
+Open **Branding** in the sidebar (admin only). It is part of the main app and
+shares your login, styled in the same theme as the rest of the interface. You can
+change:
 
-- Site name and tagline (browser tab, login screen, top bar)
+- Site name and tagline (browser tab, login screen, sidebar)
+- Login subtitle and footer text
 - Primary and accent colours (with live preview)
 - Logo and favicon uploads (PNG/JPG/SVG/WEBP/ICO, max 3 MB)
 
@@ -504,7 +574,14 @@ All configuration is in `.env` (see `.env.example`). Key settings:
 - `WORKER_POLL_SECONDS` - how often the worker checks the queue.
 - `STUCK_SCAN_TIMEOUT_MIN` - a running job older than this is auto-failed.
 - `CORS_ORIGINS` - comma-separated allowed origins for the dev SPA.
-- `VIRTUALIZOR_n_NAME` / `_IP` / `_KEY` / `_PASS` - one block per Virtualizor server, numbered from 1. Leave blank to disable sync.
+- `VIRTUALIZOR_n_NAME` / `_IP` / `_KEY` / `_PASS` - one block per Virtualizor server, numbered from 1. Leave blank to disable sync. The `_IP` field accepts a hostname or an IP; use whatever your panel is reached at (for example `virt1.example.com`). The integration connects over HTTPS on port 4085 and authenticates with a Virtualizor **Admin API** key and password (generate these in the Virtualizor admin panel under API Credentials). Self-signed certificates are accepted.
+
+Virtualizor sync appends rather than replaces. An IP reported by a hypervisor
+that already exists is updated in place (status, hostname, OS, manage link). An IP
+that does not yet exist is added to whichever subnet's CIDR contains it. A
+reported IP that falls outside every configured subnet is skipped and counted in
+the sync result, since there is no subnet to file it under. Re-running a sync is
+idempotent and never creates duplicate rows.
 
 Runtime scanner behaviour (auto-scan interval, RIPE Atlas keys, ping monitor
 toggle, concurrency limit, and so on) lives in the Settings table and is edited
@@ -547,17 +624,21 @@ docker compose up -d --build
 
 ```
 ipam/
-├── public/                 web root: index.php front controller, .htaccess, assets, uploads
+├── public/
+│   ├── index.php           front controller (also serves static files under public/)
+│   ├── assets/             app.css, app.js, pages/*.js, brand/ (default logo + favicon)
+│   └── uploads/            uploaded branding images
 ├── src/
-│   ├── Controllers/        one controller per API area (~20)
+│   ├── Controllers/        one controller per API area, plus FrontendController
 │   ├── Scanner/            Scanner, UdpScanner, RipeAtlas
-│   ├── Support/            Database, Auth, Http, Settings, Branding, Spa, IpUtils, and so on
-│   ├── views/              admin panel: layout, login, branding
+│   ├── Support/            Database, Auth, Http, Settings, Branding, IpUtils, and so on
+│   ├── views/
+│   │   ├── app/            server-rendered frontend: layout, login, one view per page
+│   │   └── admin/          white-label admin panel: layout, login, branding
 │   └── routes.php          route table
 ├── bin/                    worker.php, ping-monitor.php (CLI daemons)
 ├── database/               schema.sql, migrate.php, import_sqlite.php
 ├── data/                   bundled acme.db (your original SQLite data, for import)
-├── frontend/out/           compiled SPA, served by the app
 ├── bootstrap.php           autoload, environment, paths
 ├── composer.json
 ├── Dockerfile

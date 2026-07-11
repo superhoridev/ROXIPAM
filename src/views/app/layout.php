@@ -1,0 +1,106 @@
+<?php
+$role = $user['role'] ?? 'viewer';
+$isClient = $role === 'client';
+$isAdmin = $role === 'admin';
+$appUrl = rtrim((string) env('APP_URL', ''), '/');
+$logoUrl = $payload['logo_url'];
+$primary = $branding['primary_color'] ?: '#ff2bd6';
+$accent = $branding['accent_color'] ?: '#ff8a55';
+$initial = strtoupper(substr($user['username'] ?? 'U', 0, 1));
+
+$nav = [
+    ['id' => 'dashboard', 'label' => 'Dashboard', 'icon' => 'fa-gauge-high', 'href' => '/', 'show' => true],
+    ['id' => 'subnets', 'label' => 'Subnets', 'icon' => 'fa-sitemap', 'href' => '/subnets', 'show' => !$isClient],
+    ['id' => 'scan', 'label' => 'Scan', 'icon' => 'fa-terminal', 'href' => '/scan', 'show' => !$isClient],
+    ['id' => 'groups', 'label' => 'Groups', 'icon' => 'fa-layer-group', 'href' => '/groups', 'show' => !$isClient],
+    ['id' => 'history', 'label' => 'History', 'icon' => 'fa-clock-rotate-left', 'href' => '/history', 'show' => !$isClient],
+    ['id' => 'alerts', 'label' => 'Alerts', 'icon' => 'fa-bell', 'href' => '/alerts', 'show' => !$isClient],
+    ['id' => 'settings', 'label' => 'Settings', 'icon' => 'fa-gear', 'href' => '/settings', 'show' => $isAdmin],
+];
+$adminNav = [
+    ['id' => 'users', 'label' => 'Users', 'icon' => 'fa-users', 'href' => '/users', 'show' => $isAdmin],
+    ['id' => 'tags', 'label' => 'Tags', 'icon' => 'fa-tags', 'href' => '/tags', 'show' => !$isClient],
+    ['id' => 'audit', 'label' => 'Audit Log', 'icon' => 'fa-shield-halved', 'href' => '/audit', 'show' => !$isClient],
+    ['id' => 'virtualizor', 'label' => 'Virtualizor', 'icon' => 'fa-server', 'href' => '/virtualizor', 'show' => $isAdmin],
+    ['id' => 'branding', 'label' => 'Branding', 'icon' => 'fa-palette', 'href' => '/branding', 'show' => $isAdmin],
+];
+$hasAdminNav = $isAdmin || (!$isClient && (in_array('tags', array_column($adminNav, 'id')) || true));
+?>
+<!doctype html>
+<html lang="en">
+<head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title><?= e($payload['title']) ?></title>
+    <link rel="icon" href="<?= e($payload['favicon_url']) ?>">
+    <meta property="og:site_name" content="<?= e($branding['site_name']) ?>">
+    <meta property="og:title" content="<?= e($payload['title']) ?>">
+    <meta property="og:description" content="<?= e($branding['login_subtitle'] ?: $branding['tagline']) ?>">
+    <meta property="og:image" content="<?= e($appUrl . $logoUrl) ?>">
+    <meta property="og:type" content="website">
+    <meta name="twitter:card" content="summary">
+    <meta name="theme-color" content="<?= e($primary) ?>">
+    <link rel="preconnect" href="https://fonts.googleapis.com">
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+    <link href="https://fonts.googleapis.com/css2?family=Michroma&family=Rajdhani:wght@500;600;700&family=Share+Tech+Mono&family=Titillium+Web:wght@300;400;600&display=swap" rel="stylesheet">
+    <link href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.7.2/css/all.min.css" rel="stylesheet">
+    <link rel="stylesheet" href="/assets/app.css?v=6">
+    <style>:root { --brand-primary: <?= e($primary) ?>; --brand-accent: <?= e($accent) ?>; }</style>
+</head>
+<body data-page="<?= e($activeNav) ?>">
+<div class="bg"><div class="bg-grid"></div></div>
+<div class="shell">
+    <aside class="sidebar" id="sidebar">
+        <a href="/" class="sidebar-brand">
+            <img src="<?= e($logoUrl) ?>" alt="logo" class="logo">
+            <div>
+                <div class="bname"><?= e($branding['site_name']) ?></div>
+                <div class="btag"><?= e($branding['tagline']) ?></div>
+            </div>
+        </a>
+        <nav class="nav">
+            <?php foreach ($nav as $item): if (!$item['show']) continue; ?>
+                <a href="<?= e($item['href']) ?>" class="nav-item <?= $activeNav === $item['id'] ? 'active' : '' ?>">
+                    <i class="fa-solid <?= e($item['icon']) ?>"></i><span><?= e($item['label']) ?></span>
+                </a>
+            <?php endforeach; ?>
+            <?php if (!$isClient): ?>
+                <div class="nav-section">Administration</div>
+                <?php foreach ($adminNav as $item): if (!$item['show']) continue; ?>
+                    <a href="<?= e($item['href']) ?>" class="nav-item <?= $activeNav === $item['id'] ? 'active' : '' ?>">
+                        <i class="fa-solid <?= e($item['icon']) ?>"></i><span><?= e($item['label']) ?></span>
+                    </a>
+                <?php endforeach; ?>
+            <?php endif; ?>
+        </nav>
+        <div class="sidebar-user">
+            <div class="user-avatar"><?= e($initial) ?></div>
+            <div class="user-meta">
+                <div class="user-name"><?= e($user['username'] ?? 'user') ?></div>
+                <div class="user-role"><?= e($role) ?></div>
+            </div>
+            <a href="#" class="user-logout" onclick="logout();return false" title="Log out"><i class="fa-solid fa-right-from-bracket"></i></a>
+        </div>
+    </aside>
+    <div class="main">
+        <div class="topbar">
+            <button class="icon-btn menu-toggle" id="menu-toggle"><i class="fa-solid fa-bars"></i></button>
+            <div class="search">
+                <i class="fa-solid fa-magnifying-glass"></i>
+                <input type="text" id="global-search" placeholder="Search IPs, Hostnames, Subnets..." autocomplete="off">
+                <kbd>Ctrl K</kbd>
+                <div class="search-results" id="search-results"></div>
+            </div>
+            <div class="topbar-actions">
+                <button class="icon-btn" onclick="window.location='/alerts'"><i class="fa-solid fa-bell"></i><span class="dot" id="notif-count" style="display:none">0</span></button>
+            </div>
+        </div>
+        <div class="content">
+            <?= $content ?>
+        </div>
+    </div>
+</div>
+<script src="/assets/app.js?v=6"></script>
+<?php if (!empty($pageScript)): ?><script src="/assets/pages/<?= e($pageScript) ?>.js?v=6"></script><?php endif; ?>
+</body>
+</html>

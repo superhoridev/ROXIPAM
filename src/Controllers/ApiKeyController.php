@@ -27,7 +27,7 @@ final class ApiKeyController
             Http::error('Key name is required', 400);
         }
 
-        $rawKey = 'acme_' . bin2hex(random_bytes(24));
+        $rawKey = 'roxy_' . bin2hex(random_bytes(24));
         $prefix = substr($rawKey, 0, 12) . '...';
         $keyHash = hash('sha256', $rawKey);
 

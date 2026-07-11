@@ -1,5 +1,5 @@
 {
-    "name": "acme/network-ipam",
+    "name": "roxy/network-ipam",
     "description": "Self-hosted IP Address Management & Scanner (PHP port)",
     "type": "project",
     "license": "MIT",

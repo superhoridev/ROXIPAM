@@ -7,6 +7,9 @@ $router->put('/api/auth/reset-password/(\d+)', 'AuthController@resetPassword');
 $router->get('/api/auth/me', 'AuthController@me');
 
 $router->get('/api/branding', 'BrandingController@publicConfig');
+$router->get('/api/branding/admin', 'BrandingController@apiGet');
+$router->post('/api/branding/save', 'BrandingController@apiSave');
+$router->post('/api/branding/reset', 'BrandingController@apiReset');
 
 $router->get('/api/subnets/(\d+)/ips', 'IpController@listForSubnet');
 $router->post('/api/ips/import', 'IpController@import');
@@ -97,6 +100,10 @@ $router->get('/api/notifications', 'NotificationController@index');
 $router->get('/api/tools/traceroute', 'ToolController@traceroute');
 $router->post('/api/virtualizor/sync', 'VirtualizorController@sync');
 $router->get('/api/virtualizor/status', 'VirtualizorController@status');
+$router->get('/api/virtualizor/servers', 'VirtualizorController@servers');
+$router->post('/api/virtualizor/test/(\d+)', 'VirtualizorController@test');
+$router->get('/api/virtualizor/vps/(\d+)', 'VirtualizorController@vps');
+$router->get('/api/virtualizor/synced', 'VirtualizorController@synced');
 
 $router->get('/admin', 'BrandingController@adminHome');
 $router->get('/admin/login', 'BrandingController@loginForm');
@@ -106,6 +113,39 @@ $router->get('/admin/branding', 'BrandingController@brandingForm');
 $router->post('/admin/branding/reset', 'BrandingController@resetBranding');
 $router->post('/admin/branding', 'BrandingController@saveBranding');
 
+$router->get('/logo.png', 'BrandingController@serveLogo');
+$router->get('/favicon.ico', 'BrandingController@serveFavicon');
+
+$router->get('/login', 'FrontendController@login');
+$router->get('/', 'FrontendController@dashboard');
+$router->get('/subnets', 'FrontendController@subnets');
+$router->get('/subnets/detail', 'FrontendController@subnetDetail');
+$router->get('/scan', 'FrontendController@scan');
+$router->get('/groups', 'FrontendController@groups');
+$router->get('/groups/detail', 'FrontendController@groupDetail');
+$router->get('/history', 'FrontendController@history');
+$router->get('/alerts', 'FrontendController@alerts');
+$router->get('/settings', 'FrontendController@settings');
+$router->get('/users', 'FrontendController@users');
+$router->get('/tags', 'FrontendController@tags');
+$router->get('/audit', 'FrontendController@audit');
+$router->get('/virtualizor', 'FrontendController@virtualizor');
+$router->get('/branding', 'FrontendController@branding');
+$router->get('/ip/detail', 'FrontendController@ipDetail');
+
 $router->set404(function () {
-    \App\Support\Spa::handle();
+    $path = parse_url($_SERVER['REQUEST_URI'] ?? '/', PHP_URL_PATH) ?: '/';
+    if (str_starts_with($path, '/api/')) {
+        \App\Support\Http::error('Not found', 404);
+    }
+    http_response_code(404);
+    header('Content-Type: text/html; charset=utf-8');
+    $home = \App\Support\Auth::check() ? '/' : '/login';
+    echo '<!doctype html><html><head><meta charset="utf-8"><title>404</title>'
+        . '<meta name="viewport" content="width=device-width, initial-scale=1">'
+        . '<style>body{background:#0c0511;color:#fbf1f8;font-family:system-ui,sans-serif;display:flex;min-height:100vh;align-items:center;justify-content:center;text-align:center;margin:0}'
+        . 'a{color:#ff2bd6;text-decoration:none;border:1px solid #ff2bd6;padding:10px 20px;display:inline-block;margin-top:20px}'
+        . 'h1{font-size:80px;margin:0;color:#ff2bd6}</style></head>'
+        . '<body><div><h1>404</h1><p>This route does not exist.</p><a href="' . $home . '">Return</a></div></body></html>';
 });
+

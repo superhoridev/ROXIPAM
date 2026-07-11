@@ -5,6 +5,18 @@ namespace App\Support;
 final class Virtualizor
 {
 
+    public static function detectOs(string $rawOsName): string
+    {
+        $raw = strtolower($rawOsName);
+        $map = ['freebsd', 'windows', 'ubuntu', 'debian', 'centos', 'almalinux', 'rocky', 'fedora', 'alpine', 'arch', 'proxmox', 'linux'];
+        foreach ($map as $needle) {
+            if (str_contains($raw, $needle)) {
+                return $needle;
+            }
+        }
+        return 'virtualizor';
+    }
+
     public static function servers(): array
     {
         $servers = [];
@@ -18,41 +30,152 @@ final class Virtualizor
                     'ip'   => (string) $ip,
                     'key'  => (string) $key,
                     'pass' => (string) $pass,
+                    'slot' => $i,
                 ];
             }
         }
         return $servers;
     }
 
+    public static function serverList(): array
+    {
+        $out = [];
+        foreach (self::servers() as $s) {
+            $out[] = [
+                'slot' => $s['slot'],
+                'name' => $s['name'],
+                'ip'   => $s['ip'],
+                'panel_url' => "https://{$s['ip']}:4085/",
+                'linked_ips' => (int) Database::scalar(
+                    "SELECT COUNT(*) FROM ip_addresses WHERE scan_reason = 'virtualizor-sync' AND virtualizor_link LIKE ?",
+                    ['%' . $s['ip'] . '%'],
+                    0
+                ),
+            ];
+        }
+        return $out;
+    }
+
+    public static function testServer(int $slot): array
+    {
+        foreach (self::servers() as $s) {
+            if ($s['slot'] === $slot) {
+                $vps = self::fetchServerVps($s);
+                return ['ok' => true, 'reachable' => true, 'vps_count' => count($vps)];
+            }
+        }
+        return ['ok' => false, 'error' => 'Server not found'];
+    }
+
+    public static function serverVps(int $slot): array
+    {
+        foreach (self::servers() as $s) {
+            if ($s['slot'] === $slot) {
+                $rows = [];
+                foreach (self::fetchServerVps($s) as $vps) {
+                    $rows[] = [
+                        'vpsid'    => $vps['vpsid'] ?? null,
+                        'hostname' => $vps['hostname'] ?? '',
+                        'os_name'  => $vps['os_name'] ?? '',
+                        'status'   => (int) ($vps['status'] ?? 0),
+                        'ips'      => $vps['ips'] ?? [],
+                        'link'     => "https://{$s['ip']}:4085/index.php?act=vpsmanage&vpsid=" . ($vps['vpsid'] ?? ''),
+                    ];
+                }
+                return ['ok' => true, 'vps' => $rows];
+            }
+        }
+        return ['ok' => false, 'error' => 'Server not found'];
+    }
+
+    public static function syncedIps(): array
+    {
+        return Database::all(
+            "SELECT ia.id, ia.ip, ia.hostname, ia.os, ia.status, ia.virtualizor_link, s.name AS subnet_name
+             FROM ip_addresses ia LEFT JOIN subnets s ON s.id = ia.subnet_id
+             WHERE ia.scan_reason = 'virtualizor-sync' ORDER BY ia.hostname"
+        );
+    }
+
     private static function fetchServerVps(array $server): array
     {
-        $time = time();
-        $rand = substr(bin2hex(random_bytes(3)), 0, 3);
-        $apik = $server['key'] . $time . $rand;
-        $apip = hash_hmac('sha256', $apik, $server['pass']);
-
-        $url = "https://{$server['ip']}:4085/index.php?act=vs&api=json&apikey={$apik}&apipass={$apip}";
+        $host = $server['ip'];
+        $key = rawurlencode($server['key']);
+        $pass = rawurlencode($server['pass']);
+        $url = "https://{$host}:4085/index.php?act=vs&api=json&apikey={$key}&apipass={$pass}";
 
         $ch = curl_init($url);
         curl_setopt_array($ch, [
             CURLOPT_RETURNTRANSFER => true,
-            CURLOPT_TIMEOUT        => 15,
+            CURLOPT_FOLLOWLOCATION => true,
+            CURLOPT_TIMEOUT        => 20,
+            CURLOPT_CONNECTTIMEOUT => 10,
             CURLOPT_SSL_VERIFYPEER => false,
             CURLOPT_SSL_VERIFYHOST => 0,
         ]);
         $body = curl_exec($ch);
         $status = curl_getinfo($ch, CURLINFO_HTTP_CODE);
+        $curlErr = curl_error($ch);
         curl_close($ch);
 
-        if ($body === false || $status >= 300) {
-            error_log("[Virtualizor] {$server['name']} returned status {$status}. Check auth.");
+        if ($body === false || $status >= 400) {
+            error_log("[Virtualizor] {$server['name']} ({$host}) request failed: status {$status} {$curlErr}");
             return [];
         }
+
         $json = json_decode((string) $body, true);
-        if (is_array($json) && isset($json['vs']) && is_array($json['vs'])) {
-            return array_values($json['vs']);
+        if (!is_array($json)) {
+            error_log("[Virtualizor] {$server['name']} ({$host}) returned non-JSON (check API key/pass and that it is an Admin API key).");
+            return [];
         }
-        return [];
+
+        $list = [];
+        if (isset($json['vs']) && is_array($json['vs'])) {
+            $list = $json['vs'];
+        } elseif (isset($json['vps']) && is_array($json['vps'])) {
+            $list = $json['vps'];
+        }
+
+        return self::normalizeVpsList($list);
+    }
+
+    private static function normalizeVpsList(array $list): array
+    {
+        $out = [];
+        foreach ($list as $vpsid => $vps) {
+            if (!is_array($vps)) {
+                continue;
+            }
+            $ips = [];
+            if (isset($vps['ips'])) {
+                if (is_array($vps['ips'])) {
+                    foreach ($vps['ips'] as $k => $v) {
+                        $candidate = is_string($v) && $v !== '' ? $v : (is_string($k) ? $k : '');
+                        foreach (explode(',', $candidate) as $part) {
+                            $clean = trim($part);
+                            if ($clean !== '') {
+                                $ips[] = $clean;
+                            }
+                        }
+                    }
+                } elseif (is_string($vps['ips'])) {
+                    foreach (explode(',', $vps['ips']) as $part) {
+                        $clean = trim($part);
+                        if ($clean !== '') {
+                            $ips[] = $clean;
+                        }
+                    }
+                }
+            }
+            $out[] = [
+                'vpsid'    => $vps['vpsid'] ?? $vpsid,
+                'hostname' => $vps['hostname'] ?? ($vps['vps_name'] ?? ''),
+                'os_name'  => $vps['os_name'] ?? '',
+                'status'   => $vps['status'] ?? ($vps['vps_status'] ?? 0),
+                'ips'      => array_values(array_unique($ips)),
+            ];
+        }
+        return $out;
     }
 
     public static function sync(): array
@@ -62,11 +185,20 @@ final class Virtualizor
             return ['success' => false, 'error' => 'No Virtualizor servers configured (set VIRTUALIZOR_* in .env)'];
         }
 
-        $synced = 0;
+        $updated = 0;
+        $added = 0;
+        $skipped = 0;
         try {
             $existing = [];
             foreach (Database::all('SELECT ip FROM ip_addresses') as $r) {
                 $existing[$r['ip']] = true;
+            }
+
+            $subnets = [];
+            foreach (Database::all('SELECT id, cidr FROM subnets') as $s) {
+                if (!str_starts_with($s['cidr'], 'custom:')) {
+                    $subnets[] = ['id' => (int) $s['id'], 'cidr' => $s['cidr']];
+                }
             }
 
             foreach ($servers as $srv) {
@@ -74,33 +206,54 @@ final class Virtualizor
                     if (empty($vps['ips']) || !is_array($vps['ips'])) {
                         continue;
                     }
-                    $osName = 'virtualizor';
-                    $rawOs = strtolower((string) ($vps['os_name'] ?? ''));
-                    foreach (['windows', 'ubuntu', 'debian', 'centos'] as $needle) {
-                        if (str_contains($rawOs, $needle)) {
-                            $osName = $needle;
-                            break;
-                        }
-                    }
+                    $osName = self::detectOs((string) ($vps['os_name'] ?? ''));
+                    $hostname = $vps['hostname'] ?? '';
+                    $link = "https://{$srv['ip']}:4085/index.php?act=vpsmanage&vpsid=" . ($vps['vpsid'] ?? '');
 
-                    foreach (array_keys($vps['ips']) as $ipKey) {
-                        foreach (explode(',', (string) $ipKey) as $ipStr) {
-                            $cleanIp = trim($ipStr);
+                    foreach ($vps['ips'] as $ipStr) {
+                        {
+                            $cleanIp = trim((string) $ipStr);
+                            if ($cleanIp === '' || !IpUtils::isValidIPv4($cleanIp)) {
+                                continue;
+                            }
+
                             if (isset($existing[$cleanIp])) {
-                                $link = "https://{$srv['ip']}:4085/index.php?act=vpsmanage&vpsid=" . ($vps['vpsid'] ?? '');
                                 Database::run(
                                     "UPDATE ip_addresses SET status = 'in_use', hostname = ?, os = ?, scan_reason = 'virtualizor-sync', virtualizor_link = ? WHERE ip = ?",
-                                    [$vps['hostname'] ?? '', $osName, $link, $cleanIp]
+                                    [$hostname, $osName, $link, $cleanIp]
                                 );
-                                $synced++;
+                                $updated++;
+                                continue;
                             }
+
+                            $subnetId = null;
+                            foreach ($subnets as $subnet) {
+                                if (IpUtils::ipInSubnet($cleanIp, $subnet['cidr'])) {
+                                    $subnetId = $subnet['id'];
+                                    break;
+                                }
+                            }
+                            if ($subnetId === null) {
+                                $skipped++;
+                                continue;
+                            }
+
+                            Database::run(
+                                "INSERT INTO ip_addresses (subnet_id, ip, status, hostname, os, scan_reason, virtualizor_link)
+                                 VALUES (?, ?, 'in_use', ?, ?, 'virtualizor-sync', ?)
+                                 ON DUPLICATE KEY UPDATE status = 'in_use', hostname = VALUES(hostname), os = VALUES(os),
+                                     scan_reason = 'virtualizor-sync', virtualizor_link = VALUES(virtualizor_link)",
+                                [$subnetId, $cleanIp, $hostname, $osName, $link]
+                            );
+                            $existing[$cleanIp] = true;
+                            $added++;
                         }
                     }
                 }
             }
 
             Settings::set('virtualizor_last_sync', gmdate('c'));
-            return ['success' => true, 'count' => $synced];
+            return ['success' => true, 'count' => $updated + $added, 'updated' => $updated, 'added' => $added, 'skipped' => $skipped];
         } catch (\Throwable $e) {
             return ['success' => false, 'error' => $e->getMessage()];
         }

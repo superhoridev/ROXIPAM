@@ -192,7 +192,7 @@ final class DashboardController
 
         $dbSize = (int) Database::scalar(
             'SELECT COALESCE(SUM(data_length + index_length), 0) FROM information_schema.tables WHERE table_schema = ?',
-            [env('DB_DATABASE', 'acme_ipam')],
+            [env('DB_DATABASE', 'roxy_ipam')],
             0
         );
 

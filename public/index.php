@@ -5,7 +5,6 @@ declare(strict_types=1);
 require dirname(__DIR__) . '/bootstrap.php';
 
 use App\Support\Auth;
-use App\Support\Branding;
 use Bramus\Router\Router;
 
 Auth::boot();
@@ -28,30 +27,32 @@ header('X-Content-Type-Options: nosniff');
 header('X-Frame-Options: SAMEORIGIN');
 header('Referrer-Policy: strict-origin-when-cross-origin');
 
-$frontendOut = base_path('frontend/out');
-$path = parse_url($_SERVER['REQUEST_URI'] ?? '/', PHP_URL_PATH) ?: '/';
-
-$serveFile = static function (string $file): never {
-    $ext = strtolower(pathinfo($file, PATHINFO_EXTENSION));
-    $types = [
-        'png' => 'image/png', 'jpg' => 'image/jpeg', 'jpeg' => 'image/jpeg',
-        'svg' => 'image/svg+xml', 'ico' => 'image/x-icon', 'gif' => 'image/gif',
-        'webp' => 'image/webp', 'html' => 'text/html; charset=utf-8',
-        'css' => 'text/css', 'js' => 'application/javascript', 'json' => 'application/json',
-        'txt' => 'text/plain; charset=utf-8', 'woff2' => 'font/woff2', 'woff' => 'font/woff',
-        'map' => 'application/json',
-    ];
-    header('Content-Type: ' . ($types[$ext] ?? 'application/octet-stream'));
-    header('Content-Length: ' . filesize($file));
-    readfile($file);
-    exit;
-};
-
-if ($path === '/logo.png') {
-    $serveFile(Branding::logoPath() ?? $frontendOut . '/logo.png');
-}
-if ($path === '/favicon.ico') {
-    $serveFile(Branding::faviconPath() ?? $frontendOut . '/favicon.ico');
+$requestPath = parse_url($_SERVER['REQUEST_URI'] ?? '/', PHP_URL_PATH) ?: '/';
+$requestPath = '/' . ltrim(rawurldecode($requestPath), '/');
+if ($requestPath !== '/' && !str_contains($requestPath, '..') && !str_starts_with($requestPath, '/api/')) {
+    $candidate = __DIR__ . $requestPath;
+    $realBase = realpath(__DIR__);
+    $realFile = realpath($candidate);
+    if ($realFile !== false && is_file($realFile) && str_starts_with($realFile, $realBase . DIRECTORY_SEPARATOR)) {
+        if (PHP_SAPI === 'cli-server') {
+            return false;
+        }
+        $ext = strtolower(pathinfo($realFile, PATHINFO_EXTENSION));
+        $types = [
+            'css' => 'text/css', 'js' => 'application/javascript', 'json' => 'application/json',
+            'png' => 'image/png', 'jpg' => 'image/jpeg', 'jpeg' => 'image/jpeg', 'gif' => 'image/gif',
+            'svg' => 'image/svg+xml', 'ico' => 'image/x-icon', 'webp' => 'image/webp',
+            'woff' => 'font/woff', 'woff2' => 'font/woff2', 'ttf' => 'font/ttf', 'map' => 'application/json',
+            'txt' => 'text/plain; charset=utf-8', 'html' => 'text/html; charset=utf-8',
+        ];
+        header('Content-Type: ' . ($types[$ext] ?? 'application/octet-stream'));
+        header('Content-Length: ' . filesize($realFile));
+        if (str_starts_with($requestPath, '/assets/')) {
+            header('Cache-Control: public, max-age=86400');
+        }
+        readfile($realFile);
+        exit;
+    }
 }
 
 $router = new Router();

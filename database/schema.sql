@@ -60,6 +60,8 @@ CREATE TABLE IF NOT EXISTS scan_jobs (
     completed_at  DATETIME NULL,
     created_by    INT NULL,
     error_message TEXT,
+    scan_params    TEXT NULL,
+    result_summary MEDIUMTEXT NULL,
     CONSTRAINT fk_scan_user FOREIGN KEY (created_by)
         REFERENCES users(id) ON DELETE SET NULL
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;

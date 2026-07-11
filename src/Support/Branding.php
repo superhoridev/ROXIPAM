@@ -8,8 +8,8 @@ final class Branding
     public const DEFAULTS = [
         'site_name'       => 'Roxy IPAM',
         'tagline'         => 'Network Manager',
-        'primary_color'   => '#6c63ff',
-        'accent_color'    => '#8b5cf6',
+        'primary_color'   => '#ff2bd6',
+        'accent_color'    => '#ff8a55',
         'login_subtitle'  => 'Self-hosted IP Address Management',
         'footer_text'     => '',
         'logo_file'       => '',

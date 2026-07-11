@@ -3,8 +3,8 @@ services:
     image: mariadb:11
     restart: unless-stopped
     environment:
-      MARIADB_DATABASE: ${DB_DATABASE:-acme_ipam}
-      MARIADB_USER: ${DB_USERNAME:-acme_ipam}
+      MARIADB_DATABASE: ${DB_DATABASE:-roxy_ipam}
+      MARIADB_USER: ${DB_USERNAME:-roxy_ipam}
       MARIADB_PASSWORD: ${DB_PASSWORD:-change-me}
       MARIADB_ROOT_PASSWORD: ${DB_ROOT_PASSWORD:-change-me-root}
     volumes:
@@ -29,7 +29,6 @@ services:
       - "${APP_PORT:-8080}:80"
     volumes:
       - ./public/uploads:/var/www/html/public/uploads
-      - ./frontend/out:/var/www/html/frontend/out:ro
       - ./storage:/var/www/html/storage
     command: >
       bash -c "php database/migrate.php && apache2-foreground"

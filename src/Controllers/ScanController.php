@@ -18,19 +18,32 @@ final class ScanController
             Http::error('Target is required (IP or CIDR)', 400);
         }
         $type = Http::input('scan_type', 'quick') ?: 'quick';
-        if (!in_array($type, ['quick', 'standard', 'deep'], true)) {
+        if (!in_array($type, ['quick', 'standard', 'deep', 'custom'], true)) {
             Http::error('Invalid scan type', 400);
         }
         if (!IpUtils::isValidIPv4($target) && !IpUtils::isValidCidrOrPool($target)) {
             Http::error('Target must be a valid IPv4 address or CIDR/Pool', 400);
         }
 
+        $paramsJson = null;
+        $auditParams = ['scan_type' => $type];
+        if ($type === 'custom') {
+            $raw = Http::input('scan_params', []);
+            if (!is_array($raw)) {
+                $raw = [];
+            }
+            $normalized = \App\Scanner\ScanProfile::normalize($raw);
+            $paramsJson = json_encode($normalized);
+            $auditParams['scan_params'] = $normalized;
+        }
+
         $res = Database::run(
-            'INSERT INTO scan_jobs (target, scan_type, created_by) VALUES (?, ?, ?)',
-            [$target, $type, Auth::id()]
+            'INSERT INTO scan_jobs (target, scan_type, created_by, scan_params) VALUES (?, ?, ?, ?)',
+            [$target, $type, Auth::id(), $paramsJson]
         );
         $job = Database::get('SELECT * FROM scan_jobs WHERE id = ?', [$res->lastInsertRowid]);
-        Audit::log(Auth::id(), $_SESSION['username'], 'scan.start', $target, ['scan_type' => $type, 'jobId' => $job['id']]);
+        $auditParams['jobId'] = $job['id'];
+        Audit::log(Auth::id(), $_SESSION['username'], 'scan.start', $target, $auditParams);
         Http::json($job, 201);
     }
 
@@ -48,6 +61,8 @@ final class ScanController
         if (!$scan) {
             Http::error('Scan job not found', 404);
         }
+        $scan['scan_params'] = !empty($scan['scan_params']) ? json_decode((string) $scan['scan_params'], true) : null;
+        $scan['result_summary'] = !empty($scan['result_summary']) ? json_decode((string) $scan['result_summary'], true) : null;
         Http::json($scan);
     }
 

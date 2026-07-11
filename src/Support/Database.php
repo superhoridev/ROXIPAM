@@ -21,7 +21,7 @@ final class Database
 
         $host    = (string) env('DB_HOST', '127.0.0.1');
         $port    = (string) env('DB_PORT', '3306');
-        $name    = (string) env('DB_DATABASE', 'acme_ipam');
+        $name    = (string) env('DB_DATABASE', 'roxy_ipam');
         $charset = (string) env('DB_CHARSET', 'utf8mb4');
 
         $dsn = "mysql:host={$host};port={$port};dbname={$name};charset={$charset}";

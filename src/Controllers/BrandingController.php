@@ -26,6 +26,86 @@ final class BrandingController
         Http::json(Branding::publicPayload());
     }
 
+    public function serveLogo(): void
+    {
+        self::sendImage(Branding::logoPath());
+    }
+
+    public function serveFavicon(): void
+    {
+        self::sendImage(Branding::faviconPath());
+    }
+
+    public function apiGet(): void
+    {
+        Auth::requireAdmin();
+        Http::json(['branding' => Branding::all(), 'payload' => Branding::publicPayload()]);
+    }
+
+    public function apiSave(): void
+    {
+        Auth::requireAdmin();
+        $fields = [
+            'site_name'      => trim((string) ($_POST['site_name'] ?? '')),
+            'tagline'        => trim((string) ($_POST['tagline'] ?? '')),
+            'primary_color'  => trim((string) ($_POST['primary_color'] ?? '')),
+            'accent_color'   => trim((string) ($_POST['accent_color'] ?? '')),
+            'login_subtitle' => trim((string) ($_POST['login_subtitle'] ?? '')),
+            'footer_text'    => trim((string) ($_POST['footer_text'] ?? '')),
+        ];
+        if ($fields['site_name'] === '') {
+            Http::error('Site name cannot be empty', 400);
+        }
+        foreach (['primary_color', 'accent_color'] as $c) {
+            if ($fields[$c] !== '' && !preg_match('/^#[0-9a-fA-F]{6}$/', $fields[$c])) {
+                Http::error(ucfirst(str_replace('_', ' ', $c)) . ' must be a hex color like #ff2bd6', 400);
+            }
+        }
+        Branding::save($fields);
+        try {
+            if ($logo = $this->handleUpload('logo', 'logo')) {
+                Branding::save(['logo_file' => $logo]);
+            }
+            if ($favicon = $this->handleUpload('favicon', 'favicon')) {
+                Branding::save(['favicon_file' => $favicon]);
+            }
+        } catch (\RuntimeException $e) {
+            Http::error($e->getMessage(), 400);
+        }
+        Audit::log(Auth::id(), $_SESSION['username'], 'branding.update', $fields['site_name']);
+        Http::json(['ok' => true, 'branding' => Branding::all(), 'payload' => Branding::publicPayload()]);
+    }
+
+    public function apiReset(): void
+    {
+        Auth::requireAdmin();
+        foreach (array_keys(Branding::DEFAULTS) as $key) {
+            Database::run('DELETE FROM settings WHERE `key` = ?', ['branding_' . $key]);
+        }
+        foreach (glob(base_path(Branding::UPLOAD_DIR . '/*')) ?: [] as $file) {
+            if (is_file($file) && basename($file) !== '.gitkeep') {
+                @unlink($file);
+            }
+        }
+        Audit::log(Auth::id(), $_SESSION['username'], 'branding.reset', 'defaults');
+        Http::json(['ok' => true, 'branding' => Branding::all(), 'payload' => Branding::publicPayload()]);
+    }
+
+    private static function sendImage(?string $file): void
+    {
+        if ($file === null || !is_file($file)) {
+            http_response_code(404);
+            exit;
+        }
+        $ext = strtolower(pathinfo($file, PATHINFO_EXTENSION));
+        $types = ['png' => 'image/png', 'jpg' => 'image/jpeg', 'jpeg' => 'image/jpeg', 'gif' => 'image/gif', 'svg' => 'image/svg+xml', 'webp' => 'image/webp', 'ico' => 'image/x-icon'];
+        header('Content-Type: ' . ($types[$ext] ?? 'application/octet-stream'));
+        header('Content-Length: ' . filesize($file));
+        header('Cache-Control: public, max-age=3600');
+        readfile($file);
+        exit;
+    }
+
     public function adminHome(): void
     {
         header('Location: /admin/branding');

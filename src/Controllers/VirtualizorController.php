@@ -15,7 +15,16 @@ final class VirtualizorController
         try {
             $result = Virtualizor::sync();
             if ($result['success']) {
-                Http::json(['message' => "Virtualizor sync completed. Updated {$result['count']} IPs."]);
+                $msg = "Virtualizor sync complete. Updated {$result['updated']}, added {$result['added']}";
+                if (!empty($result['skipped'])) {
+                    $msg .= ", skipped {$result['skipped']} (no matching subnet)";
+                }
+                Http::json([
+                    'message' => $msg . '.',
+                    'updated' => $result['updated'],
+                    'added' => $result['added'],
+                    'skipped' => $result['skipped'],
+                ]);
             }
             Http::error($result['error'] ?? 'Sync failed', 500);
         } catch (\Throwable $e) {
@@ -27,5 +36,32 @@ final class VirtualizorController
     {
         Auth::requireAuth();
         Http::json(['lastSync' => Settings::get('virtualizor_last_sync')]);
+    }
+
+    public function servers(): void
+    {
+        Auth::requireAdmin();
+        Http::json([
+            'servers' => Virtualizor::serverList(),
+            'lastSync' => Settings::get('virtualizor_last_sync'),
+        ]);
+    }
+
+    public function test(string $slot): void
+    {
+        Auth::requireAdmin();
+        Http::json(Virtualizor::testServer((int) $slot));
+    }
+
+    public function vps(string $slot): void
+    {
+        Auth::requireAdmin();
+        Http::json(Virtualizor::serverVps((int) $slot));
+    }
+
+    public function synced(): void
+    {
+        Auth::requireAdmin();
+        Http::json(['ips' => Virtualizor::syncedIps()]);
     }
 }

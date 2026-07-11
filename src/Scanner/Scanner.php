@@ -206,13 +206,19 @@ final class Scanner
         return $score + $atlasScore;
     }
 
-    private static function buildNmapArgs(array $targets, string $scanType, int $jobId, bool $retryStealth = false): array
+    private static function buildNmapArgs(array $targets, string $scanType, int $jobId, bool $retryStealth = false, ?array $customParams = null): array
     {
+        $xmlFile = sys_get_temp_dir() . "/nmap-{$jobId}-" . (int) (microtime(true) * 1000) . '.xml';
+
+        if ($scanType === 'custom' && $customParams !== null) {
+            $args = ScanProfile::buildArgs($customParams, $xmlFile, $targets);
+            return ['args' => $args, 'xmlFile' => $xmlFile];
+        }
+
         $commonPorts = '21,22,25,53,80,110,143,443,465,993,995,3306,5432,27017';
         $gamePorts = '25565,19132,27015,7777,30120,28015,2456,2457';
         $servicePorts = '135,139,445,3389,4085,8006,8080,9090';
 
-        $xmlFile = sys_get_temp_dir() . "/nmap-{$jobId}-" . (int) (microtime(true) * 1000) . '.xml';
         $timing = $retryStealth
             ? ['-T2', '--max-rate', '10', '--max-retries', '1']
             : ['-T4', '--max-retries', '2'];
@@ -376,6 +382,8 @@ final class Scanner
                 )));
                 if (str_contains($allText, 'proxmox') || in_array(8006, $portNums, true)) {
                     $entry['os'] = 'proxmox';
+                } elseif (str_contains($allText, 'freebsd')) {
+                    $entry['os'] = 'freebsd';
                 } elseif ($entry['os'] === 'unknown' || $entry['os'] === 'linux') {
                     if (str_contains($allText, 'ubuntu')) {
                         $entry['os'] = 'ubuntu';
@@ -405,6 +413,7 @@ final class Scanner
     {
         return match (true) {
             str_contains($osName, 'windows') => 'windows',
+            str_contains($osName, 'freebsd') => 'freebsd',
             str_contains($osName, 'ubuntu') => 'ubuntu',
             str_contains($osName, 'debian') => 'debian',
             str_contains($osName, 'centos') || str_contains($osName, 'red hat') || str_contains($osName, 'rhel') => 'centos',
@@ -414,13 +423,19 @@ final class Scanner
         };
     }
 
-    private static function executeChunk(int $jobId, array $chunk, string $scanType, ?array $targetSubnet, bool $isCustomPool, bool $retryStealth = false): void
+    private static function executeChunk(int $jobId, array $chunk, string $scanType, ?array $targetSubnet, bool $isCustomPool, bool $retryStealth = false, ?array $customParams = null): void
     {
-        ['args' => $args, 'xmlFile' => $xmlFile] = self::buildNmapArgs($chunk, $scanType, $jobId, $retryStealth);
+        ['args' => $args, 'xmlFile' => $xmlFile] = self::buildNmapArgs($chunk, $scanType, $jobId, $retryStealth, $customParams);
         $nmap = (string) env('NMAP_PATH', '/usr/bin/nmap');
-        echo "[Scan {$jobId}] Chunk running: {$nmap} " . implode(' ', $args) . "\n";
 
-        [$code, $stderr] = self::runProcessRaw(array_merge([$nmap], $args), 600);
+        $command = array_merge([$nmap], $args);
+        if (filter_var(env('NMAP_SUDO', false), FILTER_VALIDATE_BOOLEAN)) {
+            $sudo = (string) env('SUDO_PATH', '/usr/bin/sudo');
+            $command = array_merge([$sudo, '-n', $nmap], $args);
+        }
+        echo "[Scan {$jobId}] Chunk running: " . implode(' ', $command) . "\n";
+
+        [$code, $stderr] = self::runProcessRaw($command, 600);
 
         $xmlOutput = '';
         if (is_file($xmlFile)) {
@@ -434,7 +449,7 @@ final class Scanner
             $retryable = !$retryStealth && (str_contains($lc, 'too many') || str_contains($lc, 'refused') || str_contains($lc, 'blocked') || str_contains($lc, 'connection') || str_contains($lc, 'timeout'));
             if ($retryable) {
                 echo "[Scan {$jobId}] Target blocked/limited - retrying stealthily...\n";
-                self::executeChunk($jobId, $chunk, $scanType, $targetSubnet, $isCustomPool, true);
+                self::executeChunk($jobId, $chunk, $scanType, $targetSubnet, $isCustomPool, true, $customParams);
                 return;
             }
             throw new \RuntimeException($err);
@@ -677,6 +692,14 @@ final class Scanner
         $targetSubnet = null;
         $isCustomPool = str_starts_with($job['target'], 'custom:');
 
+        $customParams = null;
+        if ($job['scan_type'] === 'custom' && !empty($job['scan_params'])) {
+            $decoded = json_decode((string) $job['scan_params'], true);
+            if (is_array($decoded)) {
+                $customParams = ScanProfile::normalize($decoded);
+            }
+        }
+
         if ($isCustomPool) {
             $targetSubnet = Database::get('SELECT * FROM subnets WHERE cidr = ?', [$job['target']]);
             if ($targetSubnet) {
@@ -721,16 +744,17 @@ final class Scanner
                 $text .= count($chunk) === 1 ? " (scanning {$chunk[0]})" : " (scanning {$chunk[0]} - " . end($chunk) . ')';
                 Database::run('UPDATE scan_jobs SET progress = ?, progress_text = ? WHERE id = ?', [$pct, $text, $jobId]);
 
-                self::executeChunk($jobId, $chunk, $job['scan_type'], $targetSubnet, $isCustomPool);
+                self::executeChunk($jobId, $chunk, $job['scan_type'], $targetSubnet, $isCustomPool, false, $customParams);
                 $completed++;
             }
 
             $final = Database::get('SELECT status FROM scan_jobs WHERE id = ?', [$jobId]);
             if ($final && $final['status'] === 'running') {
                 $completedAt = gmdate('Y-m-d H:i:s');
+                $summary = self::buildResultSummary($targetIps, $targetName);
                 Database::run(
-                    'UPDATE scan_jobs SET status = ?, completed_at = ?, progress = 100, progress_text = ? WHERE id = ?',
-                    ['completed', $completedAt, "[{$targetName}] Scan complete. Checked " . count($targetIps) . ' IPs.', $jobId]
+                    'UPDATE scan_jobs SET status = ?, completed_at = ?, progress = 100, progress_text = ?, result_summary = ? WHERE id = ?',
+                    ['completed', $completedAt, "[{$targetName}] Scan complete. Checked " . count($targetIps) . ' IPs.', json_encode($summary), $jobId]
                 );
                 if ($targetSubnet && !empty($targetSubnet['id'])) {
                     Database::run('UPDATE subnets SET last_scan_at = ? WHERE id = ?', [$completedAt, $targetSubnet['id']]);
@@ -740,6 +764,57 @@ final class Scanner
             echo "[Scan {$jobId}] Fatal error: {$e->getMessage()}\n";
             Database::run('UPDATE scan_jobs SET status = ?, completed_at = ?, error_message = ? WHERE id = ?', ['failed', gmdate('Y-m-d H:i:s'), $e->getMessage(), $jobId]);
         }
+    }
+
+    private static function buildResultSummary(array $targetIps, string $targetName): array
+    {
+        $hosts = [];
+        $upCount = 0;
+        $portCount = 0;
+        $osCounts = [];
+
+        foreach ($targetIps as $ip) {
+            $rec = Database::get('SELECT id, ip, hostname, status, os, open_ports, latency, scan_reason, last_seen FROM ip_addresses WHERE ip = ?', [$ip]);
+            if (!$rec) {
+                continue;
+            }
+            $isUp = $rec['status'] === 'in_use';
+            $ports = [];
+            $decoded = json_decode((string) ($rec['open_ports'] ?? '[]'), true);
+            if (is_array($decoded)) {
+                $ports = $decoded;
+            }
+            if ($isUp) {
+                $upCount++;
+                $portCount += count($ports);
+                $osKey = $rec['os'] ?: 'unknown';
+                $osCounts[$osKey] = ($osCounts[$osKey] ?? 0) + 1;
+                $hosts[] = [
+                    'id' => (int) $rec['id'],
+                    'ip' => $rec['ip'],
+                    'hostname' => $rec['hostname'],
+                    'os' => $rec['os'],
+                    'latency' => $rec['latency'],
+                    'scan_reason' => $rec['scan_reason'],
+                    'ports' => array_map(static fn ($p) => [
+                        'port' => $p['port'] ?? null,
+                        'proto' => $p['proto'] ?? 'tcp',
+                        'service' => $p['service'] ?? '',
+                        'product' => trim(($p['product'] ?? '') . ' ' . ($p['version'] ?? '')),
+                    ], $ports),
+                ];
+            }
+        }
+
+        return [
+            'target' => $targetName,
+            'scanned' => count($targetIps),
+            'hosts_up' => $upCount,
+            'total_open_ports' => $portCount,
+            'os_breakdown' => $osCounts,
+            'hosts' => $hosts,
+            'generated_at' => gmdate('Y-m-d H:i:s'),
+        ];
     }
 
     private static function runProcess(array $cmd, int $timeoutSec): ?string

@@ -11,7 +11,7 @@ final class Auth
             return;
         }
         $lifetime = (int) env('SESSION_LIFETIME', 86400);
-        session_name((string) env('SESSION_COOKIE', 'acme_ipam_sid'));
+        session_name((string) env('SESSION_COOKIE', 'roxy_ipam_sid'));
         session_set_cookie_params([
             'lifetime' => $lifetime,
             'path'     => '/',
