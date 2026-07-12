@@ -11,7 +11,7 @@
 </div>
 <div id="sd-stats" class="stat-grid"></div>
 <div class="filter-bar">
-    <input class="input" id="sd-filter" placeholder="Filter by IP or hostname..." style="min-width:240px">
+    <input class="input" id="sd-filter" placeholder="Filter by IP, hostname, vName, VM ID, server, OS..." style="min-width:240px">
     <select class="select" id="sd-status"><option value="">All statuses</option><option value="in_use">In Use</option><option value="free">Free</option><option value="reserved">Reserved</option></select>
 </div>
 <div class="panel panel-flush">

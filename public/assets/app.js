@@ -88,6 +88,25 @@ function osBadge(os) {
   return `<span class="badge badge-blue"><i class="${brand} ${icon}"></i>${esc(os)}</span>`;
 }
 
+async function vpsSSO(ipId, ev) {
+  if (ev) { ev.preventDefault(); ev.stopPropagation(); }
+  const tab = window.open('', '_blank');
+  if (tab) tab.document.write('<p style="font-family:monospace;padding:20px">Opening Virtualizor session...</p>');
+  try {
+    const r = await API.post('/api/virtualizor/sso/' + ipId, {});
+    if (r && r.url) {
+      if (tab) tab.location = r.url; else window.open(r.url, '_blank');
+      if (typeof toast === 'function') toast(r.sso ? 'Opening Virtualizor session' : 'Opening Virtualizor (login required)', 'ok');
+    } else {
+      if (tab) tab.close();
+      if (typeof toast === 'function') toast('Could not open Virtualizor', 'err');
+    }
+  } catch (e) {
+    if (tab) tab.close();
+    if (typeof toast === 'function') toast(e.message, 'err');
+  }
+}
+
 const Modal = {
   open(title, bodyHtml, footHtml, opts = {}) {
     this.close();

@@ -17,7 +17,7 @@ $logoUrl = $payload['logo_url'];
     <link href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.7.2/css/all.min.css" rel="stylesheet">
     <link rel="stylesheet" href="/assets/app.css?v=6">
     <style>
-        :root { --brand-primary: <?= e($primary) ?>; --brand-accent: <?= e($accent) ?>; }
+        :root { <?= \App\Support\Branding::cssVars() ?> }
         .login-page { min-height: 100vh; display: flex; align-items: center; justify-content: center; padding: 24px; position: relative; z-index: 1; }
         .login-frame {
             position: relative; width: 100%; max-width: 400px; padding: 40px 34px 30px;
@@ -64,6 +64,9 @@ $logoUrl = $payload['logo_url'];
                 <i class="fa-solid fa-arrow-right-to-bracket"></i> Sign In
             </button>
         </form>
+        <?php if (!empty($branding['footer_text'])): ?>
+        <div class="login-footer"><?= e($branding['footer_text']) ?></div>
+        <?php endif; ?>
     </div>
 </div>
 <script>

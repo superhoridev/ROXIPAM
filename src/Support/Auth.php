@@ -104,7 +104,8 @@ final class Auth
         }
 
         $isXhr = Http::header('X-Requested-With') === 'XMLHttpRequest';
-        $isExport = str_contains($_SERVER['REQUEST_URI'] ?? '', '/export');
+        $uri = $_SERVER['REQUEST_URI'] ?? '';
+        $isExport = str_contains($uri, '/export') || str_contains($uri, '/nginx-config');
         if (!$isXhr && !$isExport) {
             Http::error('Direct API access is not allowed', 403);
         }

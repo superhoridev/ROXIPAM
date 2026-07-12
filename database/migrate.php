@@ -13,17 +13,32 @@ if ($schema === false) {
     exit(1);
 }
 
-try {
+$stripped = preg_replace('!/\*.*?\*/!s', '', $schema);
+$stripped = preg_replace('/^\s*--.*$/m', '', (string) $stripped);
+$statements = array_filter(
+    array_map('trim', explode(';', (string) $stripped)),
+    static fn (string $s): bool => $s !== ''
+);
 
-    Database::exec($schema);
-} catch (\Throwable $e) {
-
-    if (!str_contains($e->getMessage(), 'Duplicate key name') && !str_contains($e->getMessage(), 'already exists')) {
-        fwrite(STDERR, 'Schema error: ' . $e->getMessage() . "\n");
-        exit(1);
+$applied = 0;
+foreach ($statements as $statement) {
+    try {
+        Database::exec($statement);
+        $applied++;
+    } catch (\Throwable $e) {
+        $msg = $e->getMessage();
+        $benign = str_contains($msg, 'Duplicate key name')
+            || str_contains($msg, 'already exists')
+            || str_contains($msg, 'Duplicate column name')
+            || str_contains($msg, 'Multiple primary key');
+        if (!$benign) {
+            fwrite(STDERR, 'Schema error on statement: ' . substr(preg_replace('/\s+/', ' ', $statement), 0, 120) . "\n");
+            fwrite(STDERR, '  ' . $msg . "\n");
+            exit(1);
+        }
     }
 }
-fwrite(STDOUT, "  schema OK\n");
+fwrite(STDOUT, "  schema OK ({$applied} statements applied)\n");
 
 $addColumn = static function (string $table, string $column, string $definition): void {
     $exists = Database::get(

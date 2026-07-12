@@ -33,9 +33,10 @@ final class SearchController
         }
 
         $ips = Database::all(
-            'SELECT id, ip, hostname, status, os, open_ports FROM ip_addresses
-             WHERE ip LIKE ? OR hostname LIKE ? OR os LIKE ? OR open_ports LIKE ? LIMIT 15',
-            [$s, $s, $s, $s]
+            'SELECT id, ip, hostname, status, os, open_ports, vname, vmid, vserver FROM ip_addresses
+             WHERE ip LIKE ? OR hostname LIKE ? OR os LIKE ? OR open_ports LIKE ?
+                OR vname LIKE ? OR vmid LIKE ? OR vserver LIKE ? LIMIT 15',
+            [$s, $s, $s, $s, $s, $s, $s]
         );
         $subnets = Database::all(
             'SELECT id, name, cidr, description FROM subnets WHERE name LIKE ? OR cidr LIKE ? LIMIT 5',

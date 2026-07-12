@@ -198,4 +198,12 @@ CREATE INDEX idx_ping_history_time  ON ping_history(checked_at);
 CREATE INDEX idx_ip_tags_ip         ON ip_tags(ip_id);
 CREATE INDEX idx_ip_tags_tag        ON ip_tags(tag_id);
 
+CREATE TABLE IF NOT EXISTS domains (
+    id          INT AUTO_INCREMENT PRIMARY KEY,
+    domain      VARCHAR(191) NOT NULL,
+    is_primary  TINYINT(1) NOT NULL DEFAULT 0,
+    created_at  DATETIME DEFAULT CURRENT_TIMESTAMP,
+    UNIQUE KEY uniq_domain (domain)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
 SET FOREIGN_KEY_CHECKS = 1;

@@ -5,6 +5,12 @@ namespace App\Support;
 final class Virtualizor
 {
 
+    private static function vpsAct(): string
+    {
+        $act = trim((string) env('VIRTUALIZOR_VPS_ACT', 'managevps'));
+        return preg_match('/^[a-z_]+$/', $act) ? $act : 'managevps';
+    }
+
     public static function detectOs(string $rawOsName): string
     {
         $raw = strtolower($rawOsName);
@@ -79,7 +85,7 @@ final class Virtualizor
                         'os_name'  => $vps['os_name'] ?? '',
                         'status'   => (int) ($vps['status'] ?? 0),
                         'ips'      => $vps['ips'] ?? [],
-                        'link'     => "https://{$s['ip']}:4085/index.php?act=vpsmanage&vpsid=" . ($vps['vpsid'] ?? ''),
+                        'link'     => "https://{$s['ip']}:4085/index.php?act=" . self::vpsAct() . "&vpsid=" . ($vps['vpsid'] ?? ''),
                     ];
                 }
                 return ['ok' => true, 'vps' => $rows];
@@ -95,6 +101,92 @@ final class Virtualizor
              FROM ip_addresses ia LEFT JOIN subnets s ON s.id = ia.subnet_id
              WHERE ia.vmid IS NOT NULL AND ia.vmid != '' ORDER BY ia.vserver, ia.vname, ia.ip"
         );
+    }
+
+    private static function serverForIp(array $ip): ?array
+    {
+        $servers = self::servers();
+        $vserver = (string) ($ip['vserver'] ?? '');
+        if ($vserver !== '') {
+            foreach ($servers as $s) {
+                if (strcasecmp($s['name'], $vserver) === 0) {
+                    return $s;
+                }
+            }
+        }
+        $link = (string) ($ip['virtualizor_link'] ?? '');
+        if ($link !== '') {
+            foreach ($servers as $s) {
+                if (str_contains($link, $s['ip'])) {
+                    return $s;
+                }
+            }
+        }
+        return null;
+    }
+
+    public static function ssoForIp(int $ipId): array
+    {
+        $ip = Database::get('SELECT id, ip, vmid, vname, vserver, virtualizor_link FROM ip_addresses WHERE id = ?', [$ipId]);
+        if (!$ip) {
+            return ['ok' => false, 'error' => 'IP not found'];
+        }
+        $vmid = (string) ($ip['vmid'] ?? '');
+        if ($vmid === '') {
+            return ['ok' => false, 'error' => 'This IP is not linked to a Virtualizor VPS'];
+        }
+        $server = self::serverForIp($ip);
+        if ($server === null) {
+            return ['ok' => false, 'error' => 'No configured Virtualizor server matches this IP (check VIRTUALIZOR_* in .env)'];
+        }
+
+        $host = $server['ip'];
+        $key = rawurlencode($server['key']);
+        $pass = rawurlencode($server['pass']);
+        $manage = "https://{$host}:4085/index.php?act=" . self::vpsAct() . "&vpsid=" . rawurlencode($vmid);
+
+        $url = "https://{$host}:4085/index.php?act=sso&api=json&adminapikey={$key}&adminapipass={$pass}&apikey={$key}&apipass={$pass}";
+        $ch = curl_init($url);
+        curl_setopt_array($ch, [
+            CURLOPT_RETURNTRANSFER => true,
+            CURLOPT_FOLLOWLOCATION => false,
+            CURLOPT_TIMEOUT        => 20,
+            CURLOPT_CONNECTTIMEOUT => 10,
+            CURLOPT_SSL_VERIFYPEER => false,
+            CURLOPT_SSL_VERIFYHOST => 0,
+        ]);
+        $body = curl_exec($ch);
+        $status = curl_getinfo($ch, CURLINFO_HTTP_CODE);
+        curl_close($ch);
+
+        if ($body !== false && $status < 400) {
+            $trimmed = trim((string) $body);
+            $ssoUrl = null;
+            if (str_starts_with($trimmed, 'http')) {
+                $ssoUrl = $trimmed;
+            } else {
+                $json = json_decode($trimmed, true);
+                if (is_array($json)) {
+                    foreach (['sso', 'url', 'link', 'sso_url'] as $k) {
+                        if (!empty($json[$k]) && is_string($json[$k]) && str_starts_with($json[$k], 'http')) {
+                            $ssoUrl = $json[$k];
+                            break;
+                        }
+                    }
+                    if ($ssoUrl === null && !empty($json['token_key'])) {
+                        $tokenKey = rawurlencode((string) $json['token_key']);
+                        return ['ok' => true, 'url' => "https://{$host}:4085/{$tokenKey}/index.php?act=" . self::vpsAct() . '&vpsid=' . rawurlencode($vmid), 'sso' => true];
+                    }
+                }
+            }
+            if ($ssoUrl !== null) {
+                $sep = str_contains($ssoUrl, '?') ? '&' : '?';
+                $target = $ssoUrl . $sep . 'act=' . self::vpsAct() . '&vpsid=' . rawurlencode($vmid);
+                return ['ok' => true, 'url' => $target, 'sso' => true];
+            }
+        }
+
+        return ['ok' => true, 'url' => $manage, 'sso' => false];
     }
 
     private static function fetchServerVps(array $server): array
@@ -214,7 +306,7 @@ final class Virtualizor
                     $vname = (string) ($vps['hostname'] ?? '');
                     $vmid = (string) ($vps['vpsid'] ?? '');
                     $vserver = (string) $srv['name'];
-                    $link = "https://{$srv['ip']}:4085/index.php?act=vpsmanage&vpsid=" . $vmid;
+                    $link = "https://{$srv['ip']}:4085/index.php?act=" . self::vpsAct() . "&vpsid=" . $vmid;
 
                     foreach ($vps['ips'] as $ipStr) {
                         {

@@ -10,6 +10,14 @@ $router->get('/api/branding', 'BrandingController@publicConfig');
 $router->get('/api/branding/admin', 'BrandingController@apiGet');
 $router->post('/api/branding/save', 'BrandingController@apiSave');
 $router->post('/api/branding/reset', 'BrandingController@apiReset');
+$router->post('/api/branding/reset-color', 'BrandingController@apiResetColor');
+$router->get('/api/domains', 'BrandingController@domainsList');
+$router->post('/api/domains', 'BrandingController@domainAdd');
+$router->delete('/api/domains/(\d+)', 'BrandingController@domainDelete');
+$router->post('/api/domains/(\d+)/primary', 'BrandingController@domainPrimary');
+$router->post('/api/domains/(\d+)/provision', 'BrandingController@domainProvision');
+$router->post('/api/domains/(\d+)/renew-cert', 'BrandingController@domainRenewCert');
+$router->get('/api/nginx-config', 'BrandingController@nginxConfig');
 
 $router->get('/api/subnets/(\d+)/ips', 'IpController@listForSubnet');
 $router->post('/api/ips/import', 'IpController@import');
@@ -104,6 +112,7 @@ $router->get('/api/virtualizor/servers', 'VirtualizorController@servers');
 $router->post('/api/virtualizor/test/(\d+)', 'VirtualizorController@test');
 $router->get('/api/virtualizor/vps/(\d+)', 'VirtualizorController@vps');
 $router->get('/api/virtualizor/synced', 'VirtualizorController@synced');
+$router->post('/api/virtualizor/sso/(\d+)', 'VirtualizorController@sso');
 
 $router->get('/admin', 'BrandingController@adminHome');
 $router->get('/admin/login', 'BrandingController@loginForm');

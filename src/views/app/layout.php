@@ -7,6 +7,11 @@ $logoUrl = $payload['logo_url'];
 $primary = $branding['primary_color'] ?: '#ff2bd6';
 $accent = $branding['accent_color'] ?: '#ff8a55';
 $initial = strtoupper(substr($user['username'] ?? 'U', 0, 1));
+$userGroupName = null;
+if (!empty($user['group_id'])) {
+    $ug = \App\Support\Database::get('SELECT name FROM ip_groups WHERE id = ?', [$user['group_id']]);
+    $userGroupName = $ug['name'] ?? null;
+}
 
 $nav = [
     ['id' => 'dashboard', 'label' => 'Dashboard', 'icon' => 'fa-gauge-high', 'href' => '/', 'show' => true],
@@ -45,7 +50,7 @@ $hasAdminNav = $isAdmin || (!$isClient && (in_array('tags', array_column($adminN
     <link href="https://fonts.googleapis.com/css2?family=Michroma&family=Rajdhani:wght@500;600;700&family=Share+Tech+Mono&family=Titillium+Web:wght@300;400;600&display=swap" rel="stylesheet">
     <link href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.7.2/css/all.min.css" rel="stylesheet">
     <link rel="stylesheet" href="/assets/app.css?v=6">
-    <style>:root { --brand-primary: <?= e($primary) ?>; --brand-accent: <?= e($accent) ?>; }</style>
+    <style>:root { <?= \App\Support\Branding::cssVars() ?> }</style>
 </head>
 <body data-page="<?= e($activeNav) ?>">
 <div class="bg"><div class="bg-grid"></div></div>
@@ -73,11 +78,14 @@ $hasAdminNav = $isAdmin || (!$isClient && (in_array('tags', array_column($adminN
                 <?php endforeach; ?>
             <?php endif; ?>
         </nav>
+        <?php if (!empty($branding['footer_text'])): ?>
+        <div class="sidebar-footer"><?= e($branding['footer_text']) ?></div>
+        <?php endif; ?>
         <div class="sidebar-user">
             <div class="user-avatar"><?= e($initial) ?></div>
             <div class="user-meta">
                 <div class="user-name"><?= e($user['username'] ?? 'user') ?></div>
-                <div class="user-role"><?= e($role) ?></div>
+                <div class="user-role"><?= e($role) ?><?php if ($userGroupName): ?> &middot; <?= e($userGroupName) ?><?php endif; ?></div>
             </div>
             <a href="#" class="user-logout" onclick="logout();return false" title="Log out"><i class="fa-solid fa-right-from-bracket"></i></a>
         </div>
@@ -100,6 +108,7 @@ $hasAdminNav = $isAdmin || (!$isClient && (in_array('tags', array_column($adminN
         </div>
     </div>
 </div>
+<script>window.APP = { isAdmin: <?= $isAdmin ? 'true' : 'false' ?>, isClient: <?= $isClient ? 'true' : 'false' ?>, role: <?= json_encode($role) ?> };</script>
 <script src="/assets/app.js?v=6"></script>
 <?php if (!empty($pageScript)): ?><script src="/assets/pages/<?= e($pageScript) ?>.js?v=6"></script><?php endif; ?>
 </body>

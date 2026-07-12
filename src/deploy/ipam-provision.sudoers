@@ -1,0 +1,25 @@
+# Roxy IPAM domain auto-provisioning
+#
+# Grants the web server user (www-data) permission to run ONLY the provisioning
+# helper as root, with no password. This is the single privileged entry point
+# for writing nginx site files, obtaining Let's Encrypt certificates, and
+# reloading nginx.
+#
+# Install:
+#   sudo cp deploy/ipam-provision.sudoers /etc/sudoers.d/ipam-provision
+#   sudo chmod 0440 /etc/sudoers.d/ipam-provision
+#   sudo visudo -c            # validate syntax
+#
+# Adjust the path if you installed elsewhere than /var/www/ipam.
+# Adjust the user if your PHP-FPM pool does not run as www-data.
+
+www-data ALL=(root) NOPASSWD: /var/www/ipam/bin/provision-domain.sh
+
+# Notes:
+# - The helper validates its own domain argument against a strict regex before
+#   touching anything, so a compromised web process still cannot pass arbitrary
+#   shell into it.
+# - The helper runs `nginx -t` before every reload and rolls back the site file
+#   if the test fails, so a bad config will not take nginx down.
+# - certbot must be installed (apt install certbot) and the acme-challenge
+#   webroot /var/www/certbot must be writable by root (the helper creates it).

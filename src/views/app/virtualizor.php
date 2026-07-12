@@ -11,6 +11,9 @@
     <div id="servers-list"><div class="loading"><span class="spinner"></span> Loading servers</div></div>
 </div>
 <div class="panel panel-flush">
-    <div class="panel-head"><div class="panel-title"><i class="fa-solid fa-network-wired"></i> Synced IPs</div></div>
+    <div class="panel-head">
+        <div class="panel-title"><i class="fa-solid fa-network-wired"></i> Synced IPs</div>
+        <input class="input" id="synced-filter" placeholder="Filter by IP, server, vName, VM ID, OS, hostname..." style="min-width:280px;max-width:360px">
+    </div>
     <div id="synced-list"><div class="loading"><span class="spinner"></span> Loading synced IPs</div></div>
 </div>

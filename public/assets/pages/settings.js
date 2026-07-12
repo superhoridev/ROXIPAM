@@ -31,9 +31,61 @@
               <div class="field"><label>Min Confirmations</label><input class="input" type="number" id="s_ripe_atlas_min_confirm" value="${esc(S.ripe_atlas_min_confirm || '3')}"></div>
             </div>
           </div></div>
-        </div>`;
+        </div>
+        <div class="panel" style="margin-top:18px"><div class="panel-head"><div class="panel-title"><i class="fa-solid fa-plug"></i> Custom Ports</div></div><div class="panel-body">
+          <p class="muted" style="margin-top:0">Define port to service mappings the scanner uses to label open ports. Accepts a single port (80) or a range (22005-22006).</p>
+          <div class="form-row" style="align-items:flex-end">
+            <div class="field" style="flex:0 0 140px"><label>Port / Range</label><input class="input mono" id="cp-port" placeholder="8006 or 22005-22006"></div>
+            <div class="field" style="flex:0 0 160px"><label>Service</label><input class="input" id="cp-service" placeholder="proxmox"></div>
+            <div class="field"><label>Product (optional)</label><input class="input" id="cp-product" placeholder="Proxmox VE"></div>
+            <div class="field" style="flex:0 0 auto"><button class="btn btn-primary" id="cp-add"><i class="fa-solid fa-plus"></i> Add</button></div>
+          </div>
+          <div id="cp-list"><div class="loading"><span class="spinner"></span> Loading ports</div></div>
+        </div></div>`;
+      loadPorts();
+      document.getElementById('cp-add').onclick = addPort;
     } catch (e) { toast(e.message, 'err'); }
   }
+
+  async function loadPorts() {
+    try {
+      const ports = await API.get('/api/ports');
+      const box = document.getElementById('cp-list');
+      if (!ports.length) { box.innerHTML = '<div class="empty"><i class="fa-solid fa-plug"></i>No custom ports defined.</div>'; return; }
+      let html = '<div class="table-wrap"><table class="grid"><thead><tr><th>Port</th><th>Service</th><th>Product</th><th style="text-align:right">Actions</th></tr></thead><tbody>';
+      ports.forEach(p => {
+        html += `<tr>
+          <td class="mono" style="color:var(--cyan)">${esc(p.port)}</td>
+          <td>${esc(p.service)}</td>
+          <td class="muted">${esc(p.product || '-')}</td>
+          <td style="text-align:right"><button class="btn btn-sm btn-danger btn-icon" title="Delete" onclick="delPort(${p.id},'${esc(p.port)}')"><i class="fa-solid fa-trash"></i></button></td>
+        </tr>`;
+      });
+      html += '</tbody></table></div>';
+      box.innerHTML = html;
+    } catch (e) { toast(e.message, 'err'); }
+  }
+
+  async function addPort() {
+    const port = document.getElementById('cp-port').value.trim();
+    const service = document.getElementById('cp-service').value.trim();
+    const product = document.getElementById('cp-product').value.trim();
+    if (!port || !service) { toast('Port and service are required', 'warn'); return; }
+    try {
+      await API.post('/api/ports', { port, service, product });
+      document.getElementById('cp-port').value = '';
+      document.getElementById('cp-service').value = '';
+      document.getElementById('cp-product').value = '';
+      toast('Custom port added', 'ok');
+      loadPorts();
+    } catch (e) { toast(e.message, 'err'); }
+  }
+
+  window.delPort = async function (id, port) {
+    if (!await confirmAction('Delete Custom Port', `Delete custom port "${port}"?`, 'Delete')) return;
+    try { await API.del('/api/ports/' + id); toast('Deleted', 'ok'); loadPorts(); } catch (e) { toast(e.message, 'err'); }
+  };
+
   document.getElementById('save-settings').onclick = async () => {
     const g = (id) => document.getElementById(id);
     const body = {

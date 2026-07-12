@@ -3,6 +3,7 @@
 namespace App\Controllers;
 
 use App\Support\Auth;
+use App\Support\Audit;
 use App\Support\Http;
 use App\Support\Settings;
 use App\Support\Virtualizor;
@@ -63,5 +64,16 @@ final class VirtualizorController
     {
         Auth::requireAdmin();
         Http::json(['ips' => Virtualizor::syncedIps()]);
+    }
+
+    public function sso(string $ipId): void
+    {
+        Auth::requireAdmin();
+        $result = Virtualizor::ssoForIp((int) $ipId);
+        if (empty($result['ok'])) {
+            Http::error($result['error'] ?? 'Could not generate SSO link', 400);
+        }
+        Audit::log(Auth::id(), $_SESSION['username'], 'virtualizor.sso', 'ip:' . $ipId, ['sso' => $result['sso'] ?? false]);
+        Http::json(['url' => $result['url'], 'sso' => $result['sso'] ?? false]);
     }
 }

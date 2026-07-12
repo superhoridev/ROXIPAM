@@ -1,0 +1,901 @@
+<?php
+
+namespace App\Scanner;
+
+use App\Support\Audit;
+use App\Support\Database;
+use App\Support\IpUtils;
+
+final class Scanner
+{
+    private static array $nmapOutputBuffer = [];
+
+    private const VERIFY_PORTS = [
+        ['port' => 22,   'service' => 'ssh'],
+        ['port' => 80,   'service' => 'http'],
+        ['port' => 443,  'service' => 'https'],
+        ['port' => 3389, 'service' => 'rdp'],
+        ['port' => 5985, 'service' => 'winrm'],
+        ['port' => 8006, 'service' => 'proxmox'],
+        ['port' => 8080, 'service' => 'http-alt'],
+    ];
+
+    private static function concurrentTcpProbe(array $pairs, int $timeoutMs = 2000): array
+    {
+        $results = [];
+        $sockets = [];
+        $meta = [];
+        $timeout = $timeoutMs / 1000;
+
+        foreach ($pairs as $p) {
+            $key = "{$p['ip']}:{$p['port']}";
+            $errno = 0;
+            $errstr = '';
+            $sock = @stream_socket_client(
+                "tcp://{$p['ip']}:{$p['port']}",
+                $errno,
+                $errstr,
+                $timeout,
+                STREAM_CLIENT_ASYNC_CONNECT | STREAM_CLIENT_CONNECT
+            );
+            $results[$key] = ['connected' => false, 'banner' => null, 'latencyMs' => null, 'service' => $p['service'], 'port' => $p['port']];
+            if ($sock) {
+                stream_set_blocking($sock, false);
+                $sockets[$key] = $sock;
+                $meta[$key] = ['ip' => $p['ip'], 'port' => $p['port'], 'service' => $p['service'], 'start' => microtime(true), 'connectedAt' => null];
+            }
+        }
+
+        $deadline = microtime(true) + $timeout + 1.6;
+        while (!empty($sockets) && microtime(true) < $deadline) {
+            $read = $write = [];
+            foreach ($sockets as $key => $sock) {
+                if ($meta[$key]['connectedAt'] === null) {
+                    $write[$key] = $sock;
+                } else {
+                    $read[$key] = $sock;
+                }
+            }
+            if (empty($read) && empty($write)) {
+                break;
+            }
+            $except = null;
+            $r = $read;
+            $w = $write;
+            $ready = @stream_select($r, $w, $except, 0, 300_000);
+            if ($ready === false) {
+                break;
+            }
+
+            foreach ($w as $sock) {
+                $key = array_search($sock, $sockets, true);
+                if ($key === false) {
+                    continue;
+                }
+
+                $meta[$key]['connectedAt'] = microtime(true);
+                $latency = (int) round(($meta[$key]['connectedAt'] - $meta[$key]['start']) * 1000);
+                $results[$key]['connected'] = true;
+                $results[$key]['latencyMs'] = $latency;
+            }
+
+            foreach ($r as $sock) {
+                $key = array_search($sock, $sockets, true);
+                if ($key === false) {
+                    continue;
+                }
+                $data = @fread($sock, 256);
+                if ($data !== false && $data !== '') {
+                    $results[$key]['banner'] = trim(substr($data, 0, 256));
+                }
+
+                @fclose($sock);
+                unset($sockets[$key]);
+            }
+
+            $now = microtime(true);
+            foreach ($sockets as $key => $sock) {
+                if ($meta[$key]['connectedAt'] !== null && ($now - $meta[$key]['connectedAt']) > 1.5) {
+                    @fclose($sock);
+                    unset($sockets[$key]);
+                }
+            }
+        }
+
+        foreach ($sockets as $sock) {
+            @fclose($sock);
+        }
+
+        return $results;
+    }
+
+    private static function icmpPing(string $ip): array
+    {
+        $ping = (string) env('PING_PATH', '/bin/ping');
+        $cmd = [$ping, '-c', '3', '-W', '2', $ip];
+        $out = self::runProcess($cmd, 10);
+        if ($out !== null && preg_match('/time[=<](\d+\.?\d*)/i', $out, $m)) {
+            return ['up' => true, 'latency' => (int) round((float) $m[1])];
+        }
+        return ['up' => false, 'latency' => null];
+    }
+
+    private static function runLayer2(array $ips): array
+    {
+        $results = [];
+        $batchSize = 30;
+
+        for ($i = 0; $i < count($ips); $i += $batchSize) {
+            $chunk = array_slice($ips, $i, $batchSize);
+
+            $pairs = [];
+            foreach ($chunk as $ip) {
+                foreach (self::VERIFY_PORTS as $vp) {
+                    $pairs[] = ['ip' => $ip, 'port' => $vp['port'], 'service' => $vp['service']];
+                }
+            }
+            $tcp = self::concurrentTcpProbe($pairs, 2000);
+
+            foreach ($chunk as $ip) {
+                $portResults = [];
+                $scoreFromTcp = 0;
+                $bestLatency = null;
+
+                foreach (self::VERIFY_PORTS as $vp) {
+                    $res = $tcp["{$ip}:{$vp['port']}"] ?? null;
+                    if (!$res || !$res['connected']) {
+                        continue;
+                    }
+                    if ($res['banner'] !== null && $res['banner'] !== '') {
+                        $scoreFromTcp += 25;
+                        $portResults[] = ['port' => $vp['port'], 'service' => $vp['service'], 'banner' => $res['banner'], 'hasBanner' => true];
+                    } else {
+                        $scoreFromTcp += 5;
+                        $portResults[] = ['port' => $vp['port'], 'service' => $vp['service'], 'banner' => null, 'hasBanner' => false];
+                    }
+                    if ($res['latencyMs'] !== null && ($bestLatency === null || $res['latencyMs'] < $bestLatency)) {
+                        $bestLatency = $res['latencyMs'];
+                    }
+                }
+
+                $bannerCount = count(array_filter($portResults, fn ($p) => $p['hasBanner']));
+                $connectOnly = count($portResults) - $bannerCount;
+                if ($bannerCount === 0 && $connectOnly >= 4) {
+                    $scoreFromTcp = min($scoreFromTcp, 10);
+                }
+
+                $ping = self::icmpPing($ip);
+                $scoreFromPing = $ping['up'] ? 30 : 0;
+                if ($ping['latency'] !== null && ($bestLatency === null || $ping['latency'] < $bestLatency)) {
+                    $bestLatency = $ping['latency'];
+                }
+
+                $results[$ip] = [
+                    'up' => $bannerCount > 0 || $ping['up'],
+                    'latency' => $bestLatency,
+                    'openPorts' => $portResults,
+                    'pingOk' => $ping['up'],
+                    'scoreFromTcp' => $scoreFromTcp,
+                    'scoreFromPing' => $scoreFromPing,
+                ];
+            }
+        }
+
+        return $results;
+    }
+
+    private static function confidenceScore(bool $nmapProvenUp, array $nmapPorts, bool $hasClosedPorts, ?array $layer2, int $atlasScore): int
+    {
+        $score = 0;
+        if ($nmapProvenUp) {
+            $score += 40;
+        }
+        foreach ($nmapPorts as $p) {
+            if (!empty($p['product']) || !empty($p['version'])) {
+                $score += 30;
+                break;
+            }
+        }
+        $unknown = array_filter($nmapPorts, fn ($p) => empty($p['product']) && empty($p['version']));
+        $score += min(count($unknown) * 15, 30);
+        if ($hasClosedPorts && count($nmapPorts) > 0) {
+            $score += 5;
+        }
+        if ($layer2) {
+            $score += ($layer2['scoreFromTcp'] ?? 0) + ($layer2['scoreFromPing'] ?? 0);
+        }
+        return $score + $atlasScore;
+    }
+
+    private static function buildNmapArgs(array $targets, string $scanType, int $jobId, bool $retryStealth = false, ?array $customParams = null): array
+    {
+        $xmlFile = sys_get_temp_dir() . "/nmap-{$jobId}-" . (int) (microtime(true) * 1000) . '.xml';
+        $normalFile = $xmlFile . '.txt';
+
+        if ($scanType === 'custom' && $customParams !== null) {
+            $args = ScanProfile::buildArgs($customParams, $xmlFile, $targets);
+            array_splice($args, 2, 0, ['-oN', $normalFile]);
+            return ['args' => $args, 'xmlFile' => $xmlFile, 'normalFile' => $normalFile];
+        }
+
+        $commonPorts = '21,22,25,53,80,110,143,443,465,993,995,3306,5432,27017';
+        $gamePorts = '25565,19132,27015,7777,30120,28015,2456,2457';
+        $servicePorts = '135,139,445,3389,4085,8006,8080,9090';
+
+        $timing = $retryStealth
+            ? ['-T2', '--max-rate', '10', '--max-retries', '1']
+            : ['-T4', '--max-retries', '2'];
+
+        $ports = "{$commonPorts},{$servicePorts},{$gamePorts}";
+        $versionIntensity = '2';
+        if ($scanType === 'deep') {
+            $ports .= ',587,636,1433,1521,5900,6379,8443,8888,10000';
+            $versionIntensity = $retryStealth ? '1' : '3';
+        }
+
+        $args = array_merge(
+            ['-oX', $xmlFile, '-oN', $normalFile],
+            $timing,
+            ['--host-timeout', '5m', '-Pn', '-sT', '-sV', '--version-intensity', $versionIntensity, '-p', $ports],
+            $targets
+        );
+        return ['args' => $args, 'xmlFile' => $xmlFile, 'normalFile' => $normalFile];
+    }
+
+    private static function argsNeedPrivilege(array $args): bool
+    {
+        $privilegedFlags = ['-sS', '-sA', '-sF', '-sN', '-sX', '-sU', '-O', '-PE', '-PP', '-PM', '-PS', '-PA', '-PO'];
+        foreach ($args as $arg) {
+            if (in_array($arg, $privilegedFlags, true)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private const KNOWN_PORTS = [
+        22 => ['service' => 'ssh', 'product' => 'SSH'],
+        80 => ['service' => 'http', 'product' => 'HTTP'],
+        443 => ['service' => 'https', 'product' => 'HTTPS'],
+        135 => ['service' => 'msrpc', 'product' => 'Microsoft RPC'],
+        139 => ['service' => 'netbios', 'product' => 'NetBIOS'],
+        445 => ['service' => 'smb', 'product' => 'SMB/CIFS'],
+        3389 => ['service' => 'rdp', 'product' => 'Remote Desktop'],
+        4085 => ['service' => 'virtualizor', 'product' => 'Virtualizor'],
+        8006 => ['service' => 'proxmox', 'product' => 'Proxmox VE'],
+        8080 => ['service' => 'http-alt', 'product' => 'HTTP Alt'],
+        9090 => ['service' => 'webmin', 'product' => 'Webmin/Cockpit'],
+        25565 => ['service' => 'minecraft', 'product' => 'Minecraft Server'],
+        19132 => ['service' => 'minecraft-bedrock', 'product' => 'Minecraft Bedrock'],
+        27015 => ['service' => 'source', 'product' => 'Source/Steam Server'],
+        7777 => ['service' => 'terraria', 'product' => 'Terraria/ARK Server'],
+        30120 => ['service' => 'fivem', 'product' => 'FiveM Server'],
+        28015 => ['service' => 'rust', 'product' => 'Rust Server'],
+        2456 => ['service' => 'valheim', 'product' => 'Valheim Server'],
+        2457 => ['service' => 'valheim', 'product' => 'Valheim Server'],
+    ];
+
+    private static function parseNmapXml(string $xml): array
+    {
+        $hosts = [];
+        if (trim($xml) === '') {
+            return $hosts;
+        }
+        $sx = @simplexml_load_string($xml);
+        if ($sx === false || !isset($sx->host)) {
+            return $hosts;
+        }
+
+        $customMap = [];
+        $customRanges = [];
+        foreach (Database::all('SELECT port, service, product FROM custom_ports') as $cp) {
+            if (str_contains($cp['port'], '-')) {
+                [$start, $end] = array_map('intval', explode('-', $cp['port']));
+                $customRanges[] = ['start' => $start, 'end' => $end, 'service' => $cp['service'], 'product' => $cp['product']];
+            } else {
+                $pNum = (int) $cp['port'];
+                $customMap[$pNum] = ['service' => $cp['service'], 'product' => $cp['product']];
+                $customRanges[] = ['start' => $pNum, 'end' => $pNum, 'service' => $cp['service'], 'product' => $cp['product']];
+            }
+        }
+        $customLookup = function (int $pNum) use ($customMap, $customRanges) {
+            if (isset($customMap[$pNum])) {
+                return $customMap[$pNum];
+            }
+            foreach ($customRanges as $r) {
+                if ($pNum >= $r['start'] && $pNum <= $r['end']) {
+                    return $r;
+                }
+            }
+            return null;
+        };
+
+        $builtInSpecials = [22, 3389, 4085, 8006, 9090, 25565, 19132, 27015, 7777, 30120, 28015, 2456, 2457];
+
+        foreach ($sx->host as $host) {
+            $entry = [
+                'ip' => '', 'hostname' => '', 'status' => 'free', 'os' => 'unknown',
+                'ports' => [], 'latency' => null, 'scan_reason' => '',
+                'nmapProvenUp' => false, 'hasClosedPorts' => false,
+            ];
+
+            if (isset($host->times['srtt'])) {
+                $entry['latency'] = (int) round((int) $host->times['srtt'] / 1000);
+            }
+            $statusState = (string) ($host->status['state'] ?? '');
+            $statusReason = (string) ($host->status['reason'] ?? '');
+            $entry['scan_reason'] = $statusReason;
+
+            foreach ($host->address as $addr) {
+                if ((string) $addr['addrtype'] === 'ipv4') {
+                    $entry['ip'] = (string) $addr['addr'];
+                }
+            }
+            if ($statusState === 'up' && $statusReason !== 'user-set') {
+                $entry['nmapProvenUp'] = true;
+            }
+            if (isset($host->hostnames->hostname)) {
+                $hn = $host->hostnames->hostname;
+                $first = is_iterable($hn) ? ($hn[0] ?? $hn) : $hn;
+                if (isset($first['name'])) {
+                    $entry['hostname'] = (string) $first['name'];
+                }
+            }
+
+            if (isset($host->ports->port)) {
+                foreach ($host->ports->port as $p) {
+                    $state = (string) ($p->state['state'] ?? '');
+                    if ($state === 'open') {
+                        $portNum = (int) $p['portid'];
+                        $svc = $p->service ?? null;
+                        $svcName = $svc ? (string) ($svc['name'] ?? '') : '';
+                        $svcProduct = $svc ? (string) ($svc['product'] ?? '') : '';
+                        $svcVersion = $svc ? (string) ($svc['version'] ?? '') : '';
+                        $svcExtra = $svc ? (string) ($svc['extrainfo'] ?? '') : '';
+
+                        $isTcpWrapped = $svcName === 'tcpwrapped';
+                        if ($isTcpWrapped && $svcProduct === '' && $svcVersion === '') {
+                            continue;
+                        }
+                        $isUnknown = $svcName === '' || $svcName === 'unknown' || $isTcpWrapped;
+                        $known = $customLookup($portNum) ?? (self::KNOWN_PORTS[$portNum] ?? null);
+                        $isSpecial = in_array($portNum, $builtInSpecials, true);
+                        foreach ($customRanges as $r) {
+                            if ($portNum >= $r['start'] && $portNum <= $r['end']) {
+                                $isSpecial = true;
+                            }
+                        }
+                        $isKnownSpecial = !$isUnknown && $known && $isSpecial;
+
+                        $entry['ports'][] = [
+                            'port' => $portNum,
+                            'proto' => (string) ($p['protocol'] ?? 'tcp'),
+                            'service' => $isKnownSpecial ? $known['service'] : ($svcName !== '' ? $svcName : ($known['service'] ?? 'unknown')),
+                            'product' => $isKnownSpecial ? ($svcProduct !== '' ? $svcProduct : $known['product']) : $svcProduct,
+                            'version' => $svcVersion,
+                            'extrainfo' => $svcExtra,
+                        ];
+                    } elseif ($state === 'closed') {
+                        $entry['hasClosedPorts'] = true;
+                    }
+                }
+            }
+
+            if (isset($host->os->osmatch)) {
+                $om = $host->os->osmatch;
+                $first = is_iterable($om) ? ($om[0] ?? $om) : $om;
+                $osName = strtolower((string) ($first['name'] ?? ''));
+                $entry['os'] = self::osFromString($osName, $entry['os']);
+            }
+
+            if (count($entry['ports']) > 0) {
+                $portNums = array_column($entry['ports'], 'port');
+                $allText = strtolower(implode(' ', array_map(
+                    fn ($p) => "{$p['service']} {$p['product']} {$p['version']} {$p['extrainfo']}",
+                    $entry['ports']
+                )));
+                if (str_contains($allText, 'proxmox') || in_array(8006, $portNums, true)) {
+                    $entry['os'] = 'proxmox';
+                } elseif (str_contains($allText, 'freebsd')) {
+                    $entry['os'] = 'freebsd';
+                } elseif ($entry['os'] === 'unknown' || $entry['os'] === 'linux') {
+                    if (str_contains($allText, 'ubuntu')) {
+                        $entry['os'] = 'ubuntu';
+                    } elseif (str_contains($allText, 'debian')) {
+                        $entry['os'] = 'debian';
+                    } elseif (str_contains($allText, 'centos') || str_contains($allText, 'red hat')) {
+                        $entry['os'] = 'centos';
+                    } elseif (str_contains($allText, 'virtualizor') || in_array(4085, $portNums, true)) {
+                        $entry['os'] = 'linux';
+                    } elseif (in_array(3389, $portNums, true) || in_array(445, $portNums, true) || in_array(135, $portNums, true)) {
+                        $entry['os'] = 'windows';
+                    } elseif (in_array(22, $portNums, true)) {
+                        $entry['os'] = 'linux';
+                    }
+                }
+            }
+
+            if ($entry['ip'] !== '') {
+                $hosts[] = $entry;
+            }
+        }
+
+        return $hosts;
+    }
+
+    private static function osFromString(string $osName, string $fallback): string
+    {
+        return match (true) {
+            str_contains($osName, 'windows') => 'windows',
+            str_contains($osName, 'freebsd') => 'freebsd',
+            str_contains($osName, 'ubuntu') => 'ubuntu',
+            str_contains($osName, 'debian') => 'debian',
+            str_contains($osName, 'centos') || str_contains($osName, 'red hat') || str_contains($osName, 'rhel') => 'centos',
+            str_contains($osName, 'proxmox') => 'proxmox',
+            str_contains($osName, 'linux') => 'linux',
+            default => $fallback,
+        };
+    }
+
+    private static function executeChunk(int $jobId, array $chunk, string $scanType, ?array $targetSubnet, bool $isCustomPool, bool $retryStealth = false, ?array $customParams = null): void
+    {
+        ['args' => $args, 'xmlFile' => $xmlFile, 'normalFile' => $normalFile] = self::buildNmapArgs($chunk, $scanType, $jobId, $retryStealth, $customParams);
+        $nmap = (string) env('NMAP_PATH', '/usr/bin/nmap');
+
+        $needsPrivilege = self::argsNeedPrivilege($args);
+        $useSudo = filter_var(env('NMAP_SUDO', false), FILTER_VALIDATE_BOOLEAN);
+
+        if ($useSudo) {
+            $sudo = (string) env('SUDO_PATH', '/usr/bin/sudo');
+            $command = array_merge([$sudo, '-n', $nmap], $needsPrivilege ? ['--privileged'] : [], $args);
+        } else {
+            $command = array_merge([$nmap], $needsPrivilege ? ['--privileged'] : [], $args);
+        }
+        echo "[Scan {$jobId}] Chunk running: " . implode(' ', $command) . "\n";
+
+        [$code, $stderr] = self::runProcessRaw($command, 600);
+
+        $xmlOutput = '';
+        if (is_file($xmlFile)) {
+            $xmlOutput = (string) @file_get_contents($xmlFile);
+            @unlink($xmlFile);
+        }
+
+        $normalOutput = '';
+        if (is_file($normalFile)) {
+            $normalOutput = (string) @file_get_contents($normalFile);
+            @unlink($normalFile);
+        }
+        if (trim($normalOutput) !== '') {
+            $existing = self::$nmapOutputBuffer[$jobId] ?? '';
+            self::$nmapOutputBuffer[$jobId] = $existing === '' ? $normalOutput : $existing . "\n\n" . $normalOutput;
+        }
+
+        if ($code !== 0 && $xmlOutput === '') {
+            $err = $stderr ?: "nmap exited with code {$code}";
+            $lc = strtolower($err);
+            $retryable = !$retryStealth && (str_contains($lc, 'too many') || str_contains($lc, 'refused') || str_contains($lc, 'blocked') || str_contains($lc, 'connection') || str_contains($lc, 'timeout'));
+            if ($retryable) {
+                echo "[Scan {$jobId}] Target blocked/limited - retrying stealthily...\n";
+                self::executeChunk($jobId, $chunk, $scanType, $targetSubnet, $isCustomPool, true, $customParams);
+                return;
+            }
+            throw new \RuntimeException($err);
+        }
+
+        $completedAt = gmdate('Y-m-d H:i:s');
+
+        $hosts = self::parseNmapXml($xmlOutput);
+        echo "[Scan {$jobId}] Layer 1 (nmap): parsed " . count($hosts) . " hosts\n";
+
+        $preScan = [];
+        foreach ($chunk as $ip) {
+            $rec = Database::get('SELECT id, ip, status, os FROM ip_addresses WHERE ip = ?', [$ip]);
+            if ($rec) {
+                $preScan[$rec['ip']] = $rec;
+            }
+        }
+
+        $layer2 = self::runLayer2($chunk);
+        echo "[Scan {$jobId}] Layer 2 (TCP+ping): verified " . count($layer2) . " IPs\n";
+
+        $scannedSet = array_fill_keys(array_column($hosts, 'ip'), true);
+        $serviceMap = [22 => 'ssh', 80 => 'http', 443 => 'https', 3389 => 'rdp', 5985 => 'winrm', 8006 => 'proxmox', 8080 => 'http-alt'];
+
+        foreach ($chunk as $ip) {
+            $l2 = $layer2[$ip] ?? null;
+            if (!$l2 || !$l2['up']) {
+                continue;
+            }
+            if (!isset($scannedSet[$ip])) {
+                $l2Ports = [];
+                foreach ($l2['openPorts'] as $p) {
+                    if ($p['hasBanner']) {
+                        $l2Ports[] = ['port' => $p['port'], 'proto' => 'tcp', 'service' => $serviceMap[$p['port']] ?? $p['service'] ?? 'unknown', 'product' => '', 'version' => '', 'extrainfo' => ''];
+                    }
+                }
+                $l2PortNums = array_column($l2['openPorts'], 'port');
+                $inferredOs = 'unknown';
+                if (in_array(8006, $l2PortNums, true)) {
+                    $inferredOs = 'proxmox';
+                } elseif (in_array(3389, $l2PortNums, true) || in_array(5985, $l2PortNums, true)) {
+                    $inferredOs = 'windows';
+                } elseif (in_array(22, $l2PortNums, true)) {
+                    $inferredOs = 'linux';
+                }
+                $hosts[] = ['ip' => $ip, 'hostname' => '', 'status' => 'free', 'os' => $inferredOs, 'ports' => $l2Ports, 'latency' => $l2['latency'], 'scan_reason' => 'layer2-discovery', 'nmapProvenUp' => false, 'hasClosedPorts' => false];
+                $scannedSet[$ip] = true;
+            } else {
+                foreach ($hosts as &$h) {
+                    if ($h['ip'] === $ip) {
+                        $existingNums = array_column($h['ports'], 'port');
+                        foreach ($l2['openPorts'] as $l2p) {
+                            if ($l2p['hasBanner'] && !in_array($l2p['port'], $existingNums, true)) {
+                                $h['ports'][] = ['port' => $l2p['port'], 'proto' => 'tcp', 'service' => $serviceMap[$l2p['port']] ?? $l2p['service'] ?? 'unknown', 'product' => '', 'version' => '', 'extrainfo' => ''];
+                            }
+                        }
+                        if ($l2['latency'] !== null && ($h['latency'] === null || $l2['latency'] < $h['latency'])) {
+                            $h['latency'] = $l2['latency'];
+                        }
+                    }
+                }
+                unset($h);
+            }
+        }
+
+        $udp = UdpScanner::scan($chunk, 1500);
+        foreach ($hosts as &$h) {
+            if (!empty($udp[$h['ip']])) {
+                foreach ($udp[$h['ip']] as $uport) {
+                    $h['ports'][] = $uport;
+                }
+            }
+        }
+        unset($h);
+        foreach ($chunk as $ip) {
+            if (!empty($udp[$ip]) && !isset($scannedSet[$ip])) {
+                $hosts[] = ['ip' => $ip, 'hostname' => '', 'status' => 'free', 'os' => 'linux', 'ports' => $udp[$ip], 'latency' => null, 'scan_reason' => 'udp-discovery', 'nmapProvenUp' => false, 'hasClosedPorts' => false];
+                $scannedSet[$ip] = true;
+            }
+        }
+
+        $ambiguous = [];
+        foreach ($hosts as &$h) {
+            $l2 = $layer2[$h['ip']] ?? null;
+            $score = self::confidenceScore($h['nmapProvenUp'], $h['ports'], $h['hasClosedPorts'], $l2, 0);
+            $h['_score'] = $score;
+            if ($score >= 30) {
+                $h['status'] = 'in_use';
+            } elseif ($score >= 15) {
+                $ambiguous[] = $h['ip'];
+                $h['status'] = 'free';
+            } else {
+                $h['status'] = 'free';
+                $h['os'] = 'unknown';
+            }
+        }
+        unset($h);
+
+        $antiFlip = [];
+        foreach ($hosts as $h) {
+            if ($h['status'] === 'free' && ($preScan[$h['ip']]['status'] ?? '') === 'in_use') {
+                $antiFlip[] = $h['ip'];
+            }
+        }
+        foreach ($chunk as $ip) {
+            if (($preScan[$ip]['status'] ?? '') === 'in_use' && !isset($scannedSet[$ip])) {
+                $antiFlip[] = $ip;
+            }
+        }
+        $allAmbiguous = array_values(array_unique(array_merge($ambiguous, $antiFlip)));
+
+        if (!empty($allAmbiguous) && RipeAtlas::isAvailable()) {
+            echo "[Scan {$jobId}] Layer 3 (RIPE Atlas): verifying " . count($allAmbiguous) . " ambiguous IPs\n";
+            $atlas = RipeAtlas::batchVerify($allAmbiguous);
+            foreach ($hosts as &$h) {
+                if (isset($atlas[$h['ip']])) {
+                    $h['_score'] += $atlas[$h['ip']]['score'];
+                    if ($h['_score'] >= 50) {
+                        $h['status'] = 'in_use';
+                        $h['scan_reason'] = "atlas-confirmed ({$atlas[$h['ip']]['probesUp']}/{$atlas[$h['ip']]['probesTotal']})";
+                        if ($atlas[$h['ip']]['avgRtt'] && !$h['latency']) {
+                            $h['latency'] = $atlas[$h['ip']]['avgRtt'];
+                        }
+                    }
+                }
+            }
+            unset($h);
+            foreach ($antiFlip as $ip) {
+                if (!isset($scannedSet[$ip]) && !empty($atlas[$ip]['confirmed'])) {
+                    $hosts[] = ['ip' => $ip, 'hostname' => '', 'status' => 'in_use', 'os' => $preScan[$ip]['os'] ?? 'unknown', 'ports' => [], 'latency' => $atlas[$ip]['avgRtt'], 'scan_reason' => "atlas-confirmed ({$atlas[$ip]['probesUp']}/{$atlas[$ip]['probesTotal']})", 'nmapProvenUp' => false, 'hasClosedPorts' => false, '_score' => $atlas[$ip]['score']];
+                    $scannedSet[$ip] = true;
+                }
+            }
+        }
+
+        $inUse = count(array_filter($hosts, fn ($h) => $h['status'] === 'in_use'));
+        echo "[Scan {$jobId}] Scoring complete: {$inUse} in_use / " . (count($hosts) - $inUse) . " free\n";
+
+        self::persistResults($jobId, $chunk, $hosts, $preScan, $targetSubnet, $isCustomPool, $completedAt);
+    }
+
+    private static function persistResults(int $jobId, array $chunk, array $hosts, array $preScan, ?array $targetSubnet, bool $isCustomPool, string $completedAt): void
+    {
+
+        foreach ($chunk as $ip) {
+            Database::run(
+                "UPDATE ip_addresses SET status = 'free', open_ports = '[]', latency = NULL, scan_reason = NULL WHERE ip = ? AND status != 'reserved'",
+                [$ip]
+            );
+        }
+
+        $subnets = Database::all('SELECT * FROM subnets');
+
+        foreach ($hosts as $host) {
+            $subnetId = null;
+            if ($isCustomPool && $targetSubnet) {
+                if (Database::get('SELECT id FROM ip_addresses WHERE subnet_id = ? AND ip = ?', [$targetSubnet['id'], $host['ip']])) {
+                    $subnetId = (int) $targetSubnet['id'];
+                }
+            }
+            if (!$subnetId) {
+                $any = Database::get('SELECT subnet_id FROM ip_addresses WHERE ip = ?', [$host['ip']]);
+                if ($any) {
+                    $subnetId = (int) $any['subnet_id'];
+                }
+            }
+            if (!$subnetId) {
+                foreach ($subnets as $s) {
+                    if (!str_starts_with($s['cidr'], 'custom:') && IpUtils::ipInSubnet($host['ip'], $s['cidr'])) {
+                        $subnetId = (int) $s['id'];
+                        break;
+                    }
+                }
+            }
+            if (!$subnetId) {
+                continue;
+            }
+
+            $existing = Database::get('SELECT * FROM ip_addresses WHERE subnet_id = ? AND ip = ?', [$subnetId, $host['ip']]);
+            if ($existing) {
+                $pre = $preScan[$host['ip']] ?? null;
+                $oldStatus = $pre['status'] ?? $existing['status'];
+                $oldOs = $pre['os'] ?? $existing['os'];
+                $targetStatus = $oldStatus === 'reserved' ? 'reserved' : $host['status'];
+
+                if ($oldStatus !== $targetStatus || ($host['os'] !== 'unknown' && $oldOs !== $host['os'])) {
+                    Audit::logIpChange((int) $existing['id'], $oldStatus, $targetStatus, $oldOs, $host['os'] !== 'unknown' ? $host['os'] : $oldOs, 'scanner', "Scan #{$jobId} (confidence: " . ($host['_score'] ?? 0) . ')');
+                }
+                if ($oldStatus === 'in_use' && $targetStatus === 'free') {
+                    Audit::notify('ip_offline', "{$host['ip']} went offline", 'Previously online IP is now unreachable (confidence: ' . ($host['_score'] ?? 0) . ')', 'warning', "/ip/detail?id={$existing['id']}");
+                }
+
+                $sets = ['status = ?', 'last_seen = ?', 'open_ports = ?', 'latency = ?', 'scan_reason = ?'];
+                $vals = [$targetStatus, $completedAt, json_encode($host['ports'], JSON_UNESCAPED_SLASHES), $host['latency'], $host['scan_reason']];
+                if ($host['hostname']) {
+                    $sets[] = 'hostname = ?';
+                    $vals[] = $host['hostname'];
+                }
+                if ($host['os'] !== 'unknown') {
+                    $sets[] = 'os = ?';
+                    $vals[] = $host['os'];
+                }
+                $vals[] = $existing['id'];
+                Database::run('UPDATE ip_addresses SET ' . implode(', ', $sets) . ' WHERE id = ?', $vals);
+            } else {
+                Database::run(
+                    'INSERT INTO ip_addresses (subnet_id, ip, hostname, status, os, last_seen, open_ports, latency, scan_reason) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)',
+                    [$subnetId, $host['ip'], $host['hostname'] ?: '', $host['status'], $host['os'], $completedAt, json_encode($host['ports'], JSON_UNESCAPED_SLASHES), $host['latency'], $host['scan_reason']]
+                );
+            }
+
+            if ($host['os'] !== 'unknown') {
+                $ipRec = Database::get('SELECT id FROM ip_addresses WHERE subnet_id = ? AND ip = ?', [$subnetId, $host['ip']]);
+                if ($ipRec) {
+                    $hasTag = Database::get('SELECT 1 FROM tags t JOIN ip_tags it ON t.id = it.tag_id WHERE it.ip_id = ? AND t.name = ?', [$ipRec['id'], $host['os']]);
+                    if (!$hasTag) {
+                        $tag = Database::get('SELECT id FROM tags WHERE name = ?', [$host['os']]);
+                        $tagId = $tag['id'] ?? Database::run('INSERT INTO tags (name, color) VALUES (?, ?)', [$host['os'], '#10b981'])->lastInsertRowid;
+                        Database::run('INSERT IGNORE INTO ip_tags (ip_id, tag_id) VALUES (?, ?)', [$ipRec['id'], $tagId]);
+                    }
+                }
+            }
+        }
+    }
+
+    public static function runScan(int $jobId): void
+    {
+        $job = Database::get('SELECT * FROM scan_jobs WHERE id = ?', [$jobId]);
+        if (!$job) {
+            return;
+        }
+        self::$nmapOutputBuffer[$jobId] = '';
+        if (!in_array($job['status'], ['pending', 'running'], true)) {
+            echo "[Scan {$jobId}] Skipping - status is '{$job['status']}'\n";
+            return;
+        }
+
+        $now = gmdate('Y-m-d H:i:s');
+        $targetIps = [];
+        $targetName = $job['target'];
+        $targetSubnet = null;
+        $isCustomPool = str_starts_with($job['target'], 'custom:');
+
+        $customParams = null;
+        if ($job['scan_type'] === 'custom' && !empty($job['scan_params'])) {
+            $decoded = json_decode((string) $job['scan_params'], true);
+            if (is_array($decoded)) {
+                $customParams = ScanProfile::normalize($decoded);
+            }
+        }
+
+        if ($isCustomPool) {
+            $targetSubnet = Database::get('SELECT * FROM subnets WHERE cidr = ?', [$job['target']]);
+            if ($targetSubnet) {
+                $targetName = "Pool '{$targetSubnet['name']}'";
+                $targetIps = array_column(Database::all('SELECT ip FROM ip_addresses WHERE subnet_id = ?', [$targetSubnet['id']]), 'ip');
+            }
+        } elseif (str_contains($job['target'], '/')) {
+            $targetSubnet = Database::get('SELECT * FROM subnets WHERE cidr = ?', [$job['target']]);
+            if ($targetSubnet) {
+                $targetName = "Subnet '{$targetSubnet['name']}'";
+            }
+            $targetIps = IpUtils::expandCidr($job['target']);
+        } else {
+            $targetIps = [$job['target']];
+            $targetSubnet = Database::get('SELECT * FROM subnets WHERE id = (SELECT subnet_id FROM ip_addresses WHERE ip = ? LIMIT 1)', [$job['target']]);
+        }
+
+        if (empty($targetIps)) {
+            Database::run(
+                'UPDATE scan_jobs SET status = ?, completed_at = ?, progress = 100, error_message = ?, progress_text = ? WHERE id = ?',
+                ['failed', $now, 'Target has no IPs to scan.', 'Scan aborted: No targets available', $jobId]
+            );
+            return;
+        }
+
+        Database::run('UPDATE scan_jobs SET status = ?, started_at = ?, progress_text = ? WHERE id = ?', ['running', $now, "[{$targetName}] Starting scan...", $jobId]);
+
+        $chunkSize = (int) env('SCAN_CHUNK_SIZE', 16);
+        $chunks = array_chunk($targetIps, max(1, $chunkSize));
+        $totalChunks = count($chunks);
+        $completed = 0;
+
+        try {
+            foreach ($chunks as $chunk) {
+                $current = Database::get('SELECT status FROM scan_jobs WHERE id = ?', [$jobId]);
+                if (!$current || $current['status'] !== 'running') {
+                    echo "[Scan {$jobId}] Aborted mid-scan (status changed)\n";
+                    break;
+                }
+                $pct = $totalChunks > 1 ? (int) round(($completed / $totalChunks) * 100) : 0;
+                $text = "[{$targetName}] {$pct}% done";
+                $text .= count($chunk) === 1 ? " (scanning {$chunk[0]})" : " (scanning {$chunk[0]} - " . end($chunk) . ')';
+                Database::run('UPDATE scan_jobs SET progress = ?, progress_text = ? WHERE id = ?', [$pct, $text, $jobId]);
+
+                self::executeChunk($jobId, $chunk, $job['scan_type'], $targetSubnet, $isCustomPool, false, $customParams);
+                $completed++;
+            }
+
+            $final = Database::get('SELECT status FROM scan_jobs WHERE id = ?', [$jobId]);
+            if ($final && $final['status'] === 'running') {
+                $completedAt = gmdate('Y-m-d H:i:s');
+                $summary = self::buildResultSummary($targetIps, $targetName, $jobId);
+                Database::run(
+                    'UPDATE scan_jobs SET status = ?, completed_at = ?, progress = 100, progress_text = ?, result_summary = ? WHERE id = ?',
+                    ['completed', $completedAt, "[{$targetName}] Scan complete. Checked " . count($targetIps) . ' IPs.', json_encode($summary), $jobId]
+                );
+                if ($targetSubnet && !empty($targetSubnet['id'])) {
+                    Database::run('UPDATE subnets SET last_scan_at = ? WHERE id = ?', [$completedAt, $targetSubnet['id']]);
+                }
+            }
+        } catch (\Throwable $e) {
+            echo "[Scan {$jobId}] Fatal error: {$e->getMessage()}\n";
+            Database::run('UPDATE scan_jobs SET status = ?, completed_at = ?, error_message = ? WHERE id = ?', ['failed', gmdate('Y-m-d H:i:s'), $e->getMessage(), $jobId]);
+        }
+    }
+
+    private static function buildResultSummary(array $targetIps, string $targetName, int $jobId): array
+    {
+        $hosts = [];
+        $upCount = 0;
+        $portCount = 0;
+        $osCounts = [];
+        $nmapOutput = self::$nmapOutputBuffer[$jobId] ?? '';
+        unset(self::$nmapOutputBuffer[$jobId]);
+
+        foreach ($targetIps as $ip) {
+            $rec = Database::get('SELECT id, ip, hostname, status, os, open_ports, latency, scan_reason, last_seen FROM ip_addresses WHERE ip = ?', [$ip]);
+            if (!$rec) {
+                continue;
+            }
+            $isUp = $rec['status'] === 'in_use';
+            $ports = [];
+            $decoded = json_decode((string) ($rec['open_ports'] ?? '[]'), true);
+            if (is_array($decoded)) {
+                $ports = $decoded;
+            }
+            if ($isUp) {
+                $upCount++;
+                $portCount += count($ports);
+                $osKey = $rec['os'] ?: 'unknown';
+                $osCounts[$osKey] = ($osCounts[$osKey] ?? 0) + 1;
+                $hosts[] = [
+                    'id' => (int) $rec['id'],
+                    'ip' => $rec['ip'],
+                    'hostname' => $rec['hostname'],
+                    'os' => $rec['os'],
+                    'latency' => $rec['latency'],
+                    'scan_reason' => $rec['scan_reason'],
+                    'ports' => array_map(static fn ($p) => [
+                        'port' => $p['port'] ?? null,
+                        'proto' => $p['proto'] ?? 'tcp',
+                        'service' => $p['service'] ?? '',
+                        'product' => trim(($p['product'] ?? '') . ' ' . ($p['version'] ?? '')),
+                    ], $ports),
+                ];
+            }
+        }
+
+        return [
+            'target' => $targetName,
+            'scanned' => count($targetIps),
+            'hosts_up' => $upCount,
+            'total_open_ports' => $portCount,
+            'os_breakdown' => $osCounts,
+            'hosts' => $hosts,
+            'nmap_output' => $nmapOutput,
+            'generated_at' => gmdate('Y-m-d H:i:s'),
+        ];
+    }
+
+    private static function runProcess(array $cmd, int $timeoutSec): ?string
+    {
+        [$code, , $stdout] = self::runProcessFull($cmd, $timeoutSec);
+        return $code === 0 ? $stdout : null;
+    }
+
+    private static function runProcessRaw(array $cmd, int $timeoutSec): array
+    {
+        [$code, $stderr] = self::runProcessFull($cmd, $timeoutSec);
+        return [$code, $stderr];
+    }
+
+    private static function runProcessFull(array $cmd, int $timeoutSec): array
+    {
+        $descriptors = [1 => ['pipe', 'w'], 2 => ['pipe', 'w']];
+        $proc = @proc_open($cmd, $descriptors, $pipes);
+        if (!is_resource($proc)) {
+            return [1, 'Failed to start process: ' . ($cmd[0] ?? ''), ''];
+        }
+        stream_set_blocking($pipes[1], false);
+        stream_set_blocking($pipes[2], false);
+
+        $stdout = '';
+        $stderr = '';
+        $deadline = microtime(true) + $timeoutSec;
+        do {
+            $status = proc_get_status($proc);
+            $stdout .= stream_get_contents($pipes[1]) ?: '';
+            $stderr .= stream_get_contents($pipes[2]) ?: '';
+            if (!$status['running']) {
+                break;
+            }
+            if (microtime(true) > $deadline) {
+                proc_terminate($proc, 9);
+                break;
+            }
+            usleep(100_000);
+        } while (true);
+
+        $stdout .= stream_get_contents($pipes[1]) ?: '';
+        $stderr .= stream_get_contents($pipes[2]) ?: '';
+        foreach ($pipes as $p) {
+            if (is_resource($p)) {
+                fclose($p);
+            }
+        }
+        $exit = proc_close($proc);
+        return [$status['running'] ? $exit : ($status['exitcode'] ?? $exit), $stderr, $stdout];
+    }
+}

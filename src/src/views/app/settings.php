@@ -1,0 +1,5 @@
+<div class="page-head">
+    <div><h1 class="page-title">Settings</h1><div class="page-sub">Configuration</div></div>
+    <div class="page-head-actions"><button class="btn btn-primary" id="save-settings"><i class="fa-solid fa-floppy-disk"></i> Save Changes</button></div>
+</div>
+<div id="settings-body"><div class="loading"><span class="spinner"></span> Loading settings</div></div>

@@ -588,6 +588,134 @@ paths the frontend already requests (`/logo.png`, `/favicon.ico`), and branding
 text and colours are exposed to the SPA at `GET /api/branding`. "Reset to
 defaults" restores the original identity and removes uploaded images.
 
+### Multi-domain white-labeling (one install, many brands)
+
+The **Branding** page has a **Domains** section. Add every domain this single
+install answers on (for example `ipam.example.com` and `ipam.acme.example`). The
+same database, the same IPs, the same everything - only the branding and the URL
+differ per domain.
+
+Pick which profile you are editing with the **Editing** dropdown at the top of
+the page: **Default** applies to every domain, and each domain can override any
+field. Fields left blank on a domain profile fall back to Default. Branding is
+resolved per request from the incoming `Host` header, so a visitor on
+`ipam.acme.example` sees that domain's name, colours, logo and favicon, while
+`ipam.example.com` sees its own. Per-domain logos and favicons are stored separately.
+
+For this to work behind nginx, the real `Host` header must reach PHP. The
+generated config (below) already includes `fastcgi_param HTTP_HOST $host;` - keep
+that line if you hand-write your own config.
+
+There are two ways to wire up a new domain's nginx + TLS: the **nginx config
+generator** (you download a config and run certbot yourself) or **one-click
+auto-provisioning** (the panel does it for you). Both are described below.
+Domains can also be removed - along with their nginx config and certificate when
+auto-provisioning is on - from the same list.
+
+### Nginx config generator
+
+The **Nginx Config Generator** on the Branding page emits a ready-to-use nginx
+configuration for all your domains: an HTTP-to-HTTPS redirect block and a TLS
+server block per domain (PHP-FPM via `fastcgi_pass`), plus the exact `certbot`
+commands to issue Let's Encrypt certificates. Set the web root, the PHP-FPM
+socket/port and your Let's Encrypt email, then download `ipam-nginx.conf`.
+
+### One-click auto-provisioning (optional)
+
+If you enable it, three buttons appear next to each domain in the **Domains**
+list (and a "Provision now" checkbox when adding one), each running the whole
+flow for you from the panel:
+
+- **Provision** - writes the nginx site file to `sites-available`, symlinks it
+  into `sites-enabled`, obtains a Let's Encrypt certificate with certbot, and
+  reloads nginx. Safe to click again on an existing domain (idempotent); it keeps
+  the existing certificate if one is already valid.
+- **Regen cert** - force-regenerates the Let's Encrypt certificate immediately
+  (`certbot --force-renewal`) and reloads nginx. Use this if a certificate is
+  broken or you want to reissue it. It counts against Let's Encrypt rate limits,
+  so do not click it repeatedly.
+- **Remove** - deletes everything for that domain: the nginx site file and
+  symlink, the Let's Encrypt certificate (via `certbot delete` plus removal of
+  the `live`, `archive` and `renewal` files), the per-domain branding, and the
+  domain row in the database. Your IPs and all other data are untouched. nginx is
+  reloaded afterwards.
+
+This executes privileged system commands from the web app, so it is **off by
+default** and gated behind an explicit sudoers grant. To enable it on
+Debian/Ubuntu:
+
+1. Install the tightly-scoped sudoers rule (grants `www-data` NOPASSWD on **only**
+   the provisioning helper, nothing else):
+
+   ```
+   sudo cp deploy/ipam-provision.sudoers /etc/sudoers.d/ipam-provision
+   sudo chmod 0440 /etc/sudoers.d/ipam-provision
+   sudo visudo -c
+   ```
+
+   Adjust the path/user in that file if you did not install to `/var/www/ipam` or
+   your PHP-FPM pool does not run as `www-data`.
+
+2. Make the helper executable and ensure certbot is installed:
+
+   ```
+   sudo chmod +x /var/www/ipam/bin/provision-domain.sh
+   sudo apt install -y certbot
+   ```
+
+3. Set the provisioning variables in `.env`:
+
+   ```
+   PROVISION_ENABLED=true
+   PROVISION_WEBROOT=/var/www/ipam/public
+   PROVISION_FPM=unix:/run/php/php8.3-fpm.sock
+   PROVISION_LE_EMAIL=you@example.com
+   PROVISION_HELPER=/var/www/ipam/bin/provision-domain.sh
+   PROVISION_LISTEN_ADDR=
+   PROVISION_LISTEN_ADDR6=
+   ```
+
+   - `PROVISION_WEBROOT` is the app document root (matches your nginx `root`).
+   - `PROVISION_FPM` is the PHP-FPM socket or address the generated config uses in
+     `fastcgi_pass` (e.g. `unix:/run/php/php8.3-fpm.sock` or `127.0.0.1:9000`).
+   - `PROVISION_LE_EMAIL` is the email certbot registers for expiry notices. Leave
+     it blank to register without an email.
+   - `PROVISION_HELPER` is the absolute path to the helper script; it must match
+     the path in the sudoers rule exactly.
+   - `PROVISION_LISTEN_ADDR` / `PROVISION_LISTEN_ADDR6` control which address the
+     generated server blocks bind to. Leave both blank and the provisioner
+     auto-detects it: if your other nginx sites bind to a specific IP (for example
+     `listen 192.0.2.144:80;`), new domains bind to the same IP so nginx routes
+     them correctly. Set these only to force a specific bind address and override
+     the auto-detection. This matters because nginx matches the most specific
+     `listen` address before it looks at `server_name`; if existing blocks are
+     IP-bound and a new block uses the wildcard `listen 80`, requests to that IP
+     hit the existing block instead of the new one (you would get the wrong
+     certificate or an unexpected redirect). Auto-detection prevents that.
+
+4. Restart PHP-FPM. The Provision, Regen cert and Remove controls now appear.
+
+The single privileged entry point is `bin/provision-domain.sh`, which accepts
+exactly three actions - `add`, `renew`, `remove` - and nothing else. Safety
+properties baked into it: it validates its own domain argument against a strict
+regex before touching anything (so a compromised web process cannot inject
+shell), it runs `nginx -t` before every reload and rolls the site file back if
+the test fails (so a bad config cannot take nginx down), and every action is
+idempotent. Certbot needs DNS for the domain already pointing at the server and
+port 80 reachable; if the cert cannot be issued during Provision the domain is
+still served over HTTP and you can retry once DNS propagates. Every
+provision, renewal and removal is written to the audit log
+(`domain.provision`, `domain.renew_cert`, `domain.deprovision`, `domain.delete`).
+
+Certificate auto-renewal for issued certs is handled by certbot's own systemd
+timer (installed with the certbot package); the Regen cert button is only for
+forcing an immediate reissue. Verify the timer with `certbot renew --dry-run`.
+
+If auto-provisioning is left disabled, the Provision and Regen cert controls are
+hidden, Remove only deletes the database row and branding (it does not touch
+nginx or certificates), and you manage nginx config and certbot yourself using
+the config generator.
+
 ---
 
 ## Configuration reference

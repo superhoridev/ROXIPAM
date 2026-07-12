@@ -372,3 +372,7 @@ textarea.input { resize: vertical; min-height: 84px; font-family: var(--font-mon
     word-break: break-word;
     border-radius: 2px;
 }
+
+.sidebar-footer { padding: 10px 16px; font-family: var(--font-mono); font-size: 10px; letter-spacing: .08em; color: var(--paper-dimmer); border-top: 1px solid var(--line-2); text-align: center; line-height: 1.4; }
+
+.login-footer { margin-top: 18px; text-align: center; font-family: var(--font-mono); font-size: 11px; letter-spacing: .06em; color: var(--paper-dimmer); }

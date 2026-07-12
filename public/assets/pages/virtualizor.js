@@ -68,27 +68,46 @@
     }
   };
 
+  let syncedIps = [];
+
   async function loadSynced() {
     try {
       const d = await API.get('/api/virtualizor/synced');
-      const box = document.getElementById('synced-list');
-      if (!d.ips.length) { box.innerHTML = '<div class="empty"><i class="fa-solid fa-network-wired"></i>No synced IPs yet. Run a sync.</div>'; return; }
-      let html = '<div class="table-wrap"><table class="grid"><thead><tr><th>IP</th><th>Server</th><th>vName</th><th>Hostname (rDNS)</th><th>OS</th><th>Subnet</th><th style="text-align:right">Manage</th></tr></thead><tbody>';
-      d.ips.forEach(ip => {
-        html += `<tr>
-          <td class="ip-cell clickable" onclick="window.location='/ip/detail?id=${ip.id}'">${esc(ip.ip)}</td>
-          <td>${ip.vserver ? `<span class="badge badge-blue"><i class="fa-solid fa-server" style="margin-right:5px"></i>${esc(ip.vserver)}</span>` : '<span class="muted">-</span>'}</td>
-          <td>${ip.vname ? `<span style="color:var(--magenta)">${esc(ip.vname)}</span>` : '<span class="muted">-</span>'}</td>
-          <td>${esc(ip.hostname || '') || '<span class="muted">-</span>'}</td>
-          <td>${osBadge(ip.os)}</td>
-          <td class="muted">${esc(ip.subnet_name || '-')}</td>
-          <td style="text-align:right">${ip.virtualizor_link ? `<a href="${esc(ip.virtualizor_link)}" target="_blank" rel="noopener" class="btn btn-sm btn-ghost btn-icon" title="Manage in Virtualizor"><i class="fa-solid fa-up-right-from-square"></i></a>` : ''}</td>
-        </tr>`;
-      });
-      html += '</tbody></table></div>';
-      box.innerHTML = html;
+      syncedIps = d.ips || [];
+      renderSynced();
     } catch (e) { toast(e.message, 'err'); }
   }
+
+  function renderSynced() {
+    const box = document.getElementById('synced-list');
+    if (!syncedIps.length) { box.innerHTML = '<div class="empty"><i class="fa-solid fa-network-wired"></i>No synced IPs yet. Run a sync.</div>'; return; }
+    const f = (document.getElementById('synced-filter').value || '').toLowerCase().trim();
+    const rows = !f ? syncedIps : syncedIps.filter(ip =>
+      ip.ip.includes(f)
+      || (ip.vserver || '').toLowerCase().includes(f)
+      || (ip.vname || '').toLowerCase().includes(f)
+      || (ip.vmid || '').toString().toLowerCase().includes(f)
+      || (ip.os || '').toLowerCase().includes(f)
+      || (ip.hostname || '').toLowerCase().includes(f)
+    );
+    if (!rows.length) { box.innerHTML = '<div class="empty"><i class="fa-solid fa-magnifying-glass"></i>No synced IPs match the filter.</div>'; return; }
+    let html = '<div class="table-wrap"><table class="grid"><thead><tr><th>IP</th><th>Server</th><th>vName</th><th>Hostname (rDNS)</th><th>OS</th><th>Subnet</th><th style="text-align:right">Manage</th></tr></thead><tbody>';
+    rows.forEach(ip => {
+      html += `<tr>
+        <td class="ip-cell clickable" onclick="window.location='/ip/detail?id=${ip.id}'">${esc(ip.ip)}</td>
+        <td>${ip.vserver ? `<span class="badge badge-blue"><i class="fa-solid fa-server" style="margin-right:5px"></i>${esc(ip.vserver)}</span>` : '<span class="muted">-</span>'}</td>
+        <td>${ip.vname ? `<span style="color:var(--magenta)">${esc(ip.vname)}</span>` : '<span class="muted">-</span>'}</td>
+        <td>${esc(ip.hostname || '') || '<span class="muted">-</span>'}</td>
+        <td>${osBadge(ip.os)}</td>
+        <td class="muted">${esc(ip.subnet_name || '-')}</td>
+        <td style="text-align:right">${ip.vmid ? `<button onclick="vpsSSO(${ip.id}, event)" class="btn btn-sm btn-ghost btn-icon" title="Open in Virtualizor (managevps)"><i class="fa-solid fa-up-right-from-square"></i></button>` : ''}</td>
+      </tr>`;
+    });
+    html += '</tbody></table></div>';
+    box.innerHTML = html;
+  }
+
+  document.getElementById('synced-filter').oninput = renderSynced;
 
   document.getElementById('sync-all').onclick = async () => {
     const btn = document.getElementById('sync-all');

@@ -1,5 +1,12 @@
 'use strict';
 (async function () {
+  const isClient = window.APP && window.APP.isClient;
+
+  if (isClient) {
+    await renderClientDashboard();
+    return;
+  }
+
   try {
     const d = await API.get('/api/dashboard');
     const sg = document.getElementById('stat-grid');
@@ -138,5 +145,90 @@
     if (!sec) return '-';
     const d = Math.floor(sec / 86400), h = Math.floor((sec % 86400) / 3600);
     return d > 0 ? `${d}d ${h}h` : `${h}h`;
+  }
+
+  async function renderClientDashboard() {
+    let d;
+    try {
+      d = await API.get('/api/dashboard/client');
+    } catch (e) {
+      const sg = document.getElementById('stat-grid');
+      if (sg) sg.innerHTML = '<div class="empty">Could not load your dashboard</div>';
+      toast(e.message, 'err');
+      return;
+    }
+
+    const sg = document.getElementById('stat-grid');
+    if (sg) {
+      sg.innerHTML = '';
+      const cards = [
+        { label: 'Your IPs', value: d.total_ips, icon: 'fa-network-wired', cls: '' },
+        { label: 'Online', value: d.online_ips, icon: 'fa-circle-check', cls: 'accent-green' },
+        { label: 'Offline', value: d.offline_ips, icon: 'fa-circle-dot', cls: 'accent-amber' },
+      ];
+      cards.forEach(c => {
+        sg.appendChild(el('div', 'stat ' + c.cls, `
+          <div class="stat-label"><i class="fa-solid ${c.icon}"></i> ${c.label}</div>
+          <div class="stat-value">${c.value ?? 0}</div>`));
+      });
+    }
+
+    const su = document.getElementById('subnet-usage');
+    const suPanel = su ? su.closest('.panel') : null;
+    if (suPanel) {
+      const title = suPanel.querySelector('.panel-title');
+      if (title) title.innerHTML = '<i class="fa-solid fa-network-wired"></i> Your IP Addresses';
+    }
+    if (su) {
+      if (!d.ips || !d.ips.length) {
+        su.innerHTML = '<div class="empty"><i class="fa-solid fa-network-wired"></i>No IP addresses assigned to your group yet</div>';
+      } else {
+        let html = '<div class="table-wrap"><table class="grid"><thead><tr><th>IP Address</th><th>Hostname</th><th>Status</th><th>OS</th><th>Subnet</th></tr></thead><tbody>';
+        d.ips.forEach(ip => {
+          const statusColor = ip.status === 'in_use' ? 'var(--green)' : (ip.status === 'reserved' ? 'var(--amber)' : 'var(--paper-dim)');
+          const statusLabel = ip.status === 'in_use' ? 'Online' : (ip.status === 'reserved' ? 'Reserved' : 'Free');
+          html += `<tr>
+            <td class="mono" style="font-weight:600;color:var(--cyan)">${esc(ip.ip)}</td>
+            <td>${ip.hostname ? esc(ip.hostname) : '<span class="muted">-</span>'}</td>
+            <td><span style="color:${statusColor}">${statusLabel}</span></td>
+            <td>${ip.os ? osBadge(ip.os) : '<span class="muted">-</span>'}</td>
+            <td class="muted">${esc(ip.subnet_name || '-')}</td>
+          </tr>`;
+        });
+        html += '</tbody></table></div>';
+        su.innerHTML = html;
+      }
+    }
+
+    const od = document.getElementById('os-dist');
+    const odPanel = od ? od.closest('.panel') : null;
+    if (odPanel) {
+      const title = odPanel.querySelector('.panel-title');
+      if (title) title.innerHTML = '<i class="fa-solid fa-triangle-exclamation"></i> Incidents';
+      if (od) {
+        if (!d.incidents || !d.incidents.length) {
+          od.innerHTML = '<div class="empty"><i class="fa-solid fa-circle-check"></i>No incidents. All monitored IPs reachable.</div>';
+        } else {
+          let html = '';
+          d.incidents.forEach(inc => {
+            html += `<div style="padding:8px 0;border-bottom:1px solid var(--line-2)">
+              <div class="mono" style="color:var(--red);font-weight:600">${esc(inc.ip)}</div>
+              <div class="muted" style="font-size:12px">${esc(inc.error_msg || 'Unreachable')} ${inc.last_checked ? '· ' + fmtRel(inc.last_checked) : ''}</div>
+            </div>`;
+          });
+          od.innerHTML = html;
+        }
+      }
+    }
+
+    hideClientAdminPanels();
+  }
+
+  function hideClientAdminPanels() {
+    ['trends-chart', 'sys-health', 'records-sched', 'activity'].forEach(id => {
+      const node = document.getElementById(id);
+      const panel = node ? node.closest('.panel') : null;
+      if (panel) panel.style.display = 'none';
+    });
   }
 })();

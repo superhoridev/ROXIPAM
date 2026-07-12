@@ -1,0 +1,216 @@
+<?php
+
+namespace App\Support;
+
+final class Branding
+{
+
+    public const DEFAULTS = [
+        'site_name'       => 'Roxy IPAM',
+        'tagline'         => 'Network Manager',
+        'primary_color'   => '#ff2bd6',
+        'accent_color'    => '#ff8a55',
+        'color_magenta'   => '#ff2bd6',
+        'color_cyan'      => '#4de1ff',
+        'color_amber'     => '#ff8a55',
+        'color_pink'      => '#ff8df2',
+        'color_green'     => '#45f5b0',
+        'color_red'       => '#ff4d6d',
+        'color_yellow'    => '#ffcf5c',
+        'color_bg'        => '#0c0511',
+        'color_bg2'       => '#100714',
+        'color_surface'   => '#170c1f',
+        'color_surface2'  => '#1e1024',
+        'color_text'      => '#fbf1f8',
+        'color_text_dim'  => '#b79dbb',
+        'login_subtitle'  => 'Self-hosted IP Address Management',
+        'footer_text'     => '',
+        'logo_file'       => '',
+        'favicon_file'    => '',
+    ];
+
+    public const COLOR_KEYS = [
+        'primary_color', 'accent_color',
+        'color_magenta', 'color_cyan', 'color_amber',
+        'color_pink', 'color_green', 'color_red', 'color_yellow',
+        'color_bg', 'color_bg2', 'color_surface', 'color_surface2',
+        'color_text', 'color_text_dim',
+    ];
+
+    public const UPLOAD_DIR = 'public/uploads/branding';
+    public const DEFAULT_LOGO = 'public/assets/brand/logo.gif';
+    public const DEFAULT_FAVICON = 'public/assets/brand/favicon.ico';
+
+    private static ?string $currentDomain = null;
+
+    public static function normalizeDomain(string $domain): string
+    {
+        $domain = strtolower(trim($domain));
+        $domain = preg_replace('/:\d+$/', '', $domain);
+        $domain = preg_replace('/^www\./', '', (string) $domain);
+        return (string) $domain;
+    }
+
+    public static function currentDomain(): string
+    {
+        if (self::$currentDomain === null) {
+            $host = $_SERVER['HTTP_HOST'] ?? ($_SERVER['SERVER_NAME'] ?? '');
+            self::$currentDomain = self::normalizeDomain((string) $host);
+        }
+        return self::$currentDomain;
+    }
+
+    private static function keyFor(string $key, ?string $domain): ?string
+    {
+        $domain = $domain !== null ? self::normalizeDomain($domain) : self::currentDomain();
+        if ($domain !== '') {
+            $scoped = Settings::get('branding_d_' . $domain . '_' . $key);
+            if ($scoped !== null && $scoped !== '') {
+                return $scoped;
+            }
+        }
+        $global = Settings::get('branding_' . $key);
+        if ($global !== null && $global !== '') {
+            return $global;
+        }
+        return null;
+    }
+
+    public static function all(?string $domain = null): array
+    {
+        $out = self::DEFAULTS;
+        foreach (array_keys(self::DEFAULTS) as $key) {
+            $value = self::keyFor($key, $domain);
+            if ($value !== null && $value !== '') {
+                $out[$key] = $value;
+            }
+        }
+        return $out;
+    }
+
+    public static function get(string $key, ?string $domain = null): string
+    {
+        return self::all($domain)[$key] ?? '';
+    }
+
+    public static function title(?string $domain = null): string
+    {
+        $b = self::all($domain);
+        return $b['tagline'] !== '' ? "{$b['site_name']} - {$b['tagline']}" : $b['site_name'];
+    }
+
+    public static function save(array $data, ?string $domain = null): void
+    {
+        $prefix = $domain !== null && self::normalizeDomain($domain) !== ''
+            ? 'branding_d_' . self::normalizeDomain($domain) . '_'
+            : 'branding_';
+        foreach (self::DEFAULTS as $key => $_) {
+            if (array_key_exists($key, $data)) {
+                Settings::set($prefix . $key, (string) $data[$key]);
+            }
+        }
+    }
+
+    public static function logoPath(?string $domain = null): ?string
+    {
+        $file = self::get('logo_file', $domain);
+        if ($file !== '') {
+            $path = base_path(self::UPLOAD_DIR . '/' . basename($file));
+            if (is_file($path)) {
+                return $path;
+            }
+        }
+        $default = base_path(self::DEFAULT_LOGO);
+        return is_file($default) ? $default : null;
+    }
+
+    public static function faviconPath(?string $domain = null): ?string
+    {
+        $file = self::get('favicon_file', $domain);
+        if ($file !== '') {
+            $path = base_path(self::UPLOAD_DIR . '/' . basename($file));
+            if (is_file($path)) {
+                return $path;
+            }
+        }
+        $default = base_path(self::DEFAULT_FAVICON);
+        return is_file($default) ? $default : null;
+    }
+
+    public static function publicPayload(?string $domain = null): array
+    {
+        $b = self::all($domain);
+        $logo = self::logoPath($domain);
+        $favicon = self::faviconPath($domain);
+
+        return [
+            'site_name'      => $b['site_name'],
+            'tagline'        => $b['tagline'],
+            'title'          => self::title($domain),
+            'primary_color'  => $b['primary_color'],
+            'accent_color'   => $b['accent_color'],
+            'color_magenta'  => $b['color_magenta'],
+            'color_cyan'     => $b['color_cyan'],
+            'color_amber'    => $b['color_amber'],
+            'color_pink'     => $b['color_pink'],
+            'color_green'    => $b['color_green'],
+            'color_red'      => $b['color_red'],
+            'color_yellow'   => $b['color_yellow'],
+            'color_bg'       => $b['color_bg'],
+            'color_bg2'      => $b['color_bg2'],
+            'color_surface'  => $b['color_surface'],
+            'color_surface2' => $b['color_surface2'],
+            'color_text'     => $b['color_text'],
+            'color_text_dim' => $b['color_text_dim'],
+            'login_subtitle' => $b['login_subtitle'],
+            'footer_text'    => $b['footer_text'],
+            'logo_url'       => '/logo.png' . ($logo ? '?v=' . filemtime($logo) : ''),
+            'favicon_url'    => '/favicon.ico' . ($favicon ? '?v=' . filemtime($favicon) : ''),
+        ];
+    }
+
+    public static function cssVars(?string $domain = null): string
+    {
+        $b = self::all($domain);
+        $d = self::DEFAULTS;
+        $primary = self::hex($b['primary_color'], $d['primary_color']);
+        $map = [
+            '--brand-primary' => $primary,
+            '--brand-accent'  => self::hex($b['accent_color'], $d['accent_color']),
+            '--magenta'       => self::hex($b['color_magenta'], $d['color_magenta']),
+            '--cyan'          => self::hex($b['color_cyan'], $d['color_cyan']),
+            '--amber'         => self::hex($b['color_amber'], $d['color_amber']),
+            '--pink'          => self::hex($b['color_pink'], $d['color_pink']),
+            '--green'         => self::hex($b['color_green'], $d['color_green']),
+            '--red'           => self::hex($b['color_red'], $d['color_red']),
+            '--yellow'        => self::hex($b['color_yellow'], $d['color_yellow']),
+            '--void'          => self::hex($b['color_bg'], $d['color_bg']),
+            '--void-2'        => self::hex($b['color_bg2'], $d['color_bg2']),
+            '--ink'           => self::hex($b['color_surface'], $d['color_surface']),
+            '--ink-2'         => self::hex($b['color_surface2'], $d['color_surface2']),
+            '--paper'         => self::hex($b['color_text'], $d['color_text']),
+            '--paper-dim'     => self::hex($b['color_text_dim'], $d['color_text_dim']),
+        ];
+        $out = '';
+        foreach ($map as $var => $val) {
+            $out .= $var . ': ' . $val . '; ';
+        }
+        $out .= '--line: ' . self::rgba($primary, 0.16) . '; ';
+        return trim($out);
+    }
+
+    private static function hex(?string $value, string $default): string
+    {
+        $value = (string) $value;
+        return preg_match('/^#[0-9a-fA-F]{6}$/', $value) ? $value : $default;
+    }
+
+    private static function rgba(string $hex, float $alpha): string
+    {
+        $hex = ltrim($hex, '#');
+        $r = hexdec(substr($hex, 0, 2));
+        $g = hexdec(substr($hex, 2, 2));
+        $bl = hexdec(substr($hex, 4, 2));
+        return "rgba({$r}, {$g}, {$bl}, {$alpha})";
+    }
+}

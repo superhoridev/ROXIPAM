@@ -1,7 +1,12 @@
 <div class="page-head">
     <div><h1 class="page-title">Branding</h1><div class="page-sub">White-label Identity</div></div>
-    <div class="page-head-actions"><button class="btn btn-primary" id="brand-save"><i class="fa-solid fa-floppy-disk"></i> Save Branding</button></div>
+    <div class="page-head-actions" style="display:flex;gap:10px;align-items:center">
+        <label class="mono" style="font-size:12px;color:var(--paper-dim)">Editing:</label>
+        <select class="select" id="brand-domain" style="min-width:200px"><option value="">Default (all domains)</option></select>
+        <button class="btn btn-primary" id="brand-save"><i class="fa-solid fa-floppy-disk"></i> Save Branding</button>
+    </div>
 </div>
+<div id="brand-domain-hint" class="panel" style="margin-bottom:16px;display:none"><div class="panel-body" style="padding:12px 16px"><small class="muted"><i class="fa-solid fa-circle-info" style="margin-right:6px"></i><span id="brand-domain-hint-text"></span></small></div></div>
 <div class="grid-3">
     <div>
         <div class="panel">
@@ -14,12 +19,26 @@
             </div>
         </div>
         <div class="panel">
-            <div class="panel-head"><div class="panel-title"><i class="fa-solid fa-palette"></i> Colours</div></div>
+            <div class="panel-head"><div class="panel-title"><i class="fa-solid fa-palette"></i> Brand Colours</div></div>
             <div class="panel-body">
                 <div class="form-row">
-                    <div class="field"><label>Primary</label><div style="display:flex;gap:8px"><input type="color" id="b-primary_pick" style="width:46px;height:42px;padding:3px;background:var(--void-2);border:1px solid var(--line)"><input class="input mono" id="b-primary_color" placeholder="#ff2bd6"></div></div>
-                    <div class="field"><label>Accent</label><div style="display:flex;gap:8px"><input type="color" id="b-accent_pick" style="width:46px;height:42px;padding:3px;background:var(--void-2);border:1px solid var(--line)"><input class="input mono" id="b-accent_color" placeholder="#ff8a55"></div></div>
+                    <div class="field"><label>Primary</label><div style="display:flex;gap:8px"><input type="color" id="b-primary_pick" style="width:46px;height:42px;padding:3px;background:var(--void-2);border:1px solid var(--line)"><input class="input mono" id="b-primary_color" placeholder="#ff2bd6"><button class="btn btn-ghost btn-icon" title="Reset this colour" onclick="resetColor('primary_color')" style="flex:0 0 auto"><i class="fa-solid fa-rotate-left"></i></button></div></div>
+                    <div class="field"><label>Accent</label><div style="display:flex;gap:8px"><input type="color" id="b-accent_pick" style="width:46px;height:42px;padding:3px;background:var(--void-2);border:1px solid var(--line)"><input class="input mono" id="b-accent_color" placeholder="#ff8a55"><button class="btn btn-ghost btn-icon" title="Reset this colour" onclick="resetColor('accent_color')" style="flex:0 0 auto"><i class="fa-solid fa-rotate-left"></i></button></div></div>
                 </div>
+            </div>
+        </div>
+        <div class="panel">
+            <div class="panel-head"><div class="panel-title"><i class="fa-solid fa-swatchbook"></i> Theme Palette</div></div>
+            <div class="panel-body">
+                <p class="muted" style="margin-top:0;font-size:13px">These map to the accent colours used across the interface (status badges, links, charts). Reset any one without touching the rest.</p>
+                <div id="palette-grid" class="form-row" style="flex-wrap:wrap;gap:14px"></div>
+            </div>
+        </div>
+        <div class="panel">
+            <div class="panel-head"><div class="panel-title"><i class="fa-solid fa-fill-drip"></i> Background &amp; Text</div></div>
+            <div class="panel-body">
+                <p class="muted" style="margin-top:0;font-size:13px">The page and panel background shades and the text colours. Changing these alters the whole interface theme, so pick readable combinations. Reset any one individually.</p>
+                <div id="surface-grid" class="form-row" style="flex-wrap:wrap;gap:14px"></div>
             </div>
         </div>
         <div class="panel">
@@ -66,3 +85,26 @@
         </div>
     </div>
 </div>
+
+<div class="panel" style="margin-top:18px"><div class="panel-head"><div class="panel-title"><i class="fa-solid fa-globe"></i> Domains</div></div><div class="panel-body">
+    <div id="dom-not-ready" class="panel" style="display:none;margin-bottom:14px;border-color:var(--amber)"><div class="panel-body" style="padding:12px 16px"><small style="color:var(--amber)"><i class="fa-solid fa-triangle-exclamation" style="margin-right:6px"></i>The domains table does not exist yet. Run <span class="mono">php database/migrate.php</span> on the server, then reload this page.</small></div></div>
+    <p class="muted" style="margin-top:0">Add every domain this install answers on. Each domain can have its own branding (select it above). One database, one set of IPs, different white-labeling per domain.</p>
+    <div class="form-row" style="align-items:flex-end">
+        <div class="field"><label>Domain</label><input class="input mono" id="dom-name" placeholder="ipam.acme.example"></div>
+        <div class="field" style="flex:0 0 auto"><label class="check-opt"><input type="checkbox" id="dom-primary"> Primary</label></div>
+        <div class="field" id="dom-provision-row" style="flex:0 0 auto;display:none"><label class="check-opt"><input type="checkbox" id="dom-provision"> Provision now (nginx + SSL)</label></div>
+        <div class="field" style="flex:0 0 auto"><button class="btn btn-primary" id="dom-add"><i class="fa-solid fa-plus"></i> Add Domain</button></div>
+    </div>
+    <p class="muted" id="dom-provision-note" style="display:none;font-size:13px"><i class="fa-solid fa-circle-info" style="margin-right:6px"></i>Auto-provisioning is off. Set <span class="mono">PROVISION_ENABLED=true</span> and install the sudoers rule (see README) to enable one-click nginx + SSL setup. Until then, use the config generator below.</p>
+    <div id="dom-list"><div class="loading"><span class="spinner"></span> Loading domains</div></div>
+</div></div>
+
+<div class="panel" style="margin-top:18px"><div class="panel-head"><div class="panel-title"><i class="fa-solid fa-server"></i> Nginx Config Generator</div></div><div class="panel-body">
+    <p class="muted" style="margin-top:0">Generates an nginx config (PHP-FPM) with an HTTP to HTTPS redirect and TLS block per domain, plus the certbot commands to issue Let's Encrypt certificates.</p>
+    <div class="form-row">
+        <div class="field"><label>Web Root</label><input class="input mono" id="ng-root" value="/var/www/ipam/public"></div>
+        <div class="field"><label>PHP-FPM Socket/Port</label><input class="input mono" id="ng-fpm" value="unix:/run/php/php8.3-fpm.sock"><small>e.g. unix:/run/php/php8.3-fpm.sock or 127.0.0.1:9000</small></div>
+        <div class="field"><label>Let's Encrypt Email</label><input class="input mono" id="ng-email" placeholder="admin@example.com"></div>
+    </div>
+    <button class="btn btn-primary" id="ng-download"><i class="fa-solid fa-download"></i> Download nginx config</button>
+</div></div>

@@ -109,6 +109,15 @@ final class Database
         self::connection()->exec($sql);
     }
 
+    public static function tableExists(string $table): bool
+    {
+        $row = self::get(
+            'SELECT 1 AS ok FROM INFORMATION_SCHEMA.TABLES WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = ?',
+            [$table]
+        );
+        return $row !== null;
+    }
+
     public static function transaction(callable $fn): mixed
     {
         $pdo = self::connection();

@@ -14,7 +14,7 @@
         <dl class="kv">
           <dt>Status</dt><dd>${statusBadge(ip.status)}</dd>
           <dt>Server</dt><dd>${ip.vserver ? `<span class="badge badge-blue"><i class="fa-solid fa-server" style="margin-right:5px"></i>${esc(ip.vserver)}</span>` : '<span class="muted">-</span>'}</dd>
-          <dt>VM ID</dt><dd>${ip.vmid ? (ip.virtualizor_link ? `<a href="${esc(ip.virtualizor_link)}" target="_blank" rel="noopener" class="mono">${esc(ip.vmid)} <i class="fa-solid fa-up-right-from-square" style="font-size:10px"></i></a>` : `<span class="mono">${esc(ip.vmid)}</span>`) : '<span class="muted">-</span>'}</dd>
+          <dt>VM ID</dt><dd>${ip.vmid ? ((window.APP && window.APP.isAdmin) ? `<a href="#" onclick="vpsSSO(${ip.id}, event)" class="mono" title="Open in Virtualizor (managevps)">${esc(ip.vmid)} <i class="fa-solid fa-up-right-from-square" style="font-size:10px"></i></a>` : `<span class="mono">${esc(ip.vmid)}</span>`) : '<span class="muted">-</span>'}</dd>
           <dt>vName</dt><dd>${ip.vname ? `<span style="color:var(--magenta)">${esc(ip.vname)}</span>` : '<span class="muted">-</span>'}</dd>
           <dt>Hostname</dt><dd>${esc(ip.hostname || '-')}</dd>
           <dt>OS</dt><dd>${osBadge(ip.os)}</dd>

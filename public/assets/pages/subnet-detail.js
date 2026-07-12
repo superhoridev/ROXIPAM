@@ -22,7 +22,16 @@
   function render() {
     const f = document.getElementById('sd-filter').value.toLowerCase();
     const st = document.getElementById('sd-status').value;
-    const rows = allIps.filter(ip => (!st || ip.status === st) && (!f || ip.ip.includes(f) || (ip.hostname || '').toLowerCase().includes(f)));
+    const rows = allIps.filter(ip => {
+      if (st && ip.status !== st) return false;
+      if (!f) return true;
+      return ip.ip.includes(f)
+        || (ip.hostname || '').toLowerCase().includes(f)
+        || (ip.vname || '').toLowerCase().includes(f)
+        || (ip.vmid || '').toString().toLowerCase().includes(f)
+        || (ip.vserver || '').toLowerCase().includes(f)
+        || (ip.os || '').toLowerCase().includes(f);
+    });
     const box = document.getElementById('ip-table');
     if (!rows.length) { box.innerHTML = '<div class="empty"><i class="fa-solid fa-network-wired"></i>No matching IPs</div>'; return; }
     let html = '<div class="table-wrap"><table class="grid"><thead><tr><th>IP</th><th>Server</th><th>VM ID</th><th>vName</th><th>Hostname</th><th>Status</th><th>OS</th><th>Open Ports</th><th>Tags</th><th>Last Seen</th><th style="text-align:right">Actions</th></tr></thead><tbody>';
@@ -30,7 +39,7 @@
       html += `<tr>
         <td class="ip-cell clickable" onclick="window.location='/ip/detail?id=${ip.id}'">${esc(ip.ip)}${ip.ping_monitored ? ' <i class="fa-solid fa-heart-pulse" style="color:var(--magenta);font-size:11px" title="Ping monitored"></i>' : ''}</td>
         <td>${ip.vserver ? `<span class="badge badge-blue" style="font-size:11px">${esc(ip.vserver)}</span>` : '<span class="muted">-</span>'}</td>
-        <td>${ip.vmid ? `<span class="mono" style="font-size:12px;color:var(--cyan)">${esc(ip.vmid)}</span>` : '<span class="muted">-</span>'}</td>
+        <td>${ip.vmid ? ((window.APP && window.APP.isAdmin) ? `<a href="#" onclick="vpsSSO(${ip.id}, event)" class="mono" style="font-size:12px;color:var(--cyan)" title="Open in Virtualizor">${esc(ip.vmid)}</a>` : `<span class="mono" style="font-size:12px;color:var(--cyan)">${esc(ip.vmid)}</span>`) : '<span class="muted">-</span>'}</td>
         <td>${ip.vname ? `<span style="color:var(--magenta)">${esc(ip.vname)}</span>` : '<span class="muted">-</span>'}</td>
         <td>${esc(ip.hostname || '') || '<span class="muted">-</span>'}</td>
         <td>${statusBadge(ip.status)}</td>
