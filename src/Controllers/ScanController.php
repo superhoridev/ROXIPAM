@@ -3,6 +3,7 @@
 namespace App\Controllers;
 
 use App\Support\Audit;
+use App\Support\Acl;
 use App\Support\Auth;
 use App\Support\Database;
 use App\Support\Http;
@@ -12,7 +13,7 @@ final class ScanController
 {
     public function store(): void
     {
-        Auth::requireAdmin();
+        Acl::require('scans', 'execute');
         $target = Http::input('target');
         if (!$target) {
             Http::error('Target is required (IP or CIDR)', 400);
@@ -49,26 +50,32 @@ final class ScanController
 
     public function index(): void
     {
-        Auth::requireAdmin();
+        Acl::require('scans', 'read');
         $limit = (int) Http::query('limit', 20);
         Http::json(Database::all('SELECT * FROM scan_jobs ORDER BY id DESC LIMIT ?', [$limit]));
     }
 
     public function show(string $id): void
     {
-        Auth::requireAdmin();
+        Acl::require('scans', 'read');
         $scan = Database::get('SELECT * FROM scan_jobs WHERE id = ?', [$id]);
         if (!$scan) {
             Http::error('Scan job not found', 404);
         }
         $scan['scan_params'] = !empty($scan['scan_params']) ? json_decode((string) $scan['scan_params'], true) : null;
         $scan['result_summary'] = !empty($scan['result_summary']) ? json_decode((string) $scan['result_summary'], true) : null;
+        if (!Acl::can('scans', 'execute')) {
+            $scan['scan_params'] = null;
+            if (is_array($scan['result_summary'])) {
+                unset($scan['result_summary']['nmap_output']);
+            }
+        }
         Http::json($scan);
     }
 
     public function stream(string $id): void
     {
-        Auth::requireAdmin();
+        Acl::require('scans', 'execute');
 
         @ini_set('zlib.output_compression', '0');
         while (ob_get_level() > 0) {

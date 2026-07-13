@@ -1,0 +1,144 @@
+<?php
+
+declare(strict_types=1);
+
+namespace App\Support;
+
+final class Acl
+{
+    public const RESOURCES = [
+        'subnets'     => 'Subnets',
+        'ips'         => 'IP Addresses',
+        'scans'       => 'Scans',
+        'groups'      => 'Groups',
+        'tags'        => 'Tags',
+        'history'     => 'History',
+        'audit'       => 'Audit Log',
+        'ping'        => 'Ping Monitor',
+        'tools'       => 'Network Tools',
+        'ports'       => 'Custom Ports',
+        'virtualizor' => 'Virtualizor',
+        'settings'    => 'Settings',
+        'branding'    => 'Branding',
+        'users'       => 'Users',
+        'apikeys'     => 'API Keys',
+    ];
+
+    public const ACTIONS = ['read', 'write', 'execute'];
+
+    private const SYSTEM_ROLES = ['admin', 'operator', 'viewer', 'client'];
+
+    private static ?array $cache = null;
+
+    private static function defaults(): array
+    {
+        $all = ['read' => true, 'write' => true, 'execute' => true];
+        $ro = ['read' => true, 'write' => false, 'execute' => false];
+        $none = ['read' => false, 'write' => false, 'execute' => false];
+
+        $operator = [];
+        foreach (self::RESOURCES as $res => $_) {
+            $operator[$res] = ['read' => true, 'write' => true, 'execute' => true];
+        }
+        foreach (['users', 'apikeys', 'branding', 'settings', 'virtualizor'] as $res) {
+            $operator[$res] = $none;
+        }
+
+        $viewer = [];
+        foreach (self::RESOURCES as $res => $_) {
+            $viewer[$res] = $ro;
+        }
+        foreach (['groups', 'tags', 'audit', 'ports', 'virtualizor', 'settings', 'branding', 'users', 'apikeys'] as $res) {
+            $viewer[$res] = $none;
+        }
+        $viewer['scans'] = ['read' => true, 'write' => false, 'execute' => false];
+
+        $client = [];
+        foreach (self::RESOURCES as $res => $_) {
+            $client[$res] = $none;
+        }
+        $client['ips'] = $ro;
+
+        return [
+            'operator' => $operator,
+            'viewer'   => $viewer,
+            'client'   => $client,
+        ];
+    }
+
+    private static function load(): array
+    {
+        if (self::$cache !== null) {
+            return self::$cache;
+        }
+        $matrix = self::defaults();
+        if (Database::tableExists('role_permissions')) {
+            foreach (Database::all('SELECT role, resource, action, allowed FROM role_permissions') as $row) {
+                $matrix[$row['role']][$row['resource']][$row['action']] = (bool) $row['allowed'];
+            }
+        }
+        self::$cache = $matrix;
+        return $matrix;
+    }
+
+    public static function clearCache(): void
+    {
+        self::$cache = null;
+    }
+
+    public static function allows(string $role, string $resource, string $action): bool
+    {
+        if ($role === 'admin') {
+            return true;
+        }
+        $matrix = self::load();
+        return (bool) ($matrix[$role][$resource][$action] ?? false);
+    }
+
+    public static function can(string $resource, string $action): bool
+    {
+        return self::allows((string) (Auth::role() ?? ''), $resource, $action);
+    }
+
+    public static function require(string $resource, string $action): void
+    {
+        Auth::requireAuth();
+        if (!self::can($resource, $action)) {
+            Http::error('You do not have permission to ' . $action . ' ' . ($resource) . '.', 403);
+        }
+    }
+
+    public static function roles(): array
+    {
+        $roles = [];
+        foreach (self::SYSTEM_ROLES as $r) {
+            $roles[$r] = ['name' => $r, 'label' => ucfirst($r), 'is_system' => true];
+        }
+        if (Database::tableExists('roles')) {
+            foreach (Database::all('SELECT name, label, is_system FROM roles ORDER BY name') as $row) {
+                $roles[$row['name']] = ['name' => $row['name'], 'label' => $row['label'], 'is_system' => (bool) $row['is_system']];
+            }
+        }
+        return array_values($roles);
+    }
+
+    public static function isSystemRole(string $role): bool
+    {
+        return in_array($role, self::SYSTEM_ROLES, true);
+    }
+
+    public static function matrix(): array
+    {
+        $out = [];
+        foreach (self::roles() as $role) {
+            $name = $role['name'];
+            $out[$name] = [];
+            foreach (self::RESOURCES as $res => $_) {
+                foreach (self::ACTIONS as $act) {
+                    $out[$name][$res][$act] = self::allows($name, $res, $act);
+                }
+            }
+        }
+        return $out;
+    }
+}

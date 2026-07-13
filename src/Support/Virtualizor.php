@@ -147,13 +147,14 @@ final class Virtualizor
 
         $url = "https://{$host}:4085/index.php?act=sso&api=json&adminapikey={$key}&adminapipass={$pass}&apikey={$key}&apipass={$pass}";
         $ch = curl_init($url);
+        $verify = env('VIRTUALIZOR_VERIFY_TLS', true) !== false;
         curl_setopt_array($ch, [
             CURLOPT_RETURNTRANSFER => true,
             CURLOPT_FOLLOWLOCATION => false,
             CURLOPT_TIMEOUT        => 20,
             CURLOPT_CONNECTTIMEOUT => 10,
-            CURLOPT_SSL_VERIFYPEER => false,
-            CURLOPT_SSL_VERIFYHOST => 0,
+            CURLOPT_SSL_VERIFYPEER => $verify,
+            CURLOPT_SSL_VERIFYHOST => $verify ? 2 : 0,
         ]);
         $body = curl_exec($ch);
         $status = curl_getinfo($ch, CURLINFO_HTTP_CODE);
@@ -173,16 +174,15 @@ final class Virtualizor
                             break;
                         }
                     }
-                    if ($ssoUrl === null && !empty($json['token_key'])) {
+                    if ($ssoUrl === null && !empty($json['token_key']) && !empty($json['sid'])) {
                         $tokenKey = rawurlencode((string) $json['token_key']);
-                        return ['ok' => true, 'url' => "https://{$host}:4085/{$tokenKey}/index.php?act=" . self::vpsAct() . '&vpsid=' . rawurlencode($vmid), 'sso' => true];
+                        $sid = rawurlencode((string) $json['sid']);
+                        return ['ok' => true, 'url' => "https://{$host}:4085/{$tokenKey}/index.php?as={$sid}", 'sso' => true];
                     }
                 }
             }
             if ($ssoUrl !== null) {
-                $sep = str_contains($ssoUrl, '?') ? '&' : '?';
-                $target = $ssoUrl . $sep . 'act=' . self::vpsAct() . '&vpsid=' . rawurlencode($vmid);
-                return ['ok' => true, 'url' => $target, 'sso' => true];
+                return ['ok' => true, 'url' => $ssoUrl, 'sso' => true];
             }
         }
 
@@ -197,13 +197,14 @@ final class Virtualizor
         $url = "https://{$host}:4085/index.php?adminapikey={$key}&adminapipass={$pass}&act=vs&api=json&apikey={$key}&apipass={$pass}";
 
         $ch = curl_init($url);
+        $verify = env('VIRTUALIZOR_VERIFY_TLS', true) !== false;
         curl_setopt_array($ch, [
             CURLOPT_RETURNTRANSFER => true,
             CURLOPT_FOLLOWLOCATION => true,
             CURLOPT_TIMEOUT        => 25,
             CURLOPT_CONNECTTIMEOUT => 10,
-            CURLOPT_SSL_VERIFYPEER => false,
-            CURLOPT_SSL_VERIFYHOST => 0,
+            CURLOPT_SSL_VERIFYPEER => $verify,
+            CURLOPT_SSL_VERIFYHOST => $verify ? 2 : 0,
         ]);
         $body = curl_exec($ch);
         $status = curl_getinfo($ch, CURLINFO_HTTP_CODE);

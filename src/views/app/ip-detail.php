@@ -2,6 +2,9 @@
     <div><h1 class="page-title mono" id="ipd-title">-</h1><div class="page-sub" id="ipd-sub">Loading...</div></div>
     <div class="page-head-actions">
         <button class="btn btn-ghost" id="ipd-back"><i class="fa-solid fa-arrow-left"></i> Back</button>
+        <?php if (\App\Support\Acl::can('tools', 'execute')): ?>
+        <button class="btn btn-ghost" id="ipd-trace"><i class="fa-solid fa-route"></i> Traceroute</button>
+        <?php endif; ?>
         <button class="btn btn-ghost" id="ipd-ping"><i class="fa-solid fa-heart-pulse"></i> Ping Monitor</button>
     </div>
 </div>

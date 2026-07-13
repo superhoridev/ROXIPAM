@@ -3,6 +3,7 @@
 namespace App\Controllers;
 
 use App\Support\Audit;
+use App\Support\Acl;
 use App\Support\Auth;
 use App\Support\Database;
 use App\Support\Http;
@@ -11,12 +12,54 @@ use App\Support\IpUtils;
 final class IpController
 {
 
+    public function all(): void
+    {
+        Acl::require('ips', 'read');
+
+        $page = max(1, (int) Http::query('page', 1));
+        $limit = min(200, max(1, (int) Http::query('limit', 50)));
+        $offset = ($page - 1) * $limit;
+
+        $where = 'WHERE 1=1';
+        $params = [];
+
+        if ($status = Http::query('status')) {
+            $where .= ' AND ia.status = ?';
+            $params[] = $status;
+        }
+        if ($os = Http::query('os')) {
+            $where .= ' AND ia.os = ?';
+            $params[] = $os;
+        }
+        if ($search = Http::query('search')) {
+            $where .= ' AND (ia.ip LIKE ? OR ia.hostname LIKE ? OR ia.os LIKE ? OR ia.open_ports LIKE ? OR ia.vname LIKE ? OR ia.vmid LIKE ? OR ia.vserver LIKE ?)';
+            $like = "%{$search}%";
+            $params = array_merge($params, [$like, $like, $like, $like, $like, $like, $like]);
+        }
+
+        $total = (int) Database::scalar("SELECT COUNT(*) FROM ip_addresses ia {$where}", $params, 0);
+        $rows = Database::all(
+            "SELECT ia.id, ia.ip, ia.hostname, ia.status, ia.os, ia.vmid, ia.vname, ia.vserver, s.name AS subnet_name
+             FROM ip_addresses ia
+             LEFT JOIN subnets s ON s.id = ia.subnet_id
+             {$where}
+             ORDER BY INET_ATON(ia.ip) ASC LIMIT ? OFFSET ?",
+            [...$params, $limit, $offset]
+        );
+
+        Http::json([
+            'ips' => $rows,
+            'pagination' => ['page' => $page, 'limit' => $limit, 'total' => $total, 'totalPages' => (int) ceil($total / max(1, $limit))],
+        ]);
+    }
+
     public function listForSubnet(string $subnetId): void
     {
         Auth::requireAuth();
         if (Auth::role() === 'client') {
             Http::error('Access denied', 403);
         }
+        Acl::require('ips', 'read');
         $subnet = Database::get('SELECT * FROM subnets WHERE id = ?', [$subnetId]);
         if (!$subnet) {
             Http::error('Subnet not found', 404);
@@ -69,6 +112,9 @@ final class IpController
     public function show(string $id): void
     {
         Auth::requireAuth();
+        if (Auth::role() !== 'client') {
+            Acl::require('ips', 'read');
+        }
         $ip = Database::get(
             'SELECT ip_addresses.*, subnets.name AS subnet_name, subnets.cidr AS subnet_cidr
              FROM ip_addresses JOIN subnets ON subnets.id = ip_addresses.subnet_id
@@ -92,7 +138,7 @@ final class IpController
 
     public function bulkUpdate(): void
     {
-        Auth::requireAdmin();
+        Acl::require('ips', 'write');
         $ids = Http::input('ids');
         $status = Http::input('status');
         $notes = Http::input('notes');
@@ -140,8 +186,8 @@ final class IpController
             Http::json(Database::get('SELECT * FROM ip_addresses WHERE id = ?', [$ip['id']]));
         }
 
-        if (!in_array(Auth::role(), ['admin', 'operator'], true)) {
-            Http::error('Admin or operator access required', 403);
+        if (!Acl::can('ips', 'write')) {
+            Http::error('You do not have permission to write IP Addresses.', 403);
         }
 
         $hostname = Http::input('hostname');
@@ -171,7 +217,7 @@ final class IpController
 
     public function store(): void
     {
-        Auth::requireAdmin();
+        Acl::require('ips', 'write');
         $subnetId = Http::input('subnet_id');
         $ip = Http::input('ip');
         $hostname = Http::input('hostname', '');
@@ -203,7 +249,7 @@ final class IpController
 
     public function destroy(string $id): void
     {
-        Auth::requireAdmin();
+        Acl::require('ips', 'write');
         $ip = Database::get('SELECT * FROM ip_addresses WHERE id = ?', [$id]);
         if (!$ip) {
             Http::error('IP not found', 404);
@@ -215,7 +261,7 @@ final class IpController
 
     public function import(): void
     {
-        Auth::requireAdmin();
+        Acl::require('ips', 'write');
         $subnetId = Http::input('subnet_id');
         $ips = Http::input('ips');
         if (!$subnetId || !is_array($ips)) {

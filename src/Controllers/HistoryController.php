@@ -2,6 +2,7 @@
 
 namespace App\Controllers;
 
+use App\Support\Acl;
 use App\Support\Auth;
 use App\Support\Database;
 use App\Support\Http;
@@ -11,7 +12,7 @@ final class HistoryController
 
     public function forIp(string $ipId): void
     {
-        Auth::requireAuth();
+        Acl::require('history', 'read');
         if (Auth::role() === 'client') {
             $this->assertClientOwnsIp((int) $ipId);
         }
@@ -24,7 +25,7 @@ final class HistoryController
 
     public function recent(): void
     {
-        Auth::requireAuth();
+        Acl::require('history', 'read');
         if (Auth::role() === 'client') {
             Http::error('Access denied', 403);
         }
@@ -84,7 +85,7 @@ final class HistoryController
 
     public function stats(): void
     {
-        Auth::requireAuth();
+        Acl::require('history', 'read');
         if (Auth::role() === 'client') {
             Http::error('Access denied', 403);
         }
@@ -117,7 +118,7 @@ final class HistoryController
 
     public function timeline(): void
     {
-        Auth::requireAuth();
+        Acl::require('history', 'read');
         if (Auth::role() === 'client') {
             Http::error('Access denied', 403);
         }
@@ -136,10 +137,7 @@ final class HistoryController
 
     public function export(): void
     {
-        Auth::requireAuth();
-        if (Auth::role() !== 'admin') {
-            Http::error('Admin access required', 403);
-        }
+        Acl::require('history', 'read');
         $format = Http::query('format', 'csv');
         $days = (int) Http::query('days', 30);
 
@@ -171,10 +169,7 @@ final class HistoryController
 
     public function exportSubnet(string $id): void
     {
-        Auth::requireAuth();
-        if (Auth::role() !== 'admin') {
-            Http::error('Admin access required', 403);
-        }
+        Acl::require('history', 'read');
         $subnet = Database::get('SELECT * FROM subnets WHERE id = ?', [$id]);
         if (!$subnet) {
             Http::error('Subnet not found', 404);
@@ -209,10 +204,7 @@ final class HistoryController
 
     public function exportAll(): void
     {
-        Auth::requireAuth();
-        if (Auth::role() !== 'admin') {
-            Http::error('Admin access required', 403);
-        }
+        Acl::require('history', 'read');
         $subnets = Database::all('SELECT * FROM subnets ORDER BY name');
         $allData = array_map(function ($s) {
             $s['ips'] = Database::all('SELECT * FROM ip_addresses WHERE subnet_id = ? ORDER BY INET_ATON(ip)', [$s['id']]);
@@ -239,7 +231,7 @@ final class HistoryController
 
     public function scanDiff(): void
     {
-        Auth::requireAuth();
+        Acl::require('history', 'read');
         if (Auth::role() === 'client') {
             Http::error('Access denied', 403);
         }

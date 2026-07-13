@@ -3,6 +3,7 @@
 namespace App\Controllers;
 
 use App\Support\Audit;
+use App\Support\Acl;
 use App\Support\Auth;
 use App\Support\Http;
 use App\Support\IpUtils;
@@ -11,7 +12,7 @@ final class ToolController
 {
     public function traceroute(): void
     {
-        Auth::requireAdmin();
+        Acl::require('tools', 'execute');
         $target = (string) Http::query('ip', '');
         if (!$target || !IpUtils::isValidIPv4($target)) {
             Http::error('Valid IPv4 address is required', 400);

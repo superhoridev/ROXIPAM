@@ -3,6 +3,7 @@
 namespace App\Controllers;
 
 use App\Support\Audit;
+use App\Support\Acl;
 use App\Support\Auth;
 use App\Support\Database;
 use App\Support\Http;
@@ -11,7 +12,7 @@ final class ApiKeyController
 {
     public function index(): void
     {
-        Auth::requireAdmin();
+        Acl::require('apikeys', 'read');
         Http::json(Database::all(
             'SELECT ak.id, ak.name, ak.prefix, ak.last_used, ak.created_at, u.username
              FROM api_keys ak JOIN users u ON u.id = ak.user_id
@@ -21,7 +22,7 @@ final class ApiKeyController
 
     public function store(): void
     {
-        Auth::requireAdmin();
+        Acl::require('apikeys', 'write');
         $name = Http::input('name');
         if (!$name) {
             Http::error('Key name is required', 400);
@@ -48,7 +49,7 @@ final class ApiKeyController
 
     public function destroy(string $id): void
     {
-        Auth::requireAdmin();
+        Acl::require('apikeys', 'write');
         $key = Database::get('SELECT * FROM api_keys WHERE id = ?', [$id]);
         if (!$key) {
             Http::error('API key not found', 404);

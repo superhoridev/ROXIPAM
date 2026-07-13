@@ -94,6 +94,70 @@
     }
   } catch (e) { document.getElementById('activity').innerHTML = '<div class="empty">Could not load activity</div>'; }
 
+  initAllIpsList();
+
+  function initAllIpsList() {
+    const listBox = document.getElementById('all-ips-list');
+    if (!listBox) return;
+    const searchInput = document.getElementById('aip-search');
+    const statusSel = document.getElementById('aip-status');
+    const osSel = document.getElementById('aip-os');
+    const footer = document.getElementById('all-ips-footer');
+    const countLabel = document.getElementById('aip-count');
+    const prevBtn = document.getElementById('aip-prev');
+    const nextBtn = document.getElementById('aip-next');
+    let page = 1, totalPages = 1, timer = null;
+
+    async function fetchList() {
+      try {
+        const params = new URLSearchParams({ page: String(page), limit: '50' });
+        const q = searchInput.value.trim();
+        if (q) params.set('search', q);
+        if (statusSel.value) params.set('status', statusSel.value);
+        if (osSel && osSel.value) params.set('os', osSel.value);
+        const d = await API.get('/api/ips/all?' + params.toString());
+        renderList(d.ips || []);
+        const pg = d.pagination || { total: 0, page: 1, totalPages: 1 };
+        totalPages = pg.totalPages || 1;
+        page = pg.page || 1;
+        countLabel.textContent = pg.total + ' IP' + (pg.total === 1 ? '' : 's') + ' · page ' + page + ' of ' + totalPages;
+        footer.style.display = pg.total > 0 ? '' : 'none';
+        prevBtn.disabled = page <= 1;
+        nextBtn.disabled = page >= totalPages;
+      } catch (e) {
+        listBox.innerHTML = '<div class="empty">Could not load IPs</div>';
+        footer.style.display = 'none';
+      }
+    }
+
+    function renderList(ips) {
+      if (!ips.length) { listBox.innerHTML = '<div class="empty"><i class="fa-solid fa-network-wired"></i>No matching IP addresses</div>'; return; }
+      let html = '<table class="grid"><thead><tr><th>IP Address</th><th>Hostname</th><th>Status</th><th>OS</th><th>VM ID</th><th>Server</th><th>Subnet</th></tr></thead><tbody>';
+      ips.forEach(ip => {
+        const statusColor = ip.status === 'in_use' ? 'var(--green)' : (ip.status === 'reserved' ? 'var(--amber)' : 'var(--paper-dim)');
+        const statusLabel = ip.status === 'in_use' ? 'In Use' : (ip.status === 'reserved' ? 'Reserved' : 'Free');
+        html += `<tr style="cursor:pointer" onclick="window.location='/ip/detail?id=${ip.id}'">
+          <td class="mono" style="font-weight:600;color:var(--cyan)">${esc(ip.ip)}</td>
+          <td>${ip.hostname ? esc(ip.hostname) : '<span class="muted">-</span>'}</td>
+          <td><span style="color:${statusColor}">${statusLabel}</span></td>
+          <td>${ip.os ? osBadge(ip.os) : '<span class="muted">-</span>'}</td>
+          <td class="mono muted" style="font-size:12px">${ip.vmid ? esc(ip.vmid) : '-'}</td>
+          <td class="muted">${ip.vserver ? esc(ip.vserver) : ''}</td>
+          <td class="muted">${esc(ip.subnet_name || '-')}</td>
+        </tr>`;
+      });
+      html += '</tbody></table>';
+      listBox.innerHTML = html;
+    }
+
+    searchInput.addEventListener('input', () => { clearTimeout(timer); timer = setTimeout(() => { page = 1; fetchList(); }, 250); });
+    statusSel.addEventListener('change', () => { page = 1; fetchList(); });
+    if (osSel) osSel.addEventListener('change', () => { page = 1; fetchList(); });
+    prevBtn.addEventListener('click', () => { if (page > 1) { page--; fetchList(); } });
+    nextBtn.addEventListener('click', () => { if (page < totalPages) { page++; fetchList(); } });
+    fetchList();
+  }
+
   function renderTrends(series) {
     const box = document.getElementById('trends-chart');
     const W = 900, H = 200, pad = 30;
@@ -230,5 +294,7 @@
       const panel = node ? node.closest('.panel') : null;
       if (panel) panel.style.display = 'none';
     });
+    const allIps = document.getElementById('all-ips-panel');
+    if (allIps) allIps.style.display = 'none';
   }
 })();

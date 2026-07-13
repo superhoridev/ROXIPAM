@@ -2,6 +2,7 @@
 
 namespace App\Controllers;
 
+use App\Support\Acl;
 use App\Support\Auth;
 use App\Support\Database;
 use App\Support\Http;
@@ -10,13 +11,13 @@ final class PortController
 {
     public function index(): void
     {
-        Auth::requireAdmin();
+        Acl::require('ports', 'read');
         Http::json(Database::all('SELECT * FROM custom_ports ORDER BY port ASC'));
     }
 
     public function store(): void
     {
-        Auth::requireAdmin();
+        Acl::require('ports', 'write');
         $port = Http::input('port');
         $service = Http::input('service');
         $product = Http::input('product');
@@ -51,7 +52,7 @@ final class PortController
 
     public function destroy(string $id): void
     {
-        Auth::requireAdmin();
+        Acl::require('ports', 'write');
         Database::run('DELETE FROM custom_ports WHERE id = ?', [$id]);
         Http::json(['success' => true]);
     }

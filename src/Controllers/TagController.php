@@ -3,6 +3,7 @@
 namespace App\Controllers;
 
 use App\Support\Audit;
+use App\Support\Acl;
 use App\Support\Auth;
 use App\Support\Database;
 use App\Support\Http;
@@ -11,7 +12,7 @@ final class TagController
 {
     public function index(): void
     {
-        Auth::requireAuth();
+        Acl::require('tags', 'read');
         $tags = Database::all('SELECT * FROM tags ORDER BY name ASC');
         $result = array_map(function ($t) {
             $t['usage_count'] = (int) Database::scalar('SELECT COUNT(*) FROM ip_tags WHERE tag_id = ?', [$t['id']], 0);
@@ -22,7 +23,7 @@ final class TagController
 
     public function store(): void
     {
-        Auth::requireAdmin();
+        Acl::require('tags', 'write');
         $name = Http::input('name');
         $color = Http::input('color', '#6c63ff') ?: '#6c63ff';
         if (!$name) {
@@ -38,7 +39,7 @@ final class TagController
 
     public function destroy(string $id): void
     {
-        Auth::requireAdmin();
+        Acl::require('tags', 'write');
         $tag = Database::get('SELECT * FROM tags WHERE id = ?', [$id]);
         if (!$tag) {
             Http::error('Tag not found', 404);
@@ -50,7 +51,7 @@ final class TagController
 
     public function assign(string $ipId): void
     {
-        Auth::requireAdmin();
+        Acl::require('tags', 'write');
         $tagIds = Http::input('tag_ids');
         if (!is_array($tagIds)) {
             Http::error('tag_ids array required', 400);
@@ -65,14 +66,14 @@ final class TagController
 
     public function unassign(string $ipId, string $tagId): void
     {
-        Auth::requireAdmin();
+        Acl::require('tags', 'write');
         Database::run('DELETE FROM ip_tags WHERE ip_id = ? AND tag_id = ?', [$ipId, $tagId]);
         Http::json(['ok' => true]);
     }
 
     public function forIp(string $ipId): void
     {
-        Auth::requireAuth();
+        Acl::require('tags', 'read');
         Http::json(Database::all(
             'SELECT t.* FROM tags t JOIN ip_tags it ON it.tag_id = t.id WHERE it.ip_id = ? ORDER BY t.name',
             [$ipId]

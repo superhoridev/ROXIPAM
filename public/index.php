@@ -9,6 +9,16 @@ use Bramus\Router\Router;
 
 Auth::boot();
 
+if (!headers_sent()) {
+    header('X-Content-Type-Options: nosniff');
+    header('X-Frame-Options: SAMEORIGIN');
+    header('Referrer-Policy: strict-origin-when-cross-origin');
+    header('X-XSS-Protection: 0');
+    if (str_starts_with((string) env('APP_URL', ''), 'https://')) {
+        header('Strict-Transport-Security: max-age=31536000; includeSubDomains');
+    }
+}
+
 $origin = $_SERVER['HTTP_ORIGIN'] ?? '';
 $allowed = array_filter(array_map('trim', explode(',', (string) env('CORS_ORIGINS', ''))));
 if ($origin && in_array($origin, $allowed, true)) {

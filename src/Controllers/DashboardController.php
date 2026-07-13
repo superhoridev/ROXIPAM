@@ -61,14 +61,17 @@ final class DashboardController
 
     public function index(): void
     {
-        Auth::requireRole('admin', 'operator', 'viewer');
+        Auth::requireAuth();
+        if (Auth::role() === 'client') {
+            Http::error('Not available for client accounts', 403);
+        }
         $subnets = Database::all('SELECT * FROM subnets ORDER BY name');
 
         $totalIps = 0;
         $usedIps = 0;
         $reservedIps = 0;
         $subnetUsage = [];
-        $osDistribution = ['windows' => 0, 'linux' => 0, 'ubuntu' => 0, 'debian' => 0, 'centos' => 0, 'proxmox' => 0, 'other' => 0, 'unknown' => 0];
+        $osDistribution = ['windows' => 0, 'linux' => 0, 'ubuntu' => 0, 'debian' => 0, 'centos' => 0, 'almalinux' => 0, 'rocky' => 0, 'fedora' => 0, 'alpine' => 0, 'freebsd' => 0, 'proxmox' => 0, 'other' => 0, 'unknown' => 0];
 
         foreach ($subnets as $s) {
             $total = IpUtils::getHostCount($s['cidr']);
@@ -111,7 +114,10 @@ final class DashboardController
 
     public function activity(): void
     {
-        Auth::requireRole('admin', 'operator', 'viewer');
+        Auth::requireAuth();
+        if (Auth::role() === 'client') {
+            Http::error('Not available for client accounts', 403);
+        }
         $limit = (int) Http::query('limit', 20);
 
         $audit = Database::all(
@@ -145,7 +151,10 @@ final class DashboardController
 
     public function trends(): void
     {
-        Auth::requireRole('admin', 'operator', 'viewer');
+        Auth::requireAuth();
+        if (Auth::role() === 'client') {
+            Http::error('Not available for client accounts', 403);
+        }
         $days = (int) Http::query('days', 7);
 
         $onlinePerDay = Database::all(
@@ -188,7 +197,10 @@ final class DashboardController
 
     public function health(): void
     {
-        Auth::requireRole('admin', 'operator', 'viewer');
+        Auth::requireAuth();
+        if (Auth::role() === 'client') {
+            Http::error('Not available for client accounts', 403);
+        }
 
         $dbSize = (int) Database::scalar(
             'SELECT COALESCE(SUM(data_length + index_length), 0) FROM information_schema.tables WHERE table_schema = ?',

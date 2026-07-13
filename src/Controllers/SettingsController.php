@@ -3,6 +3,7 @@
 namespace App\Controllers;
 
 use App\Support\Audit;
+use App\Support\Acl;
 use App\Support\Auth;
 use App\Support\Database;
 use App\Support\Http;
@@ -20,13 +21,13 @@ final class SettingsController
 
     public function index(): void
     {
-        Auth::requireAdmin();
+        Acl::require('settings', 'read');
         Http::json(Settings::all());
     }
 
     public function update(): void
     {
-        Auth::requireAdmin();
+        Acl::require('settings', 'write');
         $body = Http::body();
         Database::transaction(function () use ($body) {
             foreach ($body as $key => $value) {

@@ -3,6 +3,7 @@
 namespace App\Controllers;
 
 use App\Support\Audit;
+use App\Support\Acl;
 use App\Support\Auth;
 use App\Support\Database;
 use App\Support\Http;
@@ -12,7 +13,7 @@ final class SubnetController
 {
     public function index(): void
     {
-        Auth::requireAdmin();
+        Acl::require('subnets', 'read');
         $subnets = Database::all('SELECT * FROM subnets ORDER BY name');
         $result = [];
         foreach ($subnets as $s) {
@@ -30,7 +31,7 @@ final class SubnetController
 
     public function show(string $id): void
     {
-        Auth::requireAdmin();
+        Acl::require('subnets', 'read');
         $subnet = Database::get('SELECT * FROM subnets WHERE id = ?', [$id]);
         if (!$subnet) {
             Http::error('Subnet not found', 404);
@@ -40,7 +41,7 @@ final class SubnetController
 
     public function store(): void
     {
-        Auth::requireAdmin();
+        Acl::require('subnets', 'write');
         $name = Http::input('name');
         $cidr = Http::input('cidr');
         $description = Http::input('description', '');
@@ -82,7 +83,7 @@ final class SubnetController
 
     public function update(string $id): void
     {
-        Auth::requireAdmin();
+        Acl::require('subnets', 'write');
         $subnet = Database::get('SELECT * FROM subnets WHERE id = ?', [$id]);
         if (!$subnet) {
             Http::error('Subnet not found', 404);
@@ -106,7 +107,7 @@ final class SubnetController
 
     public function destroy(string $id): void
     {
-        Auth::requireAdmin();
+        Acl::require('subnets', 'write');
         $subnet = Database::get('SELECT * FROM subnets WHERE id = ?', [$id]);
         if (!$subnet) {
             Http::error('Subnet not found', 404);

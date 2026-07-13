@@ -1,0 +1,25 @@
+<div class="page-head">
+    <div>
+        <h1 class="page-title">Permissions</h1>
+        <div class="page-sub">Role Access Control</div>
+    </div>
+    <div class="page-head-actions">
+        <button class="btn btn-ghost" id="perm-add-role"><i class="fa-solid fa-plus"></i> New Role</button>
+        <button class="btn btn-primary" id="perm-save"><i class="fa-solid fa-floppy-disk"></i> Save Changes</button>
+    </div>
+</div>
+
+<div class="panel">
+    <div class="panel-head">
+        <div class="panel-title"><i class="fa-solid fa-user-shield"></i> Role Permissions</div>
+        <div style="display:flex;gap:8px;align-items:center">
+            <label class="muted" style="font-size:13px" for="perm-role">Role</label>
+            <select class="select" id="perm-role" style="width:auto;padding-top:6px;padding-bottom:6px;line-height:1.4"></select>
+            <button class="btn btn-sm btn-danger" id="perm-del-role" style="display:none"><i class="fa-solid fa-trash"></i> Delete Role</button>
+        </div>
+    </div>
+    <div class="panel-body">
+        <p class="muted" style="margin-top:0;font-size:13px">Read lets a role view a resource. Write lets it create, edit, and delete. Execute covers actions like running scans, traceroutes, SSO, and provisioning. The Admin role always has full access and cannot be changed.</p>
+        <div id="perm-matrix"><div class="loading"><span class="spinner"></span> Loading permissions</div></div>
+    </div>
+</div>

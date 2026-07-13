@@ -2,6 +2,7 @@
 
 namespace App\Controllers;
 
+use App\Support\Acl;
 use App\Support\Auth;
 use App\Support\Audit;
 use App\Support\Http;
@@ -12,7 +13,7 @@ final class VirtualizorController
 {
     public function sync(): void
     {
-        Auth::requireAdmin();
+        Acl::require('virtualizor', 'execute');
         try {
             $result = Virtualizor::sync();
             if ($result['success']) {
@@ -41,7 +42,7 @@ final class VirtualizorController
 
     public function servers(): void
     {
-        Auth::requireAdmin();
+        Acl::require('virtualizor', 'read');
         Http::json([
             'servers' => Virtualizor::serverList(),
             'lastSync' => Settings::get('virtualizor_last_sync'),
@@ -50,25 +51,25 @@ final class VirtualizorController
 
     public function test(string $slot): void
     {
-        Auth::requireAdmin();
+        Acl::require('virtualizor', 'execute');
         Http::json(Virtualizor::testServer((int) $slot));
     }
 
     public function vps(string $slot): void
     {
-        Auth::requireAdmin();
+        Acl::require('virtualizor', 'read');
         Http::json(Virtualizor::serverVps((int) $slot));
     }
 
     public function synced(): void
     {
-        Auth::requireAdmin();
+        Acl::require('virtualizor', 'read');
         Http::json(['ips' => Virtualizor::syncedIps()]);
     }
 
     public function sso(string $ipId): void
     {
-        Auth::requireAdmin();
+        Acl::require('virtualizor', 'execute');
         $result = Virtualizor::ssoForIp((int) $ipId);
         if (empty($result['ok'])) {
             Http::error($result['error'] ?? 'Could not generate SSO link', 400);

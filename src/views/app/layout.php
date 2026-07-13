@@ -2,6 +2,8 @@
 $role = $user['role'] ?? 'viewer';
 $isClient = $role === 'client';
 $isAdmin = $role === 'admin';
+$isViewer = $role === 'viewer';
+$canManage = $isAdmin || $role === 'operator';
 $appUrl = rtrim((string) env('APP_URL', ''), '/');
 $logoUrl = $payload['logo_url'];
 $primary = $branding['primary_color'] ?: '#ff2bd6';
@@ -13,23 +15,31 @@ if (!empty($user['group_id'])) {
     $userGroupName = $ug['name'] ?? null;
 }
 
+$can = fn($res, $act = 'read') => \App\Support\Acl::can($res, $act);
 $nav = [
     ['id' => 'dashboard', 'label' => 'Dashboard', 'icon' => 'fa-gauge-high', 'href' => '/', 'show' => true],
-    ['id' => 'subnets', 'label' => 'Subnets', 'icon' => 'fa-sitemap', 'href' => '/subnets', 'show' => !$isClient],
-    ['id' => 'scan', 'label' => 'Scan', 'icon' => 'fa-terminal', 'href' => '/scan', 'show' => !$isClient],
-    ['id' => 'groups', 'label' => 'Groups', 'icon' => 'fa-layer-group', 'href' => '/groups', 'show' => !$isClient],
-    ['id' => 'history', 'label' => 'History', 'icon' => 'fa-clock-rotate-left', 'href' => '/history', 'show' => !$isClient],
+    ['id' => 'subnets', 'label' => 'Subnets', 'icon' => 'fa-sitemap', 'href' => '/subnets', 'show' => !$isClient && $can('subnets')],
+    ['id' => 'scan', 'label' => 'Scan', 'icon' => 'fa-terminal', 'href' => '/scan', 'show' => !$isClient && $can('scans')],
+    ['id' => 'groups', 'label' => 'Groups', 'icon' => 'fa-layer-group', 'href' => '/groups', 'show' => !$isClient && $can('groups')],
+    ['id' => 'history', 'label' => 'History', 'icon' => 'fa-clock-rotate-left', 'href' => '/history', 'show' => !$isClient && $can('history')],
     ['id' => 'alerts', 'label' => 'Alerts', 'icon' => 'fa-bell', 'href' => '/alerts', 'show' => !$isClient],
-    ['id' => 'settings', 'label' => 'Settings', 'icon' => 'fa-gear', 'href' => '/settings', 'show' => $isAdmin],
+    ['id' => 'settings', 'label' => 'Settings', 'icon' => 'fa-gear', 'href' => '/settings', 'show' => $can('settings')],
 ];
 $adminNav = [
-    ['id' => 'users', 'label' => 'Users', 'icon' => 'fa-users', 'href' => '/users', 'show' => $isAdmin],
-    ['id' => 'tags', 'label' => 'Tags', 'icon' => 'fa-tags', 'href' => '/tags', 'show' => !$isClient],
-    ['id' => 'audit', 'label' => 'Audit Log', 'icon' => 'fa-shield-halved', 'href' => '/audit', 'show' => !$isClient],
-    ['id' => 'virtualizor', 'label' => 'Virtualizor', 'icon' => 'fa-server', 'href' => '/virtualizor', 'show' => $isAdmin],
-    ['id' => 'branding', 'label' => 'Branding', 'icon' => 'fa-palette', 'href' => '/branding', 'show' => $isAdmin],
+    ['id' => 'users', 'label' => 'Users', 'icon' => 'fa-users', 'href' => '/users', 'show' => $can('users')],
+    ['id' => 'permissions', 'label' => 'Permissions', 'icon' => 'fa-user-shield', 'href' => '/permissions', 'show' => $isAdmin],
+    ['id' => 'tags', 'label' => 'Tags', 'icon' => 'fa-tags', 'href' => '/tags', 'show' => $can('tags')],
+    ['id' => 'audit', 'label' => 'Audit Log', 'icon' => 'fa-shield-halved', 'href' => '/audit', 'show' => $can('audit')],
+    ['id' => 'virtualizor', 'label' => 'Virtualizor', 'icon' => 'fa-server', 'href' => '/virtualizor', 'show' => $can('virtualizor')],
+    ['id' => 'branding', 'label' => 'Branding', 'icon' => 'fa-palette', 'href' => '/branding', 'show' => $can('branding')],
 ];
-$hasAdminNav = $isAdmin || (!$isClient && (in_array('tags', array_column($adminNav, 'id')) || true));
+$hasAdminNav = false;
+foreach ($adminNav as $navItem) {
+    if ($navItem['show']) {
+        $hasAdminNav = true;
+        break;
+    }
+}
 ?>
 <!doctype html>
 <html lang="en">
@@ -69,7 +79,7 @@ $hasAdminNav = $isAdmin || (!$isClient && (in_array('tags', array_column($adminN
                     <i class="fa-solid <?= e($item['icon']) ?>"></i><span><?= e($item['label']) ?></span>
                 </a>
             <?php endforeach; ?>
-            <?php if (!$isClient): ?>
+            <?php if ($hasAdminNav): ?>
                 <div class="nav-section">Administration</div>
                 <?php foreach ($adminNav as $item): if (!$item['show']) continue; ?>
                     <a href="<?= e($item['href']) ?>" class="nav-item <?= $activeNav === $item['id'] ? 'active' : '' ?>">
@@ -108,7 +118,7 @@ $hasAdminNav = $isAdmin || (!$isClient && (in_array('tags', array_column($adminN
         </div>
     </div>
 </div>
-<script>window.APP = { isAdmin: <?= $isAdmin ? 'true' : 'false' ?>, isClient: <?= $isClient ? 'true' : 'false' ?>, role: <?= json_encode($role) ?> };</script>
+<script>window.APP = { isAdmin: <?= $isAdmin ? 'true' : 'false' ?>, isClient: <?= $isClient ? 'true' : 'false' ?>, isViewer: <?= $isViewer ? 'true' : 'false' ?>, canManage: <?= $canManage ? 'true' : 'false' ?>, role: <?= json_encode($role) ?> };</script>
 <script src="/assets/app.js?v=6"></script>
 <?php if (!empty($pageScript)): ?><script src="/assets/pages/<?= e($pageScript) ?>.js?v=6"></script><?php endif; ?>
 </body>

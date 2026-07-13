@@ -130,4 +130,9 @@ final class Auth
             Http::error('Requires role: ' . implode(' or ', $roles), 403);
         }
     }
+
+    public static function requireRead(): void
+    {
+        self::requireRole('admin', 'operator', 'viewer');
+    }
 }

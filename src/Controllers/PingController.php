@@ -2,6 +2,7 @@
 
 namespace App\Controllers;
 
+use App\Support\Acl;
 use App\Support\Auth;
 use App\Support\Database;
 use App\Support\Http;
@@ -10,7 +11,7 @@ final class PingController
 {
     public function targets(): void
     {
-        Auth::requireRole('admin', 'operator', 'viewer');
+        Acl::require('ping', 'read');
         $targets = Database::all(
             'SELECT pt.*, ia.ip, ia.hostname, ia.status, s.name AS subnet_name
              FROM ping_targets pt
@@ -33,7 +34,7 @@ final class PingController
 
     public function addTarget(): void
     {
-        Auth::requireAdmin();
+        Acl::require('ping', 'write');
         $ipId = Http::input('ip_id');
         if (!$ipId) {
             Http::error('ip_id required', 400);
@@ -44,7 +45,7 @@ final class PingController
 
     public function removeTarget(string $ipId): void
     {
-        Auth::requireAdmin();
+        Acl::require('ping', 'write');
         Database::run('DELETE FROM ping_targets WHERE ip_id = ?', [$ipId]);
         Database::run('DELETE FROM ping_history WHERE ip_id = ?', [$ipId]);
         Http::json(['ok' => true]);
@@ -52,7 +53,7 @@ final class PingController
 
     public function history(string $ipId): void
     {
-        Auth::requireAuth();
+        Acl::require('ping', 'read');
         if (Auth::role() === 'client') {
             if (!Auth::groupId()) {
                 Http::error('Access denied', 403);

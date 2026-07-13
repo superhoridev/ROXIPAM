@@ -3,6 +3,7 @@
 namespace App\Controllers;
 
 use App\Support\Audit;
+use App\Support\Acl;
 use App\Support\Auth;
 use App\Support\Database;
 use App\Support\Http;
@@ -17,8 +18,10 @@ final class GroupController
                 Http::json([]);
             }
             $groups = Database::all('SELECT * FROM ip_groups WHERE id = ?', [Auth::groupId()]);
-        } else {
+        } elseif (Acl::can('groups', 'read')) {
             $groups = Database::all('SELECT * FROM ip_groups ORDER BY name');
+        } else {
+            Http::error('Forbidden', 403);
         }
         $result = array_map(function ($g) {
             $g['member_count'] = (int) Database::scalar('SELECT COUNT(*) FROM ip_group_members WHERE group_id = ?', [$g['id']], 0);
@@ -29,7 +32,7 @@ final class GroupController
 
     public function store(): void
     {
-        Auth::requireAdmin();
+        Acl::require('groups', 'write');
         $name = Http::input('name');
         if (!$name) {
             Http::error('Group name is required', 400);
@@ -47,7 +50,7 @@ final class GroupController
 
     public function update(string $id): void
     {
-        Auth::requireAdmin();
+        Acl::require('groups', 'write');
         $group = Database::get('SELECT * FROM ip_groups WHERE id = ?', [$id]);
         if (!$group) {
             Http::error('Group not found', 404);
@@ -65,7 +68,7 @@ final class GroupController
 
     public function destroy(string $id): void
     {
-        Auth::requireAdmin();
+        Acl::require('groups', 'write');
         $group = Database::get('SELECT * FROM ip_groups WHERE id = ?', [$id]);
         if (!$group) {
             Http::error('Group not found', 404);
@@ -78,8 +81,12 @@ final class GroupController
     public function show(string $id): void
     {
         Auth::requireAuth();
-        if (Auth::role() === 'client' && Auth::groupId() !== (int) $id) {
-            Http::error('Access denied to this group', 403);
+        if (Auth::role() === 'client') {
+            if (Auth::groupId() !== (int) $id) {
+                Http::error('Access denied to this group', 403);
+            }
+        } else {
+            Acl::require('groups', 'read');
         }
         $group = Database::get('SELECT * FROM ip_groups WHERE id = ?', [$id]);
         if (!$group) {
@@ -99,7 +106,7 @@ final class GroupController
 
     public function addMembers(string $id): void
     {
-        Auth::requireAdmin();
+        Acl::require('groups', 'write');
         $ipIds = Http::input('ip_ids');
         if (!is_array($ipIds) || count($ipIds) === 0) {
             Http::error('ip_ids array is required', 400);
@@ -120,7 +127,7 @@ final class GroupController
 
     public function removeMembers(string $id): void
     {
-        Auth::requireAdmin();
+        Acl::require('groups', 'write');
         $ipIds = Http::input('ip_ids');
         if (!is_array($ipIds) || count($ipIds) === 0) {
             Http::error('ip_ids array is required', 400);

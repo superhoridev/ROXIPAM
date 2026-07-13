@@ -2,6 +2,7 @@
 
 namespace App\Controllers;
 
+use App\Support\Acl;
 use App\Support\Auth;
 use App\Support\Database;
 use App\Support\Http;
@@ -10,7 +11,7 @@ final class AuditController
 {
     public function index(): void
     {
-        Auth::requireAuth();
+        Acl::require('audit', 'read');
         if (Auth::role() === 'client') {
             Http::error('Access denied', 403);
         }
@@ -55,7 +56,7 @@ final class AuditController
 
     public function stats(): void
     {
-        Auth::requireAuth();
+        Acl::require('audit', 'read');
         if (Auth::role() === 'client') {
             Http::error('Access denied', 403);
         }
@@ -88,10 +89,7 @@ final class AuditController
 
     public function export(): void
     {
-        Auth::requireAuth();
-        if (Auth::role() !== 'admin') {
-            Http::error('Admin access required', 403);
-        }
+        Acl::require('audit', 'read');
         $format = Http::query('format', 'csv');
         $days = (int) Http::query('days', 30);
 

@@ -158,7 +158,14 @@ function initSearch() {
         }
         if (d.ips && d.ips.length) {
           html += '<div class="search-group-label">IP Addresses</div>';
-          d.ips.forEach(ip => { html += `<div class="search-hit" onclick="window.location='/ip/detail?id=${ip.id}'"><i class="fa-solid fa-network-wired muted"></i><span class="h-ip">${esc(ip.ip)}</span><span class="h-sub">${esc(ip.hostname || '')}</span></div>`; });
+          d.ips.forEach(ip => {
+            const meta = [];
+            if (ip.hostname) meta.push(esc(ip.hostname));
+            if (ip.vmid) meta.push('VM ' + esc(ip.vmid));
+            if (ip.vname) meta.push(esc(ip.vname));
+            if (ip.vserver) meta.push(esc(ip.vserver));
+            html += `<div class="search-hit" onclick="window.location='/ip/detail?id=${ip.id}'"><span class="h-ip">${esc(ip.ip)}</span><span class="h-sub">${meta.join(' · ')}</span></div>`;
+          });
         }
         results.innerHTML = html || '<div class="empty" style="padding:20px">No matches</div>';
         results.classList.add('show');

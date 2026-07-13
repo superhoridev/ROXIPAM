@@ -67,5 +67,37 @@
       pingOn = !pingOn; updatePingBtn();
     } catch (e) { toast(e.message, 'err'); }
   };
+  const traceBtn = document.getElementById('ipd-trace');
+  if (traceBtn) {
+    traceBtn.onclick = async () => {
+      if (!ip || !ip.ip) { toast('IP not loaded yet', 'warn'); return; }
+      Modal.open('Traceroute to ' + ip.ip,
+        `<pre id="trace-out" class="mono" style="background:var(--void-2);border:1px solid var(--line-2);border-radius:8px;padding:14px;max-height:60vh;overflow:auto;font-size:12px;line-height:1.5;white-space:pre-wrap;margin:0">Starting traceroute...\n</pre>`,
+        `<button class="btn btn-ghost" id="trace-close">Close</button>`, { large: true });
+      const out = document.getElementById('trace-out');
+      const closeBtn = document.getElementById('trace-close');
+      const controller = new AbortController();
+      if (closeBtn) closeBtn.onclick = () => { controller.abort(); Modal.close(); };
+      try {
+        const resp = await fetch('/api/tools/traceroute?ip=' + encodeURIComponent(ip.ip), {
+          headers: { 'X-Requested-With': 'XMLHttpRequest' },
+          signal: controller.signal,
+        });
+        if (!resp.ok) { out.textContent = 'Error: ' + resp.status + ' ' + resp.statusText; return; }
+        const reader = resp.body.getReader();
+        const decoder = new TextDecoder();
+        out.textContent = '';
+        while (true) {
+          const { done, value } = await reader.read();
+          if (done) break;
+          out.textContent += decoder.decode(value, { stream: true });
+          out.scrollTop = out.scrollHeight;
+        }
+      } catch (e) {
+        if (e.name !== 'AbortError') out.textContent += '\n[Error: ' + e.message + ']';
+      }
+    };
+  }
+
   load();
 })();

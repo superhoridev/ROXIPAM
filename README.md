@@ -25,8 +25,11 @@ Both are documented in full. Use whichever you prefer.
 - [Requirements](#requirements)
 - [Installation - bare metal (nginx + PHP-FPM + systemd)](#installation--bare-metal-nginx--php-fpm--systemd)
 - [Installation - Docker Compose](#installation--docker-compose)
+- [Scan types and custom scans](#scan-types-and-custom-scans)
 - [Importing existing data (SQLite to MySQL)](#importing-existing-data-sqlite-to-mysql)
-- [Rebranding (white-label) panel](#rebranding-white-label-panel)
+- [Rebranding (white-label)](#rebranding-white-label)
+- [Virtualizor integration (optional)](#virtualizor-integration-optional)
+- [Role permissions (ACL)](#role-permissions-acl)
 - [Configuration reference](#configuration-reference)
 - [Updating](#updating)
 - [Security notes](#security-notes)
@@ -718,6 +721,113 @@ the config generator.
 
 ---
 
+## Virtualizor integration (optional)
+
+If you run Virtualizor hypervisors, Roxy IPAM can pull VPS data into the IP
+inventory and give admins a one-click SSO button into the Virtualizor panel.
+
+### What it does
+
+- **Sync:** for each configured server, the app lists the VPSes over the Admin
+  API and files each VPS IP into whichever subnet's CIDR contains it (status,
+  hostname, OS, VM ID, and the owning server name are recorded). Sync appends and
+  updates in place; it never creates duplicates. IPs outside every configured
+  subnet are skipped and counted in the result.
+- **Admin SSO:** on an IP that is linked to a VPS, an admin sees a button that
+  opens a Virtualizor admin session in a new tab (via the Admin API `act=sso`
+  call). This logs you into the Virtualizor panel itself. The button is
+  **admin-only** by design: Virtualizor's admin SSO logs in as the API key owner
+  (an administrator), so it is gated server-side with an admin check and hidden in
+  the UI for non-admins.
+
+### Setup
+
+1. In the Virtualizor master admin panel, go to **Configuration > API
+   Credentials** (or **Server Info** on older builds) and create an **Admin API**
+   key + password pair. Note them.
+
+2. Give that API key the ACL permissions it needs:
+   - `vs` (List Virtual Servers) - required for sync.
+   - `sso` (Single Sign On) - required for the SSO button.
+
+3. If the API key has an **IP restriction**, add the IPAM server's outbound IP to
+   the allow list. If the key is restricted and your server's IP is not listed,
+   both sync and SSO calls are rejected.
+
+4. Add one block per server to `.env`, numbered from 1:
+
+   ```
+   VIRTUALIZOR_1_NAME=Virt-2
+   VIRTUALIZOR_1_IP=virt2.example.com
+   VIRTUALIZOR_1_KEY=your_admin_api_key
+   VIRTUALIZOR_1_PASS=your_admin_api_pass
+
+   VIRTUALIZOR_2_NAME=Virt-1
+   VIRTUALIZOR_2_IP=virt1.example.com
+   VIRTUALIZOR_2_KEY=...
+   VIRTUALIZOR_2_PASS=...
+   ```
+
+   - `_NAME` is a label shown in the UI and recorded as the server each IP belongs
+     to.
+   - `_IP` is the hostname or IP the panel is reached at (no `https://`, no port).
+     The integration always uses HTTPS on port 4085 (the Admin API port).
+   - Slots are numbered 1 through 10; leave a block out to disable that server.
+
+5. Restart PHP-FPM (or the container). The Virtualizor page in the app can now
+   list servers and run a sync, and SSO buttons appear for admins on VPS-linked
+   IPs.
+
+Notes: the integration talks to the **Admin API on 4085**, not the enduser API on
+4083. Self-signed panel certificates are accepted. If a plain "manage VPS" link
+opens the wrong page on your Virtualizor version, set `VIRTUALIZOR_VPS_ACT`
+(default `managevps`, some builds use `vpsmanage`). The SSO button logs you into
+the panel; it does not deep-link to a specific VM.
+
+---
+
+## Role permissions (ACL)
+
+The Permissions page (admin only, under Administration) controls what each role
+can do, per resource, with three action levels:
+
+- **Read** - view the resource.
+- **Write** - create, edit, and delete.
+- **Execute** - run actions like scans, traceroutes, Virtualizor SSO, and domain
+  provisioning.
+
+Resources cover subnets, IP addresses, scans, groups, tags, history, audit log,
+ping monitor, network tools, custom ports, Virtualizor, settings, branding,
+users, and API keys.
+
+### How it works
+
+- The **Admin** role always has full access and cannot be edited (it is locked in
+  the UI and rejected server-side).
+- The built-in **operator**, **viewer**, and **client** roles ship with sensible
+  defaults that match the app's original behavior. You can change any of their
+  Read/Write/Execute toggles and click Save.
+- You can create **custom roles** with the New Role button, set their permissions,
+  and assign users to them from the Users page. A custom role cannot be deleted
+  while users are still assigned to it.
+- Permission changes take effect immediately (no restart). Enforcement happens
+  server-side on every API call, so hiding a nav item is not the security
+  boundary; the API check is.
+
+### Migration note
+
+The permissions system adds two tables (`roles` and `role_permissions`). After
+updating an existing install, run the migration to create them:
+
+```
+php database/migrate.php
+```
+
+The migration is idempotent and safe to run on a live database. Until it is run,
+the app falls back to the built-in default permissions, so nothing breaks.
+
+---
+
 ## Configuration reference
 
 All configuration is in `.env` (see `.env.example`). Key settings:
@@ -733,6 +843,13 @@ All configuration is in `.env` (see `.env.example`). Key settings:
 - `STUCK_SCAN_TIMEOUT_MIN` - a running job older than this is auto-failed.
 - `CORS_ORIGINS` - comma-separated allowed origins for the dev SPA.
 - `VIRTUALIZOR_n_NAME` / `_IP` / `_KEY` / `_PASS` - one block per Virtualizor server, numbered from 1. Leave blank to disable sync. The `_IP` field accepts a hostname or an IP; use whatever your panel is reached at (for example `virt1.example.com`). The integration connects over HTTPS on port 4085 and authenticates with a Virtualizor **Admin API** key and password (generate these in the Virtualizor admin panel under API Credentials). Self-signed certificates are accepted.
+- `VIRTUALIZOR_VPS_ACT` - the Virtualizor action used when building a plain "manage VPS" link (default `managevps`). If your Virtualizor version opens the VPS management page under a different action name, set it here (for example `vpsmanage`). Only lowercase letters and underscores are accepted.
+- `PROVISION_ENABLED` - master switch for the one-click domain auto-provisioning feature (default `false`). See the auto-provisioning section for the full setup.
+- `PROVISION_WEBROOT` - the app document root, used in the generated nginx config and as the certbot webroot parent.
+- `PROVISION_FPM` - the PHP-FPM socket or address the generated config points `fastcgi_pass` at (for example `unix:/run/php/php8.3-fpm.sock` or `127.0.0.1:9000`).
+- `PROVISION_LE_EMAIL` - email certbot registers for expiry notices; leave blank to register without one.
+- `PROVISION_HELPER` - absolute path to `bin/provision-domain.sh`; must match the path in the sudoers rule exactly.
+- `PROVISION_LISTEN_ADDR` / `PROVISION_LISTEN_ADDR6` - IP address the generated server blocks bind to. Leave blank to auto-detect from your existing nginx sites (recommended). See the auto-provisioning section for why this matters.
 
 Virtualizor sync appends rather than replaces. An IP reported by a hypervisor
 that already exists is updated in place (status, hostname, OS, manage link). An IP

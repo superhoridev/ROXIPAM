@@ -3,6 +3,7 @@
 namespace App\Controllers;
 
 use App\Support\Audit;
+use App\Support\Acl;
 use App\Support\Auth;
 use App\Support\Branding;
 use App\Support\Database;
@@ -39,7 +40,7 @@ final class BrandingController
 
     public function apiGet(): void
     {
-        Auth::requireAdmin();
+        Acl::require('branding', 'read');
         $domain = isset($_GET['domain']) ? Branding::normalizeDomain((string) $_GET['domain']) : null;
         $hasDomains = Database::tableExists('domains');
         Http::json([
@@ -54,7 +55,7 @@ final class BrandingController
 
     public function apiSave(): void
     {
-        Auth::requireAdmin();
+        Acl::require('branding', 'write');
         $domain = isset($_POST['domain']) ? Branding::normalizeDomain((string) $_POST['domain']) : null;
         $fields = [
             'site_name'      => trim((string) ($_POST['site_name'] ?? '')),
@@ -93,7 +94,7 @@ final class BrandingController
 
     public function apiReset(): void
     {
-        Auth::requireAdmin();
+        Acl::require('branding', 'write');
         $domain = Http::input('domain') !== null ? Branding::normalizeDomain((string) Http::input('domain')) : null;
         $prefix = $domain !== null && $domain !== '' ? 'branding_d_' . $domain . '_' : 'branding_';
         foreach (array_keys(Branding::DEFAULTS) as $key) {
@@ -118,7 +119,7 @@ final class BrandingController
 
     public function apiResetColor(): void
     {
-        Auth::requireAdmin();
+        Acl::require('branding', 'write');
         $domain = Http::input('domain') !== null ? Branding::normalizeDomain((string) Http::input('domain')) : null;
         $key = trim((string) (Http::input('key') ?? ''));
         if (!in_array($key, Branding::COLOR_KEYS, true)) {
@@ -132,7 +133,7 @@ final class BrandingController
 
     public function domainsList(): void
     {
-        Auth::requireAdmin();
+        Acl::require('branding', 'read');
         if (!Database::tableExists('domains')) {
             Http::json(['domains' => [], 'domains_ready' => false]);
             return;
@@ -142,7 +143,7 @@ final class BrandingController
 
     public function domainAdd(): void
     {
-        Auth::requireAdmin();
+        Acl::require('branding', 'write');
         if (!Database::tableExists('domains')) {
             Http::error('The domains table does not exist yet. Run: php database/migrate.php', 400);
         }
@@ -173,7 +174,7 @@ final class BrandingController
 
     public function domainProvision(string $id): void
     {
-        Auth::requireAdmin();
+        Acl::require('branding', 'execute');
         $d = Database::get('SELECT * FROM domains WHERE id = ?', [$id]);
         if (!$d) {
             Http::error('Domain not found', 404);
@@ -192,7 +193,7 @@ final class BrandingController
 
     public function domainRenewCert(string $id): void
     {
-        Auth::requireAdmin();
+        Acl::require('branding', 'execute');
         $d = Database::get('SELECT * FROM domains WHERE id = ?', [$id]);
         if (!$d) {
             Http::error('Domain not found', 404);
@@ -211,7 +212,7 @@ final class BrandingController
 
     public function domainDelete(string $id): void
     {
-        Auth::requireAdmin();
+        Acl::require('branding', 'write');
         $d = Database::get('SELECT * FROM domains WHERE id = ?', [$id]);
         if (!$d) {
             Http::error('Domain not found', 404);
@@ -235,7 +236,7 @@ final class BrandingController
 
     public function domainPrimary(string $id): void
     {
-        Auth::requireAdmin();
+        Acl::require('branding', 'write');
         $d = Database::get('SELECT * FROM domains WHERE id = ?', [$id]);
         if (!$d) {
             Http::error('Domain not found', 404);
@@ -248,7 +249,7 @@ final class BrandingController
 
     public function nginxConfig(): void
     {
-        Auth::requireAdmin();
+        Acl::require('branding', 'read');
         $domains = Database::all('SELECT domain, is_primary FROM domains ORDER BY is_primary DESC, domain ASC');
         $root = trim((string) ($_GET['root'] ?? '/var/www/ipam/public'));
         $fpm = trim((string) ($_GET['fpm'] ?? 'unix:/run/php/php8.3-fpm.sock'));
@@ -336,6 +337,8 @@ final class BrandingController
         $types = ['png' => 'image/png', 'jpg' => 'image/jpeg', 'jpeg' => 'image/jpeg', 'gif' => 'image/gif', 'svg' => 'image/svg+xml', 'webp' => 'image/webp', 'ico' => 'image/x-icon'];
         header('Content-Type: ' . ($types[$ext] ?? 'application/octet-stream'));
         header('Content-Length: ' . filesize($file));
+        header('X-Content-Type-Options: nosniff');
+        header("Content-Security-Policy: default-src 'none'; style-src 'unsafe-inline'; sandbox");
         header('Cache-Control: public, max-age=3600');
         readfile($file);
         exit;
@@ -468,6 +471,11 @@ final class BrandingController
 
     private function handleUpload(string $field, string $basename): ?string
     {
+        $basename = preg_replace('/[^a-zA-Z0-9._-]/', '', $basename);
+        $basename = str_replace('..', '', (string) $basename);
+        if ($basename === '') {
+            $basename = $field;
+        }
         if (empty($_FILES[$field]) || ($_FILES[$field]['error'] ?? UPLOAD_ERR_NO_FILE) === UPLOAD_ERR_NO_FILE) {
             return null;
         }

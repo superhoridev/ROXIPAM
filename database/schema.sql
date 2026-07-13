@@ -206,4 +206,22 @@ CREATE TABLE IF NOT EXISTS domains (
     UNIQUE KEY uniq_domain (domain)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
+CREATE TABLE IF NOT EXISTS roles (
+    id          INT AUTO_INCREMENT PRIMARY KEY,
+    name        VARCHAR(64) NOT NULL,
+    label       VARCHAR(128) NOT NULL,
+    is_system   TINYINT(1) NOT NULL DEFAULT 0,
+    created_at  DATETIME DEFAULT CURRENT_TIMESTAMP,
+    UNIQUE KEY uniq_role_name (name)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+CREATE TABLE IF NOT EXISTS role_permissions (
+    id          INT AUTO_INCREMENT PRIMARY KEY,
+    role        VARCHAR(64) NOT NULL,
+    resource    VARCHAR(64) NOT NULL,
+    action      VARCHAR(16) NOT NULL,
+    allowed     TINYINT(1) NOT NULL DEFAULT 0,
+    UNIQUE KEY uniq_role_res_act (role, resource, action)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
 SET FOREIGN_KEY_CHECKS = 1;

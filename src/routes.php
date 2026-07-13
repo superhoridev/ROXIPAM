@@ -22,6 +22,7 @@ $router->get('/api/nginx-config', 'BrandingController@nginxConfig');
 $router->get('/api/subnets/(\d+)/ips', 'IpController@listForSubnet');
 $router->post('/api/ips/import', 'IpController@import');
 $router->put('/api/ips/bulk', 'IpController@bulkUpdate');
+$router->get('/api/ips/all', 'IpController@all');
 $router->get('/api/ips/(\d+)', 'IpController@show');
 $router->put('/api/ips/(\d+)', 'IpController@update');
 $router->post('/api/ips', 'IpController@store');
@@ -63,6 +64,10 @@ $router->delete('/api/ports/(\d+)', 'PortController@destroy');
 
 $router->get('/api/users', 'UserController@index');
 $router->post('/api/users', 'UserController@store');
+$router->get('/api/acl', 'AclController@index');
+$router->post('/api/acl/save', 'AclController@save');
+$router->post('/api/acl/roles', 'AclController@createRole');
+$router->delete('/api/acl/roles/([a-z0-9_]+)', 'AclController@deleteRole');
 $router->put('/api/users/(\d+)', 'UserController@update');
 $router->delete('/api/users/(\d+)', 'UserController@destroy');
 
@@ -136,6 +141,7 @@ $router->get('/history', 'FrontendController@history');
 $router->get('/alerts', 'FrontendController@alerts');
 $router->get('/settings', 'FrontendController@settings');
 $router->get('/users', 'FrontendController@users');
+$router->get('/permissions', 'FrontendController@permissions');
 $router->get('/tags', 'FrontendController@tags');
 $router->get('/audit', 'FrontendController@audit');
 $router->get('/virtualizor', 'FrontendController@virtualizor');

@@ -5,6 +5,7 @@
     </div>
 </div>
 
+<?php if (\App\Support\Acl::can('scans', 'execute')): ?>
 <div class="panel glow">
     <div class="panel-head"><div class="panel-title"><i class="fa-solid fa-terminal"></i> New Scan</div></div>
     <div class="panel-body">
@@ -124,6 +125,8 @@
         </div>
     </div>
 </div>
+
+<?php endif; ?>
 
 <div class="panel panel-flush">
     <div class="panel-head">

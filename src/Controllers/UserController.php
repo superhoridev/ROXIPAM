@@ -3,6 +3,7 @@
 namespace App\Controllers;
 
 use App\Support\Audit;
+use App\Support\Acl;
 use App\Support\Auth;
 use App\Support\Database;
 use App\Support\Http;
@@ -13,7 +14,7 @@ final class UserController
 
     public function index(): void
     {
-        Auth::requireAdmin();
+        Acl::require('users', 'read');
         Http::json(Database::all(
             'SELECT u.id, u.username, u.role, u.group_id, u.created_at, u.last_login_at, g.name AS group_name
              FROM users u LEFT JOIN ip_groups g ON u.group_id = g.id ORDER BY u.id ASC'
@@ -22,7 +23,7 @@ final class UserController
 
     public function store(): void
     {
-        Auth::requireAdmin();
+        Acl::require('users', 'write');
         $username = Http::input('username');
         $password = Http::input('password');
         $role = Http::input('role');
@@ -52,7 +53,7 @@ final class UserController
 
     public function update(string $id): void
     {
-        Auth::requireAdmin();
+        Acl::require('users', 'write');
         $user = Database::get('SELECT * FROM users WHERE id = ?', [$id]);
         if (!$user) {
             Http::error('User not found', 404);
@@ -82,7 +83,7 @@ final class UserController
 
     public function destroy(string $id): void
     {
-        Auth::requireAdmin();
+        Acl::require('users', 'write');
         $user = Database::get('SELECT * FROM users WHERE id = ?', [$id]);
         if (!$user) {
             Http::error('User not found', 404);

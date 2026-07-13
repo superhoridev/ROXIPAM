@@ -45,19 +45,21 @@
     return type === 'subnet' ? document.getElementById('subnet-select').value : document.getElementById('ip-input').value.trim();
   }
 
+  const scanTypeSel = document.getElementById('scan-type');
+  if (scanTypeSel) {
   document.querySelectorAll('input[name=ttype]').forEach(r => r.addEventListener('change', () => {
     const isSubnet = document.querySelector('input[name=ttype]:checked').value === 'subnet';
     document.getElementById('subnet-field').style.display = isSubnet ? '' : 'none';
     document.getElementById('ip-field').style.display = isSubnet ? 'none' : '';
   }));
 
-  const scanTypeSel = document.getElementById('scan-type');
   scanTypeSel.addEventListener('change', () => {
     const isCustom = scanTypeSel.value === 'custom';
     document.getElementById('custom-builder').style.display = isCustom ? '' : 'none';
     document.getElementById('scan-type-hint').textContent = HINTS[scanTypeSel.value] || '';
     if (isCustom) updatePreview();
   });
+  }
 
   function customParams() {
     return {
@@ -89,6 +91,7 @@
     document.getElementById('cmd-preview').textContent = parts.join(' ');
   }
 
+  if (scanTypeSel) {
   document.querySelectorAll('.cust').forEach(el => {
     el.addEventListener('input', updatePreview);
     el.addEventListener('change', updatePreview);
@@ -111,8 +114,10 @@
     } catch (e) { toast(e.message, 'err'); }
     btn.disabled = false;
   };
+  }
 
-  document.getElementById('refresh-scans').onclick = loadScans;
+  const refreshBtn = document.getElementById('refresh-scans');
+  if (refreshBtn) refreshBtn.onclick = loadScans;
 
   async function loadScans() {
     try {
@@ -227,6 +232,6 @@
     } catch (e) { toast(e.message, 'err'); }
   };
 
-  loadSubnets();
+  if (scanTypeSel) loadSubnets();
   loadScans();
 })();
