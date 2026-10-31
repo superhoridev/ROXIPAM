@@ -59,7 +59,7 @@ foreach ($adminNav as $navItem) {
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
     <link href="https://fonts.googleapis.com/css2?family=Michroma&family=Rajdhani:wght@500;600;700&family=Share+Tech+Mono&family=Titillium+Web:wght@300;400;600&display=swap" rel="stylesheet">
     <link href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.7.2/css/all.min.css" rel="stylesheet">
-    <link rel="stylesheet" href="/assets/app.css?v=6">
+    <link rel="stylesheet" href="/assets/app.css?v=<?= (int) @filemtime(__DIR__ . '/../../../public/assets/app.css') ?>">
     <style>:root { <?= \App\Support\Branding::cssVars() ?> }</style>
 </head>
 <body data-page="<?= e($activeNav) ?>">
@@ -119,7 +119,7 @@ foreach ($adminNav as $navItem) {
     </div>
 </div>
 <script>window.APP = { isAdmin: <?= $isAdmin ? 'true' : 'false' ?>, isClient: <?= $isClient ? 'true' : 'false' ?>, isViewer: <?= $isViewer ? 'true' : 'false' ?>, canManage: <?= $canManage ? 'true' : 'false' ?>, role: <?= json_encode($role) ?> };</script>
-<script src="/assets/app.js?v=6"></script>
-<?php if (!empty($pageScript)): ?><script src="/assets/pages/<?= e($pageScript) ?>.js?v=6"></script><?php endif; ?>
+<script src="/assets/app.js?v=<?= (int) @filemtime(__DIR__ . '/../../../public/assets/app.js') ?>"></script>
+<?php if (!empty($pageScript)): ?><script src="/assets/pages/<?= e($pageScript) ?>.js?v=<?= (int) @filemtime(__DIR__ . '/../../../public/assets/pages/' . basename((string) $pageScript) . '.js') ?>"></script><?php endif; ?>
 </body>
 </html>

@@ -115,9 +115,13 @@ final class GroupController
         if (!$group) {
             Http::error('Group not found', 404);
         }
+        $ipIds = array_values(array_unique(array_filter(array_map('intval', $ipIds), fn($v) => $v > 0)));
+        if (count($ipIds) === 0) {
+            Http::error('ip_ids array is required', 400);
+        }
         Database::transaction(function () use ($ipIds, $id) {
             foreach ($ipIds as $ipId) {
-                Database::run('INSERT IGNORE INTO ip_group_members (group_id, ip_id) VALUES (?, ?)', [$id, $ipId]);
+                Database::run('INSERT IGNORE INTO ip_group_members (group_id, ip_id) SELECT ?, id FROM ip_addresses WHERE id = ?', [$id, $ipId]);
             }
         });
         $count = (int) Database::scalar('SELECT COUNT(*) FROM ip_group_members WHERE group_id = ?', [$id], 0);
