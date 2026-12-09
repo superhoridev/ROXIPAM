@@ -115,7 +115,8 @@ final class VirtualizorController
             ),
             'vps_totals' => Database::get(
                 "SELECT COUNT(*) AS total, COALESCE(SUM(state IN ('suspended','network-suspended','bandwidth-suspended')), 0) AS suspended,
-                        COALESCE(SUM(state = 'running'), 0) AS running, COALESCE(SUM(state = 'stopped'), 0) AS stopped
+                        COALESCE(SUM(state = 'running'), 0) AS running, COALESCE(SUM(state = 'stopped'), 0) AS stopped,
+                        COALESCE(SUM(state = 'unknown'), 0) AS unknown
                  FROM virtualizor_vps WHERE removed_at IS NULL"
             ),
         ]);
@@ -279,13 +280,13 @@ final class VirtualizorController
         foreach (['ipv4', 'ipv6'] as $k) {
             $r[$k] = $r[$k] ? (json_decode((string) $r[$k], true) ?: []) : [];
         }
-        foreach (['ram_mb', 'cores', 'cpu_units', 'server_id', 'linked_ips', 'orphaned_ips'] as $k) {
+        foreach (['ram_mb', 'cores', 'cpu_units', 'server_id', 'linked_ips', 'orphaned_ips', 'ram_used_mb', 'net_in', 'net_out'] as $k) {
             if (array_key_exists($k, $r) && $r[$k] !== null) {
                 $r[$k] = (int) $r[$k];
             }
         }
-        foreach (['disk_gb', 'bandwidth_limit_gb', 'bandwidth_used_gb'] as $k) {
-            if ($r[$k] !== null) {
+        foreach (['disk_gb', 'bandwidth_limit_gb', 'bandwidth_used_gb', 'cpu_percent', 'disk_used_gb'] as $k) {
+            if (isset($r[$k])) {
                 $r[$k] = (float) $r[$k];
             }
         }

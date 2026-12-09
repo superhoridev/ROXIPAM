@@ -7,7 +7,7 @@
   let servers = [];
   let manage = { enabled: false, reason: '' };
   let vpsData = { vps: [], orphans: [] };
-  let filter = ['all', 'running', 'stopped', 'suspended', 'orphaned'].includes(params.get('filter')) ? params.get('filter') : 'all';
+  let filter = ['all', 'running', 'stopped', 'suspended', 'unknown', 'orphaned'].includes(params.get('filter')) ? params.get('filter') : 'all';
   const SUSPENDED = ['suspended', 'network-suspended', 'bandwidth-suspended'];
 
   const STATE = {
@@ -35,13 +35,37 @@
   }
   function gb(n) { return n == null ? '-' : (n >= 1024 ? (n / 1024).toFixed(1) + ' TB' : (Math.round(n * 10) / 10) + ' GB'); }
   function ram(mb) { return mb == null ? '-' : (mb >= 1024 ? (Math.round(mb / 102.4) / 10) + ' GB' : mb + ' MB'); }
+  function bytes(n) {
+    if (n == null) return '-';
+    const u = ['B', 'KB', 'MB', 'GB', 'TB'];
+    let i = 0;
+    while (n >= 1024 && i < u.length - 1) { n /= 1024; i++; }
+    return (i ? n.toFixed(1) : n) + ' ' + u[i];
+  }
+  function heat(pct) { return pct >= 100 ? 'over' : pct >= 80 ? 'hot' : ''; }
+  function meter(label, used, total, fmt) {
+    if (used == null) return `<div class="virt-meter"><span class="k">${label}</span><span>${fmt(total)}</span></div>`;
+    const pct = total ? Math.min(100, used / total * 100) : 0;
+    return `<div class="virt-meter" title="${label}: ${fmt(used)} used of ${fmt(total)}${total ? ' (' + pct.toFixed(0) + '%)' : ''}"><span class="k">${label}</span>`
+      + `<span>${fmt(used)} / ${fmt(total)}${total ? `<div class="bar"><i class="${heat(pct)}" style="width:${pct.toFixed(1)}%"></i></div>` : ''}</span></div>`;
+  }
+  function usage(v) {
+    const cpu = v.cpu_percent != null ? `<span class="cpu" title="CPU use reported by the panel at the last sync">${v.cpu_percent.toFixed(1)}% CPU</span>` : '';
+    const net = v.net_in != null || v.net_out != null
+      ? `<div class="virt-net" title="Network traffic in the last sample the panel reported at sync time, not a running total"><span>in ${bytes(v.net_in)}</span><span>out ${bytes(v.net_out)}</span></div>`
+      : '';
+    return `<div class="head">${v.cores ?? '-'} vCPU${cpu}</div>${meter('RAM', v.ram_used_mb, v.ram_mb, ram)}${meter('Disk', v.disk_used_gb, v.disk_gb, gb)}${net}`;
+  }
+  function bwPct(v) { return v.bandwidth_limit_gb ? (v.bandwidth_used_gb || 0) / v.bandwidth_limit_gb * 100 : 0; }
   function bw(v) {
     if (v.bandwidth_used_gb == null && v.bandwidth_limit_gb == null) return '<span class="muted">-</span>';
     const used = v.bandwidth_used_gb || 0;
     const limit = v.bandwidth_limit_gb || 0;
     if (!limit) return `<div class="virt-bw">${gb(used)} <span class="muted">/ unmetered</span></div>`;
-    const pct = Math.min(100, used / limit * 100);
-    return `<div class="virt-bw">${gb(used)} / ${gb(limit)}<div class="bar"><i class="${pct >= 100 ? 'over' : pct >= 80 ? 'hot' : ''}" style="width:${pct.toFixed(1)}%"></i></div></div>`;
+    const pct = bwPct(v);
+    const flag = pct >= 100 ? '<div><span class="badge badge-red">Over limit</span></div>' : pct >= 80 ? '<div><span class="badge badge-amber">Near limit</span></div>' : '';
+    const fmt = limit >= 1024 ? gb : n => (Math.round(n * 10) / 10) + ' GB';
+    return `<div class="virt-bw" title="${pct.toFixed(0)}% of the monthly limit used">${fmt(used)} / ${fmt(limit)}<div class="bar"><i class="${heat(pct)}" style="width:${Math.min(100, pct).toFixed(1)}%"></i></div>${flag}</div>`;
   }
   function ipList(v) {
     const v4 = (v.ipv4 || []).map(a => `<span class="v4">${esc(a)}</span>`);
@@ -63,7 +87,7 @@
       const failing = servers.filter(s => s.last_sync_status && s.last_sync_status !== 'ok').length;
       document.getElementById('virt-stats').innerHTML = `
         <div class="stat${failing ? ' accent-red' : ''}"><div class="stat-label"><i class="fa-solid fa-server"></i> Servers</div><div class="stat-value sm">${servers.length}</div><div class="stat-foot">${failing ? failing + ' not syncing cleanly' : 'all syncing'}</div></div>
-        <div class="stat"><div class="stat-label"><i class="fa-solid fa-cubes"></i> VPS</div><div class="stat-value sm">${t.total || 0}</div><div class="stat-foot">${t.running || 0} running, ${t.stopped || 0} stopped</div></div>
+        <div class="stat"><div class="stat-label"><i class="fa-solid fa-cubes"></i> VPS</div><div class="stat-value sm">${t.total || 0}</div><div class="stat-foot">${t.running || 0} running, ${t.stopped || 0} stopped${+t.unknown ? `, <span style="color:var(--amber)" title="The panel did not report power state for these at the last sync">${t.unknown} unknown</span>` : ''}</div></div>
         <div class="stat accent-green"><div class="stat-label"><i class="fa-solid fa-link"></i> Linked IPs</div><div class="stat-value sm">${linked}</div><div class="stat-foot">${d.unmatched_links ? d.unmatched_links + ' match no server' : 'IPv4 only'}</div></div>
         <div class="stat clickable" onclick="virtFilter('suspended')"><div class="stat-label"><i class="fa-solid fa-ban"></i> Suspended</div><div class="stat-value sm">${t.suspended || 0}</div><div class="stat-foot">incl. network and bandwidth</div></div>
         <div class="stat clickable" onclick="virtFilter('orphaned')"><div class="stat-label"><i class="fa-solid fa-link-slash"></i> Orphaned IPs</div><div class="stat-value sm" style="${orphaned ? 'color:var(--amber)' : ''}">${orphaned}</div><div class="stat-foot">stale links awaiting review</div></div>`;
@@ -96,6 +120,8 @@
         : '<span class="pill-tag" style="color:var(--cyan);border-color:rgba(77,225,255,0.3)" title="Added in the UI; credentials encrypted at rest">ui</span>';
       const sum = s.last_sync_summary || {};
       const detail = s.last_sync_status && s.last_sync_status !== 'failed' && sum.pages ? `<div class="virt-sub">${sum.pages} page${sum.pages === 1 ? '' : 's'}, ${sum.ipv4 || 0} IPv4, ${sum.ipv6 || 0} IPv6</div>` : '';
+      const power = sum.power && sum.power !== 'ok' && sum.power !== 'skipped'
+        ? `<div class="virt-sub" style="color:var(--amber)" title="${esc(sum.power_error || 'The panel did not report power state for these VPS')}">power: ${sum.power_unknown || 0} unknown</div>` : '';
       const err = s.credential_problem || s.last_sync_error || (sum.guard || '');
       const since = s.failing_since ? `<div class="virt-sub">failing since ${fmtRel(s.failing_since)}</div>` : '';
       const ui = s.source === 'ui';
@@ -105,7 +131,7 @@
         <td class="mono">${s.vps_count == null ? '<span class="muted">-</span>' : s.vps_count}</td>
         <td><span class="badge badge-green">${s.linked_ips}</span></td>
         <td>${s.orphaned_ips ? `<a href="#" onclick="virtFilter('orphaned', ${s.id});return false"><span class="badge badge-amber">${s.orphaned_ips}</span></a>` : '<span class="muted">0</span>'}</td>
-        <td>${syncBadge(s)}${detail}${since}${err ? `<div class="virt-err">${esc(err)}</div>` : ''}</td>
+        <td>${syncBadge(s)}${detail}${power}${since}${err ? `<div class="virt-err">${esc(err)}</div>` : ''}</td>
         <td><div class="cell-actions">
           ${canExecute ? `<button class="btn btn-sm btn-ghost" onclick="testServer(${s.id}, this)"><i class="fa-solid fa-plug-circle-check"></i> Test</button>` : ''}
           <button class="btn btn-sm btn-ghost btn-icon" title="Show this server's VPS" onclick="virtFilter('all', ${s.id})"><i class="fa-solid fa-cubes"></i></button>
@@ -164,10 +190,11 @@
       running: live.filter(v => v.state === 'running').length,
       stopped: live.filter(v => v.state === 'stopped').length,
       suspended: live.filter(v => SUSPENDED.includes(v.state)).length,
+      unknown: live.filter(v => v.state === 'unknown').length,
       orphaned: orphanIps,
     };
-    const labels = { all: 'All', running: 'Running', stopped: 'Stopped', suspended: 'Suspended', orphaned: 'Orphaned' };
-    document.getElementById('vps-filter').innerHTML = Object.keys(labels).map(k =>
+    const labels = { all: 'All', running: 'Running', stopped: 'Stopped', suspended: 'Suspended', unknown: 'Unknown', orphaned: 'Orphaned' };
+    document.getElementById('vps-filter').innerHTML = Object.keys(labels).filter(k => k !== 'unknown' || counts.unknown || filter === 'unknown').map(k =>
       `<div class="tab ${filter === k ? 'active' : ''}" onclick="virtFilter('${k}')">${labels[k]}<span class="n">${counts[k]}</span></div>`).join('');
 
     const box = document.getElementById('vps-list');
@@ -178,7 +205,7 @@
       box.innerHTML = `<div class="empty"><i class="fa-solid fa-cubes"></i>${vpsData.vps.length ? 'No VPS match this filter.' : 'No VPS synced yet. Run a sync.'}</div>`;
       return;
     }
-    let html = '<div class="table-wrap"><table class="grid"><thead><tr><th>ID</th><th>VPS</th><th>State</th><th>Plan</th><th>Resources</th><th>Bandwidth</th><th>Owner</th><th>IPs</th><th>Synced</th></tr></thead><tbody>';
+    let html = '<div class="table-wrap"><table class="grid"><thead><tr><th>ID</th><th>VPS</th><th>State</th><th>Plan</th><th>Usage</th><th>Bandwidth</th><th>Owner</th><th>IPs</th><th>Synced</th></tr></thead><tbody>';
     let group = null;
     rows.forEach(v => {
       if (v.server_name !== group) {
@@ -191,7 +218,7 @@
         <td><div style="font-weight:600">${esc(v.hostname || v.vps_name || '-')}</div><div class="virt-sub">${esc(v.vps_name || '')}${v.os_distro ? ' <span style="margin-left:8px">' + esc(v.os_distro) + '</span>' : ''}${v.virt ? ' <span style="margin-left:8px">' + esc(v.virt) + '</span>' : ''}</div></td>
         <td>${stateBadge(v)}</td>
         <td>${v.plan_name ? esc(v.plan_name) : (v.plan_id ? '<span class="mono muted">#' + esc(v.plan_id) + '</span>' : '<span class="muted">-</span>')}</td>
-        <td class="virt-res"><span>${v.cores ?? '-'} vCPU</span><span>${ram(v.ram_mb)}</span><span>${gb(v.disk_gb)}</span></td>
+        <td class="virt-res"${v.usage_at ? ` title="Usage sampled ${esc(v.usage_at)} UTC"` : ''}>${usage(v)}</td>
         <td>${bw(v)}</td>
         <td class="mono" style="font-size:12px">${esc(v.owner_email || '-')}</td>
         <td>${ipList(v)}</td>

@@ -116,15 +116,17 @@ final class Client
      * status: ok (every page fetched), partial (some pages, then an error, a repeated page or the
      * page cap), failed (nothing usable).
      *
-     * @return array{status: string, error: ?string, vps: array<string,array>, pages: int}
+     * Power state is then read with fetchPower(); its outcome is reported separately under
+     * `power` and never changes `status`, because it is display data only.
+     *
+     * @return array{status: string, error: ?string, vps: array<string,array>, pages: int, power: array}
      */
-    public static function fetchAll(array $server): array
+    public static function fetchAll(array $server, bool $withPower = true): array
     {
         $size = self::pageSize();
         $max = self::maxPages();
         $raw = [];
         $plans = [];
-        $statusMap = [];
         $status = 'ok';
         $error = null;
         $pages = 0;
@@ -138,7 +140,7 @@ final class Client
             $res = self::call($server, ['page' => $page, 'reslen' => $size]);
             if (!$res['ok']) {
                 if ($page === 1) {
-                    return ['status' => 'failed', 'error' => $res['error'], 'vps' => [], 'pages' => 0];
+                    return ['status' => 'failed', 'error' => $res['error'], 'vps' => [], 'pages' => 0, 'power' => self::NO_POWER];
                 }
                 $status = 'partial';
                 $error = "page {$page}: " . $res['error'];
@@ -148,7 +150,7 @@ final class Client
             if (!array_key_exists('vs', $json) || !(is_array($json['vs']) || ($page === 1 && $json['vs'] === null))) {
                 $why = 'response has no VPS list (check the Admin API key/pass and the API IP allowlist)';
                 if ($page === 1) {
-                    return ['status' => 'failed', 'error' => $why, 'vps' => [], 'pages' => 0];
+                    return ['status' => 'failed', 'error' => $why, 'vps' => [], 'pages' => 0, 'power' => self::NO_POWER];
                 }
                 $status = 'partial';
                 $error = "page {$page}: {$why}";
@@ -158,14 +160,11 @@ final class Client
             if (isset($json['plans']) && is_array($json['plans'])) {
                 $plans += $json['plans'];
             }
-            if (isset($json['status']) && is_array($json['status'])) {
-                $statusMap += $json['status'];
-            }
             $list = Parser::vpsList($json);
             if (count($list) !== count($json['vs'] ?? [])) {
                 $why = 'response has malformed VPS entries';
                 if ($page === 1) {
-                    return ['status' => 'failed', 'error' => $why, 'vps' => [], 'pages' => 0];
+                    return ['status' => 'failed', 'error' => $why, 'vps' => [], 'pages' => 0, 'power' => self::NO_POWER];
                 }
                 $status = 'partial';
                 $error = "page {$page}: {$why}";
@@ -192,11 +191,59 @@ final class Client
             }
         }
 
+        $power = $withPower && $raw ? self::fetchPower($server, array_map('strval', array_keys($raw))) : self::NO_POWER + ['entries' => []];
         $vps = [];
         foreach ($raw as $id => $v) {
-            $vps[(string) $id] = Parser::normalize($v, $plans, $statusMap);
+            $vps[(string) $id] = Parser::normalize($v, $plans, $power['entries'][(string) $id] ?? null);
         }
-        return ['status' => $status, 'error' => $error, 'vps' => $vps, 'pages' => $pages];
+        unset($power['entries']);
+        return ['status' => $status, 'error' => $error, 'vps' => $vps, 'pages' => $pages, 'power' => $power];
+    }
+
+    public const STATUS_CHUNK = 50;
+    private const NO_POWER = ['status' => 'skipped', 'error' => null, 'known' => 0, 'unknown' => 0, 'requests' => 0];
+
+    /**
+     * Live power state and usage via `act=vs&vs_status=<id,id,...>` (GET only; the ids go in the
+     * query string next to the credentials, so they are sent STATUS_CHUNK at a time). A chunk that
+     * fails, or an id missing from its answer, leaves those VPS without an entry, and an entry
+     * whose `status` is not 0/1/2 keeps its flags and usage without a power value: the power state
+     * of those VPS is `unknown`, never `stopped`. A connection failure skips the remaining chunks instead of
+     * waiting out the timeout on each.
+     *
+     * @param list<string> $ids
+     * @return array{status: string, error: ?string, known: int, unknown: int, requests: int, entries: array<string, array>}
+     */
+    public static function fetchPower(array $server, array $ids): array
+    {
+        $entries = [];
+        $error = null;
+        $requests = 0;
+        foreach (array_chunk($ids, self::STATUS_CHUNK) as $chunk) {
+            $requests++;
+            $res = self::call($server, ['vs_status' => implode(',', $chunk)], 20);
+            if (!$res['ok'] || !isset($res['json']['status']) || !is_array($res['json']['status'])) {
+                $error ??= $res['ok'] ? 'vs_status response has no status map' : $res['error'];
+                if (!$res['ok'] && !isset($res['status'])) {
+                    break;
+                }
+                continue;
+            }
+            $map = $res['json']['status'];
+            foreach ($chunk as $id) {
+                $entry = Parser::power($map[$id] ?? null);
+                if ($entry !== null) {
+                    $entries[$id] = $entry;
+                }
+            }
+        }
+        $known = count(array_filter($entries, static fn ($e) => $e['power'] !== null));
+        $unknown = count($ids) - $known;
+        $status = $unknown === 0 ? 'ok' : ($known === 0 ? 'failed' : 'partial');
+        if ($unknown > 0 && $error === null) {
+            $error = "{$unknown} VPS without a power state in the vs_status answer";
+        }
+        return ['status' => $status, 'error' => $error, 'known' => $known, 'unknown' => $unknown, 'requests' => $requests, 'entries' => $entries];
     }
 
     /**
@@ -204,7 +251,7 @@ final class Client
      */
     public static function test(array $server): array
     {
-        $r = self::fetchAll($server);
+        $r = self::fetchAll($server, false);
         if ($r['status'] === 'failed') {
             return ['ok' => false, 'error' => $r['error']];
         }

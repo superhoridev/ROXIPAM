@@ -75,7 +75,7 @@ final class Sync
         $fetched = [];
         foreach ($servers as $srv) {
             $fetched[(int) $srv['id']] = isset($srv['credential_problem'])
-                ? ['status' => 'failed', 'error' => $srv['credential_problem'], 'vps' => [], 'pages' => 0]
+                ? ['status' => 'failed', 'error' => $srv['credential_problem'], 'vps' => [], 'pages' => 0, 'power' => ['status' => 'skipped', 'error' => null, 'known' => 0, 'unknown' => 0, 'requests' => 0]]
                 : Client::fetchAll($srv);
         }
 
@@ -87,6 +87,7 @@ final class Sync
                 'pages' => $f['pages'], 'vps' => count($f['vps']), 'ipv4' => 0, 'ipv6' => 0,
                 'added' => 0, 'linked' => 0, 'relinked' => 0, 'updated' => 0, 'skipped' => 0, 'reserved' => 0, 'conflicts' => 0,
                 'orphaned' => 0, 'freed' => 0, 'left' => 0, 'vps_removed' => 0, 'guard' => null,
+                'power' => $f['power']['status'], 'power_error' => $f['power']['error'], 'power_unknown' => $f['power']['unknown'],
             ];
         }
 
@@ -173,23 +174,33 @@ final class Sync
 
     private static function upsertVps(int $serverId, array $v): void
     {
+        $u = $v['usage'];
         Database::run(
             'INSERT INTO virtualizor_vps
                 (server_id, vpsid, vps_name, hostname, state, suspend_reason, virt, os_name, os_distro, plan_id, plan_name,
                  ram_mb, cores, cpu_units, disk_gb, bandwidth_limit_gb, bandwidth_used_gb, owner_uid, owner_email, mac,
-                 ipv4, ipv6, first_seen_at, last_synced_at, removed_at)
-             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, UTC_TIMESTAMP(), UTC_TIMESTAMP(), NULL)
+                 ipv4, ipv6, cpu_percent, ram_used_mb, disk_used_gb, net_in, net_out, usage_at, first_seen_at, last_synced_at, removed_at)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, UTC_TIMESTAMP(), UTC_TIMESTAMP(), NULL)
              ON DUPLICATE KEY UPDATE vps_name = VALUES(vps_name), hostname = VALUES(hostname), state = VALUES(state),
                 suspend_reason = VALUES(suspend_reason), virt = VALUES(virt), os_name = VALUES(os_name), os_distro = VALUES(os_distro),
                 plan_id = VALUES(plan_id), plan_name = VALUES(plan_name), ram_mb = VALUES(ram_mb), cores = VALUES(cores),
                 cpu_units = VALUES(cpu_units), disk_gb = VALUES(disk_gb), bandwidth_limit_gb = VALUES(bandwidth_limit_gb),
-                bandwidth_used_gb = VALUES(bandwidth_used_gb), owner_uid = VALUES(owner_uid), owner_email = VALUES(owner_email),
-                mac = VALUES(mac), ipv4 = VALUES(ipv4), ipv6 = VALUES(ipv6), last_synced_at = UTC_TIMESTAMP(), removed_at = NULL',
+                bandwidth_used_gb = COALESCE(VALUES(bandwidth_used_gb), bandwidth_used_gb), owner_uid = VALUES(owner_uid), owner_email = VALUES(owner_email),
+                mac = VALUES(mac), ipv4 = VALUES(ipv4), ipv6 = VALUES(ipv6),
+                cpu_percent = IF(VALUES(usage_at) IS NULL, cpu_percent, VALUES(cpu_percent)),
+                ram_used_mb = IF(VALUES(usage_at) IS NULL, ram_used_mb, VALUES(ram_used_mb)),
+                disk_used_gb = IF(VALUES(usage_at) IS NULL, disk_used_gb, VALUES(disk_used_gb)),
+                net_in = IF(VALUES(usage_at) IS NULL, net_in, VALUES(net_in)),
+                net_out = IF(VALUES(usage_at) IS NULL, net_out, VALUES(net_out)),
+                usage_at = COALESCE(VALUES(usage_at), usage_at),
+                last_synced_at = UTC_TIMESTAMP(), removed_at = NULL',
             [
                 $serverId, $v['vpsid'], $v['vps_name'], $v['hostname'], $v['state'], $v['suspend_reason'], $v['virt'],
                 $v['os_name'], $v['os_distro'], $v['plan_id'], $v['plan_name'], $v['ram_mb'], $v['cores'], $v['cpu_units'],
                 $v['disk_gb'], $v['bandwidth_limit_gb'], $v['bandwidth_used_gb'], $v['owner_uid'], $v['owner_email'], $v['mac'],
                 json_encode($v['ipv4'], JSON_UNESCAPED_SLASHES), json_encode($v['ipv6'], JSON_UNESCAPED_SLASHES),
+                $u['cpu_percent'] ?? null, $u['ram_used_mb'] ?? null, $u['disk_used_gb'] ?? null, $u['net_in'] ?? null, $u['net_out'] ?? null,
+                $u === null ? null : gmdate('Y-m-d H:i:s'),
             ]
         );
     }
@@ -370,7 +381,7 @@ final class Sync
         }
         $failing = $stat['status'] !== 'ok';
         $wasFailing = $row['failing_since'] !== null;
-        $summary = array_intersect_key($stat, array_flip(['pages', 'vps', 'ipv4', 'ipv6', 'added', 'linked', 'relinked', 'updated', 'skipped', 'reserved', 'conflicts', 'orphaned', 'freed', 'left', 'vps_removed', 'guard']));
+        $summary = array_intersect_key($stat, array_flip(['pages', 'vps', 'ipv4', 'ipv6', 'added', 'linked', 'relinked', 'updated', 'skipped', 'reserved', 'conflicts', 'orphaned', 'freed', 'left', 'vps_removed', 'guard', 'power', 'power_error', 'power_unknown']));
         Database::run(
             'UPDATE virtualizor_servers SET last_sync_at = UTC_TIMESTAMP(), last_sync_status = ?, last_sync_error = ?, last_sync_summary = ?,
                 vps_count = IF(? = \'failed\', vps_count, ?),

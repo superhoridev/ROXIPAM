@@ -108,41 +108,69 @@ final class Parser
         return true;
     }
 
-    public static function state(array $vps, array $statusMap = []): string
+    /**
+     * One entry of an `act=vs&vs_status=` response: either a bare 1/0/2 or an object with
+     * `status` plus live usage. Returns null when the entry is unusable.
+     *
+     * @return array{power: ?int, network_suspended: bool, locked: bool, cpu_percent: ?float, ram_used_mb: ?int,
+     *               ram_mb: ?int, disk_used_gb: ?float, disk_gb: ?float, bandwidth_used_gb: ?float,
+     *               bandwidth_limit_gb: ?float, net_in: ?int, net_out: ?int}|null
+     */
+    public static function power(mixed $entry): ?array
+    {
+        if (is_scalar($entry)) {
+            $entry = ['status' => $entry];
+        }
+        if (!is_array($entry)) {
+            return null;
+        }
+        $raw = $entry['status'] ?? null;
+        $power = is_scalar($raw) && is_numeric($raw) && in_array((int) $raw, [0, 1, 2], true) ? (int) $raw : null;
+        $int = static fn ($v) => is_numeric($v) ? (int) round((float) $v) : null;
+        return [
+            'power'              => $power,
+            'network_suspended'  => self::truthy($entry['network_status'] ?? null),
+            'locked'             => self::truthy($entry['lock_status'] ?? null),
+            'cpu_percent'        => self::num($entry['used_cpu'] ?? null),
+            'ram_used_mb'        => $int($entry['used_ram'] ?? null),
+            'ram_mb'             => $int($entry['ram'] ?? null),
+            'disk_used_gb'       => self::num($entry['used_disk'] ?? null),
+            'disk_gb'            => self::num($entry['disk'] ?? null),
+            'bandwidth_used_gb'  => self::num($entry['used_bandwidth'] ?? null),
+            'bandwidth_limit_gb' => self::num($entry['bandwidth'] ?? null),
+            'net_in'             => $int($entry['net_in'] ?? null),
+            'net_out'            => $int($entry['net_out'] ?? null),
+        ];
+    }
+
+    /**
+     * Suspension and lock flags win over power. Power comes only from the vs_status call
+     * (`machine_status` in the list is not power state): 1 running, 0 stopped, 2 suspended,
+     * and anything else, or no status entry at all, is unknown.
+     */
+    public static function state(array $vps, ?array $power = null): string
     {
         if (self::truthy($vps['suspended'] ?? null)) {
             return 'suspended';
         }
-        if (self::truthy($vps['nw_suspended'] ?? null)) {
+        if (self::truthy($vps['nw_suspended'] ?? null) || ($power['network_suspended'] ?? false)) {
             return 'network-suspended';
         }
         if (self::truthy($vps['band_suspend'] ?? null)) {
             return 'bandwidth-suspended';
         }
-        if (self::truthy($vps['locked'] ?? null)) {
+        if (self::truthy($vps['locked'] ?? null) || ($power['locked'] ?? false)) {
             return 'locked';
         }
         if (self::truthy($vps['rescue'] ?? null)) {
             return 'rescue';
         }
-        $power = $vps['machine_status'] ?? null;
-        if ($power === null || $power === '') {
-            $power = $statusMap[(string) ($vps['vpsid'] ?? '')] ?? null;
-        }
-        if (is_array($power)) {
-            $power = $power['status'] ?? null;
-        }
-        if ($power === null || $power === '') {
-            return 'unknown';
-        }
-        $p = strtolower(trim((string) $power));
-        if (in_array($p, ['1', 'running', 'online', 'on', 'started', 'active'], true)) {
-            return 'running';
-        }
-        if (in_array($p, ['0', 'stopped', 'offline', 'off', 'shutoff', 'shutdown', 'halted', 'inactive'], true)) {
-            return 'stopped';
-        }
-        return 'unknown';
+        return match ($power['power'] ?? null) {
+            1 => 'running',
+            0 => 'stopped',
+            2 => 'suspended',
+            default => 'unknown',
+        };
     }
 
     private static function num(mixed $v): ?float
@@ -162,7 +190,7 @@ final class Parser
     /**
      * @param array<string,mixed> $plans top-level `plans` map (plid => plan)
      */
-    public static function normalize(array $vps, array $plans = [], array $statusMap = []): array
+    public static function normalize(array $vps, array $plans = [], ?array $power = null): array
     {
         $ips = self::ips($vps['ips'] ?? null);
         $plid = self::str($vps['plid'] ?? null, 16);
@@ -174,23 +202,28 @@ final class Parser
         $cores = self::num($vps['cores'] ?? null);
         $cpu = self::num($vps['cpu'] ?? null);
         $hostname = self::str($vps['hostname'] ?? null, 255);
+        $usage = $power === null ? null : array_intersect_key($power, array_flip(['cpu_percent', 'ram_used_mb', 'disk_used_gb', 'net_in', 'net_out']));
+        if ($usage !== null && array_filter($usage, static fn ($x) => $x !== null) === []) {
+            $usage = null;
+        }
         return [
             'vpsid'              => (string) $vps['vpsid'],
             'vps_name'           => self::str($vps['vps_name'] ?? null, 64),
             'hostname'           => $hostname,
-            'state'              => self::state($vps, $statusMap),
+            'state'              => self::state($vps, $power),
             'suspend_reason'     => self::str($vps['suspend_reason'] ?? null, 255),
             'virt'               => self::str($vps['virt'] ?? null, 16),
             'os_name'            => self::str($vps['os_name'] ?? null, 128),
             'os_distro'          => self::str($vps['os_distro'] ?? null, 64),
             'plan_id'            => $plid,
             'plan_name'          => $planName,
-            'ram_mb'             => $ram === null ? null : (int) $ram,
+            'ram_mb'             => $ram === null ? ($power['ram_mb'] ?? null) : (int) $ram,
             'cores'              => $cores === null ? null : (int) $cores,
             'cpu_units'          => $cpu === null ? null : (int) $cpu,
-            'disk_gb'            => self::num($vps['space'] ?? null),
-            'bandwidth_limit_gb' => self::num($vps['bandwidth'] ?? null),
-            'bandwidth_used_gb'  => self::num($vps['used_bandwidth'] ?? null),
+            'disk_gb'            => self::num($vps['space'] ?? null) ?? ($power['disk_gb'] ?? null),
+            'bandwidth_limit_gb' => self::num($vps['bandwidth'] ?? null) ?? ($power['bandwidth_limit_gb'] ?? null),
+            'bandwidth_used_gb'  => $power['bandwidth_used_gb'] ?? self::num($vps['used_bandwidth'] ?? null),
+            'usage'              => $usage,
             'owner_uid'          => self::str($vps['uid'] ?? null, 16),
             'owner_email'        => self::str($vps['email'] ?? null, 191),
             'mac'                => self::str($vps['mac'] ?? null, 64),

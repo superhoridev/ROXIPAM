@@ -8,8 +8,18 @@ $canExecute = \App\Support\Acl::can('virtualizor', 'execute');
 .virt-ips { display: flex; flex-direction: column; gap: 2px; font-family: var(--font-mono); font-size: 12px; }
 .virt-ips .v4 { color: var(--cyan); }
 .virt-ips .v6 { color: var(--paper-dimmer); font-size: 11px; }
-.virt-res { font-family: var(--font-mono); font-size: 12px; white-space: nowrap; }
-.virt-res span + span { margin-left: 10px; }
+.virt-res { font-family: var(--font-mono); font-size: 11px; white-space: nowrap; color: var(--paper-dim); min-width: 170px; }
+.virt-res .head { font-size: 12px; color: var(--paper); }
+.virt-res .head .cpu { margin-left: 10px; color: var(--cyan); }
+.virt-meter { display: grid; grid-template-columns: 34px 1fr; gap: 6px; align-items: center; margin-top: 3px; }
+.virt-meter .k { color: var(--paper-dimmer); text-transform: uppercase; font-size: 10px; letter-spacing: .05em; }
+.virt-meter .bar { height: 4px; background: var(--void-2); border: 1px solid var(--line-2); margin-top: 2px; }
+.virt-meter .bar i { display: block; height: 100%; background: var(--cyan); }
+.virt-meter .bar i.hot { background: var(--amber); }
+.virt-meter .bar i.over { background: var(--red); }
+.virt-net { margin-top: 3px; color: var(--paper-dimmer); cursor: help; }
+.virt-net span + span { margin-left: 10px; }
+.virt-bw .badge { margin-top: 4px; font-size: 10px; }
 .virt-bw { min-width: 110px; font-family: var(--font-mono); font-size: 11px; color: var(--paper-dim); }
 .virt-bw .bar { height: 4px; background: var(--void-2); border: 1px solid var(--line-2); margin-top: 4px; }
 .virt-bw .bar i { display: block; height: 100%; background: var(--cyan); }

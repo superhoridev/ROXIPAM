@@ -1117,11 +1117,26 @@ inventory and give admins a one-click SSO button into the Virtualizor panel.
   its history. An empty hostname is filled from the VPS hostname; a hostname that
   is already set (typed by hand or found by a scan) is never overwritten.
 - **VPS records:** each VPS is stored with its name, hostname, state (running,
-  stopped, suspended, network-suspended, bandwidth-suspended, locked, rescue),
-  suspend reason, plan, vCPU/RAM/disk, bandwidth used and limit, owner email, OS
-  and its IPv6 addresses/prefixes. The Virtualizor page shows them per server
-  with state badges and All / Running / Stopped / Suspended / Orphaned filters;
+  stopped, suspended, network-suspended, bandwidth-suspended, locked, rescue,
+  unknown), suspend reason, plan, vCPU/RAM/disk, bandwidth used and limit, owner
+  email, OS, its IPv6 addresses/prefixes and its live usage. The Virtualizor page
+  shows them per server with state badges and All / Running / Stopped /
+  Suspended / Orphaned filters (plus Unknown when any VPS has no power state);
   an IP's detail page shows its VPS.
+- **Power state and usage:** the VPS list does not carry power state
+  (`machine_status` is `0` on every VPS and the list's `status` is empty), so
+  after paging the list the sync asks the panel with `act=vs&vs_status=<ids>`
+  (GET, 50 ids per request to keep the URL short). `1` is running, `0` stopped,
+  `2` suspended. Suspension and lock flags win over power: `suspended`,
+  `nw_suspended` or `network_status`, `band_suspend`, then `locked` or
+  `lock_status`. The same answer gives CPU %, RAM used, disk used, bandwidth
+  used and the network in/out of the last sample; they are shown in the VPS
+  table's **Usage** column and on IP detail, and a VPS at 80% of its bandwidth
+  limit is flagged **Near limit** (**Over limit** at 100%). If that call fails
+  or leaves a VPS out, the VPS reads **unknown** (never stopped) and keeps its
+  last usage sample; the server row shows "power: N unknown". This call is
+  display data only: it never marks the server's sync as failed and has no
+  effect on reconciliation.
 - **IPv6:** ROXIPAM's subnets and IP addresses are IPv4-only, so IPv6 is not
   filed into IPAM. Each VPS's IPv6 addresses and prefixes (for example
   `2001:db8:14:3::/64`) are kept on the VPS record and shown with it.

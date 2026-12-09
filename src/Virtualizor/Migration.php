@@ -15,17 +15,23 @@ final class Migration
     public static function apply(callable $say): void
     {
         $columns = [
-            'virt_server_id'   => 'INT NULL',
-            'virt_orphaned_at' => 'DATETIME NULL',
+            ['ip_addresses', 'virt_server_id', 'INT NULL'],
+            ['ip_addresses', 'virt_orphaned_at', 'DATETIME NULL'],
+            ['virtualizor_vps', 'cpu_percent', 'DECIMAL(7,2) NULL'],
+            ['virtualizor_vps', 'ram_used_mb', 'INT NULL'],
+            ['virtualizor_vps', 'disk_used_gb', 'DECIMAL(12,2) NULL'],
+            ['virtualizor_vps', 'net_in', 'BIGINT NULL'],
+            ['virtualizor_vps', 'net_out', 'BIGINT NULL'],
+            ['virtualizor_vps', 'usage_at', 'DATETIME NULL'],
         ];
-        foreach ($columns as $col => $def) {
+        foreach ($columns as [$table, $col, $def]) {
             $exists = Database::get(
-                "SELECT 1 AS ok FROM INFORMATION_SCHEMA.COLUMNS WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'ip_addresses' AND COLUMN_NAME = ?",
-                [$col]
+                'SELECT 1 AS ok FROM INFORMATION_SCHEMA.COLUMNS WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = ? AND COLUMN_NAME = ?',
+                [$table, $col]
             );
             if (!$exists) {
-                Database::exec("ALTER TABLE ip_addresses ADD COLUMN {$col} {$def}");
-                $say("  added column ip_addresses.{$col}");
+                Database::exec("ALTER TABLE {$table} ADD COLUMN {$col} {$def}");
+                $say("  added column {$table}.{$col}");
             }
         }
         $idx = Database::get(

@@ -67,7 +67,17 @@
     } else {
       const [cls, label] = v.removed_at ? ['badge-gray', 'Removed'] : (VPS_STATE[v.state] || VPS_STATE.unknown);
       const others = (v.ipv4 || []).filter(a => a !== (ip && ip.ip));
-      const bwText = v.bandwidth_limit_gb ? `${gb(v.bandwidth_used_gb)} of ${gb(v.bandwidth_limit_gb)}` : `${gb(v.bandwidth_used_gb)} (unmetered)`;
+      const pctOf = (u, t) => (u != null && t) ? ` <span class="muted">(${Math.round(u / t * 100)}%)</span>` : '';
+      const bwPct = v.bandwidth_limit_gb ? (v.bandwidth_used_gb || 0) / v.bandwidth_limit_gb * 100 : 0;
+      const bwFlag = bwPct >= 100 ? ' <span class="badge badge-red">Over limit</span>' : bwPct >= 80 ? ' <span class="badge badge-amber">Near limit</span>' : '';
+      const bwText = (v.bandwidth_limit_gb ? `${gb(v.bandwidth_used_gb)} of ${gb(v.bandwidth_limit_gb)}${pctOf(v.bandwidth_used_gb, v.bandwidth_limit_gb)}` : `${gb(v.bandwidth_used_gb)} (unmetered)`) + bwFlag;
+      const bytes = n => { if (n == null) return '-'; const u = ['B', 'KB', 'MB', 'GB', 'TB']; let i = 0; while (n >= 1024 && i < u.length - 1) { n /= 1024; i++; } return (i ? n.toFixed(1) : n) + ' ' + u[i]; };
+      const usage = v.usage_at ? `
+        <dt>CPU</dt><dd class="mono" style="font-size:12px">${v.cpu_percent != null ? v.cpu_percent.toFixed(1) + '%' : '-'}</dd>
+        <dt>RAM used</dt><dd class="mono" style="font-size:12px">${ram(v.ram_used_mb)} of ${ram(v.ram_mb)}${pctOf(v.ram_used_mb, v.ram_mb)}</dd>
+        <dt>Disk used</dt><dd class="mono" style="font-size:12px">${gb(v.disk_used_gb)} of ${gb(v.disk_gb)}${pctOf(v.disk_used_gb, v.disk_gb)}</dd>
+        <dt>Network</dt><dd class="mono" style="font-size:12px" title="Traffic in the last sample the panel reported at sync time, not a running total">in ${bytes(v.net_in)}, out ${bytes(v.net_out)}</dd>
+        <dt>Usage at</dt><dd>${fmtRel(v.usage_at)}</dd>` : '';
       html += `<dl class="kv">
         <dt>Server</dt><dd><span class="badge badge-blue"><i class="fa-solid fa-server" style="margin-right:5px"></i>${esc(d.server.name)}</span></dd>
         <dt>VPS</dt><dd><a class="mono" href="${esc(v.link)}" target="_blank" rel="noopener">${esc(v.vpsid)}</a> <span class="muted">${esc(v.vps_name || '')}</span></dd>
@@ -75,7 +85,7 @@
         <dt>State</dt><dd><span class="badge ${cls}">${label}</span>${v.suspend_reason ? `<div class="muted" style="font-size:12px;margin-top:4px">${esc(v.suspend_reason)}</div>` : ''}</dd>
         <dt>Plan</dt><dd>${esc(v.plan_name || (v.plan_id ? '#' + v.plan_id : '-'))}</dd>
         <dt>Resources</dt><dd class="mono" style="font-size:12px">${v.cores ?? '-'} vCPU, ${ram(v.ram_mb)} RAM, ${gb(v.disk_gb)} disk</dd>
-        <dt>Bandwidth</dt><dd class="mono" style="font-size:12px">${bwText}</dd>
+        <dt>Bandwidth</dt><dd class="mono" style="font-size:12px">${bwText}</dd>${usage}
         <dt>Owner</dt><dd class="mono" style="font-size:12px">${esc(v.owner_email || '-')}</dd>
         <dt>OS</dt><dd>${esc(v.os_distro || v.os_name || '-')}${v.virt ? ' <span class="muted mono" style="font-size:11px">' + esc(v.virt) + '</span>' : ''}</dd>
         ${others.length ? `<dt>Other IPv4</dt><dd class="mono" style="font-size:12px">${others.map(esc).join('<br>')}</dd>` : ''}
