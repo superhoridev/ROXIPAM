@@ -1,4 +1,4 @@
-# Roxy IPAM - PHP Edition
+# ROXIPAM - PHP Edition
 
 A self-hosted IP Address Management system: subnet and IP tracking, a
 confidence-scored network scanner (nmap + TCP/ICMP + RIPE Atlas), ping
@@ -303,7 +303,7 @@ checks. Create both units.
 
 ```ini
 [Unit]
-Description=Roxy IPAM scan worker
+Description=ROXIPAM scan worker
 After=network-online.target mariadb.service
 Wants=network-online.target
 
@@ -393,7 +393,7 @@ options fail with the "not root" message.
 
 ```ini
 [Unit]
-Description=Roxy IPAM ping monitor
+Description=ROXIPAM ping monitor
 After=network-online.target mariadb.service
 Wants=network-online.target
 
@@ -531,8 +531,8 @@ replaces the target, then copies every table in FK-safe order, preserving primar
 keys and normalising timestamps. It is idempotent - re-running it re-imports
 cleanly. It needs the `pdo_sqlite` extension.
 
-**Your original SQLite database is bundled with this package at `data/acme.db`.**
-Because that is the importer's default path, you can run it with no arguments.
+**Your original SQLite database is bundled with this package in the `data/` directory.**
+Because the importer looks there by default, you can run it with no arguments.
 
 **Bare metal:**
 
@@ -541,22 +541,22 @@ php database/import_sqlite.php
 ```
 
 To import a different file, pass its path:
-`php database/import_sqlite.php /path/to/acme.db` (or set the `SQLITE_PATH` env var).
+`php database/import_sqlite.php /path/to/legacy.db` (or set the `SQLITE_PATH` env var).
 
 Once you have imported successfully you can delete the bundled copy:
-`rm data/acme.db`.
+`rm data/*.db`.
 
 **Docker:** the database ships inside the image, so import it directly:
 
 ```bash
-docker compose exec app php database/import_sqlite.php data/acme.db
+docker compose exec app php database/import_sqlite.php
 ```
 
 To import a file from elsewhere on the host instead:
 
 ```bash
-docker compose cp /path/to/acme.db app:/tmp/acme.db
-docker compose exec app php database/import_sqlite.php /tmp/acme.db
+docker compose cp /path/to/legacy.db app:/tmp/legacy.db
+docker compose exec app php database/import_sqlite.php /tmp/legacy.db
 ```
 
 Example output:
@@ -594,7 +594,7 @@ defaults" restores the original identity and removes uploaded images.
 ### Multi-domain white-labeling (one install, many brands)
 
 The **Branding** page has a **Domains** section. Add every domain this single
-install answers on (for example `ipam.example.com` and `ipam.acme.example`). The
+install answers on (for example `ipam.example.com` and `ipam.example.com`). The
 same database, the same IPs, the same everything - only the branding and the URL
 differ per domain.
 
@@ -602,7 +602,7 @@ Pick which profile you are editing with the **Editing** dropdown at the top of
 the page: **Default** applies to every domain, and each domain can override any
 field. Fields left blank on a domain profile fall back to Default. Branding is
 resolved per request from the incoming `Host` header, so a visitor on
-`ipam.acme.example` sees that domain's name, colours, logo and favicon, while
+`ipam.example.com` sees that domain's name, colours, logo and favicon, while
 `ipam.example.com` sees its own. Per-domain logos and favicons are stored separately.
 
 For this to work behind nginx, the real `Host` header must reach PHP. The
@@ -723,7 +723,7 @@ the config generator.
 
 ## Virtualizor integration (optional)
 
-If you run Virtualizor hypervisors, Roxy IPAM can pull VPS data into the IP
+If you run Virtualizor hypervisors, ROXIPAM can pull VPS data into the IP
 inventory and give admins a one-click SSO button into the Virtualizor panel.
 
 ### What it does
@@ -913,7 +913,7 @@ ipam/
 │   └── routes.php          route table
 ├── bin/                    worker.php, ping-monitor.php (CLI daemons)
 ├── database/               schema.sql, migrate.php, import_sqlite.php
-├── data/                   bundled acme.db (your original SQLite data, for import)
+├── data/                   bundled SQLite file (your original data, for import)
 ├── bootstrap.php           autoload, environment, paths
 ├── composer.json
 ├── Dockerfile
