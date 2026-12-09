@@ -25,6 +25,17 @@
         <div class="stat-value">${c.value ?? 0}</div>
         ${pct ? `<div class="stat-foot">${pct}</div>` : ''}`));
     });
+    if (d.exposure) {
+      const x = d.exposure;
+      const tile = el('div', 'stat clickable ' + (x.alert ? 'accent-red' : x.warn ? 'accent-amber' : 'accent-green'), `
+        <div class="stat-label"><i class="fa-solid fa-shield-virus"></i> Exposure</div>
+        <div class="stat-value">${x.alert + x.warn}</div>
+        <div class="stat-foot">${x.alert} alert · ${x.warn} warn · ${x.internal_only} internal only · ${x.accepted} accepted<br>external check ${x.last_external_check ? fmtRel(x.last_external_check) : 'never'}</div>`);
+      tile.onclick = () => { window.location = '/exposure'; };
+      tile.title = 'Open exposure findings';
+      tile.style.cursor = 'pointer';
+      sg.appendChild(tile);
+    }
 
     const su = document.getElementById('subnet-usage');
     if (!d.subnet_usage || !d.subnet_usage.length) su.innerHTML = '<div class="empty"><i class="fa-solid fa-sitemap"></i>No subnets yet</div>';

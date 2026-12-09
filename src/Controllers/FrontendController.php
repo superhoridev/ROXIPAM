@@ -73,6 +73,7 @@ final class FrontendController
     public function subnetDetail(): void { $this->requirePage('subnets'); $this->shell('subnet-detail', 'Subnet', 'subnets', 'subnet-detail'); }
     public function scan(): void { $this->requirePage('scans'); $this->shell('scan', 'Scan', 'scan', 'scan'); }
     public function scanners(): void { $this->requirePage('scanners'); $this->shell('scanners', 'Scanners', 'scanners', 'scanners'); }
+    public function exposure(): void { $this->requirePage('exposure'); $this->shell('exposure', 'Exposure', 'exposure', 'exposure'); }
     public function groups(): void { $this->requirePage('groups'); $this->shell('groups', 'Groups', 'groups', 'groups'); }
     public function groupDetail(): void { $this->requirePage('groups'); $this->shell('group-detail', 'Group', 'groups', 'group-detail'); }
     public function history(): void { $this->requirePage('history'); $this->shell('history', 'History', 'history', 'history'); }

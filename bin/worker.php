@@ -5,6 +5,7 @@ declare(strict_types=1);
 require dirname(__DIR__) . '/bootstrap.php';
 
 use App\Deploy\Deployer;
+use App\Scanner\AutoScan;
 use App\Scanner\FanOut;
 use App\Scanner\NodeInfo;
 use App\Scanner\Scanner;
@@ -97,8 +98,8 @@ function recoverStuckScans(int $timeoutMin, array $children): void
 function heartbeatLocalNode(string $capabilities): void
 {
     Database::run(
-        'UPDATE scanner_nodes SET last_heartbeat_at = UTC_TIMESTAMP(), version = ?, capabilities = ? WHERE is_local = 1',
-        [NodeInfo::VERSION, $capabilities]
+        'UPDATE scanner_nodes SET last_heartbeat_at = UTC_TIMESTAMP(), version = ?, capabilities = ?, network = ?, network_at = UTC_TIMESTAMP() WHERE is_local = 1',
+        [NodeInfo::VERSION, $capabilities, json_encode(NodeInfo::network(), JSON_UNESCAPED_SLASHES)]
     );
 }
 
@@ -138,14 +139,28 @@ function enqueueAutoScans(): void
         if (!$shouldScan) {
             continue;
         }
-        $exists = Database::get("SELECT id FROM scan_jobs WHERE target = ? AND status IN ('pending','running')", [$subnet['cidr']]);
+        $exists = Database::get("SELECT id FROM scan_jobs WHERE target = ? AND status IN ('pending','running','reconciling')", [$subnet['cidr']]);
         if ($exists) {
             continue;
+        }
+        $scanType = $settings['default_scan_type'] ?? 'quick';
+        $plan = AutoScan::plan($subnet);
+        foreach ($plan['skipped'] as $why) {
+            echo "[Worker] Auto-scan of {$subnet['cidr']}: skipping {$why}\n";
+        }
+        if ($plan['nodes'] !== null) {
+            try {
+                $job = FanOut::createJob($subnet['cidr'], $scanType, null, $plan['nodes'], null);
+                echo "[Worker] Auto-scan enqueued for {$subnet['cidr']} ({$subnet['name']}) as multi-node scan #{$job['id']} on " . count($plan['nodes']) . " nodes\n";
+                continue;
+            } catch (\Throwable $e) {
+                echo "[Worker] Auto-scan of {$subnet['cidr']} could not fan out ({$e->getMessage()}); scanning locally\n";
+            }
         }
         echo "[Worker] Auto-scan enqueued for {$subnet['cidr']} ({$subnet['name']})\n";
         Database::run(
             'INSERT INTO scan_jobs (target, scan_type, created_by) VALUES (?, ?, NULL)',
-            [$subnet['cidr'], $settings['default_scan_type'] ?? 'quick']
+            [$subnet['cidr'], $scanType]
         );
     }
 }

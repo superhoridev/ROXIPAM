@@ -61,6 +61,10 @@ final class Consensus
         $merged = [];
         foreach ($byNode as $obs) {
             foreach ($obs['ports'] ?? [] as $p) {
+                if (!empty($p['wrapped'])) {
+                    continue;
+                }
+                unset($p['method']);
                 $key = ($p['proto'] ?? 'tcp') . '/' . (int) ($p['port'] ?? 0);
                 if (!isset($merged[$key])) {
                     unset($p['banner']);
@@ -78,10 +82,28 @@ final class Consensus
         return array_values($merged);
     }
 
+    /** A port nmap saw open but whose service it could not identify: tcpwrapped, port-table guess, or no service at all. */
+    public static function handshakeOnly(array $p): bool
+    {
+        if (!empty($p['wrapped'])) {
+            return true;
+        }
+        if (trim((string) ($p['banner'] ?? '')) !== '') {
+            return false;
+        }
+        if (array_key_exists('method', $p)) {
+            return $p['method'] !== 'probed' || ($p['service'] ?? '') === 'tcpwrapped';
+        }
+        return trim((string) ($p['product'] ?? '')) === '' && trim((string) ($p['version'] ?? '')) === '';
+    }
+
     public static function portSignature(array $obs): string
     {
         $keys = [];
         foreach ($obs['ports'] ?? [] as $p) {
+            if (!empty($p['wrapped'])) {
+                continue;
+            }
             $keys[] = ($p['proto'] ?? 'tcp') . '/' . (int) ($p['port'] ?? 0);
         }
         sort($keys);

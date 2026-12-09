@@ -40,6 +40,20 @@ $router->get('/api/scans/(\d+)/stream', 'ScanController@stream');
 $router->get('/api/scans/(\d+)', 'ScanController@show');
 $router->get('/api/scans/(\d+)/comparison', 'ScanController@comparison');
 
+$router->get('/api/exposure/findings', 'ExposureController@index');
+$router->get('/api/exposure/findings/(\d+)', 'ExposureController@show');
+$router->post('/api/exposure/findings/(\d+)/acknowledge', 'ExposureController@acknowledge');
+$router->post('/api/exposure/findings/(\d+)/accept', 'ExposureController@accept');
+$router->post('/api/exposure/findings/(\d+)/reopen', 'ExposureController@reopen');
+$router->get('/api/exposure/policy', 'ExposureController@policy');
+$router->post('/api/exposure/policy', 'ExposureController@storeRule');
+$router->put('/api/exposure/policy/(\d+)', 'ExposureController@updateRule');
+$router->delete('/api/exposure/policy/(\d+)', 'ExposureController@destroyRule');
+$router->get('/api/exposure/coverage', 'ExposureController@coverage');
+$router->get('/api/subnets/(\d+)/scanning', 'ExposureController@scanning');
+$router->put('/api/subnets/(\d+)/auto-scan', 'ExposureController@updateAutoScan');
+$router->put('/api/subnets/(\d+)/perspective', 'ExposureController@setPerspective');
+
 $router->get('/api/scanners', 'ScannerController@index');
 $router->post('/api/scanners', 'ScannerController@store');
 $router->put('/api/scanners/(\d+)', 'ScannerController@update');
@@ -176,6 +190,7 @@ $router->get('/audit', 'FrontendController@audit');
 $router->get('/virtualizor', 'FrontendController@virtualizor');
 $router->get('/branding', 'FrontendController@branding');
 $router->get('/scanners', 'FrontendController@scanners');
+$router->get('/exposure', 'FrontendController@exposure');
 $router->get('/ip/detail', 'FrontendController@ipDetail');
 
 $router->set404(function () {

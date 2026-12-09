@@ -146,6 +146,7 @@ final class AgentRuntime
         return [
             'version' => NodeInfo::VERSION,
             'capabilities' => $capabilities,
+            'network' => NodeInfo::network(),
             'agent' => [
                 'url' => $url ?? $this->url(),
                 'url_error' => $this->state['url_error'] ?? null,

@@ -234,13 +234,14 @@
     if (!obs) return '<td class="cell-missing">no data</td>';
     const up = obs.status === 'up';
     const diffStatus = rec && ((rec.status === 'in_use') !== up);
-    const keys = (obs.ports || []).map(portKey);
+    const keys = (obs.ports || []).filter(p => !p.wrapped).map(portKey);
     const majority = Object.keys(allKeys).filter(k => allKeys[k] * 2 > voters).sort();
     const offMajority = majority.join(',') !== keys.slice().sort().join(',');
     const missing = Object.keys(allKeys).filter(k => !keys.includes(k));
     const ports = (obs.ports || []).map(p => {
       const k = portKey(p);
       const cls = (allKeys[k] || 0) < voters ? ' partial' : '';
+      if (p.wrapped) return `<span class="port-pill partial" title="TCP handshake completed, then the connection closed with no banner (nmap: tcpwrapped). Not counted in the reconciled ports.">${esc(k)} handshake</span>`;
       return `<span class="port-pill${cls}" title="${esc([p.service, p.product, p.version].filter(Boolean).join(' ') + (p.banner ? ' | ' + p.banner : ''))}">${esc(k)}${p.service ? ' ' + esc(p.service) : ''}</span>`;
     }).join('');
     const notSeen = missing.length ? `<div class="cell-meta" style="color:var(--amber)">not open here: ${esc(missing.join(', '))}</div>` : '';
@@ -254,14 +255,18 @@
   function matrixHtml(c, onlyDiff) {
     const nodes = c.nodes;
     const rows = c.rows.filter(r => !onlyDiff || r.disagree);
-    const head = '<th>IP</th>' + nodes.map(n => `<th class="node-col">${esc(n.name)} <span class="badge ${n.kind === 'external' ? 'badge-amber' : 'badge-cyan'}" style="font-size:9px;padding:1px 5px">${esc(n.kind)}</span><div class="cell-meta">${esc(n.status)}</div></th>`).join('')
+    const head = '<th>IP</th>' + nodes.map(n => {
+      const p = n.perspective || n.kind;
+      const tip = `${p} view of this target (${n.perspective_source || 'kind'}): ${n.perspective_why || ''} · node kind ${n.kind}`;
+      return `<th class="node-col">${esc(n.name)} <span class="badge ${p === 'external' ? 'badge-amber' : 'badge-cyan'}" style="font-size:9px;padding:1px 5px" title="${esc(tip)}">${esc(p)}${n.perspective_source === 'override' ? ' *' : ''}</span><div class="cell-meta">${esc(n.status)}</div></th>`;
+    }).join('')
       + `<th class="node-col">Reconciled<div class="cell-meta">${esc(c.consensus)}${c.provisional ? ' · provisional' : ''}</div></th>`;
     if (!rows.length) {
       return `<div class="empty" style="padding:24px"><i class="fa-solid ${onlyDiff ? 'fa-handshake' : 'fa-ghost'}"></i>${onlyDiff ? 'All nodes agree on every IP.' : 'No node saw any host up.'}</div>`;
     }
     const body = rows.map(r => {
       const allKeys = {};
-      Object.values(r.cells).forEach(o => (o.ports || []).forEach(p => { allKeys[portKey(p)] = (allKeys[portKey(p)] || 0) + 1; }));
+      Object.values(r.cells).forEach(o => (o.ports || []).filter(p => !p.wrapped).forEach(p => { allKeys[portKey(p)] = (allKeys[portKey(p)] || 0) + 1; }));
       const voters = Object.keys(r.cells).length;
       const rec = r.reconciled;
       const recPorts = rec ? (rec.ports || []).map(p => `<span class="port-pill${p.seen_by < p.nodes ? ' partial' : ''}">${esc(portKey(p))} <span class="seen">${p.seen_by}/${p.nodes}</span></span>`).join('') : '';

@@ -1,0 +1,384 @@
+<?php
+
+namespace App\Controllers;
+
+use App\Scanner\AutoScan;
+use App\Scanner\Exposure;
+use App\Scanner\ExposurePolicy;
+use App\Scanner\FanOut;
+use App\Scanner\Perspective;
+use App\Support\Acl;
+use App\Support\Audit;
+use App\Support\Auth;
+use App\Support\Database;
+use App\Support\Http;
+
+final class ExposureController
+{
+    private const SELECT = 'SELECT f.*, s.name AS subnet_name, s.cidr AS subnet_cidr, ua.username AS acked_by_name, uc.username AS accepted_by_name,
+            (SELECT i.id FROM ip_addresses i WHERE i.ip = f.ip ORDER BY i.id LIMIT 1) AS ip_id
+        FROM exposure_findings f
+        LEFT JOIN subnets s ON s.id = f.subnet_id
+        LEFT JOIN users ua ON ua.id = f.acked_by
+        LEFT JOIN users uc ON uc.id = f.accepted_by';
+
+    public static function counts(): array
+    {
+        $rows = Database::all("SELECT state, severity, COUNT(*) AS n FROM exposure_findings WHERE state <> 'resolved' GROUP BY state, severity");
+        $out = ['alert' => 0, 'warn' => 0, 'internal_only' => 0, 'accepted' => 0, 'handshake' => 0];
+        foreach ($rows as $r) {
+            if ($r['state'] === 'accepted') {
+                $out['accepted'] += (int) $r['n'];
+            } elseif ($r['severity'] === 'info') {
+                $out['internal_only'] += (int) $r['n'];
+            } elseif (isset($out[$r['severity']])) {
+                $out[$r['severity']] += (int) $r['n'];
+            }
+        }
+        $out['handshake'] = (int) Database::scalar("SELECT COUNT(*) FROM exposure_findings WHERE state = 'open' AND severity <> 'info' AND confidence = 'handshake'", [], 0);
+        $out['last_external_check'] = Database::scalar('SELECT MAX(last_external_scan_at) FROM subnets');
+        return $out;
+    }
+
+    private static function present(array $f): array
+    {
+        $f['id'] = (int) $f['id'];
+        $f['port'] = (int) $f['port'];
+        $f['evidence'] = json_decode((string) $f['evidence'], true) ?: null;
+        $f['group_key'] = "exposure:{$f['ip']}:{$f['port']}";
+        unset($f['service_fps'], $f['accepted_fps']);
+        return $f;
+    }
+
+    public function index(): void
+    {
+        Acl::require('exposure', 'read');
+        $where = ['1=1'];
+        $params = [];
+        $state = (string) Http::query('state', 'active');
+        if ($state === 'active') {
+            $where[] = "f.state <> 'resolved'";
+        } elseif (in_array($state, Exposure::STATES, true)) {
+            $where[] = 'f.state = ?';
+            $params[] = $state;
+        }
+        $severity = (string) Http::query('severity', '');
+        if (in_array($severity, Exposure::SEVERITIES, true)) {
+            $where[] = 'f.severity = ?';
+            $params[] = $severity;
+        }
+        $kind = (string) Http::query('kind', '');
+        if (in_array($kind, Exposure::KINDS, true)) {
+            $where[] = 'f.kind = ?';
+            $params[] = $kind;
+        }
+        if (($subnet = (int) Http::query('subnet_id', 0)) > 0) {
+            $where[] = 'f.subnet_id = ?';
+            $params[] = $subnet;
+        }
+        if (($ip = (string) Http::query('ip', '')) !== '') {
+            $where[] = 'f.ip = ?';
+            $params[] = $ip;
+        }
+        $rows = Database::all(
+            self::SELECT . ' WHERE ' . implode(' AND ', $where) . "
+             ORDER BY FIELD(f.state, 'open', 'accepted', 'resolved'), FIELD(f.severity, 'alert', 'warn', 'info'), f.last_seen DESC, INET_ATON(f.ip), f.port
+             LIMIT 1000",
+            $params
+        );
+        Http::json([
+            'findings' => array_map([self::class, 'present'], $rows),
+            'counts' => self::counts(),
+            'can_write' => Acl::can('exposure', 'write'),
+        ]);
+    }
+
+    public function show(string $id): void
+    {
+        Acl::require('exposure', 'read');
+        $f = Database::get(self::SELECT . ' WHERE f.id = ?', [$id]);
+        if (!$f) {
+            Http::error('Finding not found', 404);
+        }
+        Http::json(self::present($f));
+    }
+
+    private static function finding(string $id): array
+    {
+        $f = Database::get('SELECT * FROM exposure_findings WHERE id = ?', [$id]);
+        if (!$f) {
+            Http::error('Finding not found', 404);
+        }
+        return $f;
+    }
+
+    private static function text(string $key, int $max, bool $required): ?string
+    {
+        $v = trim((string) Http::input($key, ''));
+        if ($required && $v === '') {
+            Http::error(ucfirst($key) . ' is required', 400);
+        }
+        return $v === '' ? null : mb_substr($v, 0, $max);
+    }
+
+    public function acknowledge(string $id): void
+    {
+        Acl::require('exposure', 'write');
+        $f = self::finding($id);
+        $note = self::text('note', 500, false);
+        Database::run('UPDATE exposure_findings SET acked_by = ?, acked_at = UTC_TIMESTAMP(), ack_note = ? WHERE id = ?', [Auth::id(), $note, $f['id']]);
+        Audit::log(Auth::id(), $_SESSION['username'] ?? null, 'exposure.acknowledge', "{$f['ip']}:{$f['port']}", ['finding' => (int) $f['id'], 'kind' => $f['kind'], 'note' => $note]);
+        Http::json(['ok' => true]);
+    }
+
+    public function accept(string $id): void
+    {
+        Acl::require('exposure', 'write');
+        $f = self::finding($id);
+        if ($f['state'] !== 'open') {
+            Http::error('Only open findings can be accepted', 409);
+        }
+        $reason = self::text('reason', 500, true);
+        Database::run(
+            "UPDATE exposure_findings SET state = 'accepted', accepted_by = ?, accepted_at = UTC_TIMESTAMP(), accept_reason = ?, accepted_fps = service_fps WHERE id = ?",
+            [Auth::id(), $reason, $f['id']]
+        );
+        Audit::log(Auth::id(), $_SESSION['username'] ?? null, 'exposure.accept', "{$f['ip']}:{$f['port']}", ['finding' => (int) $f['id'], 'kind' => $f['kind'], 'reason' => $reason, 'service' => $f['service']]);
+        Http::json(['ok' => true]);
+    }
+
+    public function reopen(string $id): void
+    {
+        Acl::require('exposure', 'write');
+        $f = self::finding($id);
+        if ($f['state'] !== 'accepted') {
+            Http::error('Only accepted findings can be reopened', 409);
+        }
+        Database::run(
+            "UPDATE exposure_findings SET state = 'open', accepted_by = NULL, accepted_at = NULL, accept_reason = NULL, accepted_fps = NULL WHERE id = ?",
+            [$f['id']]
+        );
+        Audit::log(Auth::id(), $_SESSION['username'] ?? null, 'exposure.reopen', "{$f['ip']}:{$f['port']}", ['finding' => (int) $f['id']]);
+        Http::json(['ok' => true]);
+    }
+
+    public function policy(): void
+    {
+        Acl::require('exposure', 'read');
+        $names = ExposurePolicy::customPortNames();
+        $rules = Database::all(
+            'SELECT r.*, s.name AS subnet_name, s.cidr AS subnet_cidr FROM exposure_rules r LEFT JOIN subnets s ON s.id = r.subnet_id
+             ORDER BY FIELD(r.scope, \'ip\', \'subnet\', \'global\'), r.port_from, r.id'
+        );
+        foreach ($rules as &$r) {
+            $r['id'] = (int) $r['id'];
+            $r['port_from'] = (int) $r['port_from'];
+            $r['port_to'] = (int) $r['port_to'];
+            $r['custom_name'] = ExposurePolicy::nameFor((int) $r['port_from'], $names);
+        }
+        unset($r);
+        Http::json(['rules' => $rules, 'can_write' => Acl::can('exposure', 'write')]);
+    }
+
+    private static function ruleInput(): array
+    {
+        $scope = (string) Http::input('scope', 'global');
+        if (!in_array($scope, ExposurePolicy::SCOPES, true)) {
+            Http::error('scope must be global, subnet or ip', 400);
+        }
+        $action = (string) Http::input('action', 'sensitive');
+        if (!in_array($action, ExposurePolicy::ACTIONS, true)) {
+            Http::error('action must be sensitive or allow', 400);
+        }
+        $severity = (string) Http::input('severity', 'alert');
+        if (!in_array($severity, ExposurePolicy::SEVERITIES, true)) {
+            Http::error('severity must be alert or warn', 400);
+        }
+        $ports = trim((string) Http::input('ports', ''));
+        if (!preg_match('/^(\d{1,5})(?:\s*-\s*(\d{1,5}))?$/', $ports, $m)) {
+            Http::error('ports must be a port or a range like 4081-4085', 400);
+        }
+        $from = (int) $m[1];
+        $to = isset($m[2]) ? (int) $m[2] : $from;
+        if ($from < 1 || $to > 65535 || $from > $to) {
+            Http::error('ports must be within 1-65535', 400);
+        }
+        $subnetId = null;
+        $ip = null;
+        if ($scope === 'subnet') {
+            $subnetId = (int) Http::input('subnet_id', 0);
+            if (!Database::get('SELECT id FROM subnets WHERE id = ?', [$subnetId])) {
+                Http::error('Pick an existing subnet', 400);
+            }
+        } elseif ($scope === 'ip') {
+            $ip = trim((string) Http::input('ip', ''));
+            if (!filter_var($ip, FILTER_VALIDATE_IP, FILTER_FLAG_IPV4)) {
+                Http::error('ip must be an IPv4 address', 400);
+            }
+        }
+        return [
+            'scope' => $scope, 'subnet_id' => $subnetId, 'ip' => $ip, 'port_from' => $from, 'port_to' => $to,
+            'action' => $action, 'severity' => $severity,
+            'label' => mb_substr(trim((string) Http::input('label', '')), 0, 128),
+            'note' => mb_substr(trim((string) Http::input('note', '')), 0, 255),
+        ];
+    }
+
+    public function storeRule(): void
+    {
+        Acl::require('exposure', 'write');
+        $r = self::ruleInput();
+        $id = Database::run(
+            'INSERT INTO exposure_rules (scope, subnet_id, ip, port_from, port_to, action, severity, label, note, created_by) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
+            [$r['scope'], $r['subnet_id'], $r['ip'], $r['port_from'], $r['port_to'], $r['action'], $r['severity'], $r['label'], $r['note'], Auth::id()]
+        )->lastInsertRowid;
+        Audit::log(Auth::id(), $_SESSION['username'] ?? null, 'exposure.rule.create', (string) $id, $r);
+        Http::json(['ok' => true, 'id' => (int) $id], 201);
+    }
+
+    public function updateRule(string $id): void
+    {
+        Acl::require('exposure', 'write');
+        if (!Database::get('SELECT id FROM exposure_rules WHERE id = ?', [$id])) {
+            Http::error('Rule not found', 404);
+        }
+        $r = self::ruleInput();
+        Database::run(
+            'UPDATE exposure_rules SET scope = ?, subnet_id = ?, ip = ?, port_from = ?, port_to = ?, action = ?, severity = ?, label = ?, note = ? WHERE id = ?',
+            [$r['scope'], $r['subnet_id'], $r['ip'], $r['port_from'], $r['port_to'], $r['action'], $r['severity'], $r['label'], $r['note'], $id]
+        );
+        Audit::log(Auth::id(), $_SESSION['username'] ?? null, 'exposure.rule.update', $id, $r);
+        Http::json(['ok' => true]);
+    }
+
+    public function destroyRule(string $id): void
+    {
+        Acl::require('exposure', 'write');
+        $rule = Database::get('SELECT * FROM exposure_rules WHERE id = ?', [$id]);
+        if (!$rule) {
+            Http::error('Rule not found', 404);
+        }
+        Database::run('DELETE FROM exposure_rules WHERE id = ?', [$id]);
+        Audit::log(Auth::id(), $_SESSION['username'] ?? null, 'exposure.rule.delete', $id, $rule);
+        Http::json(['ok' => true]);
+    }
+
+    /** Per-subnet scanning view: every node's perspective on the subnet, overrides, and the auto-scan node set. */
+    public function scanning(string $subnetId): void
+    {
+        Acl::require('subnets', 'read');
+        $subnet = Database::get('SELECT * FROM subnets WHERE id = ?', [$subnetId]);
+        if (!$subnet) {
+            Http::error('Subnet not found', 404);
+        }
+        $nodes = Database::all('SELECT * FROM scanner_nodes WHERE deleted_at IS NULL ORDER BY is_local DESC, name');
+        $overrides = Perspective::overrides((int) $subnet['id']);
+        $selected = AutoScan::selectedIds($subnet);
+        $local = FanOut::localNodeId();
+        $out = [];
+        foreach ($nodes as $n) {
+            $p = Perspective::resolve($n, $subnet, $overrides[(int) $n['id']] ?? null);
+            $out[] = [
+                'id' => (int) $n['id'],
+                'name' => $n['name'],
+                'kind' => $n['kind'],
+                'is_local' => (bool) (int) $n['is_local'],
+                'enabled' => (bool) (int) $n['enabled'] && ((int) $n['is_local'] || !empty($n['token_hash'])),
+                'online' => !empty($n['last_heartbeat_at']) && strtotime($n['last_heartbeat_at'] . ' UTC') >= time() - AutoScan::ONLINE_SECONDS,
+                'override' => $overrides[(int) $n['id']] ?? null,
+                'selected' => $selected === [] ? (int) $n['id'] === $local : in_array((int) $n['id'], $selected, true),
+                'network' => json_decode((string) $n['network'], true),
+            ] + $p;
+        }
+        $plan = AutoScan::plan($subnet);
+        Http::json([
+            'subnet' => [
+                'id' => (int) $subnet['id'], 'name' => $subnet['name'], 'cidr' => $subnet['cidr'],
+                'last_scan_at' => $subnet['last_scan_at'], 'last_external_scan_at' => $subnet['last_external_scan_at'],
+                'auto_scan_external' => (bool) (int) $subnet['auto_scan_external'],
+            ],
+            'nodes' => $out,
+            'plan' => $plan,
+            'can_write' => Acl::can('subnets', 'write'),
+            'can_override' => Acl::can('exposure', 'write'),
+        ]);
+    }
+
+    public function updateAutoScan(string $subnetId): void
+    {
+        Acl::require('subnets', 'write');
+        $subnet = Database::get('SELECT * FROM subnets WHERE id = ?', [$subnetId]);
+        if (!$subnet) {
+            Http::error('Subnet not found', 404);
+        }
+        $ids = Http::input('nodes', []);
+        if (!is_array($ids)) {
+            Http::error('nodes must be a list of scanner node ids', 400);
+        }
+        $ids = array_values(array_unique(array_map('intval', $ids)));
+        foreach ($ids as $nid) {
+            if (!Database::get('SELECT id FROM scanner_nodes WHERE id = ? AND deleted_at IS NULL', [$nid])) {
+                Http::error("Scanner node #{$nid} does not exist", 400);
+            }
+        }
+        $local = FanOut::localNodeId();
+        $stored = $ids === [] || $ids === [$local] ? null : json_encode($ids);
+        $external = (bool) Http::input('include_external', false) ? 1 : 0;
+        Database::run('UPDATE subnets SET auto_scan_nodes = ?, auto_scan_external = ? WHERE id = ?', [$stored, $external, $subnet['id']]);
+        Audit::log(Auth::id(), $_SESSION['username'] ?? null, 'subnet.auto_scan_nodes', $subnet['cidr'], ['nodes' => $ids, 'include_external' => (bool) $external]);
+        Http::json(['ok' => true]);
+    }
+
+    public function setPerspective(string $subnetId): void
+    {
+        Acl::require('exposure', 'write');
+        $subnet = Database::get('SELECT * FROM subnets WHERE id = ?', [$subnetId]);
+        $nodeId = (int) Http::input('node_id', 0);
+        $node = Database::get('SELECT id, name FROM scanner_nodes WHERE id = ? AND deleted_at IS NULL', [$nodeId]);
+        if (!$subnet || !$node) {
+            Http::error('Subnet or scanner node not found', 404);
+        }
+        $value = (string) Http::input('perspective', '');
+        if ($value === '') {
+            Database::run('DELETE FROM scanner_perspectives WHERE node_id = ? AND subnet_id = ?', [$nodeId, $subnet['id']]);
+        } elseif (in_array($value, Perspective::VALUES, true)) {
+            Database::run(
+                'INSERT INTO scanner_perspectives (node_id, subnet_id, perspective, updated_by, updated_at) VALUES (?, ?, ?, ?, UTC_TIMESTAMP())
+                 ON DUPLICATE KEY UPDATE perspective = VALUES(perspective), updated_by = VALUES(updated_by), updated_at = VALUES(updated_at)',
+                [$nodeId, $subnet['id'], $value, Auth::id()]
+            );
+        } else {
+            Http::error('perspective must be internal, external or empty (derive)', 400);
+        }
+        Audit::log(Auth::id(), $_SESSION['username'] ?? null, 'exposure.perspective', "{$node['name']} @ {$subnet['cidr']}", ['perspective' => $value ?: 'derived']);
+        Http::json(['ok' => true]);
+    }
+
+    public function coverage(): void
+    {
+        Acl::require('exposure', 'read');
+        $names = [];
+        foreach (Database::all('SELECT id, name FROM scanner_nodes WHERE deleted_at IS NULL') as $n) {
+            $names[(int) $n['id']] = $n['name'];
+        }
+        $local = FanOut::localNodeId();
+        $out = [];
+        foreach (Database::all('SELECT * FROM subnets ORDER BY name') as $s) {
+            $ids = AutoScan::selectedIds($s);
+            $out[] = [
+                'id' => (int) $s['id'], 'name' => $s['name'], 'cidr' => $s['cidr'],
+                'last_scan_at' => $s['last_scan_at'], 'last_external_scan_at' => $s['last_external_scan_at'],
+                'auto_scan_nodes' => array_values(array_map(static fn (int $id): string => $names[$id] ?? "#{$id}", $ids === [] && $local !== null ? [$local] : $ids)),
+                'auto_scan_external' => (bool) (int) $s['auto_scan_external'],
+                'open' => (int) Database::scalar("SELECT COUNT(*) FROM exposure_findings WHERE subnet_id = ? AND state = 'open' AND severity <> 'info'", [$s['id']], 0),
+            ];
+        }
+        Http::json([
+            'subnets' => $out,
+            'auto_scan' => [
+                'enabled' => \App\Support\Settings::get('auto_scan_enabled') === 'true',
+                'interval' => \App\Support\Settings::get('auto_scan_interval', 'disabled'),
+            ],
+        ]);
+    }
+}

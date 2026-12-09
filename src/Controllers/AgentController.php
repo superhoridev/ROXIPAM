@@ -125,6 +125,26 @@ final class AgentController
         return ['version' => $version ?: null, 'capabilities' => $clean ? json_encode($clean, JSON_UNESCAPED_SLASHES) : null];
     }
 
+    /** The agent's interface addresses and routes (agent 1.3.0+), as JSON of IPv4 CIDRs, or null when absent or malformed. */
+    private static function networkField(): ?string
+    {
+        $net = Http::input('network');
+        if (!is_array($net)) {
+            return null;
+        }
+        $out = [];
+        foreach (['addresses', 'routes'] as $key) {
+            $out[$key] = [];
+            foreach (array_slice(is_array($net[$key] ?? null) ? $net[$key] : [], 0, 64) as $cidr) {
+                if (is_string($cidr) && preg_match('/^(\d{1,3}(?:\.\d{1,3}){3})\/(\d{1,2})$/', $cidr, $m)
+                    && filter_var($m[1], FILTER_VALIDATE_IP, FILTER_FLAG_IPV4) && (int) $m[2] <= 32) {
+                    $out[$key][] = $cidr;
+                }
+            }
+        }
+        return json_encode($out, JSON_UNESCAPED_SLASHES);
+    }
+
     public function heartbeat(): void
     {
         $this->promoteWith = static fn (): array => self::heartbeatFields();
@@ -133,6 +153,11 @@ final class AgentController
         $agent = Http::input('agent');
         $sets = 'version = COALESCE(?, version), capabilities = COALESCE(?, capabilities)';
         $vals = [$version, $capsJson];
+        $network = self::networkField();
+        if ($network !== null) {
+            $sets .= ', network = ?, network_at = UTC_TIMESTAMP()';
+            $vals[] = $network;
+        }
         if (is_array($agent)) {
             $text = static fn ($v, int $max) => is_string($v) && trim($v) !== '' ? mb_substr(trim($v), 0, $max) : null;
             $sets .= ', reported_url = ?, url_error = ?, update_error = ?';
@@ -283,6 +308,12 @@ final class AgentController
                 } elseif ($f !== 'banner') {
                     $cp[$f] = '';
                 }
+            }
+            if (isset($p['method']) && in_array($p['method'], ['probed', 'table', ''], true)) {
+                $cp['method'] = $p['method'];
+            }
+            if (!empty($p['wrapped']) && $proto === 'tcp') {
+                $cp['wrapped'] = true;
             }
             $cleanPorts[] = $cp;
         }

@@ -114,5 +114,45 @@
     try { await API.del('/api/ips/' + ipId); toast('Deleted', 'ok'); load(); } catch (e) { toast(e.message, 'err'); }
   };
 
+  async function loadScanning() {
+    const box = document.getElementById('sd-scanning');
+    let d;
+    try { d = await API.get('/api/subnets/' + id + '/scanning'); } catch (e) { document.getElementById('scanning').style.display = 'none'; return; }
+    const s = d.subnet;
+    document.getElementById('sd-scan-times').innerHTML = `last scan ${s.last_scan_at ? fmtRel(s.last_scan_at) : 'never'} · last external check ${s.last_external_scan_at ? fmtRel(s.last_external_scan_at) : 'never'}`;
+    const names = ids => ids.map(i => (d.nodes.find(n => n.id === i) || { name: '#' + i }).name).join(', ');
+    const plan = d.plan.nodes ? `as a multi-node scan on ${esc(names(d.plan.nodes))}, with exposure analysis` : 'on the local worker alone: a single-node scan with no exposure analysis';
+    const dis = d.can_write ? '' : 'disabled';
+    const rows = d.nodes.map(n => `<tr>
+      <td style="width:40px"><input type="checkbox" class="sd-node" value="${n.id}" ${n.selected ? 'checked' : ''} ${dis} ${n.enabled ? '' : 'title="disabled or revoked"'}></td>
+      <td style="font-weight:600">${esc(n.name)} ${n.is_local ? '<span class="badge badge-gray">local</span>' : ''}${n.is_local || n.online ? '' : ' <span class="badge badge-gray">offline</span>'}<div class="cell-meta">kind ${esc(n.kind)}</div></td>
+      <td><span class="badge ${n.perspective === 'external' ? 'badge-amber' : 'badge-cyan'}">${esc(n.perspective)}</span> <span class="muted mono" style="font-size:10px">${esc(n.source)}</span></td>
+      <td class="muted" style="font-size:12px;max-width:380px">${esc(n.source === 'override' ? n.why + '. ' + n.derived_why : n.why)}</td>
+      <td style="width:150px"><select class="select sd-persp" data-node="${n.id}" ${d.can_override ? '' : 'disabled'} style="padding-top:4px;padding-bottom:4px">
+        <option value="">Derive</option><option value="internal" ${n.override === 'internal' ? 'selected' : ''}>Internal</option><option value="external" ${n.override === 'external' ? 'selected' : ''}>External</option></select></td>
+    </tr>`).join('');
+    box.innerHTML = `
+      <div class="flex-between" style="flex-wrap:wrap;gap:12px;margin-bottom:12px">
+        <div class="muted" style="font-size:13px">Scheduled scans run ${plan}.</div>
+        <div class="flex" style="gap:12px;align-items:center">
+          <label class="switch"><input type="checkbox" id="sd-ext" ${s.auto_scan_external ? 'checked' : ''} ${dis}><span class="track"></span><span>Include external nodes</span></label>
+          ${d.can_write ? '<button class="btn btn-sm btn-primary" id="sd-save-nodes"><i class="fa-solid fa-floppy-disk"></i> Save scan nodes</button>' : ''}
+        </div>
+      </div>
+      <div class="table-wrap"><table class="grid"><thead><tr><th title="Runs this subnet's scheduled scan">Run</th><th>Node</th><th>Perspective</th><th>Why</th><th>Override</th></tr></thead><tbody>${rows}</tbody></table></div>
+      <div class="cell-meta" style="margin-top:10px">"Include external nodes" adds every enabled, online node whose perspective on this subnet is external at the time the scan is due. Nothing selected and the switch off is the local worker alone, as before.</div>`;
+    const save = box.querySelector('#sd-save-nodes');
+    if (save) save.onclick = async () => {
+      const nodes = [...box.querySelectorAll('.sd-node:checked')].map(c => +c.value);
+      try { await API.put('/api/subnets/' + id + '/auto-scan', { nodes, include_external: box.querySelector('#sd-ext').checked }); toast('Scan nodes saved', 'ok'); loadScanning(); } catch (e) { toast(e.message, 'err'); }
+    };
+    box.querySelectorAll('.sd-persp').forEach(sel => {
+      sel.onchange = async () => {
+        try { await API.put('/api/subnets/' + id + '/perspective', { node_id: +sel.dataset.node, perspective: sel.value }); toast('Perspective saved; findings follow from the next scan', 'ok'); loadScanning(); } catch (e) { toast(e.message, 'err'); }
+      };
+    });
+  }
+
   load();
+  loadScanning();
 })();

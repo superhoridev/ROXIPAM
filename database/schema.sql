@@ -28,7 +28,10 @@ CREATE TABLE IF NOT EXISTS subnets (
     description  TEXT,
     vlan_id      INT NULL,
     created_at   DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
-    last_scan_at DATETIME NULL
+    last_scan_at DATETIME NULL,
+    auto_scan_nodes       TEXT NULL,
+    auto_scan_external    TINYINT(1) NOT NULL DEFAULT 0,
+    last_external_scan_at DATETIME NULL
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
 CREATE TABLE IF NOT EXISTS ip_addresses (
@@ -117,6 +120,7 @@ CREATE TABLE IF NOT EXISTS notifications (
     severity   VARCHAR(32)  NOT NULL DEFAULT 'info',
     `read`     TINYINT NOT NULL DEFAULT 0,
     target_url VARCHAR(512) DEFAULT '',
+    group_key  VARCHAR(191) NULL,
     created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
@@ -312,6 +316,8 @@ CREATE TABLE IF NOT EXISTS scanner_nodes (
     deploy_user       VARCHAR(64)  NULL,
     deploy_credentials TEXT        NULL,
     privileged_desired TINYINT(1)  NOT NULL DEFAULT 0,
+    network           TEXT         NULL,
+    network_at        DATETIME     NULL,
     UNIQUE KEY uniq_scanner_name (name),
     UNIQUE KEY uniq_scanner_token (token_hash),
     UNIQUE KEY uniq_scanner_pending_token (pending_token_hash)
@@ -399,3 +405,88 @@ CREATE TABLE IF NOT EXISTS scanner_deploys (
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
 SET FOREIGN_KEY_CHECKS = 1;
+
+CREATE TABLE IF NOT EXISTS scanner_perspectives (
+    node_id     INT NOT NULL,
+    subnet_id   INT NOT NULL,
+    perspective VARCHAR(8) NOT NULL,
+    updated_by  INT NULL,
+    updated_at  DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    PRIMARY KEY (node_id, subnet_id),
+    CONSTRAINT fk_perspective_node FOREIGN KEY (node_id)
+        REFERENCES scanner_nodes(id) ON DELETE CASCADE,
+    CONSTRAINT fk_perspective_subnet FOREIGN KEY (subnet_id)
+        REFERENCES subnets(id) ON DELETE CASCADE
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+CREATE TABLE IF NOT EXISTS exposure_rules (
+    id         INT AUTO_INCREMENT PRIMARY KEY,
+    scope      VARCHAR(8)   NOT NULL DEFAULT 'global',
+    subnet_id  INT          NULL,
+    ip         VARCHAR(45)  NULL,
+    port_from  INT          NOT NULL,
+    port_to    INT          NOT NULL,
+    action     VARCHAR(12)  NOT NULL DEFAULT 'sensitive',
+    severity   VARCHAR(8)   NOT NULL DEFAULT 'alert',
+    label      VARCHAR(128) NOT NULL DEFAULT '',
+    note       VARCHAR(255) NOT NULL DEFAULT '',
+    created_by INT          NULL,
+    created_at DATETIME     NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    KEY idx_rule_scope (scope, subnet_id),
+    KEY idx_rule_ip (ip),
+    CONSTRAINT fk_rule_subnet FOREIGN KEY (subnet_id)
+        REFERENCES subnets(id) ON DELETE CASCADE
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+CREATE TABLE IF NOT EXISTS exposure_findings (
+    id            INT AUTO_INCREMENT PRIMARY KEY,
+    ip            VARCHAR(45)  NOT NULL,
+    proto         VARCHAR(4)   NOT NULL DEFAULT 'tcp',
+    port          INT          NOT NULL,
+    kind          VARCHAR(20)  NOT NULL,
+    subnet_id     INT          NULL,
+    state         VARCHAR(12)  NOT NULL DEFAULT 'open',
+    severity      VARCHAR(8)   NOT NULL,
+    confidence    VARCHAR(12)  NOT NULL DEFAULT 'service',
+    label         VARCHAR(128) NOT NULL DEFAULT '',
+    service       VARCHAR(255) NOT NULL DEFAULT '',
+    banner        VARCHAR(512) NOT NULL DEFAULT '',
+    service_fps   TEXT         NULL,
+    evidence      MEDIUMTEXT   NULL,
+    first_seen    DATETIME     NOT NULL,
+    last_seen     DATETIME     NOT NULL,
+    opened_at     DATETIME     NOT NULL,
+    resolved_at   DATETIME     NULL,
+    last_job_id   INT          NULL,
+    acked_by      INT          NULL,
+    acked_at      DATETIME     NULL,
+    ack_note      VARCHAR(500) NULL,
+    accepted_by   INT          NULL,
+    accepted_at   DATETIME     NULL,
+    accept_reason VARCHAR(500) NULL,
+    accepted_fps  TEXT         NULL,
+    notified_at   DATETIME     NULL,
+    UNIQUE KEY uniq_finding (ip, proto, port, kind),
+    KEY idx_finding_state (state, severity),
+    KEY idx_finding_subnet (subnet_id),
+    CONSTRAINT fk_finding_subnet FOREIGN KEY (subnet_id)
+        REFERENCES subnets(id) ON DELETE SET NULL
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+CREATE TABLE IF NOT EXISTS exposure_ports (
+    ip         VARCHAR(45) NOT NULL,
+    proto      VARCHAR(4)  NOT NULL DEFAULT 'tcp',
+    port       INT         NOT NULL,
+    ext_open   TINYINT(1)  NOT NULL DEFAULT 0,
+    ext_nodes  TEXT        NULL,
+    checked_at DATETIME    NOT NULL,
+    job_id     INT         NULL,
+    PRIMARY KEY (ip, proto, port)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+CREATE TABLE IF NOT EXISTS exposure_hosts (
+    ip               VARCHAR(45) NOT NULL PRIMARY KEY,
+    covered          TEXT        NULL,
+    last_external_at DATETIME    NULL,
+    last_job_id      INT         NULL
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;

@@ -27,6 +27,7 @@ Both are documented in full. Use whichever you prefer.
 - [Installation - Docker Compose](#installation--docker-compose)
 - [Scan types and custom scans](#scan-types-and-custom-scans)
 - [Distributed scanner nodes](#distributed-scanner-nodes)
+- [Exposure analysis (inside vs outside)](#exposure-analysis-inside-vs-outside)
 - [Importing existing data (SQLite to MySQL)](#importing-existing-data-sqlite-to-mysql)
 - [Rebranding (white-label)](#rebranding-white-label)
 - [Virtualizor integration (optional)](#virtualizor-integration-optional)
@@ -903,6 +904,195 @@ drop-in, or set `net.ipv4.ip_nonlocal_bind=1`.
 
 ---
 
+## Exposure analysis (inside vs outside)
+
+A multi-node scan already tells you what each scanner node can see. The
+**Exposure** page turns that into the question that matters: what answers from
+outside that should only answer from inside, and what has *started* answering
+from outside. Exposure analysis runs when a multi-node scan reconciles and needs
+at least one node that looks at the target from outside. Single-node scans and
+local-only auto-scans are unchanged and produce no findings.
+
+### Perspective: inside or outside is per node and subnet
+
+A node is not inside or outside in general. It is inside one network and outside
+another, so the perspective is worked out for every (node, subnet) pair:
+
+1. An **override** set on the subnet page (Scanning nodes and perspective) wins.
+2. **Internal** when one of the node's own addresses is inside the subnet, or the
+   node sits on a link that overlaps it (for example a hypervisor bridged into
+   the subnet's /24). A remote node's source address as the server sees it
+   counts as one of its addresses.
+3. **Internal** when the subnet is private (RFC 1918 or the 100.64.0.0/10
+   tailnet range) and the node reaches it without the public internet: it is on
+   the tailnet itself, or it has a specific route into the range (VPN, VPC
+   peering, a Tailscale subnet route). Default routes and anything wider than a
+   /8 do not count.
+4. **External** otherwise: traffic to the subnet leaves through the default
+   route.
+5. The node's **kind** (internal or external, set on the Scanners page) is the
+   fallback when the pair cannot be derived: custom pools have no CIDR, and
+   agents older than 1.3.0 do not report their addresses.
+
+Agents 1.3.0 and later send their IPv4 interface addresses and non-default
+routes (all routing tables, so Tailscale's table 52 counts) with every
+heartbeat. The server pushes 1.3.0 to self-updating agents on its own. The
+comparison view of a multi-node scan shows each node's perspective on that
+target in its column header; hover it for the reason.
+
+Clouds with 1:1 NAT (Oracle, AWS, GCP) do not put the public IP on an
+interface, so the node that owns a public IP derives *external* for it.
+Scanning your own public IP from the same host goes through the provider's
+NAT and is not an outside view. Override that pair to internal.
+
+### Policy: what must not be public
+
+A global list of sensitive ports is seeded on the first migration:
+
+| Ports | Service | Severity |
+|---|---|---|
+| 3306, 5432, 6379, 27017, 9200, 11211 | MySQL/MariaDB, PostgreSQL, Redis, MongoDB, Elasticsearch, Memcached | alert |
+| 2375, 2376 | Docker API (plain, TLS) | alert |
+| 4081-4085 | Virtualizor panel | alert |
+| 8006, 10000, 9090 | Proxmox VE, Webmin, Cockpit | alert |
+| 3389, 5900 | RDP, VNC | alert |
+| 10250, 10255, 2379-2380 | Kubelet API and read-only port, etcd | alert |
+| 22 | SSH | warn |
+
+Names come from Custom Ports when a port has one there. On the Policy tab you can
+add rules at three scopes: **global**, **subnet** and **single IP**. Each rule is
+either *sensitive* (alert or warn) or *allowed public*, an exception for a
+service that is meant to be public. The narrowest scope with a rule for a port
+decides, and inside one scope an allowed-public exception beats a sensitive
+rule. An allowed-public port raises no findings at all. Policy changes apply
+from the next scan.
+
+Exposure only knows about ports a scan covered. The quick and standard types
+check about 30 ports, including 22, 3306, 3389, 4085, 5432, 8006, 9090 and
+27017. **Deep** adds 5900, 6379 and 10000. For 9200, 11211, 2375/2376,
+4081-4084, 10250/10255 and etcd, use a custom scan: the `db` preset, top 1000,
+or your own list.
+
+### Findings
+
+For every TCP port the scan covered, on every IP at least one external node
+reported on:
+
+- **exposed_sensitive**: a sensitive port is open from at least one external
+  node. The severity comes from the rule (alert, or warn for SSH).
+- **new_external** (warn): any other port is open from outside and was not open
+  from outside at the previous external check of that IP that covered the port.
+  The first external check of an IP is its baseline and raises no new_external.
+  Only a check where an external node port-scanned the IP counts as "closed from
+  outside": when host discovery got no answer, the node records no closed ports
+  and no coverage, so the first real port scan from outside is still the
+  baseline. A port where that node's follow-up TCP probe got a banner still
+  counts as open from outside (sensitive ports alert on it); a silent connect
+  from the follow-up probe does not count.
+- **internal_only** (info): open from inside, closed or filtered from every
+  external node. This is the healthy state. It is shown but never alerts.
+
+There is one finding per IP, port and kind. Each keeps the evidence matrix of its
+last scan: every node, its perspective and why, whether the port was open, and
+the service and banner it saw. It also keeps first seen, last seen, when it last
+opened and when it resolved. A finding stays open while scans show the condition
+and **resolves on its own** (with `resolved_at`) once a scan that covered the
+port shows it closed or filtered from every external node. A scan that did not
+cover the port, or had no external node, leaves it alone.
+
+Only a node that looked can clear what it saw. The app remembers which external
+nodes saw each port open. If one of them failed, timed out, was not part of the
+scan, or never port-scanned the host (nmap's host discovery got no answer, so
+only the follow-up probes saw it), the port stays as it was (counted as *indeterminate* in the scan's
+summary) until that node reports it closed or filtered, or the node is disabled,
+deleted or no longer external for the subnet.
+
+**Confidence.** "Open" has two levels and both are shown:
+
+- *Service identified*: nmap matched the service, or it sent a banner.
+- *Handshake, no banner*: the TCP handshake completed but nothing identified the
+  service. Either nmap fell back to its port table, or the peer closed at once
+  (nmap's `tcpwrapped`). It can be the real service holding its greeting, a
+  load balancer with no backend, or a tarpit. A MariaDB that completes the
+  handshake on a public IP but never sends its greeting lands here. Treat it as
+  reachable until you know otherwise.
+
+**Acknowledge** marks an open finding as seen, with an optional note. **Accept as
+intended** needs a reason. It records who accepted it and the service fingerprint
+at that moment, and moves the finding out of the open list. An accepted finding
+does not alert again while it closes and reopens, unless the service changes:
+an external node identifies a product, version or banner that was not in the
+fingerprint at accept time. It is compared only on scans that ran version
+detection. Then it reopens and alerts. A node dropping out, or seeing only a
+handshake, is not a change. **Reopen** undoes an accept. Every action is in the
+audit log.
+
+### Alerts
+
+Findings notify through the normal notifications (the bell and the Alerts page):
+
+- exposed_sensitive notifies as *danger*, or *warning* for SSH.
+- new_external notifies as *warning*.
+
+A notification is sent only on the transition to open: when a finding first
+appears, when a resolved one reopens, or when an accepted one's service changes.
+A repeat scan with no change sends nothing. Every exposure notification carries
+`group_key = exposure:<ip>:<port>` and links to the finding.
+
+### Continuous coverage
+
+Exposure is only as fresh as the last scan with an external node, so each subnet
+chooses which nodes run its scheduled scan (subnet page, *Scanning nodes and
+perspective*):
+
+- Nothing selected and *Include external nodes* off means the local worker
+  alone. That is the default and exactly the old single-node auto-scan.
+- Tick nodes to run the scheduled scan on them. Any set other than "local only"
+  becomes a multi-node scan, so the exposure analysis runs on schedule.
+- *Include external nodes* adds every enabled, online node (heartbeat within 10
+  minutes) whose perspective on that subnet is external when the scan is due.
+  Offline, disabled and out-of-allowlist nodes are skipped and logged by the
+  worker. If none are left, the scan falls back to the local worker.
+
+The worker's existing auto-scan schedule (Settings) decides *when*. This only
+decides *where*. The Coverage tab of the Exposure page and the subnet page show
+each subnet's **last external check**.
+
+### Getting real external coverage
+
+- Run at least one node **on a different provider or network** from the targets:
+  a cheap VPS elsewhere, a home line, a node in another cloud. A node in the same
+  VPC or on the same hypervisor bridge is inside, and the derivation says so.
+- Two external nodes on different providers are better than one. Upstream
+  filtering, rate limits and geo-blocking differ, and the evidence matrix shows
+  where they disagree.
+- External nodes do not need privileges. The default connect scan is enough.
+- Give external nodes an allowlist of your public ranges only.
+
+### Limits
+
+- **A port filtered from your external nodes is not proof it is filtered from
+  the whole internet.** Firewalls can allow some sources (an office IP, a
+  partner, a country) and not others. The analysis can only say what your
+  external nodes saw.
+- Only TCP is analysed. UDP exposure (memcached UDP, SNMP, DNS amplification) is
+  out of scope.
+- Exposure is IPv4 only, like the rest of the app.
+- Only ports the scan covered count, and an IP no external node reported on is
+  left as it was.
+- Custom scans with the ACK, NULL, FIN or Xmas technique never report a port as
+  open, so they do not count as an external check at all.
+
+### Permissions
+
+ACL resource `exposure`: **read** shows the Exposure page, the IP badge and the
+dashboard tile. **write** acknowledges, accepts and reopens findings, edits the
+policy and sets per node × subnet perspective overrides. Choosing a subnet's
+scheduled-scan nodes needs `subnets` write. Defaults: operator read + write,
+viewer read, client none, admin everything.
+
+---
+
 ## Importing existing data (SQLite to MySQL)
 
 Migrate your production data from the old SQLite database into MySQL. The importer
@@ -1249,7 +1439,7 @@ can do, per resource, with three action levels:
 
 Resources cover subnets, IP addresses, scans, groups, tags, history, audit log,
 ping monitor, network tools, custom ports, Virtualizor, settings, branding,
-users, API keys, and scanner nodes.
+users, API keys, scanner nodes, and exposure.
 
 ### How it works
 

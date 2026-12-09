@@ -446,6 +446,12 @@ final class FanOut
         $summary['consensus'] = $mode;
         $summary['nodes'] = $nodesSummary;
         $summary['disagreements'] = $disagreements;
+        try {
+            $summary['exposure'] = Exposure::analyze($job, $assignments, $byIp, $resolved['subnet'], $now);
+        } catch (\Throwable $e) {
+            echo "[FanOut] exposure analysis of scan #{$jobId} failed: {$e->getMessage()}\n";
+            $summary['exposure'] = ['evaluated' => false, 'error' => $e->getMessage()];
+        }
 
         $text = "[{$resolved['name']}] Multi-node scan complete: " . count($completedIds) . '/' . count($assignments)
             . " nodes, {$disagreements} disagreements, consensus {$mode}.";
@@ -455,10 +461,15 @@ final class FanOut
         );
         if ($resolved['subnet'] && !empty($resolved['subnet']['id'])) {
             Database::run('UPDATE subnets SET last_scan_at = ? WHERE id = ?', [$now, $resolved['subnet']['id']]);
+            if (!empty($summary['exposure']['evaluated'])) {
+                Database::run('UPDATE subnets SET last_external_scan_at = ? WHERE id = ?', [$now, $resolved['subnet']['id']]);
+            }
         }
+        $exposure = $summary['exposure'];
         Audit::log(null, 'system', 'scan.reconcile', $job['target'], [
             'jobId' => $jobId, 'consensus' => $mode, 'nodes' => $nodesSummary,
             'ips' => count($byIp), 'disagreements' => $disagreements,
+            'exposure' => array_intersect_key($exposure, array_flip(['evaluated', 'reason', 'external_nodes', 'internal_nodes', 'opened', 'resolved', 'notified', 'indeterminate', 'error'])),
         ]);
     }
 
@@ -473,6 +484,26 @@ final class FanOut
         );
         $mode = Consensus::normalizeMode($job['consensus'] ?? null);
         $finished = !in_array($job['status'], ['pending', 'running', 'reconciling'], true);
+        $resolved = Scanner::resolveTarget($job['target']);
+        $stored = json_decode((string) Database::scalar('SELECT result_summary FROM scan_jobs WHERE id = ?', [$jobId]), true);
+        $perspectives = $stored['exposure']['perspectives'] ?? null;
+        if (!is_array($perspectives)) {
+            $nodeRows = [];
+            foreach ($assignments as $a) {
+                $row = Database::get('SELECT * FROM scanner_nodes WHERE id = ?', [$a['node_id']]);
+                if ($row) {
+                    $nodeRows[] = $row;
+                }
+            }
+            $perspectives = Perspective::forNodes($nodeRows, $resolved['subnet']);
+        }
+        foreach ($assignments as &$a) {
+            $p = $perspectives[$a['node_id']] ?? $perspectives[(string) $a['node_id']] ?? null;
+            $a['perspective'] = $p['perspective'] ?? $a['kind'];
+            $a['perspective_source'] = $p['source'] ?? 'kind';
+            $a['perspective_why'] = $p['why'] ?? '';
+        }
+        unset($a);
         $completedNodes = [];
         foreach ($assignments as $a) {
             if ($a['status'] === 'completed') {
@@ -481,7 +512,6 @@ final class FanOut
         }
         $localId = self::localNodeId();
         $byIp = self::observationsByIp($jobId);
-        $resolved = Scanner::resolveTarget($job['target']);
         $order = array_flip($resolved['ips']);
         uksort($byIp, static fn ($x, $y) => ($order[$x] ?? PHP_INT_MAX) <=> ($order[$y] ?? PHP_INT_MAX));
 

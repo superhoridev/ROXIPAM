@@ -218,18 +218,13 @@ final class Scanner
             return ['args' => $args, 'xmlFile' => $xmlFile, 'normalFile' => $normalFile];
         }
 
-        $commonPorts = '21,22,25,53,80,110,143,443,465,993,995,3306,5432,27017';
-        $gamePorts = '25565,19132,27015,7777,30120,28015,2456,2457';
-        $servicePorts = '135,139,445,3389,4085,8006,8080,9090';
-
         $timing = $retryStealth
             ? ['-T2', '--max-rate', '10', '--max-retries', '1']
             : ['-T4', '--max-retries', '2'];
 
-        $ports = "{$commonPorts},{$servicePorts},{$gamePorts}";
+        $ports = self::plannedPorts($scanType);
         $versionIntensity = '2';
         if ($scanType === 'deep') {
-            $ports .= ',587,636,1433,1521,5900,6379,8443,8888,10000';
             $versionIntensity = $retryStealth ? '1' : '3';
         }
 
@@ -240,6 +235,19 @@ final class Scanner
             $targets
         );
         return ['args' => $args, 'xmlFile' => $xmlFile, 'normalFile' => $normalFile];
+    }
+
+    /** The nmap -p list of the built-in (non-custom) scan types. */
+    public static function plannedPorts(string $scanType): string
+    {
+        $commonPorts = '21,22,25,53,80,110,143,443,465,993,995,3306,5432,27017';
+        $gamePorts = '25565,19132,27015,7777,30120,28015,2456,2457';
+        $servicePorts = '135,139,445,3389,4085,8006,8080,9090';
+        $ports = "{$commonPorts},{$servicePorts},{$gamePorts}";
+        if ($scanType === 'deep') {
+            $ports .= ',587,636,1433,1521,5900,6379,8443,8888,10000';
+        }
+        return $ports;
     }
 
     public static function argsNeedPrivilege(array $args): bool
@@ -317,6 +325,7 @@ final class Scanner
                 'ip' => '', 'hostname' => '', 'status' => 'free', 'os' => 'unknown',
                 'ports' => [], 'latency' => null, 'scan_reason' => '',
                 'nmapProvenUp' => false, 'hasClosedPorts' => false,
+                'methods' => [], 'wrapped' => [], 'nmapScanned' => false,
             ];
 
             if (isset($host->times['srtt'])) {
@@ -334,6 +343,7 @@ final class Scanner
             if ($statusState === 'up' && $statusReason !== 'user-set') {
                 $entry['nmapProvenUp'] = true;
             }
+            $entry['nmapScanned'] = $statusState === 'up';
             if (isset($host->hostnames->hostname)) {
                 $hn = $host->hostnames->hostname;
                 $first = is_iterable($hn) ? ($hn[0] ?? $hn) : $hn;
@@ -352,11 +362,16 @@ final class Scanner
                         $svcProduct = $svc ? (string) ($svc['product'] ?? '') : '';
                         $svcVersion = $svc ? (string) ($svc['version'] ?? '') : '';
                         $svcExtra = $svc ? (string) ($svc['extrainfo'] ?? '') : '';
+                        $svcMethod = $svc ? (string) ($svc['method'] ?? '') : '';
 
                         $isTcpWrapped = $svcName === 'tcpwrapped';
                         if ($isTcpWrapped && $svcProduct === '' && $svcVersion === '') {
+                            if ((string) ($p['protocol'] ?? 'tcp') === 'tcp') {
+                                $entry['wrapped'][] = $portNum;
+                            }
                             continue;
                         }
+                        $entry['methods'][$portNum] = $svcMethod;
                         $isUnknown = $svcName === '' || $svcName === 'unknown' || $isTcpWrapped;
                         $known = $customLookup($portNum) ?? (self::KNOWN_PORTS[$portNum] ?? null);
                         $isSpecial = in_array($portNum, $builtInSpecials, true);
@@ -661,11 +676,21 @@ final class Scanner
                 }
             }
             $ports = [];
+            $seen = [];
             foreach ($h['ports'] ?? [] as $p) {
-                if (isset($banners[(int) $p['port']]) && ($p['proto'] ?? 'tcp') === 'tcp') {
-                    $p['banner'] = $banners[(int) $p['port']];
+                if (($p['proto'] ?? 'tcp') === 'tcp') {
+                    if (isset($banners[(int) $p['port']])) {
+                        $p['banner'] = $banners[(int) $p['port']];
+                    }
+                    $p['method'] = (string) ($h['methods'][(int) $p['port']] ?? '');
+                    $seen[(int) $p['port']] = true;
                 }
                 $ports[] = $p;
+            }
+            foreach ($h['wrapped'] ?? [] as $num) {
+                if (!isset($seen[$num])) {
+                    $ports[] = ['port' => $num, 'proto' => 'tcp', 'service' => 'tcpwrapped', 'product' => '', 'version' => '', 'extrainfo' => '', 'method' => 'probed', 'wrapped' => true];
+                }
             }
             $out[] = [
                 'ip' => $ip,
@@ -679,6 +704,7 @@ final class Scanner
                     'listed' => $h !== null,
                     'score' => (int) ($h['_score'] ?? 0),
                     'nmap_up' => (bool) ($h['nmapProvenUp'] ?? false),
+                    'port_scanned' => (bool) ($h['nmapScanned'] ?? false),
                     'closed_ports' => (bool) ($h['hasClosedPorts'] ?? false),
                     'tcp' => (int) ($l2['scoreFromTcp'] ?? 0),
                     'ping' => (bool) ($l2['pingOk'] ?? false),

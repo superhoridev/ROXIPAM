@@ -17,3 +17,10 @@
 <div class="panel panel-flush">
     <div id="ip-table"><div class="loading"><span class="spinner"></span> Loading IPs</div></div>
 </div>
+<div class="panel" id="scanning">
+    <div class="panel-head" style="flex-wrap:wrap;gap:10px">
+        <div class="panel-title"><i class="fa-solid fa-satellite-dish"></i> Scanning nodes and perspective</div>
+        <div class="muted mono" id="sd-scan-times" style="font-size:12px"></div>
+    </div>
+    <div class="panel-body" id="sd-scanning"><div class="loading"><span class="spinner"></span></div></div>
+</div>

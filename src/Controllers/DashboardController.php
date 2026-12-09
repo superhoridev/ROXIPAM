@@ -109,6 +109,7 @@ final class DashboardController
             'os_distribution' => $osDistribution,
             'subnet_count' => count($subnets),
             'next_scan_at' => $nextScanAt,
+            'exposure' => \App\Support\Acl::can('exposure', 'read') ? \App\Controllers\ExposureController::counts() : null,
         ]);
     }
 

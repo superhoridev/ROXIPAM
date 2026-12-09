@@ -23,6 +23,7 @@ final class Acl
         'users'       => 'Users',
         'apikeys'     => 'API Keys',
         'scanners'    => 'Scanner Nodes',
+        'exposure'    => 'Exposure',
     ];
 
     public const ACTIONS = ['read', 'write', 'execute'];

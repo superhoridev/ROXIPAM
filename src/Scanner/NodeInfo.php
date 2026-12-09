@@ -4,10 +4,15 @@ namespace App\Scanner;
 
 final class NodeInfo
 {
-    public const VERSION = '1.2.0';
+    public const VERSION = '1.3.0';
 
     private const CACHE_TTL = 600;
+    private const NETWORK_TTL = 120;
+    private const NETWORK_MAX = 64;
+    private const IP_PATHS = ['/usr/sbin/ip', '/sbin/ip', '/usr/bin/ip', '/bin/ip'];
+    private const SKIP_ROUTE_TYPES = ['default', 'local', 'broadcast', 'unreachable', 'blackhole', 'prohibit', 'throw', 'multicast', 'anycast', 'nat'];
     private static ?array $cache = null;
+    private static ?array $networkCache = null;
 
     /**
      * Cached for ten minutes, and recomputed at once when NMAP_PATH, its inode or ctime (which a
@@ -82,5 +87,79 @@ final class NodeInfo
         $local = (string) stream_socket_get_name($sock, false);
         fclose($sock);
         return $local !== '' && !str_starts_with($local, '[fe80') && !str_starts_with($local, '[::1]');
+    }
+
+    /**
+     * This host's IPv4 interface addresses (CIDR, so the on-link network is known) and its non-default
+     * IPv4 routes from every routing table (Tailscale keeps its routes in table 52). The server uses
+     * them to decide, per subnet, whether this node looks at the subnet from inside or from outside.
+     *
+     * @return array{addresses: list<string>, routes: list<string>}
+     */
+    public static function network(): array
+    {
+        if (self::$networkCache !== null && self::$networkCache['until'] > time()) {
+            return self::$networkCache['value'];
+        }
+        $ip = null;
+        foreach (self::IP_PATHS as $candidate) {
+            if (is_file($candidate) && is_executable($candidate)) {
+                $ip = $candidate;
+                break;
+            }
+        }
+        $addresses = [];
+        $routes = [];
+        if ($ip !== null) {
+            foreach (self::lines([$ip, '-o', '-4', 'addr', 'show']) as $line) {
+                if (preg_match('/\binet (\d+\.\d+\.\d+\.\d+\/\d+)\b.*\bscope (\w+)/', $line, $m) && $m[2] !== 'host') {
+                    $addresses[$m[1]] = true;
+                }
+            }
+            foreach (self::lines([$ip, '-4', 'route', 'show', 'table', 'all']) as $line) {
+                $dest = strtok(trim($line), ' ');
+                if ($dest === false || in_array($dest, self::SKIP_ROUTE_TYPES, true)) {
+                    continue;
+                }
+                if (filter_var($dest, FILTER_VALIDATE_IP, FILTER_FLAG_IPV4)) {
+                    $dest .= '/32';
+                }
+                if (preg_match('/^(\d+\.\d+\.\d+\.\d+)\/(\d+)$/', $dest, $m) && filter_var($m[1], FILTER_VALIDATE_IP, FILTER_FLAG_IPV4) && (int) $m[2] >= 8 && (int) $m[2] <= 32) {
+                    $routes[$dest] = true;
+                }
+            }
+        } elseif (function_exists('net_get_interfaces')) {
+            foreach ((array) net_get_interfaces() as $iface) {
+                foreach ($iface['unicast'] ?? [] as $u) {
+                    $addr = (string) ($u['address'] ?? '');
+                    $mask = (string) ($u['netmask'] ?? '');
+                    if (!filter_var($addr, FILTER_VALIDATE_IP, FILTER_FLAG_IPV4) || str_starts_with($addr, '127.') || !filter_var($mask, FILTER_VALIDATE_IP, FILTER_FLAG_IPV4)) {
+                        continue;
+                    }
+                    $addresses[$addr . '/' . substr_count(decbin(ip2long($mask) & 0xFFFFFFFF), '1')] = true;
+                }
+            }
+        }
+        $routes = array_keys($routes);
+        usort($routes, static fn (string $a, string $b): int => (int) explode('/', $a)[1] <=> (int) explode('/', $b)[1] ?: strcmp($a, $b));
+        $value = [
+            'addresses' => array_slice(array_keys($addresses), 0, self::NETWORK_MAX),
+            'routes' => array_slice($routes, 0, self::NETWORK_MAX),
+        ];
+        self::$networkCache = ['until' => time() + self::NETWORK_TTL, 'value' => $value];
+        return $value;
+    }
+
+    /** @return list<string> */
+    private static function lines(array $cmd): array
+    {
+        $proc = @proc_open($cmd, [1 => ['pipe', 'w'], 2 => ['file', '/dev/null', 'w']], $pipes);
+        if (!is_resource($proc)) {
+            return [];
+        }
+        $out = (string) stream_get_contents($pipes[1]);
+        fclose($pipes[1]);
+        proc_close($proc);
+        return array_filter(explode("\n", $out), static fn (string $l): bool => trim($l) !== '');
     }
 }

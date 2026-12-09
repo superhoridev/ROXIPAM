@@ -7,6 +7,8 @@ final class ScanProfile
     public const TIMING = ['0', '1', '2', '3', '4', '5'];
     public const TECHNIQUES = ['-sT', '-sS', '-sA', '-sN', '-sF', '-sX'];
     public const PING_MODES = ['none', 'icmp', 'tcp-syn', 'tcp-ack'];
+    /** Techniques whose results separate open from closed/filtered; ACK, NULL, FIN and Xmas scans never report "open". */
+    public const STATE_TECHNIQUES = ['-sT', '-sS'];
 
     public const PORT_PRESETS = [
         'common'  => '21,22,25,53,80,110,143,443,465,993,995,3306,5432,27017',
@@ -169,5 +171,105 @@ final class ScanProfile
         $bits[] = 'ports: ' . ($p['custom_ports'] !== '' ? $p['custom_ports'] : $p['port_preset']);
         $bits[] = 'ping: ' . $p['ping'];
         return implode('  ', $bits);
+    }
+
+    /**
+     * The TCP ports a job's nmap run covered, as sorted [from, to] ranges, or null when that cannot be
+     * known (a --top-ports preset and no readable nmap-services file). Empty for techniques that
+     * cannot tell open from closed, so their empty port lists never count as "closed from outside".
+     *
+     * @return list<array{0: int, 1: int}>|null
+     */
+    public static function coveredTcpPorts(string $scanType, ?array $params): ?array
+    {
+        if ($scanType === 'custom' && $params !== null && !in_array($params['technique'], self::STATE_TECHNIQUES, true)) {
+            return [];
+        }
+        if ($scanType !== 'custom' || $params === null) {
+            return self::parseRanges(Scanner::plannedPorts($scanType));
+        }
+        $spec = self::resolvePorts($params);
+        if ($spec !== '') {
+            return self::parseRanges($spec);
+        }
+        $top = $params['port_preset'] === 'top100' ? 100 : 1000;
+        $ports = self::topTcpPorts($top);
+        return $ports === null ? null : self::parseRanges(implode(',', $ports));
+    }
+
+    /** @return list<array{0: int, 1: int}> */
+    public static function parseRanges(string $spec): array
+    {
+        $ranges = [];
+        foreach (explode(',', $spec) as $token) {
+            $token = trim($token);
+            if (preg_match('/^(\d{1,5})(?:-(\d{1,5}))?$/', $token, $m)) {
+                $lo = (int) $m[1];
+                $hi = isset($m[2]) ? (int) $m[2] : $lo;
+                if ($lo >= 1 && $hi <= 65535 && $lo <= $hi) {
+                    $ranges[] = [$lo, $hi];
+                }
+            }
+        }
+        return self::mergeRanges($ranges);
+    }
+
+    /** @return list<array{0: int, 1: int}> */
+    public static function mergeRanges(array $ranges): array
+    {
+        usort($ranges, static fn (array $a, array $b): int => $a[0] <=> $b[0]);
+        $out = [];
+        foreach ($ranges as [$lo, $hi]) {
+            $last = count($out) - 1;
+            if ($last >= 0 && $lo <= $out[$last][1] + 1) {
+                $out[$last][1] = max($out[$last][1], $hi);
+            } else {
+                $out[] = [$lo, $hi];
+            }
+        }
+        return $out;
+    }
+
+    public static function rangesContain(array $ranges, int $port): bool
+    {
+        foreach ($ranges as [$lo, $hi]) {
+            if ($port >= $lo && $port <= $hi) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    public static function rangesToString(array $ranges): string
+    {
+        return implode(',', array_map(static fn (array $r): string => $r[0] === $r[1] ? (string) $r[0] : "{$r[0]}-{$r[1]}", $ranges));
+    }
+
+    /** nmap's --top-ports N set, read from nmap-services the way nmap ranks it (by open frequency). */
+    private static function topTcpPorts(int $n): ?array
+    {
+        $candidates = array_filter([
+            (string) env('NMAP_SERVICES', ''),
+            dirname((string) env('NMAP_PATH', '/usr/bin/nmap'), 2) . '/share/nmap/nmap-services',
+            '/usr/share/nmap/nmap-services',
+            '/usr/local/share/nmap/nmap-services',
+        ]);
+        foreach ($candidates as $file) {
+            if (!is_readable($file)) {
+                continue;
+            }
+            $freq = [];
+            foreach (file($file, FILE_IGNORE_NEW_LINES | FILE_SKIP_EMPTY_LINES) ?: [] as $line) {
+                if ($line[0] !== '#' && preg_match('/^\S+\s+(\d+)\/tcp\s+([0-9.]+)/', $line, $m)) {
+                    $freq[(int) $m[1]] = max($freq[(int) $m[1]] ?? 0.0, (float) $m[2]);
+                }
+            }
+            if ($freq === []) {
+                continue;
+            }
+            arsort($freq);
+            return array_slice(array_keys($freq), 0, $n);
+        }
+        return null;
     }
 }

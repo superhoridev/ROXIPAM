@@ -4,7 +4,9 @@ declare(strict_types=1);
 
 require dirname(__DIR__) . '/bootstrap.php';
 
+use App\Scanner\ExposurePolicy;
 use App\Support\Database;
+use App\Support\Settings;
 
 fwrite(STDOUT, "→ Applying schema...\n");
 $schema = file_get_contents(__DIR__ . '/schema.sql');
@@ -73,7 +75,22 @@ $addColumn('scanner_nodes', 'deploy_port', 'INT NULL');
 $addColumn('scanner_nodes', 'deploy_user', 'VARCHAR(64) NULL');
 $addColumn('scanner_nodes', 'deploy_credentials', 'TEXT NULL');
 $addColumn('scanner_nodes', 'privileged_desired', 'TINYINT(1) NOT NULL DEFAULT 0');
+$addColumn('scanner_nodes', 'network', 'TEXT NULL');
+$addColumn('scanner_nodes', 'network_at', 'DATETIME NULL');
+$addColumn('subnets', 'auto_scan_nodes', 'TEXT NULL');
+$addColumn('subnets', 'auto_scan_external', 'TINYINT(1) NOT NULL DEFAULT 0');
+$addColumn('subnets', 'last_external_scan_at', 'DATETIME NULL');
+$addColumn('notifications', 'group_key', 'VARCHAR(191) NULL');
 $addColumn('scanner_deploys', 'privileged', 'TINYINT(1) NULL');
+$addColumn('exposure_findings', 'service_fps', 'TEXT NULL');
+$addColumn('exposure_findings', 'accepted_fps', 'TEXT NULL');
+$addColumn('exposure_ports', 'ext_nodes', 'TEXT NULL');
+foreach (['banner_sig', 'accepted_sig'] as $column) {
+    if (Database::get('SELECT COLUMN_NAME FROM INFORMATION_SCHEMA.COLUMNS WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = ? AND COLUMN_NAME = ?', ['exposure_findings', $column])) {
+        Database::exec("ALTER TABLE exposure_findings DROP COLUMN {$column}");
+        fwrite(STDOUT, "  dropped column exposure_findings.{$column}\n");
+    }
+}
 
 $addIndex = static function (string $table, string $index, string $definition): void {
     $exists = Database::get(
@@ -86,6 +103,7 @@ $addIndex = static function (string $table, string $index, string $definition): 
     }
 };
 $addIndex('scanner_nodes', 'uniq_scanner_pending_token', 'UNIQUE KEY uniq_scanner_pending_token (pending_token_hash)');
+$addIndex('notifications', 'idx_notif_group', 'INDEX idx_notif_group (group_key)');
 
 App\Virtualizor\Migration::apply(static fn (string $line) => fwrite(STDOUT, $line . "\n"));
 
@@ -137,5 +155,11 @@ foreach ($defaultTags as [$name, $color]) {
     Database::run('INSERT IGNORE INTO tags (name, color) VALUES (?, ?)', [$name, $color]);
 }
 fwrite(STDOUT, "  seeded default tags\n");
+
+if (Settings::get('exposure_policy_seeded') === null) {
+    $seeded = ExposurePolicy::seedDefaults();
+    Settings::set('exposure_policy_seeded', gmdate('Y-m-d H:i:s'));
+    fwrite(STDOUT, "  seeded {$seeded} default sensitive-port rules\n");
+}
 
 fwrite(STDOUT, "✓ Migration complete.\n");

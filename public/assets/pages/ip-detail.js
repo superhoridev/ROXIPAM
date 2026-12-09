@@ -13,6 +13,7 @@
       document.getElementById('ipd-info').innerHTML = `
         <dl class="kv">
           <dt>Status</dt><dd>${statusBadge(ip.status)}</dd>
+          <dt>Exposure</dt><dd id="ipd-exposure"><span class="muted">-</span></dd>
           <dt>Server</dt><dd>${ip.vserver ? `<span class="badge badge-blue"><i class="fa-solid fa-server" style="margin-right:5px"></i>${esc(ip.vserver)}</span>` : '<span class="muted">-</span>'}</dd>
           <dt>VM ID</dt><dd>${ip.vmid ? ((window.APP && window.APP.isAdmin) ? `<a href="#" onclick="vpsSSO(${ip.id}, event)" class="mono" title="Open in Virtualizor (managevps)">${esc(ip.vmid)} <i class="fa-solid fa-up-right-from-square" style="font-size:10px"></i></a>` : `<span class="mono">${esc(ip.vmid)}</span>`) : '<span class="muted">-</span>'}</dd>
           <dt>vName</dt><dd>${ip.vname ? `<span style="color:var(--magenta)">${esc(ip.vname)}</span>` : '<span class="muted">-</span>'}</dd>
@@ -25,6 +26,7 @@
         </dl>`;
       updatePingBtn();
       renderPorts();
+      loadExposure();
       loadHistory();
       loadPingState();
       loadVps();
@@ -37,6 +39,23 @@
     box.innerHTML = '<table class="grid"><thead><tr><th>Port</th><th>Service</th><th>Product</th></tr></thead><tbody>' +
       arr.map(p => `<tr><td class="mono" style="color:var(--cyan)">${p.port}/${esc(p.proto || 'tcp')}</td><td>${esc(p.service || '-')}</td><td class="muted">${esc(p.product || '')} ${esc(p.version || '')}</td></tr>`).join('') +
       '</tbody></table>';
+  }
+  async function loadExposure() {
+    const box = document.getElementById('ipd-exposure');
+    let d;
+    try { d = await API.get('/api/exposure/findings?state=active&ip=' + encodeURIComponent(ip.ip)); } catch (e) { box.closest('dd').previousElementSibling.remove(); box.remove(); return; }
+    const open = d.findings.filter(f => f.state === 'open' && f.kind !== 'internal_only');
+    const inner = d.findings.filter(f => f.kind === 'internal_only');
+    const accepted = d.findings.filter(f => f.state === 'accepted');
+    const link = f => `<a href="/exposure?finding=${f.id}" class="mono" title="${esc(f.kind)}">${f.port}</a>`;
+    const parts = [];
+    if (open.length) {
+      const alert = open.some(f => f.severity === 'alert');
+      parts.push(`<span class="badge ${alert ? 'badge-red' : 'badge-amber'}"><i class="fa-solid ${alert ? 'fa-triangle-exclamation' : 'fa-circle-exclamation'}"></i> Exposed</span> ${open.map(link).join(', ')}`);
+    }
+    if (accepted.length) parts.push(`<span class="badge badge-gray">Accepted</span> ${accepted.map(link).join(', ')}`);
+    if (inner.length) parts.push(`<span class="badge badge-green">Internal only</span> ${inner.map(link).join(', ')}`);
+    box.innerHTML = parts.length ? parts.join('<br>') : '<span class="muted">No findings (or no external scan yet)</span>';
   }
   const VPS_STATE = {
     running: ['badge-green', 'Running'], stopped: ['badge-gray', 'Stopped'], suspended: ['badge-red', 'Suspended'],
