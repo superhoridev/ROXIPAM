@@ -90,7 +90,7 @@
     <div id="dom-not-ready" class="panel" style="display:none;margin-bottom:14px;border-color:var(--amber)"><div class="panel-body" style="padding:12px 16px"><small style="color:var(--amber)"><i class="fa-solid fa-triangle-exclamation" style="margin-right:6px"></i>The domains table does not exist yet. Run <span class="mono">php database/migrate.php</span> on the server, then reload this page.</small></div></div>
     <p class="muted" style="margin-top:0">Add every domain this install answers on. Each domain can have its own branding (select it above). One database, one set of IPs, different white-labeling per domain.</p>
     <div class="form-row" style="align-items:flex-end">
-        <div class="field"><label>Domain</label><input class="input mono" id="dom-name" placeholder="ipam.acme.example"></div>
+        <div class="field"><label>Domain</label><input class="input mono" id="dom-name" placeholder="ipam.example.com"></div>
         <div class="field" style="flex:0 0 auto"><label class="check-opt"><input type="checkbox" id="dom-primary"> Primary</label></div>
         <div class="field" id="dom-provision-row" style="flex:0 0 auto;display:none"><label class="check-opt"><input type="checkbox" id="dom-provision"> Provision now (nginx + SSL)</label></div>
         <div class="field" style="flex:0 0 auto"><button class="btn btn-primary" id="dom-add"><i class="fa-solid fa-plus"></i> Add Domain</button></div>

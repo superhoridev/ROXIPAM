@@ -897,24 +897,39 @@ docker compose up -d --build
 
 ## Project structure
 
+The repository root is the deployable root: `composer.json` autoloads `App\`
+from `src/`, and `public/` is the only directory served to the web.
+
 ```
 ipam/
 ├── public/
-│   ├── index.php           front controller (also serves static files under public/)
+│   ├── index.php           front controller: boot, security headers, static files, router
+│   ├── .htaccess           Apache rewrite of every request to index.php
 │   ├── assets/             app.css, app.js, pages/*.js, brand/ (default logo + favicon)
 │   └── uploads/            uploaded branding images
 ├── src/
 │   ├── Controllers/        one controller per API area, plus FrontendController
-│   ├── Scanner/            Scanner, UdpScanner, RipeAtlas
-│   ├── Support/            Database, Auth, Http, Settings, Branding, IpUtils, and so on
+│   ├── Scanner/            Scanner, UdpScanner, ScanProfile, RipeAtlas
+│   ├── Support/            Database, Auth, Acl, Http, Settings, Branding, IpUtils, and so on
 │   ├── views/
 │   │   ├── app/            server-rendered frontend: layout, login, one view per page
 │   │   └── admin/          white-label admin panel: layout, login, branding
-│   └── routes.php          route table
-├── bin/                    worker.php, ping-monitor.php (CLI daemons)
-├── database/               schema.sql, migrate.php, import_sqlite.php
-├── data/                   bundled SQLite file (your original data, for import)
-├── bootstrap.php           autoload, environment, paths
+│   └── routes.php          route table (loaded by public/index.php)
+├── bin/
+│   ├── worker.php          scan queue daemon (pcntl fan-out)
+│   ├── ping-monitor.php    ping monitor daemon
+│   └── provision-domain.sh nginx + certbot helper called by auto-provisioning
+├── database/
+│   ├── schema.sql          MySQL schema
+│   ├── migrate.php         creates/updates the schema and seeds defaults
+│   └── import_sqlite.php   SQLite to MySQL importer
+├── deploy/
+│   └── ipam-provision.sudoers  sudoers rule for one-click domain provisioning
+├── storage/
+│   ├── cache/              generated files (writable)
+│   └── logs/               application logs (writable)
+├── data/                   optional SQLite file to import (not tracked)
+├── bootstrap.php           composer autoload, .env loading, error settings, storage dirs
 ├── composer.json
 ├── Dockerfile
 └── docker-compose.yml

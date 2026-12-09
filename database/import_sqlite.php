@@ -7,7 +7,13 @@ require dirname(__DIR__) . '/bootstrap.php';
 use App\Support\Database;
 
 $args = array_values(array_filter(array_slice($argv, 1), fn ($a) => !str_starts_with($a, '--')));
-$sqlitePath = $args[0] ?? (env('SQLITE_PATH') ?: base_path('data/acme.db'));
+$sqlitePath = $args[0] ?? env('SQLITE_PATH');
+if (!isset($args[0]) && !$sqlitePath) {
+    $sqlitePath = base_path('data/roxipam.db');
+    if (!is_file($sqlitePath) && is_file(base_path('data/acme.db'))) {
+        $sqlitePath = base_path('data/acme.db');
+    }
+}
 
 if (!extension_loaded('pdo_sqlite')) {
     fwrite(STDERR, "ERROR: the pdo_sqlite PHP extension is required.\n  Debian/Ubuntu: apt-get install php-sqlite3\n");
@@ -15,7 +21,7 @@ if (!extension_loaded('pdo_sqlite')) {
 }
 if (!is_file($sqlitePath)) {
     fwrite(STDERR, "ERROR: SQLite file not found: {$sqlitePath}\n");
-    fwrite(STDERR, "Pass the path explicitly:  php database/import_sqlite.php /path/to/acme.db\n");
+    fwrite(STDERR, "Pass the path explicitly:  php database/import_sqlite.php /path/to/roxipam.db\n");
     exit(1);
 }
 

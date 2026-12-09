@@ -33,10 +33,6 @@ if (($_SERVER['REQUEST_METHOD'] ?? 'GET') === 'OPTIONS') {
     exit;
 }
 
-header('X-Content-Type-Options: nosniff');
-header('X-Frame-Options: SAMEORIGIN');
-header('Referrer-Policy: strict-origin-when-cross-origin');
-
 $requestPath = parse_url($_SERVER['REQUEST_URI'] ?? '/', PHP_URL_PATH) ?: '/';
 $requestPath = '/' . ltrim(rawurldecode($requestPath), '/');
 if ($requestPath !== '/' && !str_contains($requestPath, '..') && !str_starts_with($requestPath, '/api/')) {
