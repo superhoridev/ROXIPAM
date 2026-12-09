@@ -12,7 +12,7 @@
   const confBadge = c => c === 'handshake'
     ? '<span class="badge badge-magenta" title="The TCP handshake completed but nothing identified the service: the real service, a proxy or a tarpit">Handshake, no banner</span>'
     : '<span class="badge badge-green" title="nmap identified the service or it sent a banner">Service identified</span>';
-  const perspBadge = (p, src) => `<span class="badge ${p === 'external' ? 'badge-amber' : 'badge-cyan'}">${esc(p)}</span>${src && src !== 'derived' ? ` <span class="muted mono" style="font-size:10px">${esc(src)}</span>` : ''}`;
+  const perspBadge = perspectiveBadge;
   const when = s => s ? `<span title="${esc(fmtDate(s))}">${fmtRel(s)}</span>` : '<span class="muted">never</span>';
 
   function stats(c) {
@@ -102,6 +102,7 @@
       ${f.confidence === 'handshake' && f.kind !== 'internal_only' ? '<p class="muted" style="font-size:13px;margin:0 0 12px">The connection completed but nothing identified the service. It can be the real service holding its greeting, a load balancer or proxy with no backend, or a tarpit. Treat it as reachable until you know otherwise.</p>' : ''}
       <div class="panel-title" style="margin-bottom:10px"><i class="fa-solid fa-table-cells"></i> Evidence from scan #${ev.job_id ?? '-'}<span class="muted mono" style="font-size:11px;margin-left:8px;text-transform:none">${esc(ev.scan_type || '')}${ev.version_detection === false ? ', no version detection' : ''} · ${ev.checked_at ? esc(fmtDate(ev.checked_at)) : ''}</span></div>
       ${evidenceTable(ev)}
+      <div class="mt-16"><button class="btn btn-sm btn-ghost" id="fx-persp-btn"><i class="fa-solid fa-binoculars"></i> Node perspectives for ${esc(f.ip)}${canWrite ? ' and overrides' : ''}</button><div id="fx-persp" class="mt-16" style="display:none"></div></div>
       ${canWrite && f.state !== 'resolved' && f.kind !== 'internal_only' ? `<div class="field mt-16"><label>Note or reason</label><textarea class="input" id="fx-text" rows="2" placeholder="Required to accept; optional to acknowledge"></textarea></div>` : ''}`;
     let foot = '<button class="btn btn-ghost" id="fx-close">Close</button>';
     if (canWrite && f.kind !== 'internal_only') {
@@ -110,6 +111,12 @@
     }
     const m = Modal.open(`${f.ip}:${f.port} ${f.label ? '· ' + f.label : ''}`, body, foot, { xl: true });
     m.querySelector('#fx-close').onclick = () => Modal.close();
+    m.querySelector('#fx-persp-btn').onclick = () => {
+      const box = m.querySelector('#fx-persp');
+      box.style.display = '';
+      box.innerHTML = '<div class="loading"><span class="spinner"></span></div>';
+      PerspectivePanel.render(box, f.ip);
+    };
     const act = (sel, path, key, required) => {
       const b = m.querySelector(sel); if (!b) return;
       b.onclick = async () => {

@@ -102,7 +102,7 @@
       byId = {};
       nodes.forEach(n => { byId[n.id] = n; });
       const box = document.getElementById('scanners-table');
-      let html = '<div class="table-wrap"><table class="grid"><thead><tr><th>Node</th><th>Status</th><th>Transport</th><th>Kind</th><th>Version</th><th>Capabilities</th><th>Allowlist</th><th>Jobs</th>'
+      let html = '<div class="table-wrap"><table class="grid"><thead><tr><th>Node</th><th>Status</th><th>Transport</th><th>Perspective</th><th>Version</th><th>Capabilities</th><th>Allowlist</th><th>Jobs</th>'
         + (showActions ? '<th style="text-align:right">Actions</th>' : '') + '</tr></thead><tbody>';
       nodes.forEach(n => {
         const allow = n.allowed_subnets.length ? n.allowed_subnets.map(c => `<div class="mono" style="font-size:12px">${esc(c)}</div>`).join('') : '<span class="muted mono" style="font-size:12px">any target</span>';
@@ -116,14 +116,14 @@
             <button class="btn btn-sm btn-danger btn-icon" title="Remove" onclick="deleteScanner(${Number(n.id)})"><i class="fa-solid fa-trash"></i></button>` : ''}
           </div>`;
         } else if (showActions) {
-          actions = '<div class="cell-actions"><span class="muted mono" style="font-size:11px">built-in</span></div>';
+          actions = `<div class="cell-actions">${canWrite ? `<button class="btn btn-sm btn-ghost btn-icon" title="Public addresses and fallback" onclick="editScanner(${Number(n.id)})"><i class="fa-solid fa-pen"></i></button>` : '<span class="muted mono" style="font-size:11px">built-in</span>'}</div>`;
         }
         html += `<tr>
           <td><div style="font-weight:600"><i class="fa-solid ${n.is_local ? 'fa-house-signal' : 'fa-satellite-dish'} muted" style="margin-right:8px"></i>${esc(n.name)}</div>
             <div class="muted mono" style="font-size:11px;margin-top:2px">${n.is_local ? 'main server worker' : 'agent'}</div></td>
           <td>${statusHtml(n)}${deployBadge(n)}</td>
           <td style="min-width:190px;max-width:260px">${transportHtml(n)}</td>
-          <td><span class="badge ${n.kind === 'external' ? 'badge-amber' : 'badge-cyan'}">${esc(n.kind)}</span></td>
+          <td>${kindHtml(n)}</td>
           <td>${versionHtml(n)}</td>
           <td>${capsHtml(n.capabilities, n.last_heartbeat_at, n)}</td>
           <td>${allow}</td>
@@ -136,6 +136,13 @@
     } catch (e) { toast(e.message, 'err'); }
     clearTimeout(timer);
     timer = setTimeout(load, 15000);
+  }
+
+  function kindHtml(n) {
+    const reports = n.reports_network;
+    const pub = [...(n.public_addresses || []), ...(n.learned_addresses || [])];
+    return `<span class="badge badge-gray" title="Fallback only; inside or outside is derived per target from the node's network">${reports ? 'derived' : 'fallback ' + esc(n.kind)}</span>`
+      + (pub.length ? `<div class="muted mono" style="font-size:11px;margin-top:4px" title="Own public addresses">${pub.map(esc).join('<br>')}</div>` : '');
   }
 
   function copyBlock(id, label, text) {
@@ -158,13 +165,22 @@
     });
   }
 
-  function form(n) {
-    n = n || { name: '', kind: 'internal', allowed_subnets: [], enabled: true };
+  function perspectiveFields(n) {
+    const learned = (n.learned_addresses || []).length ? `<br>Learned from APP_URL: <span class="mono">${n.learned_addresses.map(esc).join(', ')}</span> (always counted).` : '';
     return `
-      <div class="field"><label>Name <span class="req">*</span></label><input class="input" id="sn-name" value="${esc(n.name)}" placeholder="edge-1"></div>
-      <div class="field"><label>Kind</label><select class="select" id="sn-kind">
-        <option value="internal" ${n.kind === 'internal' ? 'selected' : ''}>Internal (inside your network)</option>
-        <option value="external" ${n.kind === 'external' ? 'selected' : ''}>External (outside vantage point)</option></select></div>
+      ${n.is_local ? '' : `<div class="field"><label>Name <span class="req">*</span></label><input class="input" id="sn-name" value="${esc(n.name)}" placeholder="edge-1"></div>`}
+      <div class="field"><label>Public addresses</label><input class="input mono" id="sn-public" value="${esc((n.public_addresses || []).join(', '))}" placeholder="203.0.113.147">
+        <small>Addresses that belong to this node but are not on its interfaces, such as a 1:1 NAT or floating IP. The node counts as inside them.${learned}</small></div>
+      <div class="field"><label>Fallback perspective</label><select class="select" id="sn-kind">
+        <option value="auto" ${n.kind === 'auto' ? 'selected' : ''}>Auto: derive; count for neither side until the node reports its network</option>
+        <option value="internal" ${n.kind === 'internal' ? 'selected' : ''}>Internal, until the node reports its network</option>
+        <option value="external" ${n.kind === 'external' ? 'selected' : ''}>External, until the node reports its network</option></select>
+        <small>Inside or outside is derived per subnet or per IP from the addresses and routes the node reports (agent 1.3.0+). This is only used before that, so it says nothing about where the node really is.</small></div>`;
+  }
+
+  function form(n) {
+    n = n || { name: '', kind: 'auto', public_addresses: [], allowed_subnets: [], enabled: true };
+    return perspectiveFields(n) + `
       <div class="field"><label>Subnet allowlist</label><textarea class="input" id="sn-allow" placeholder="10.0.0.0/24&#10;192.168.1.0/24">${esc(n.allowed_subnets.join('\n'))}</textarea>
         <small>One CIDR or IP per line. Empty = the node may scan any target. Enforced by the server on claim and on results.</small></div>
       <div class="field"><label>Server URL <span class="muted mono" style="font-size:11px;text-transform:none">(the AGENT_URL this node talks to)</span></label>
@@ -221,7 +237,7 @@
   }
 
   function formBody() {
-    const b = { name: document.getElementById('sn-name').value.trim(), kind: document.getElementById('sn-kind').value, allowed_subnets: document.getElementById('sn-allow').value,
+    const b = { name: document.getElementById('sn-name').value.trim(), kind: document.getElementById('sn-kind').value, public_addresses: document.getElementById('sn-public').value, allowed_subnets: document.getElementById('sn-allow').value,
       transport: document.getElementById('sn-transport').value, server_url: document.getElementById('sn-url').value.trim() };
     const en = document.getElementById('sn-enabled');
     if (en) b.enabled = en.checked;
@@ -253,6 +269,13 @@
   window.editScanner = function (id) {
     const n = byId[id];
     if (!n) return;
+    if (n.is_local) {
+      Modal.open('Edit ' + n.name, perspectiveFields(n), '<button class="btn btn-ghost" onclick="Modal.close()">Cancel</button><button class="btn btn-primary" id="sn-save">Save</button>');
+      document.getElementById('sn-save').onclick = async () => {
+        try { await API.put('/api/scanners/' + n.id, { kind: document.getElementById('sn-kind').value, public_addresses: document.getElementById('sn-public').value }); Modal.close(); toast('Saved', 'ok'); load(); } catch (e) { toast(e.message, 'err'); }
+      };
+      return;
+    }
     Modal.open('Edit ' + n.name, form(n), '<button class="btn btn-ghost" onclick="Modal.close()">Cancel</button><button class="btn btn-primary" id="sn-save">Save</button>');
     wireTransport();
     document.getElementById('sn-save').onclick = async () => {

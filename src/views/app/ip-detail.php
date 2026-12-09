@@ -11,6 +11,9 @@
 <div class="grid-3">
     <div>
         <div class="panel"><div class="panel-head"><div class="panel-title"><i class="fa-solid fa-circle-info"></i> Details</div></div><div class="panel-body" id="ipd-info"><div class="loading"><span class="spinner"></span></div></div></div>
+        <?php if (\App\Support\Acl::can('exposure', 'read')): ?>
+        <div class="panel"><div class="panel-head"><div class="panel-title"><i class="fa-solid fa-binoculars"></i> Scanner Perspective</div></div><div class="panel-body" id="ipd-perspective"></div></div>
+        <?php endif; ?>
         <div class="panel"><div class="panel-head"><div class="panel-title"><i class="fa-solid fa-clock-rotate-left"></i> Change History</div></div><div class="panel-body panel-flush"><div id="ipd-history"></div></div></div>
     </div>
     <div>

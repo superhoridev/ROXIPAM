@@ -4,11 +4,11 @@ namespace App\Scanner;
 
 final class NodeInfo
 {
-    public const VERSION = '1.3.0';
+    public const VERSION = '1.3.1';
 
     private const CACHE_TTL = 600;
     private const NETWORK_TTL = 120;
-    private const NETWORK_MAX = 64;
+    private const NETWORK_MAX = 1024;
     private const IP_PATHS = ['/usr/sbin/ip', '/sbin/ip', '/usr/bin/ip', '/bin/ip'];
     private const SKIP_ROUTE_TYPES = ['default', 'local', 'broadcast', 'unreachable', 'blackhole', 'prohibit', 'throw', 'multicast', 'anycast', 'nat'];
     private static ?array $cache = null;

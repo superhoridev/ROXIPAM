@@ -77,6 +77,7 @@ $addColumn('scanner_nodes', 'deploy_credentials', 'TEXT NULL');
 $addColumn('scanner_nodes', 'privileged_desired', 'TINYINT(1) NOT NULL DEFAULT 0');
 $addColumn('scanner_nodes', 'network', 'TEXT NULL');
 $addColumn('scanner_nodes', 'network_at', 'DATETIME NULL');
+$addColumn('scanner_nodes', 'public_addresses', 'TEXT NULL');
 $addColumn('subnets', 'auto_scan_nodes', 'TEXT NULL');
 $addColumn('subnets', 'auto_scan_external', 'TINYINT(1) NOT NULL DEFAULT 0');
 $addColumn('subnets', 'last_external_scan_at', 'DATETIME NULL');

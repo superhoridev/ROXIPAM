@@ -42,21 +42,36 @@ final class Exposure
                 $nodes[$id] = $row;
             }
         }
-        $persp = Perspective::forNodes(array_values($nodes), $subnet);
+        $live = [];
+        foreach (Database::all('SELECT * FROM scanner_nodes WHERE deleted_at IS NULL AND enabled = 1') as $row) {
+            $live[(int) $row['id']] = $row;
+        }
+        $map = new PerspectiveMap(array_values($nodes + $live), $subnet);
         $status = [];
         foreach ($assignments as $a) {
             $status[(int) $a['node_id']] = $a['status'];
         }
-        $perspectives = [];
-        foreach ($persp as $id => $p) {
-            $perspectives[(string) $id] = $p + ['name' => $nodes[$id]['name'] ?? "#{$id}"];
-        }
         $completed = array_keys(array_filter($status, static fn (string $s): bool => $s === 'completed'));
-        $ext = array_values(array_filter($completed, static fn (int $id): bool => ($persp[$id]['perspective'] ?? '') === 'external'));
-        $int = array_values(array_filter($completed, static fn (int $id): bool => ($persp[$id]['perspective'] ?? '') === 'internal'));
-        $summary = ['perspectives' => $perspectives, 'evaluated' => false, 'external_nodes' => count($ext), 'internal_nodes' => count($int)];
+        $ips = array_map('strval', array_keys($byIp));
+        $perspectives = [];
+        $ext = [];
+        $int = [];
+        foreach ($nodeIds as $id) {
+            $p = $map->summary($id, $ips);
+            $perspectives[(string) $id] = array_intersect_key($p, array_flip(['perspective', 'source', 'rule', 'why', 'scope', 'counts', 'total', 'derived', 'derived_why']))
+                + ['name' => $nodes[$id]['name'] ?? "#{$id}"];
+            if (in_array($id, $completed, true)) {
+                if (($p['counts']['external'] ?? 0) > 0 || $p['perspective'] === 'external') {
+                    $ext[] = $id;
+                }
+                if (($p['counts']['internal'] ?? 0) > 0 || $p['perspective'] === 'internal') {
+                    $int[] = $id;
+                }
+            }
+        }
+        $summary = ['perspectives' => $perspectives, 'per_ip' => $map->perIp(), 'evaluated' => false, 'external_nodes' => count($ext), 'internal_nodes' => count($int)];
         if ($ext === []) {
-            $summary['reason'] = 'No external node completed this scan, so nothing is known about reachability from outside';
+            $summary['reason'] = 'No node that completed this scan is outside any of its addresses, so nothing is known about reachability from outside';
             return $summary;
         }
 
@@ -66,24 +81,20 @@ final class Exposure
             $summary['reason'] = 'This scan technique cannot tell open ports from closed or filtered ones, so it says nothing about exposure';
             return $summary;
         }
-        $liveExt = [];
-        $live = Database::all('SELECT * FROM scanner_nodes WHERE deleted_at IS NULL AND enabled = 1');
-        foreach (Perspective::forNodes($live, $subnet) as $id => $p) {
-            if ($p['perspective'] === 'external') {
-                $liveExt[$id] = true;
-            }
-        }
         $ctx = [
             'job' => $job,
             'now' => $now,
             'subnet' => $subnet,
             'subnet_id' => $subnet && !empty($subnet['id']) ? (int) $subnet['id'] : null,
             'nodes' => $nodes,
-            'persp' => $persp,
+            'map' => $map,
+            'live' => $live,
+            'completed' => $completed,
+            'persp' => [],
             'status' => $status,
-            'ext' => array_flip($ext),
-            'int' => array_flip($int),
-            'live_ext' => $liveExt,
+            'ext' => [],
+            'int' => [],
+            'live_ext' => [],
             'rules' => ExposurePolicy::rules(),
             'names' => ExposurePolicy::customPortNames(),
             'version_detection' => $job['scan_type'] !== 'custom' || !empty($params['service_detection']),
@@ -104,6 +115,23 @@ final class Exposure
 
     private static function analyzeIp(string $ip, array $byNode, ?array $coverage, array &$ctx): void
     {
+        $ctx['persp'] = $ctx['map']->forIp($ip);
+        $ctx['ext'] = [];
+        $ctx['int'] = [];
+        foreach ($ctx['completed'] as $id) {
+            $p = $ctx['persp'][$id]['perspective'] ?? 'unknown';
+            if ($p === 'external') {
+                $ctx['ext'][$id] = true;
+            } elseif ($p === 'internal') {
+                $ctx['int'][$id] = true;
+            }
+        }
+        $ctx['live_ext'] = [];
+        foreach (array_keys($ctx['live']) as $id) {
+            if (($ctx['persp'][$id]['perspective'] ?? '') === 'external') {
+                $ctx['live_ext'][$id] = true;
+            }
+        }
         if (array_intersect_key($byNode, $ctx['ext']) === []) {
             return;
         }
@@ -246,12 +274,13 @@ final class Exposure
     {
         $nodes = [];
         foreach ($ctx['status'] as $nodeId => $status) {
-            $p = $ctx['persp'][$nodeId] ?? ['perspective' => 'internal', 'source' => 'kind', 'why' => ''];
+            $p = $ctx['persp'][$nodeId] ?? ['perspective' => 'unknown', 'source' => 'kind', 'why' => ''];
             $cell = [
                 'node_id' => $nodeId,
                 'name' => $ctx['nodes'][$nodeId]['name'] ?? "#{$nodeId}",
                 'perspective' => $p['perspective'],
                 'source' => $p['source'],
+                'rule' => $p['rule'] ?? null,
                 'why' => $p['why'],
             ];
             $obs = $status === 'completed' ? ($byNode[$nodeId] ?? null) : null;

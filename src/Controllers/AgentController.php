@@ -135,7 +135,7 @@ final class AgentController
         $out = [];
         foreach (['addresses', 'routes'] as $key) {
             $out[$key] = [];
-            foreach (array_slice(is_array($net[$key] ?? null) ? $net[$key] : [], 0, 64) as $cidr) {
+            foreach (array_slice(is_array($net[$key] ?? null) ? $net[$key] : [], 0, 1024) as $cidr) {
                 if (is_string($cidr) && preg_match('/^(\d{1,3}(?:\.\d{1,3}){3})\/(\d{1,2})$/', $cidr, $m)
                     && filter_var($m[1], FILTER_VALIDATE_IP, FILTER_FLAG_IPV4) && (int) $m[2] <= 32) {
                     $out[$key][] = $cidr;

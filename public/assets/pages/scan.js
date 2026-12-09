@@ -257,8 +257,8 @@
     const rows = c.rows.filter(r => !onlyDiff || r.disagree);
     const head = '<th>IP</th>' + nodes.map(n => {
       const p = n.perspective || n.kind;
-      const tip = `${p} view of this target (${n.perspective_source || 'kind'}): ${n.perspective_why || ''} · node kind ${n.kind}`;
-      return `<th class="node-col">${esc(n.name)} <span class="badge ${p === 'external' ? 'badge-amber' : 'badge-cyan'}" style="font-size:9px;padding:1px 5px" title="${esc(tip)}">${esc(p)}${n.perspective_source === 'override' ? ' *' : ''}</span><div class="cell-meta">${esc(n.status)}</div></th>`;
+      const tip = `${p} view of this target (${n.perspective_source || 'kind'}): ${n.perspective_why || ''} · fallback kind ${n.kind}`;
+      return `<th class="node-col">${esc(n.name)} <span class="badge ${PERSPECTIVE_BADGE[p] || 'badge-gray'}" style="font-size:9px;padding:1px 5px" title="${esc(tip)}">${esc(p)}${n.perspective_source === 'override' ? ' *' : ''}</span><div class="cell-meta">${esc(n.status)}</div></th>`;
     }).join('')
       + `<th class="node-col">Reconciled<div class="cell-meta">${esc(c.consensus)}${c.provisional ? ' · provisional' : ''}</div></th>`;
     if (!rows.length) {

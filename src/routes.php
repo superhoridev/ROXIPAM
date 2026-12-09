@@ -53,6 +53,8 @@ $router->get('/api/exposure/coverage', 'ExposureController@coverage');
 $router->get('/api/subnets/(\d+)/scanning', 'ExposureController@scanning');
 $router->put('/api/subnets/(\d+)/auto-scan', 'ExposureController@updateAutoScan');
 $router->put('/api/subnets/(\d+)/perspective', 'ExposureController@setPerspective');
+$router->get('/api/exposure/ip-perspective', 'ExposureController@ipPerspective');
+$router->put('/api/exposure/ip-perspective', 'ExposureController@setIpPerspective');
 
 $router->get('/api/scanners', 'ScannerController@index');
 $router->post('/api/scanners', 'ScannerController@store');

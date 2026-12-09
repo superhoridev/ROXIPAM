@@ -5,17 +5,27 @@ namespace App\Scanner;
 use App\Support\Database;
 
 /**
- * Whether a scanner node looks at a subnet from inside or from outside. It is a property of the
- * (node, subnet) pair: internal when the node has an address in the subnet, sits on a link that
- * overlaps it, or reaches a private/tailnet subnet through a specific (non-default) route; external
- * otherwise. An admin override per node and subnet wins; the node's kind is the fallback when the
- * pair cannot be derived (custom pools, agents older than 1.3.0 that do not report addresses).
+ * Whether a scanner node looks at a target from inside or from outside. It is a property of the
+ * node and the target: a subnet with a CIDR, or a single IP when the target has no CIDR (a custom
+ * pool member, or an address outside every subnet). Internal when the node has an address in the
+ * target (an interface address, the address it calls home from, or a configured public address
+ * such as a 1:1 NAT address), sits on a link that overlaps it, reaches it through a specific
+ * (non-default) route, or is on the tailnet for a tailnet target; external otherwise. Admin
+ * overrides win, per IP first and then per subnet. The node's kind is only the fallback for a node
+ * that has not reported its network; with kind "auto" such a node is "unknown" and counts for
+ * neither side.
  */
 final class Perspective
 {
     public const VALUES = ['internal', 'external'];
+    public const KINDS = ['auto', 'internal', 'external'];
     public const PRIVATE_RANGES = ['10.0.0.0/8', '172.16.0.0/12', '192.168.0.0/16', '100.64.0.0/10'];
+    public const MAX_PUBLIC_ADDRESSES = 32;
     private const TAILNET = '100.64.0.0/10';
+    private const LEARN_TTL = 600;
+
+    /** @var array{until: int, key: string, value: list<string>}|null */
+    private static ?array $learned = null;
 
     /** @return array<int, string> node id => perspective */
     public static function overrides(int $subnetId): array
@@ -27,46 +37,66 @@ final class Perspective
         return $out;
     }
 
-    /**
-     * @param list<array> $nodes scanner_nodes rows
-     * @return array<int, array{perspective: string, source: string, why: string, derived: string, derived_why: string}>
-     */
-    public static function forNodes(array $nodes, ?array $subnet): array
+    /** @return array<string, array<int, string>> ip => node id => perspective */
+    public static function ipOverrides(?string $ip = null): array
     {
-        $overrides = $subnet && !empty($subnet['id']) ? self::overrides((int) $subnet['id']) : [];
+        $rows = $ip === null
+            ? Database::all('SELECT node_id, ip, perspective FROM scanner_ip_perspectives')
+            : Database::all('SELECT node_id, ip, perspective FROM scanner_ip_perspectives WHERE ip = ?', [$ip]);
         $out = [];
-        foreach ($nodes as $node) {
-            $out[(int) $node['id']] = self::resolve($node, $subnet, $overrides[(int) $node['id']] ?? null);
+        foreach ($rows as $r) {
+            $out[$r['ip']][(int) $r['node_id']] = $r['perspective'];
         }
         return $out;
     }
 
-    public static function resolve(array $node, ?array $subnet, ?string $override): array
+    /**
+     * @param string|null $ip the target address, used when the subnet has no CIDR
+     * @param string|null $ipOverride an admin override for this node and IP, which beats $override
+     */
+    public static function resolve(array $node, ?array $subnet, ?string $override, ?string $ip = null, ?string $ipOverride = null): array
     {
-        $derived = self::derive($node, $subnet);
-        if (in_array($override, self::VALUES, true)) {
-            return [
-                'perspective' => $override,
-                'source' => 'override',
-                'why' => "Set by an admin for this subnet (derived: {$derived['perspective']})",
-                'derived' => $derived['perspective'],
-                'derived_why' => $derived['why'],
-            ];
+        $derived = self::derive($node, $subnet, $ip);
+        $extra = ['derived' => $derived['perspective'], 'derived_why' => $derived['why'], 'derived_rule' => $derived['rule']];
+        if (in_array($ipOverride, self::VALUES, true)) {
+            return ['perspective' => $ipOverride, 'source' => 'override', 'rule' => 'ip-override', 'why' => "Set by an admin for {$ip} (derived: {$derived['perspective']})", 'scope' => $derived['scope']] + $extra;
         }
-        return $derived + ['derived' => $derived['perspective'], 'derived_why' => $derived['why']];
+        if (in_array($override, self::VALUES, true)) {
+            return ['perspective' => $override, 'source' => 'override', 'rule' => 'subnet-override', 'why' => "Set by an admin for this subnet (derived: {$derived['perspective']})", 'scope' => $derived['scope']] + $extra;
+        }
+        return $derived + $extra;
     }
 
-    /** @return array{perspective: string, source: string, why: string} */
-    public static function derive(array $node, ?array $subnet): array
+    public static function hasCidr(?array $subnet): bool
     {
-        $kind = in_array($node['kind'] ?? '', self::VALUES, true) ? $node['kind'] : 'internal';
-        $cidr = (string) ($subnet['cidr'] ?? '');
-        if ($subnet === null || self::parse($cidr) === null) {
-            return ['perspective' => $kind, 'source' => 'kind', 'why' => ($subnet === null ? 'Target is not in a subnet' : 'Custom pool has no CIDR') . "; using the node's kind ({$kind})"];
+        return $subnet !== null && self::parse((string) ($subnet['cidr'] ?? '')) !== null;
+    }
+
+    /**
+     * @return array{perspective: string, source: string, rule: string, why: string, scope: string}
+     *   perspective is internal, external or unknown; scope is "subnet", "ip" or "none"
+     */
+    public static function derive(array $node, ?array $subnet, ?string $ip = null): array
+    {
+        if (self::hasCidr($subnet)) {
+            $cidr = (string) $subnet['cidr'];
+            $scope = 'subnet';
+        } elseif ($ip !== null && filter_var($ip, FILTER_VALIDATE_IP, FILTER_FLAG_IPV4)) {
+            $cidr = "{$ip}/32";
+            $scope = 'ip';
+        } else {
+            return self::fallback($node, $subnet === null ? 'Target is not in a subnet' : 'Custom pool has no CIDR', 'none');
+        }
+        $label = $scope === 'ip' ? $ip : $cidr;
+
+        foreach (self::configuredAddresses($node) as [$addr, $how]) {
+            if (self::contains($cidr, $addr)) {
+                return self::internal('public', $scope, $scope === 'ip' ? "{$addr} is the node's own {$how}" : "Node's {$how} {$addr} is inside {$cidr}");
+            }
         }
         $net = json_decode((string) ($node['network'] ?? ''), true);
         if (!is_array($net) || !isset($net['addresses'])) {
-            return ['perspective' => $kind, 'source' => 'kind', 'why' => "Node has not reported its addresses (agent older than 1.3.0); using its kind ({$kind})"];
+            return self::fallback($node, 'Node has not reported its network (agent older than 1.3.0)', $scope);
         }
         $addresses = array_values(array_filter((array) $net['addresses'], 'is_string'));
         $routes = array_values(array_filter((array) ($net['routes'] ?? []), 'is_string'));
@@ -75,35 +105,115 @@ final class Perspective
         if (!(int) ($node['is_local'] ?? 0) && filter_var($node['last_ip'] ?? '', FILTER_VALIDATE_IP, FILTER_FLAG_IPV4)) {
             $own[] = $node['last_ip'];
         }
-        foreach ($own as $ip) {
-            if (self::contains($cidr, $ip)) {
-                return ['perspective' => 'internal', 'source' => 'derived', 'why' => "Node address {$ip} is inside {$cidr}"];
+        foreach ($own as $addr) {
+            if (self::contains($cidr, $addr)) {
+                return self::internal('own', $scope, $scope === 'ip' ? "{$addr} is the node's own address" : "Node address {$addr} is inside {$cidr}");
             }
         }
         foreach ($addresses as $a) {
-            [$ip, $len] = array_pad(explode('/', $a), 2, '32');
-            $link = self::network($ip, (int) $len);
+            [$addr, $len] = array_pad(explode('/', $a), 2, '32');
+            $link = self::network($addr, (int) $len);
             if ((int) $len >= 8 && (int) $len < 32 && self::overlaps($link, $cidr)) {
-                return ['perspective' => 'internal', 'source' => 'derived', 'why' => "Node is on link {$link}, which overlaps {$cidr}"];
+                return self::internal('link', $scope, "Node is on link {$link}, which " . ($scope === 'ip' ? "contains {$ip}" : "overlaps {$cidr}"));
             }
         }
-        if (self::isPrivate($cidr)) {
-            if (self::within($cidr, self::TAILNET)) {
-                foreach ($own as $ip) {
-                    if (self::contains(self::TAILNET, $ip)) {
-                        return ['perspective' => 'internal', 'source' => 'derived', 'why' => "Tailnet range; node is on the tailnet as {$ip}"];
-                    }
+        $private = self::isPrivate($cidr);
+        if ($private && self::within($cidr, self::TAILNET)) {
+            foreach ($own as $addr) {
+                if (self::contains(self::TAILNET, $addr)) {
+                    return self::internal('tailnet', $scope, "Tailnet address; node is on the tailnet as {$addr}");
                 }
             }
-            foreach ($routes as $r) {
-                $route = self::parse($r);
-                if ($route !== null && $route[2] >= 8 && self::overlaps($r, $cidr)) {
-                    return ['perspective' => 'internal', 'source' => 'derived', 'why' => "Private range reached through route {$r}, not the internet"];
-                }
-            }
-            return ['perspective' => 'external', 'source' => 'derived', 'why' => "Private range with no address, link or route into it on this node"];
         }
-        return ['perspective' => 'external', 'source' => 'derived', 'why' => "No address or link in {$cidr}; traffic leaves through the default route"];
+        foreach ($routes as $r) {
+            $route = self::parse($r);
+            if ($route !== null && $route[2] >= 8 && self::overlaps($r, $cidr)) {
+                return self::internal('route', $scope, "{$label} is reached through route {$r}, not the default route");
+            }
+        }
+        return [
+            'perspective' => 'external', 'source' => 'derived', 'rule' => 'none', 'scope' => $scope,
+            'why' => $private
+                ? "Private address with no address, link or route to {$label} on this node"
+                : "No address, link or specific route to {$label}; traffic leaves through the default route",
+        ];
+    }
+
+    private static function internal(string $rule, string $scope, string $why): array
+    {
+        return ['perspective' => 'internal', 'source' => 'derived', 'rule' => $rule, 'scope' => $scope, 'why' => $why];
+    }
+
+    private static function fallback(array $node, string $reason, string $scope): array
+    {
+        $kind = in_array($node['kind'] ?? '', self::KINDS, true) ? $node['kind'] : 'auto';
+        if ($kind === 'auto') {
+            return ['perspective' => 'unknown', 'source' => 'kind', 'rule' => 'kind', 'scope' => $scope, 'why' => "{$reason}; the node's fallback is Auto, so its results count for neither side until it reports its network"];
+        }
+        return ['perspective' => $kind, 'source' => 'kind', 'rule' => 'kind', 'scope' => $scope, 'why' => "{$reason}; using the node's fallback kind ({$kind})"];
+    }
+
+    /** @return list<string> the admin-configured public addresses of a node */
+    public static function publicAddresses(array $node): array
+    {
+        $list = json_decode((string) ($node['public_addresses'] ?? ''), true);
+        return is_array($list) ? array_values(array_filter($list, static fn ($a): bool => is_string($a) && filter_var($a, FILTER_VALIDATE_IP, FILTER_FLAG_IPV4) !== false)) : [];
+    }
+
+    /**
+     * Addresses the server learns for the local node on its own: APP_URL's host when it is an IPv4
+     * literal or resolves to IPv4 addresses. Loopback is ignored. Cached for ten minutes.
+     *
+     * @return list<string>
+     */
+    public static function learnedAddresses(array $node): array
+    {
+        if (!(int) ($node['is_local'] ?? 0)) {
+            return [];
+        }
+        $host = (string) (parse_url((string) env('APP_URL', ''), PHP_URL_HOST) ?? '');
+        if ($host === '') {
+            return [];
+        }
+        if (self::$learned !== null && self::$learned['key'] === $host && self::$learned['until'] > time()) {
+            return self::$learned['value'];
+        }
+        $ips = filter_var($host, FILTER_VALIDATE_IP, FILTER_FLAG_IPV4) ? [$host] : (@gethostbynamel($host) ?: []);
+        $ips = array_values(array_unique(array_filter($ips, static fn (string $a): bool => !str_starts_with($a, '127.'))));
+        self::$learned = ['until' => time() + self::LEARN_TTL, 'key' => $host, 'value' => $ips];
+        return $ips;
+    }
+
+    /** @return list<array{0: string, 1: string}> [address, how the node owns it] */
+    private static function configuredAddresses(array $node): array
+    {
+        $out = [];
+        foreach (self::publicAddresses($node) as $a) {
+            $out[] = [$a, 'configured public address'];
+        }
+        foreach (self::learnedAddresses($node) as $a) {
+            $out[] = [$a, 'address from APP_URL'];
+        }
+        return $out;
+    }
+
+    /** @return list<string>|null a valid public address list, or null when the input is not one */
+    public static function parsePublicAddresses(mixed $input): ?array
+    {
+        $parts = is_array($input) ? $input : preg_split('/[\s,]+/', (string) $input, -1, PREG_SPLIT_NO_EMPTY);
+        $out = [];
+        foreach ($parts as $p) {
+            $p = trim((string) $p);
+            if ($p === '') {
+                continue;
+            }
+            if (!filter_var($p, FILTER_VALIDATE_IP, FILTER_FLAG_IPV4) || str_starts_with($p, '127.') || $p === '0.0.0.0') {
+                return null;
+            }
+            $out[$p] = true;
+        }
+        $out = array_keys($out);
+        return count($out) > self::MAX_PUBLIC_ADDRESSES ? null : $out;
     }
 
     public static function isPrivate(string $cidr): bool

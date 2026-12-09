@@ -7,6 +7,8 @@ use App\Scanner\Exposure;
 use App\Scanner\ExposurePolicy;
 use App\Scanner\FanOut;
 use App\Scanner\Perspective;
+use App\Scanner\PerspectiveMap;
+use App\Scanner\Scanner;
 use App\Support\Acl;
 use App\Support\Audit;
 use App\Support\Auth;
@@ -275,9 +277,11 @@ final class ExposureController
         $overrides = Perspective::overrides((int) $subnet['id']);
         $selected = AutoScan::selectedIds($subnet);
         $local = FanOut::localNodeId();
+        $map = new PerspectiveMap($nodes, $subnet);
+        $ips = array_map('strval', Scanner::resolveTarget((string) $subnet['cidr'])['ips']);
         $out = [];
         foreach ($nodes as $n) {
-            $p = Perspective::resolve($n, $subnet, $overrides[(int) $n['id']] ?? null);
+            $p = $map->summary((int) $n['id'], $ips);
             $out[] = [
                 'id' => (int) $n['id'],
                 'name' => $n['name'],
@@ -298,6 +302,8 @@ final class ExposureController
                 'auto_scan_external' => (bool) (int) $subnet['auto_scan_external'],
             ],
             'nodes' => $out,
+            'per_ip' => $map->perIp(),
+            'ip_count' => count($ips),
             'plan' => $plan,
             'can_write' => Acl::can('subnets', 'write'),
             'can_override' => Acl::can('exposure', 'write'),
@@ -352,6 +358,70 @@ final class ExposureController
         }
         Audit::log(Auth::id(), $_SESSION['username'] ?? null, 'exposure.perspective', "{$node['name']} @ {$subnet['cidr']}", ['perspective' => $value ?: 'derived']);
         Http::json(['ok' => true]);
+    }
+
+    /** Every node's perspective on one IP: derived, the subnet and IP overrides, and the result. */
+    public function ipPerspective(): void
+    {
+        Acl::require('exposure', 'read');
+        $ip = $this->validIp((string) Http::query('ip', ''));
+        $subnet = Scanner::resolveTarget($ip)['subnet'];
+        $nodes = Database::all('SELECT * FROM scanner_nodes WHERE deleted_at IS NULL ORDER BY is_local DESC, name');
+        $subnetOverrides = $subnet ? Perspective::overrides((int) $subnet['id']) : [];
+        $ipOverrides = Perspective::ipOverrides($ip)[$ip] ?? [];
+        $out = [];
+        foreach ($nodes as $n) {
+            $id = (int) $n['id'];
+            $out[] = [
+                'id' => $id,
+                'name' => $n['name'],
+                'kind' => $n['kind'],
+                'is_local' => (bool) (int) $n['is_local'],
+                'enabled' => (bool) (int) $n['enabled'],
+                'ip_override' => $ipOverrides[$id] ?? null,
+                'subnet_override' => $subnetOverrides[$id] ?? null,
+            ] + Perspective::resolve($n, $subnet, $subnetOverrides[$id] ?? null, $ip, $ipOverrides[$id] ?? null);
+        }
+        Http::json([
+            'ip' => $ip,
+            'subnet' => $subnet ? ['id' => (int) $subnet['id'], 'name' => $subnet['name'], 'cidr' => $subnet['cidr'], 'per_ip' => !Perspective::hasCidr($subnet)] : null,
+            'nodes' => $out,
+            'can_override' => Acl::can('exposure', 'write'),
+        ]);
+    }
+
+    public function setIpPerspective(): void
+    {
+        Acl::require('exposure', 'write');
+        $ip = $this->validIp((string) Http::input('ip', ''));
+        $nodeId = (int) Http::input('node_id', 0);
+        $node = Database::get('SELECT id, name FROM scanner_nodes WHERE id = ? AND deleted_at IS NULL', [$nodeId]);
+        if (!$node) {
+            Http::error('Scanner node not found', 404);
+        }
+        $value = (string) Http::input('perspective', '');
+        if ($value === '') {
+            Database::run('DELETE FROM scanner_ip_perspectives WHERE node_id = ? AND ip = ?', [$nodeId, $ip]);
+        } elseif (in_array($value, Perspective::VALUES, true)) {
+            Database::run(
+                'INSERT INTO scanner_ip_perspectives (node_id, ip, perspective, updated_by, updated_at) VALUES (?, ?, ?, ?, UTC_TIMESTAMP())
+                 ON DUPLICATE KEY UPDATE perspective = VALUES(perspective), updated_by = VALUES(updated_by), updated_at = VALUES(updated_at)',
+                [$nodeId, $ip, $value, Auth::id()]
+            );
+        } else {
+            Http::error('perspective must be internal, external or empty (no IP override)', 400);
+        }
+        Audit::log(Auth::id(), $_SESSION['username'] ?? null, 'exposure.perspective', "{$node['name']} @ {$ip}", ['perspective' => $value ?: 'no IP override']);
+        Http::json(['ok' => true]);
+    }
+
+    private function validIp(string $ip): string
+    {
+        $ip = trim($ip);
+        if (!filter_var($ip, FILTER_VALIDATE_IP, FILTER_FLAG_IPV4)) {
+            Http::error('ip must be an IPv4 address', 400);
+        }
+        return $ip;
     }
 
     public function coverage(): void

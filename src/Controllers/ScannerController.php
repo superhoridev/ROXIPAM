@@ -6,6 +6,7 @@ use App\Deploy\Credentials;
 use App\Deploy\ServerUrl;
 use App\Scanner\FanOut;
 use App\Scanner\NodeInfo;
+use App\Scanner\Perspective;
 use App\Support\Acl;
 use App\Support\Audit;
 use App\Support\Auth;
@@ -15,7 +16,6 @@ use App\Support\IpUtils;
 
 final class ScannerController
 {
-    private const KINDS = ['internal', 'external'];
 
     public static function onlineWindow(): int
     {
@@ -53,6 +53,9 @@ final class ScannerController
             'enabled' => (bool) $n['enabled'],
             'has_token' => (bool) $n['is_local'] || !empty($n['token_hash']),
             'kind' => $n['kind'],
+            'public_addresses' => Perspective::publicAddresses($n),
+            'learned_addresses' => Perspective::learnedAddresses($n),
+            'reports_network' => !empty($n['network']),
             'allowed_subnets' => FanOut::allowedSubnets($n),
             'capabilities' => json_decode((string) ($n['capabilities'] ?? ''), true) ?: null,
             'version' => $n['version'],
@@ -197,9 +200,13 @@ final class ScannerController
     {
         Acl::require('scanners', 'write');
         $name = $this->validName((string) Http::input('name', ''));
-        $kind = (string) Http::input('kind', 'internal');
-        if (!in_array($kind, self::KINDS, true)) {
-            Http::error('kind must be internal or external', 400);
+        $kind = (string) Http::input('kind', 'auto');
+        if (!in_array($kind, Perspective::KINDS, true)) {
+            Http::error('kind must be auto, internal or external', 400);
+        }
+        $public = Perspective::parsePublicAddresses(Http::input('public_addresses', []));
+        if ($public === null) {
+            Http::error('public_addresses must be up to ' . Perspective::MAX_PUBLIC_ADDRESSES . ' IPv4 addresses', 400);
         }
         $allow = $this->parseAllowlist(Http::input('allowed_subnets', []));
         [$transport, $serverUrl] = $this->transportFields(Http::body());
@@ -211,18 +218,18 @@ final class ScannerController
         if ($existing) {
             $id = (int) $existing['id'];
             Database::run(
-                'UPDATE scanner_nodes SET kind = ?, allowed_subnets = ?, transport = ?, server_url = ?, privileged_desired = ?, enabled = 1, deleted_at = NULL, capabilities = NULL, version = NULL, last_heartbeat_at = NULL, last_ip = NULL, reported_url = NULL, url_error = NULL, update_error = NULL WHERE id = ?',
-                [$kind, json_encode($allow), $transport, $serverUrl, $privileged, $id]
+                'UPDATE scanner_nodes SET kind = ?, public_addresses = ?, allowed_subnets = ?, transport = ?, server_url = ?, privileged_desired = ?, enabled = 1, deleted_at = NULL, capabilities = NULL, version = NULL, last_heartbeat_at = NULL, last_ip = NULL, reported_url = NULL, url_error = NULL, update_error = NULL WHERE id = ?',
+                [$kind, $public ? json_encode($public) : null, json_encode($allow), $transport, $serverUrl, $privileged, $id]
             );
         } else {
             $id = Database::run(
-                'INSERT INTO scanner_nodes (name, kind, allowed_subnets, transport, server_url, privileged_desired, enabled) VALUES (?, ?, ?, ?, ?, ?, 1)',
-                [$name, $kind, json_encode($allow), $transport, $serverUrl, $privileged]
+                'INSERT INTO scanner_nodes (name, kind, public_addresses, allowed_subnets, transport, server_url, privileged_desired, enabled) VALUES (?, ?, ?, ?, ?, ?, ?, 1)',
+                [$name, $kind, $public ? json_encode($public) : null, json_encode($allow), $transport, $serverUrl, $privileged]
             )->lastInsertRowid;
         }
         $token = $this->issueToken($id);
         $node = Database::get('SELECT * FROM scanner_nodes WHERE id = ?', [$id]);
-        Audit::log(Auth::id(), $_SESSION['username'] ?? null, 'scanner.create', $name, ['kind' => $kind, 'allowed_subnets' => $allow, 'transport' => $transport, 'server_url' => $serverUrl, 'privileged' => (bool) $privileged]);
+        Audit::log(Auth::id(), $_SESSION['username'] ?? null, 'scanner.create', $name, ['kind' => $kind, 'public_addresses' => $public, 'allowed_subnets' => $allow, 'transport' => $transport, 'server_url' => $serverUrl, 'privileged' => (bool) $privileged]);
         Http::json(['node' => $this->present($node), 'token' => $token, 'install' => $this->install($node, $token)], 201);
     }
 
@@ -230,10 +237,10 @@ final class ScannerController
     {
         Acl::require('scanners', 'write');
         $node = $this->find($id);
-        if ((int) $node['is_local']) {
-            Http::error('The built-in local node cannot be modified', 400);
-        }
         $body = Http::body();
+        if ((int) $node['is_local'] && array_diff(array_keys($body), ['kind', 'public_addresses']) !== []) {
+            Http::error('The built-in local node only takes its fallback kind and public addresses', 400);
+        }
         $sets = [];
         $vals = [];
         if (array_key_exists('name', $body)) {
@@ -245,11 +252,19 @@ final class ScannerController
             $vals[] = $name;
         }
         if (array_key_exists('kind', $body)) {
-            if (!in_array($body['kind'], self::KINDS, true)) {
-                Http::error('kind must be internal or external', 400);
+            if (!in_array($body['kind'], Perspective::KINDS, true)) {
+                Http::error('kind must be auto, internal or external', 400);
             }
             $sets[] = 'kind = ?';
             $vals[] = $body['kind'];
+        }
+        if (array_key_exists('public_addresses', $body)) {
+            $public = Perspective::parsePublicAddresses($body['public_addresses']);
+            if ($public === null) {
+                Http::error('public_addresses must be up to ' . Perspective::MAX_PUBLIC_ADDRESSES . ' IPv4 addresses', 400);
+            }
+            $sets[] = 'public_addresses = ?';
+            $vals[] = $public ? json_encode($public) : null;
         }
         if (array_key_exists('allowed_subnets', $body)) {
             $sets[] = 'allowed_subnets = ?';
@@ -280,7 +295,7 @@ final class ScannerController
         if ($disabling) {
             FanOut::cancelForNode((int) $node['id'], 'Node disabled');
         }
-        Audit::log(Auth::id(), $_SESSION['username'] ?? null, 'scanner.update', $node['name'], array_intersect_key($body, array_flip(['name', 'kind', 'allowed_subnets', 'enabled', 'transport', 'server_url', 'privileged'])));
+        Audit::log(Auth::id(), $_SESSION['username'] ?? null, 'scanner.update', $node['name'], array_intersect_key($body, array_flip(['name', 'kind', 'public_addresses', 'allowed_subnets', 'enabled', 'transport', 'server_url', 'privileged'])));
         Http::json($this->present($this->find($id)));
     }
 

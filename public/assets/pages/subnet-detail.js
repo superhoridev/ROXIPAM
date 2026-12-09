@@ -125,22 +125,22 @@
     const dis = d.can_write ? '' : 'disabled';
     const rows = d.nodes.map(n => `<tr>
       <td style="width:40px"><input type="checkbox" class="sd-node" value="${n.id}" ${n.selected ? 'checked' : ''} ${dis} ${n.enabled ? '' : 'title="disabled or revoked"'}></td>
-      <td style="font-weight:600">${esc(n.name)} ${n.is_local ? '<span class="badge badge-gray">local</span>' : ''}${n.is_local || n.online ? '' : ' <span class="badge badge-gray">offline</span>'}<div class="cell-meta">kind ${esc(n.kind)}</div></td>
-      <td><span class="badge ${n.perspective === 'external' ? 'badge-amber' : 'badge-cyan'}">${esc(n.perspective)}</span> <span class="muted mono" style="font-size:10px">${esc(n.source)}</span></td>
-      <td class="muted" style="font-size:12px;max-width:380px">${esc(n.source === 'override' ? n.why + '. ' + n.derived_why : n.why)}</td>
+      <td style="font-weight:600">${esc(n.name)} ${n.is_local ? '<span class="badge badge-gray">local</span>' : ''}${n.is_local || n.online ? '' : ' <span class="badge badge-gray">offline</span>'}</td>
+      <td>${perspectiveBadge(n.perspective, n.source)}</td>
+      <td class="muted" style="font-size:12px;max-width:380px">${d.per_ip ? `<span class="mono">${esc(n.text || n.why)}</span>${n.source === 'override' ? '<br>' + esc(n.why) : ''}` : esc(n.source === 'override' ? n.why + '. ' + n.derived_why : n.why)}</td>
       <td style="width:150px"><select class="select sd-persp" data-node="${n.id}" ${d.can_override ? '' : 'disabled'} style="padding-top:4px;padding-bottom:4px">
         <option value="">Derive</option><option value="internal" ${n.override === 'internal' ? 'selected' : ''}>Internal</option><option value="external" ${n.override === 'external' ? 'selected' : ''}>External</option></select></td>
     </tr>`).join('');
     box.innerHTML = `
       <div class="flex-between" style="flex-wrap:wrap;gap:12px;margin-bottom:12px">
-        <div class="muted" style="font-size:13px">Scheduled scans run ${plan}.</div>
+        <div class="muted" style="font-size:13px">Scheduled scans run ${plan}.${d.per_ip ? `<br>This pool has no CIDR, so each node's view is derived per IP over its ${d.ip_count} addresses. Per-IP overrides are on each IP's page.` : ''}</div>
         <div class="flex" style="gap:12px;align-items:center">
           <label class="switch"><input type="checkbox" id="sd-ext" ${s.auto_scan_external ? 'checked' : ''} ${dis}><span class="track"></span><span>Include external nodes</span></label>
           ${d.can_write ? '<button class="btn btn-sm btn-primary" id="sd-save-nodes"><i class="fa-solid fa-floppy-disk"></i> Save scan nodes</button>' : ''}
         </div>
       </div>
       <div class="table-wrap"><table class="grid"><thead><tr><th title="Runs this subnet's scheduled scan">Run</th><th>Node</th><th>Perspective</th><th>Why</th><th>Override</th></tr></thead><tbody>${rows}</tbody></table></div>
-      <div class="cell-meta" style="margin-top:10px">"Include external nodes" adds every enabled, online node whose perspective on this subnet is external at the time the scan is due. Nothing selected and the switch off is the local worker alone, as before.</div>`;
+      <div class="cell-meta" style="margin-top:10px">"Include external nodes" adds every enabled, online node whose perspective on this subnet${d.per_ip ? ' (on at least one of its IPs)' : ''} is external at the time the scan is due. Nothing selected and the switch off is the local worker alone, as before.</div>`;
     const save = box.querySelector('#sd-save-nodes');
     if (save) save.onclick = async () => {
       const nodes = [...box.querySelectorAll('.sd-node:checked')].map(c => +c.value);

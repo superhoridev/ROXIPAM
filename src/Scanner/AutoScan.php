@@ -44,8 +44,8 @@ final class AutoScan
                 $rows[(int) $row['id']] ??= ['explicit' => false, 'row' => $row];
             }
         }
-        $overrides = !empty($subnet['id']) ? Perspective::overrides((int) $subnet['id']) : [];
         $ips = null;
+        $map = null;
         $nodes = [];
         $skipped = [];
         foreach ($rows as $id => ['explicit' => $explicit, 'row' => $node]) {
@@ -54,8 +54,12 @@ final class AutoScan
                 continue;
             }
             $isLocal = (int) $node['is_local'] === 1;
-            if (!$explicit && Perspective::resolve($node, $subnet, $overrides[$id] ?? null)['perspective'] !== 'external') {
-                continue;
+            if (!$explicit) {
+                $ips ??= Scanner::resolveTarget((string) $subnet['cidr'])['ips'];
+                $map ??= new PerspectiveMap(array_values(array_filter(array_column($rows, 'row'))), $subnet);
+                if (($map->summary($id, array_map('strval', $ips))['counts']['external'] ?? 0) === 0) {
+                    continue;
+                }
             }
             if (!(int) $node['enabled'] || (!$isLocal && empty($node['token_hash']))) {
                 $skipped[] = "node '{$node['name']}' is disabled or revoked";

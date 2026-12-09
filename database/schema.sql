@@ -318,6 +318,7 @@ CREATE TABLE IF NOT EXISTS scanner_nodes (
     privileged_desired TINYINT(1)  NOT NULL DEFAULT 0,
     network           TEXT         NULL,
     network_at        DATETIME     NULL,
+    public_addresses  TEXT         NULL,
     UNIQUE KEY uniq_scanner_name (name),
     UNIQUE KEY uniq_scanner_token (token_hash),
     UNIQUE KEY uniq_scanner_pending_token (pending_token_hash)
@@ -417,6 +418,18 @@ CREATE TABLE IF NOT EXISTS scanner_perspectives (
         REFERENCES scanner_nodes(id) ON DELETE CASCADE,
     CONSTRAINT fk_perspective_subnet FOREIGN KEY (subnet_id)
         REFERENCES subnets(id) ON DELETE CASCADE
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+CREATE TABLE IF NOT EXISTS scanner_ip_perspectives (
+    node_id     INT NOT NULL,
+    ip          VARCHAR(45) NOT NULL,
+    perspective VARCHAR(8) NOT NULL,
+    updated_by  INT NULL,
+    updated_at  DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    PRIMARY KEY (node_id, ip),
+    KEY idx_ip_perspective_ip (ip),
+    CONSTRAINT fk_ip_perspective_node FOREIGN KEY (node_id)
+        REFERENCES scanner_nodes(id) ON DELETE CASCADE
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
 CREATE TABLE IF NOT EXISTS exposure_rules (

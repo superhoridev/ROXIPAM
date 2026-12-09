@@ -495,7 +495,11 @@ final class FanOut
                     $nodeRows[] = $row;
                 }
             }
-            $perspectives = Perspective::forNodes($nodeRows, $resolved['subnet']);
+            $map = new PerspectiveMap($nodeRows, $resolved['subnet']);
+            $perspectives = [];
+            foreach ($nodeRows as $row) {
+                $perspectives[(int) $row['id']] = $map->summary((int) $row['id'], array_map('strval', $resolved['ips']));
+            }
         }
         foreach ($assignments as &$a) {
             $p = $perspectives[$a['node_id']] ?? $perspectives[(string) $a['node_id']] ?? null;

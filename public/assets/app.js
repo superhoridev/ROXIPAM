@@ -204,3 +204,32 @@ document.addEventListener('DOMContentLoaded', () => {
   initBell();
   initSidebar();
 });
+
+const PERSPECTIVE_BADGE = { external: 'badge-amber', internal: 'badge-cyan', mixed: 'badge-magenta', unknown: 'badge-gray' };
+function perspectiveBadge(p, src) {
+  return `<span class="badge ${PERSPECTIVE_BADGE[p] || 'badge-gray'}">${esc(p || 'unknown')}</span>${src && src !== 'derived' ? ` <span class="muted mono" style="font-size:10px">${esc(src)}</span>` : ''}`;
+}
+
+/** Every scanner node's inside/outside view of one IP, with a per-IP override where allowed. */
+const PerspectivePanel = {
+  async render(box, ip) {
+    let d;
+    try { d = await API.get('/api/exposure/ip-perspective?ip=' + encodeURIComponent(ip)); } catch (e) { box.innerHTML = `<div class="muted" style="font-size:12px">${esc(e.message)}</div>`; return; }
+    const scope = d.subnet ? (d.subnet.per_ip ? `Derived per IP (${esc(d.subnet.name)} has no CIDR)` : `Derived for ${esc(d.subnet.cidr)}`) : 'Derived per IP (not in a subnet)';
+    const rows = d.nodes.map(n => {
+      const sel = d.can_override ? `<select class="select" data-ipov="${n.id}" style="min-width:150px;padding:4px 8px;font-size:12px">
+          <option value="" ${!n.ip_override ? 'selected' : ''}>No IP override</option>
+          <option value="internal" ${n.ip_override === 'internal' ? 'selected' : ''}>Internal for this IP</option>
+          <option value="external" ${n.ip_override === 'external' ? 'selected' : ''}>External for this IP</option></select>` : (n.ip_override ? esc(n.ip_override) : '');
+      return `<tr>
+        <td style="font-weight:600">${esc(n.name)}${n.enabled ? '' : ' <span class="muted mono" style="font-size:10px">disabled</span>'}</td>
+        <td>${perspectiveBadge(n.perspective, n.source)}<div class="cell-meta" style="max-width:320px">${esc(n.why)}</div></td>
+        <td>${sel}</td></tr>`;
+    }).join('');
+    box.innerHTML = `<div class="cell-meta" style="margin-bottom:8px">${scope}. An IP override beats the subnet override and the derivation.</div>
+      <div class="table-wrap"><table class="grid"><thead><tr><th>Node</th><th>View of ${esc(d.ip)}</th><th>${d.can_override ? 'Override' : ''}</th></tr></thead><tbody>${rows}</tbody></table></div>`;
+    box.querySelectorAll('[data-ipov]').forEach(s => s.onchange = async () => {
+      try { await API.put('/api/exposure/ip-perspective', { ip: d.ip, node_id: +s.dataset.ipov, perspective: s.value }); toast('Saved; findings follow from the next scan', 'ok'); PerspectivePanel.render(box, ip); } catch (e) { toast(e.message, 'err'); }
+    });
+  },
+};

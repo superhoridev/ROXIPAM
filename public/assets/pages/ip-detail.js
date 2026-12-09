@@ -27,6 +27,8 @@
       updatePingBtn();
       renderPorts();
       loadExposure();
+      const pbox = document.getElementById('ipd-perspective');
+      if (pbox) PerspectivePanel.render(pbox, ip.ip);
       loadHistory();
       loadPingState();
       loadVps();

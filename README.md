@@ -593,11 +593,15 @@ applies only to IPs that **no** node saw up. Reserved IPs stay reserved.
 There are two ways to put an agent on a box: **Deploy** it from the Scanners page
 over SSH (below), or paste the install snippet by hand.
 
-1. **Scanners** (Administration) > **Add Node**: give it a name, a kind
-   (`internal` or `external`, informational for now), optionally a subnet
-   allowlist (one CIDR or IP per line; empty means any target) and its
+1. **Scanners** (Administration) > **Add Node**: give it a name, optionally its
+   public addresses (a 1:1 NAT or floating IP that is not on an interface), a
+   fallback perspective (leave it on *Auto*; inside or outside is
+   [derived per target](#perspective-inside-or-outside-is-per-node-and-target)
+   once the node reports its network), optionally a subnet allowlist (one CIDR
+   or IP per line; empty means any target) and its
    [Server URL](#server-url-and-private-transport-tailnet).
-   Name, kind, allowlist, Server URL and enabled can be changed later with **Edit**.
+   All of these, and enabled, can be changed later with **Edit**. The local node
+   takes only public addresses and the fallback.
    **Create & deploy** goes straight to the deploy dialog; **Create & show install
    snippet** shows the manual steps.
 2. For a manual install the token is shown **once** with a copy-paste snippet. On the node:
@@ -913,37 +917,51 @@ from outside. Exposure analysis runs when a multi-node scan reconciles and needs
 at least one node that looks at the target from outside. Single-node scans and
 local-only auto-scans are unchanged and produce no findings.
 
-### Perspective: inside or outside is per node and subnet
+### Perspective: inside or outside is per node and target
 
 A node is not inside or outside in general. It is inside one network and outside
-another, so the perspective is worked out for every (node, subnet) pair:
+another, so the perspective is worked out for every node and target. The target
+is the subnet when it has a CIDR. A custom pool has no CIDR, and a loose IP is
+in no subnet, so for those the perspective is worked out **per IP**, with the
+same rules applied to the single address:
 
-1. An **override** set on the subnet page (Scanning nodes and perspective) wins.
-2. **Internal** when one of the node's own addresses is inside the subnet, or the
-   node sits on a link that overlaps it (for example a hypervisor bridged into
-   the subnet's /24). A remote node's source address as the server sees it
-   counts as one of its addresses.
-3. **Internal** when the subnet is private (RFC 1918 or the 100.64.0.0/10
-   tailnet range) and the node reaches it without the public internet: it is on
-   the tailnet itself, or it has a specific route into the range (VPN, VPC
-   peering, a Tailscale subnet route). Default routes and anything wider than a
-   /8 do not count.
-4. **External** otherwise: traffic to the subnet leaves through the default
+1. An **IP override** (IP page › Scanner Perspective, or the finding's
+   *Node perspectives* button) wins, then a **subnet override** (subnet page ›
+   Scanning nodes and perspective).
+2. **Internal** when one of the node's own addresses is inside the subnet, or is
+   the IP. Its own addresses are its interface addresses, a remote node's source
+   address as the server sees it, its configured **public addresses**, and for
+   the local node the address `APP_URL` resolves to.
+3. **Internal** when the node sits on a link that overlaps the target (for
+   example a hypervisor bridged into its VPS's /24).
+4. **Internal** when the node reaches the target through a specific route rather
+   than the default route: a VPN or VPC route into a private range, a Tailscale
+   subnet route, or a routed hypervisor's per-VPS routes. Anything wider than a
+   /8 does not count. A tailnet address is internal to a node on the tailnet.
+5. **External** otherwise: traffic to the target leaves through the default
    route.
-5. The node's **kind** (internal or external, set on the Scanners page) is the
-   fallback when the pair cannot be derived: custom pools have no CIDR, and
-   agents older than 1.3.0 do not report their addresses.
+6. Only a node that has not reported its network (agents older than 1.3.0) falls
+   back to its **fallback perspective** from the Scanners page. New nodes default
+   to *Auto*: until they report, their results count for neither side. The value
+   says nothing about where a node really is once it reports.
 
 Agents 1.3.0 and later send their IPv4 interface addresses and non-default
 routes (all routing tables, so Tailscale's table 52 counts) with every
-heartbeat. The server pushes 1.3.0 to self-updating agents on its own. The
-comparison view of a multi-node scan shows each node's perspective on that
-target in its column header; hover it for the reason.
+heartbeat (1.3.1 and later: up to 1024 of each, enough for a routed
+hypervisor's per-VPS routes). The server pushes new agent versions to
+self-updating agents on its own. The
+comparison view of a multi-node scan shows each node's perspective in its column
+header (for a pool, "mixed" when it differs per IP); hover it for the reason.
+The evidence of each finding shows the node's perspective on that IP. For a
+pool, the subnet page summarises each node per IP, for example
+`internal for 19/19 (on-link)` or `external for 19/19 (default route)`.
 
-Clouds with 1:1 NAT (Oracle, AWS, GCP) do not put the public IP on an
-interface, so the node that owns a public IP derives *external* for it.
-Scanning your own public IP from the same host goes through the provider's
-NAT and is not an outside view. Override that pair to internal.
+**Public addresses (1:1 NAT).** Clouds with 1:1 NAT (Oracle, AWS, GCP) do not
+put the public IP on an interface. Add it under Scanners › Edit › Public
+addresses, so the node counts as inside it. Scanning your own public IP from the
+same host goes through the provider's NAT and is not an outside view. For the
+local node (the main server), the address `APP_URL` resolves to is counted on
+its own; it is shown in the same dialog.
 
 ### Policy: what must not be public
 
@@ -1050,8 +1068,8 @@ perspective*):
 - Tick nodes to run the scheduled scan on them. Any set other than "local only"
   becomes a multi-node scan, so the exposure analysis runs on schedule.
 - *Include external nodes* adds every enabled, online node (heartbeat within 10
-  minutes) whose perspective on that subnet is external when the scan is due.
-  Offline, disabled and out-of-allowlist nodes are skipped and logged by the
+  minutes) whose perspective on that subnet is external when the scan is due
+  (for a custom pool: external for at least one of its IPs). Offline, disabled and out-of-allowlist nodes are skipped and logged by the
   worker. If none are left, the scan falls back to the local worker.
 
 The worker's existing auto-scan schedule (Settings) decides *when*. This only
