@@ -58,6 +58,32 @@ $addColumn('ip_addresses', 'vserver', 'VARCHAR(191) NULL');
 $addColumn('scan_jobs', 'multi_node', 'TINYINT(1) NOT NULL DEFAULT 0');
 $addColumn('scan_jobs', 'consensus', 'VARCHAR(32) NULL');
 $addColumn('scanner_nodes', 'deleted_at', 'DATETIME NULL');
+$addColumn('scanner_nodes', 'pending_token_hash', 'CHAR(64) NULL');
+$addColumn('scanner_nodes', 'transport', "VARCHAR(16) NOT NULL DEFAULT 'public'");
+$addColumn('scanner_nodes', 'server_url', 'VARCHAR(255) NULL');
+$addColumn('scanner_nodes', 'reported_url', 'VARCHAR(255) NULL');
+$addColumn('scanner_nodes', 'url_error', 'VARCHAR(255) NULL');
+$addColumn('scanner_nodes', 'update_error', 'VARCHAR(255) NULL');
+$addColumn('scanner_nodes', 'host_key_target', 'VARCHAR(270) NULL');
+$addColumn('scanner_nodes', 'host_key_type', 'VARCHAR(64) NULL');
+$addColumn('scanner_nodes', 'host_key_fingerprint', 'VARCHAR(128) NULL');
+$addColumn('scanner_nodes', 'deploy_method', 'VARCHAR(16) NULL');
+$addColumn('scanner_nodes', 'deploy_host', 'VARCHAR(255) NULL');
+$addColumn('scanner_nodes', 'deploy_port', 'INT NULL');
+$addColumn('scanner_nodes', 'deploy_user', 'VARCHAR(64) NULL');
+$addColumn('scanner_nodes', 'deploy_credentials', 'TEXT NULL');
+
+$addIndex = static function (string $table, string $index, string $definition): void {
+    $exists = Database::get(
+        'SELECT INDEX_NAME FROM INFORMATION_SCHEMA.STATISTICS WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = ? AND INDEX_NAME = ?',
+        [$table, $index]
+    );
+    if (!$exists) {
+        Database::exec("ALTER TABLE {$table} ADD {$definition}");
+        fwrite(STDOUT, "  added index {$table}.{$index}\n");
+    }
+};
+$addIndex('scanner_nodes', 'uniq_scanner_pending_token', 'UNIQUE KEY uniq_scanner_pending_token (pending_token_hash)');
 
 if (in_array('--schema-only', $argv, true)) {
     fwrite(STDOUT, "✓ Schema ready (seeding skipped).\n");

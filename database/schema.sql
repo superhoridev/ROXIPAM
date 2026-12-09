@@ -238,8 +238,23 @@ CREATE TABLE IF NOT EXISTS scanner_nodes (
     last_ip           VARCHAR(45)  NULL,
     created_at        DATETIME     NOT NULL DEFAULT CURRENT_TIMESTAMP,
     deleted_at        DATETIME     NULL,
+    pending_token_hash CHAR(64)    NULL,
+    transport         VARCHAR(16)  NOT NULL DEFAULT 'public',
+    server_url        VARCHAR(255) NULL,
+    reported_url      VARCHAR(255) NULL,
+    url_error         VARCHAR(255) NULL,
+    update_error      VARCHAR(255) NULL,
+    host_key_target   VARCHAR(270) NULL,
+    host_key_type     VARCHAR(64)  NULL,
+    host_key_fingerprint VARCHAR(128) NULL,
+    deploy_method     VARCHAR(16)  NULL,
+    deploy_host       VARCHAR(255) NULL,
+    deploy_port       INT          NULL,
+    deploy_user       VARCHAR(64)  NULL,
+    deploy_credentials TEXT        NULL,
     UNIQUE KEY uniq_scanner_name (name),
-    UNIQUE KEY uniq_scanner_token (token_hash)
+    UNIQUE KEY uniq_scanner_token (token_hash),
+    UNIQUE KEY uniq_scanner_pending_token (pending_token_hash)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
 INSERT IGNORE INTO scanner_nodes (name, is_local, kind) VALUES ('local', 1, 'internal');
@@ -289,6 +304,36 @@ CREATE TABLE IF NOT EXISTS scan_observations (
     CONSTRAINT fk_observation_assignment FOREIGN KEY (assignment_id)
         REFERENCES scan_assignments(id) ON DELETE CASCADE,
     CONSTRAINT fk_observation_node FOREIGN KEY (node_id)
+        REFERENCES scanner_nodes(id) ON DELETE CASCADE
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+CREATE TABLE IF NOT EXISTS scanner_deploys (
+    id            INT AUTO_INCREMENT PRIMARY KEY,
+    node_id       INT NOT NULL,
+    method        VARCHAR(16)  NOT NULL,
+    host          VARCHAR(255) NOT NULL,
+    port          INT          NOT NULL DEFAULT 22,
+    username      VARCHAR(64)  NOT NULL,
+    server_url    VARCHAR(255) NOT NULL,
+    status        VARCHAR(16)  NOT NULL DEFAULT 'pending',
+    step          VARCHAR(191) NOT NULL DEFAULT '',
+    progress      INT          NOT NULL DEFAULT 0,
+    log           MEDIUMTEXT   NULL,
+    host_key_type VARCHAR(64)  NULL,
+    host_key_fingerprint VARCHAR(128) NULL,
+    error         TEXT         NULL,
+    error_code    VARCHAR(32)  NULL,
+    remember      TINYINT(1)   NOT NULL DEFAULT 0,
+    pid           INT          NULL,
+    created_by    INT          NULL,
+    created_by_name VARCHAR(191) NULL,
+    created_at    DATETIME     NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    started_at    DATETIME     NULL,
+    finished_at   DATETIME     NULL,
+    updated_at    DATETIME     NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    KEY idx_deploy_node (node_id, id),
+    KEY idx_deploy_status (status),
+    CONSTRAINT fk_deploy_node FOREIGN KEY (node_id)
         REFERENCES scanner_nodes(id) ON DELETE CASCADE
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 

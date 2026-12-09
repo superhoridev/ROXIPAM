@@ -2,7 +2,9 @@
 
 namespace App\Controllers;
 
+use App\Deploy\ServerUrl;
 use App\Scanner\FanOut;
+use App\Scanner\NodeInfo;
 use App\Scanner\Scanner;
 use App\Support\Audit;
 use App\Support\Database;
@@ -18,7 +20,7 @@ final class AgentController
     private const RATE_WINDOW = 60;
     private const RATE_MAX = 120;
 
-    private function node(): array
+    private function node(bool $promote = true): array
     {
         $ip = Http::ip();
         $lockKey = 'agent-auth:' . $ip;
@@ -33,13 +35,25 @@ final class AgentController
         }
         $token ??= Http::header('X-Agent-Token');
         $node = null;
+        $pending = false;
         if ($token !== null && strlen($token) >= 20 && strlen($token) <= 200) {
+            $hash = hash('sha256', $token);
             $node = Database::get(
-                'SELECT * FROM scanner_nodes WHERE token_hash = ? AND is_local = 0',
-                [hash('sha256', $token)]
+                'SELECT * FROM scanner_nodes WHERE (token_hash = ? OR pending_token_hash = ?) AND is_local = 0 AND deleted_at IS NULL',
+                [$hash, $hash]
             );
+            $pending = $node !== null && hash_equals((string) $node['pending_token_hash'], $hash);
+            if ($pending && $promote) {
+                // First heartbeat from a freshly deployed agent: its token replaces the old one.
+                Database::run(
+                    'UPDATE scanner_nodes SET token_hash = pending_token_hash, pending_token_hash = NULL, enabled = 1 WHERE id = ? AND pending_token_hash = ?',
+                    [$node['id'], $hash]
+                );
+                $node = Database::get('SELECT * FROM scanner_nodes WHERE id = ?', [$node['id']]);
+                $pending = false;
+            }
         }
-        if (!$node || !(int) $node['enabled']) {
+        if (!$node || (!(int) $node['enabled'] && !$pending)) {
             RateLimiter::recordFailure($lockKey);
             Http::error($node ? 'Scanner node is disabled' : 'Invalid scanner token', $node ? 403 : 401);
         }
@@ -49,10 +63,12 @@ final class AgentController
         if ((int) ($_SERVER['CONTENT_LENGTH'] ?? 0) > self::MAX_BODY_BYTES) {
             Http::error('Payload too large', 413);
         }
-        Database::run(
-            'UPDATE scanner_nodes SET last_heartbeat_at = UTC_TIMESTAMP(), last_ip = ? WHERE id = ?',
-            [substr($ip, 0, 45), $node['id']]
-        );
+        if (!$pending) {
+            Database::run(
+                'UPDATE scanner_nodes SET last_heartbeat_at = UTC_TIMESTAMP(), last_ip = ? WHERE id = ?',
+                [substr($ip, 0, 45), $node['id']]
+            );
+        }
         return $node;
     }
 
@@ -97,11 +113,21 @@ final class AgentController
             }
         }
         $version = substr(preg_replace('/[^0-9A-Za-z.\-+]/', '', (string) Http::input('version', '')), 0, 32);
-        Database::run(
-            'UPDATE scanner_nodes SET version = COALESCE(?, version), capabilities = COALESCE(?, capabilities) WHERE id = ?',
-            [$version ?: null, $clean ? json_encode($clean, JSON_UNESCAPED_SLASHES) : null, $node['id']]
-        );
-        Http::json(['ok' => true, 'node' => ['id' => (int) $node['id'], 'name' => $node['name'], 'kind' => $node['kind']]]);
+        $agent = Http::input('agent');
+        $sets = 'version = COALESCE(?, version), capabilities = COALESCE(?, capabilities)';
+        $vals = [$version ?: null, $clean ? json_encode($clean, JSON_UNESCAPED_SLASHES) : null];
+        if (is_array($agent)) {
+            $text = static fn ($v, int $max) => is_string($v) && trim($v) !== '' ? mb_substr(trim($v), 0, $max) : null;
+            $sets .= ', reported_url = ?, url_error = ?, update_error = ?';
+            array_push($vals, $text($agent['url'] ?? null, 255), $text($agent['url_error'] ?? null, 255), $text($agent['update_error'] ?? null, 255));
+        }
+        $vals[] = $node['id'];
+        Database::run("UPDATE scanner_nodes SET {$sets} WHERE id = ?", $vals);
+        Http::json([
+            'ok' => true,
+            'node' => ['id' => (int) $node['id'], 'name' => $node['name'], 'kind' => $node['kind']],
+            'server' => ['version' => NodeInfo::VERSION, 'url' => ServerUrl::for($node)],
+        ]);
     }
 
     public function claim(): void
@@ -269,7 +295,7 @@ final class AgentController
 
     public function bundle(): void
     {
-        $this->node();
+        $node = $this->node(false);
         $files = [
             'bin/agent.php', 'deploy/roxipam-agent.service', 'src/Support/helpers.php', 'src/Support/IpUtils.php',
             'src/Scanner/Scanner.php', 'src/Scanner/ScanProfile.php', 'src/Scanner/UdpScanner.php',

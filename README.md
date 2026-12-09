@@ -589,28 +589,41 @@ applies only to IPs that **no** node saw up. Reserved IPs stay reserved.
 
 ### Installing an agent
 
+There are two ways to put an agent on a box: **Deploy** it from the Scanners page
+over SSH (below), or paste the install snippet by hand.
+
 1. **Scanners** (Administration) > **Add Node**: give it a name, a kind
-   (`internal` or `external`, informational for now), and optionally a subnet
-   allowlist (one CIDR or IP per line; empty means any target).
-   Name, kind, allowlist and enabled can be changed later with **Edit**.
-2. The token is shown **once** with a copy-paste install snippet. On the node:
+   (`internal` or `external`, informational for now), optionally a subnet
+   allowlist (one CIDR or IP per line; empty means any target) and its
+   [Server URL](#server-url-and-private-transport-tailnet).
+   Name, kind, allowlist, Server URL and enabled can be changed later with **Edit**.
+   **Create & deploy** goes straight to the deploy dialog; **Create & show install
+   snippet** shows the manual steps.
+2. For a manual install the token is shown **once** with a copy-paste snippet. On the node:
 
 ```bash
 sudo apt-get install -y php-cli php-xml nmap iputils-ping curl
 sudo useradd --system --home-dir /opt/roxipam-agent --shell /usr/sbin/nologin roxipam-agent
-sudo mkdir -p /opt/roxipam-agent
+sudo mkdir -p /opt/roxipam-agent/releases/1.1.0-manual
 curl -fsSL -H 'Authorization: Bearer <token>' https://ipam.example.com/api/agent/bundle \
-  | sudo tar -xz -C /opt/roxipam-agent
+  | sudo tar -xz -C /opt/roxipam-agent/releases/1.1.0-manual
+sudo ln -sfn /opt/roxipam-agent/releases/1.1.0-manual /opt/roxipam-agent/current
+sudo chown -R roxipam-agent:roxipam-agent /opt/roxipam-agent
 sudo tee /etc/roxipam-agent.env >/dev/null <<'ENV'
 AGENT_URL=https://ipam.example.com
 AGENT_TOKEN=<token>
 AGENT_POLL_SECONDS=10
 ENV
 sudo chmod 600 /etc/roxipam-agent.env
-sudo cp /opt/roxipam-agent/deploy/roxipam-agent.service /etc/systemd/system/
+sudo cp /opt/roxipam-agent/current/deploy/roxipam-agent.service /etc/systemd/system/
 sudo systemctl daemon-reload && sudo systemctl enable --now roxipam-agent
 journalctl -u roxipam-agent -f
 ```
+
+The `releases/<version>` directory plus a `current` symlink, owned by the
+`roxipam-agent` user, is what lets the agent [update itself](#agent-self-update).
+Agents installed by hand with the older flat layout (`/opt/roxipam-agent/bin/agent.php`)
+keep working but report that they cannot self-update; one **Deploy** converts them.
 
 The bundle endpoint returns only the agent and the scanner classes it needs
 (`bin/agent.php`, `src/Scanner/*`, `src/Support/IpUtils.php`, `helpers.php`, the
@@ -631,6 +644,178 @@ scans that need raw sockets (`-sS`, `-O`, ICMP discovery) are refused for nodes
 that reported `privileged: false`; to allow them, set `NMAP_SUDO=true` in the
 agent env and add a sudoers rule for `nmap` as described in
 [Privileged scans](#privileged-scans-syn-os-detection-icmp-ping).
+
+### Deploying a node from the UI
+
+**Deploy** (rocket icon) on a node, or **Create & deploy** on Add Node, installs or
+updates the agent on a Linux box over SSH. Pick a method:
+
+| Method | You give | Notes |
+|---|---|---|
+| SSH key | host, port, user, pasted private key (OpenSSH, PEM or PuTTY), optional passphrase | Add a sudo password if the user is not root and sudo asks for one. |
+| SSH password | host, port, user, password | The same password is used for `sudo` when the user is not root. |
+| Tailscale SSH | tailnet name or 100.x address, user | No secret. The main server connects through its own `tailscaled` (`tailscale nc`) to the node's Tailscale SSH server; the tailnet policy decides. |
+
+The deploy runs as a background job (`bin/deploy.php`, started detached by the
+web request), never inside the request. The dialog streams its progress and log.
+On the node it runs one idempotent script as root (directly, through passwordless
+`sudo`, or through `sudo -S` with the password on stdin):
+
+1. checks for systemd, then installs `php-cli`, `php-xml` and `nmap` if missing
+   (`apt-get` on Debian/Ubuntu, `dnf`/`yum` on RHEL, Rocky, Alma and Fedora;
+   Alpine has no systemd and is refused with a clear message),
+2. creates the `roxipam-agent` system user,
+3. downloads the bundle from the node's Server URL with a fresh token
+   (so it also proves that the node can reach the server), lints it with `php -l`,
+   runs `agent.php --self-test`, unpacks it into `/opt/roxipam-agent/releases/<version>-<timestamp>`
+   and flips the `current` symlink atomically (older releases beyond the last
+   three are pruned),
+4. writes `AGENT_URL` and `AGENT_TOKEN` into `/etc/roxipam-agent.env` (mode 600),
+   keeping any other lines you added there (for example `NMAP_SUDO=true`),
+5. installs, enables and restarts `roxipam-agent.service`.
+
+The bundle is linted, self-tested (as `roxipam-agent`) and its systemd unit
+installed from a root-owned staging directory; the release is then copied into
+`/opt/roxipam-agent` and activated as `roxipam-agent`. Root never runs anything
+from the agent-owned tree, so a compromised agent cannot use a redeploy to gain root.
+
+The deploy succeeds only when the freshly installed agent sends its first
+heartbeat with its new token (within `DEPLOY_HEARTBEAT_TIMEOUT`, default 120 s).
+If it never connects, the last lines of `journalctl -u roxipam-agent` are added
+to the log. Redeploying over an existing install updates it in place: the old
+agent keeps working with its old token until the new one connects.
+
+**Credentials are use-once.** They travel from the browser to the deploy job over
+a pipe, are used for that one SSH session and are then dropped. They are never
+written to the database, to a file, to the audit log or to process arguments,
+and every deploy log line is scrubbed of the password, passphrase, private key
+and agent token before it is stored. The audit log records who deployed which
+node, the method, target, user and host key fingerprint, nothing else.
+
+**Remember for redeploys** (optional) stores the credentials encrypted with
+XChaCha20-Poly1305 under `DEPLOY_SECRET_KEY`, bound to the node, so the next
+**Deploy** can reuse them. They are also bound to the method, host, port, user and
+pinned host key of the deploy that saved them: a redeploy with saved credentials
+goes only to that target, and stops before logging in if the host presents any
+other key. The option is greyed out until the key is set.
+Generate the key once and keep it out of the database backups:
+
+```bash
+php -r 'echo base64_encode(random_bytes(32)), PHP_EOL;'
+# DEPLOY_SECRET_KEY=<that value> in .env
+```
+
+Losing or changing the key only makes the saved credentials unreadable (the
+dialog says so and asks for them again). **Forget saved credentials** in the
+deploy dialog deletes them; removing the node deletes them too.
+
+**Host keys are trusted on first use.** The first successful login pins the
+SSH host key fingerprint (`SHA256:...`) for that host and port; it is shown in
+the deploy dialog. A later deploy that sees a different key stops before sending
+any credential (`host_key_changed`). If you reinstalled the node or rotated its
+keys yourself, **Re-trust** clears the pin (audited as `scanner.host_key_retrust`)
+and the next deploy pins the new key. Re-trust also forgets the node's saved
+credentials, which were bound to the old key.
+
+**Tailscale SSH needs a policy rule.** The tailnet policy must let the main
+server's Tailscale identity SSH to the node as the chosen user with action
+`accept` (not `check`, which needs a browser). Without it the deploy fails with
+`tailscale_policy` and tells you what to add. Tailscale SSH must be enabled on the
+node (`tailscale up --ssh`).
+
+Permissions: deploying needs `scanners` **execute**; re-trusting a host key,
+forgetting saved credentials and changing the Server URL need `scanners` **write**.
+
+Runner settings: `PHP_CLI_PATH` (the PHP CLI binary used to start the job when
+the app runs under PHP-FPM or Apache; default: `php` in the running PHP's bin
+directory, then `/usr/bin/php`, then `/usr/local/bin/php`), `TAILSCALE_PATH` (default:
+`tailscale` from `PATH`), `DEPLOY_HEARTBEAT_TIMEOUT` (seconds, default 120) and
+`DEPLOY_SCRIPT_TIMEOUT` (seconds, default 900). The worker fails deploys whose job
+never started or died. Restarting PHP-FPM kills a deploy that is running, so do
+not restart it mid-deploy.
+
+### Agent self-update
+
+Every heartbeat reply carries the server's agent version. When it differs from
+the agent's own, an agent installed with the release layout downloads the
+bundle, unpacks it next to the running release, lints every file, runs the new
+agent's `--self-test`, then swaps the `current` symlink atomically and restarts
+itself into the new release. Any failure leaves the old release running and is
+shown in the **Version** column (the agent retries that version after an hour).
+If the new release crashes three times in a row before it ever reaches the
+server, the agent switches back to the previous release and stops trying that
+version for a day. So once a node is deployed, upgrading the main server is
+enough: no SSH, no credentials. Set `AGENT_AUTO_UPDATE=false` in
+`/etc/roxipam-agent.env` to opt a node out.
+
+### Server URL and private transport (tailnet)
+
+Each node has a **Server URL**: the `AGENT_URL` it talks to.
+
+- **Public** (default): `APP_URL` from `.env`.
+- **Tailnet**: the main server's tailnet address. **Detect** fills it in from
+  `tailscale status --json` (the MagicDNS name, for example
+  `http://ipam.tailnet-name.ts.net`) or `tailscale ip -4`; you can edit it, add a
+  port, or switch to the 100.x IP if MagicDNS is off on the node.
+- **Custom**: any URL the node can reach.
+
+The Scanners page shows each node's transport, the URL it is configured for, the
+address it last connected from, and any problem the agent reports.
+
+Changing a node's Server URL needs no redeploy. The new URL goes out in the next
+heartbeat reply; the agent first sends a heartbeat through the new URL and only
+switches when that works, keeping the old one as a fallback. If the new URL does
+not answer, the agent stays on the working one, reports
+`Cannot reach <url> (...)` (shown in red under Transport) and retries every ten
+minutes. If the URL in use later stops answering (three failures in a row), the
+agent falls back to the previous working URL or to the `AGENT_URL` it was
+installed with, and reports that too. The agent keeps this state in
+`/opt/roxipam-agent/state.json`.
+
+This only changes how each node reaches the main server. Nodes never talk to
+each other.
+
+**Plain `http://` over the tailnet is fine.** Tailscale carries the traffic
+inside WireGuard tunnels that are encrypted and authenticated end to end
+between the two machines, so TLS on top adds nothing an attacker on the network
+could defeat. Use `https://` anyway if you prefer (a certificate from
+`tailscale cert`, for example); both work.
+
+To serve agents on the tailnet, give nginx a listener on the main server's
+tailnet address that exposes only the agent API. With PHP-FPM as in
+[Configure nginx](#9-configure-nginx), and `100.x.y.z` replaced by the output of
+`tailscale ip -4`:
+
+```nginx
+server {
+    listen 100.x.y.z:80;
+    server_name _;
+
+    root /var/www/ipam/public;
+
+    access_log /var/log/nginx/ipam.agent-tailnet-access.log;
+    error_log  /var/log/nginx/ipam.agent-tailnet-error.log error;
+
+    client_max_body_size 8m;
+
+    location ^~ /api/agent/ {
+        fastcgi_pass unix:/run/php/php8.3-fpm.sock;
+        include fastcgi_params;
+        fastcgi_param SCRIPT_FILENAME $document_root/index.php;
+        fastcgi_param SCRIPT_NAME /index.php;
+        fastcgi_param HTTP_PROXY "";
+        fastcgi_read_timeout 300;
+    }
+
+    location / {
+        return 404;
+    }
+}
+```
+
+nginx must start after `tailscaled` has brought the address up; if `nginx -t`
+complains that it cannot bind, add `After=tailscaled.service` to an nginx
+drop-in, or set `net.ipv4.ip_nonlocal_bind=1`.
 
 ### Security model
 
@@ -654,9 +839,13 @@ agent env and add a sudoers rule for `nmap` as described in
   request). Each node is limited to 120 requests per minute, and five bad tokens
   from one IP lock that IP out of the agent API for 15 minutes.
 - ACL resource `scanners`: **read** shows the Scanners page and comparison
-  matrices, **write** adds, edits, rotates, revokes and removes nodes, **execute** allows
-  scans on more than one node. Defaults: operator read + execute, viewer read,
-  client none, admin everything.
+  matrices, **write** adds, edits, rotates, revokes and removes nodes, changes their
+  Server URL, re-trusts host keys and forgets saved deploy credentials, **execute**
+  allows scans on more than one node and deploys nodes over SSH. Defaults: operator
+  read + execute, viewer read, client none, admin everything.
+- A deploy issues a new token but stores only its hash as *pending*. The pending
+  token can download the bundle; the agent's first heartbeat with it promotes it
+  and retires the old token. A failed deploy discards the pending token.
 
 ---
 
@@ -980,6 +1169,11 @@ All configuration is in `.env` (see `.env.example`). Key settings:
 - `STUCK_SCAN_TIMEOUT_MIN` - a running job older than this is auto-failed. For multi-node scans it applies per node: an assignment that is not claimed, or sends no progress, for this long is timed out.
 - `AGENT_ONLINE_SECONDS` - a scanner node counts as online if it sent a heartbeat within this many seconds (default 90).
 - `AGENT_URL`, `AGENT_TOKEN`, `AGENT_POLL_SECONDS`, `AGENT_RESULT_RETRY_MINUTES` - used only by `bin/agent.php` on a scanner node (see [Distributed scanner nodes](#distributed-scanner-nodes)).
+- `AGENT_AUTO_UPDATE` - agent side, default `true`; `false` stops a node from [updating itself](#agent-self-update).
+- `DEPLOY_SECRET_KEY` - 32 random bytes, base64 (`php -r 'echo base64_encode(random_bytes(32)), PHP_EOL;'`). Enables "Remember for redeploys"; unset means deploy credentials are never stored.
+- `PHP_CLI_PATH` - PHP CLI binary that starts `bin/deploy.php` when the app runs under PHP-FPM or Apache (default: found next to the running PHP, then `/usr/bin/php`, `/usr/local/bin/php`).
+- `TAILSCALE_PATH` - `tailscale` binary for Tailscale SSH deploys and tailnet address detection (default: found in `PATH`).
+- `DEPLOY_HEARTBEAT_TIMEOUT`, `DEPLOY_SCRIPT_TIMEOUT` - seconds a deploy waits for the agent's first heartbeat (default 120) and for the install script (default 900).
 - `CORS_ORIGINS` - comma-separated allowed origins for the dev SPA.
 - `VIRTUALIZOR_n_NAME` / `_IP` / `_KEY` / `_PASS` - one block per Virtualizor server, numbered from 1. Leave blank to disable sync. The `_IP` field accepts a hostname or an IP; use whatever your panel is reached at (for example `virt1.example.com`). The integration connects over HTTPS on port 4085 and authenticates with a Virtualizor **Admin API** key and password (generate these in the Virtualizor admin panel under API Credentials). Self-signed certificates are accepted.
 - `VIRTUALIZOR_VPS_ACT` - the Virtualizor action used when building a plain "manage VPS" link (default `managevps`). If your Virtualizor version opens the VPS management page under a different action name, set it here (for example `vpsmanage`). Only lowercase letters and underscores are accepted.
@@ -1048,7 +1242,10 @@ ipam/
 │   └── uploads/            uploaded branding images
 ├── src/
 │   ├── Controllers/        one controller per API area, plus FrontendController
-│   │                       (ScannerController = node admin, AgentController = /api/agent/*)
+│   │                       (ScannerController = node admin, ScannerDeployController = SSH
+│   │                       deploys, AgentController = /api/agent/*)
+│   ├── Deploy/             SSH deploys: SshSession (phpseclib), RemoteScript, Deployer,
+│   │                       Credentials (sodium), Tailnet, ServerUrl, Launcher
 │   ├── Scanner/            Scanner (observe + persist), UdpScanner, ScanProfile, RipeAtlas,
 │   │                       FanOut (multi-node jobs + reconciliation), Consensus, NodeInfo
 │   ├── Support/            Database, Auth, Acl, Http, Settings, Branding, IpUtils, and so on
@@ -1058,7 +1255,8 @@ ipam/
 │   └── routes.php          route table (loaded by public/index.php)
 ├── bin/
 │   ├── worker.php          scan queue daemon (pcntl fan-out), runs local assignments and reconciles
-│   ├── agent.php           scanner node agent (no DB, no Composer needed)
+│   ├── agent.php           scanner node agent (no DB, no Composer needed; self-updating)
+│   ├── deploy.php          runs one scanner node deploy (started detached by the web app)
 │   ├── ping-monitor.php    ping monitor daemon
 │   └── provision-domain.sh nginx + certbot helper called by auto-provisioning
 ├── database/

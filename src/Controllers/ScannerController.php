@@ -2,7 +2,10 @@
 
 namespace App\Controllers;
 
+use App\Deploy\Credentials;
+use App\Deploy\ServerUrl;
 use App\Scanner\FanOut;
+use App\Scanner\NodeInfo;
 use App\Support\Acl;
 use App\Support\Audit;
 use App\Support\Auth;
@@ -17,6 +20,27 @@ final class ScannerController
     public static function onlineWindow(): int
     {
         return max(30, (int) env('AGENT_ONLINE_SECONDS', 90));
+    }
+
+    /** Whether a redeploy can reuse the saved credentials, and for which target. Never returns secrets. */
+    private static function savedCredentials(array $n): array
+    {
+        if (empty($n['deploy_credentials'])) {
+            return ['saved_credentials_usable' => false, 'saved_credentials_for' => null, 'saved_credentials_problem' => null];
+        }
+        $saved = Credentials::open((int) $n['id'], $n['deploy_credentials']);
+        if ($saved === null) {
+            return ['saved_credentials_usable' => false, 'saved_credentials_for' => null,
+                'saved_credentials_problem' => Credentials::problem((int) $n['id'], $n['deploy_credentials'])];
+        }
+        $b = $saved['binding'];
+        $pinned = ($n['host_key_target'] ?? null) === "{$b['host']}:{$b['port']}" && !empty($n['host_key_fingerprint'])
+            && hash_equals((string) $b['host_key'], (string) $n['host_key_fingerprint']);
+        return [
+            'saved_credentials_usable' => $pinned,
+            'saved_credentials_for' => ['method' => $b['method'], 'host' => $b['host'], 'port' => (int) $b['port'], 'username' => $b['username'], 'label' => Credentials::describe($b)],
+            'saved_credentials_problem' => $pinned ? null : 'bound to host key ' . $b['host_key'] . ', which is no longer trusted for this node',
+        ];
     }
 
     private function present(array $n): array
@@ -38,7 +62,43 @@ final class ScannerController
             'created_at' => $n['created_at'],
             'active_assignments' => (int) ($n['active_assignments'] ?? 0),
             'total_assignments' => (int) ($n['total_assignments'] ?? 0),
+            'transport' => (int) $n['is_local'] ? 'local' : ($n['transport'] ?: 'public'),
+            'server_url' => (int) $n['is_local'] ? null : ServerUrl::for($n),
+            'custom_server_url' => $n['server_url'] ?? null,
+            'reported_url' => $n['reported_url'] ?? null,
+            'url_error' => $n['url_error'] ?? null,
+            'update_error' => $n['update_error'] ?? null,
+            'server_version' => NodeInfo::VERSION,
+            'host_key' => !empty($n['host_key_fingerprint']) ? [
+                'target' => $n['host_key_target'], 'type' => $n['host_key_type'], 'fingerprint' => $n['host_key_fingerprint'],
+            ] : null,
+            'deploy_defaults' => !empty($n['deploy_method']) ? [
+                'method' => $n['deploy_method'], 'host' => $n['deploy_host'], 'port' => (int) $n['deploy_port'], 'username' => $n['deploy_user'],
+            ] : null,
+            'has_saved_credentials' => !empty($n['deploy_credentials']),
+            ...self::savedCredentials($n),
+            'last_deploy' => !empty($n['last_deploy_id']) ? [
+                'id' => (int) $n['last_deploy_id'], 'status' => $n['last_deploy_status'], 'step' => $n['last_deploy_step'],
+                'progress' => (int) $n['last_deploy_progress'], 'error' => $n['last_deploy_error'], 'at' => $n['last_deploy_at'],
+            ] : null,
         ];
+    }
+
+    /** Validates transport + server_url from a request body into column values. */
+    private function transportFields(array $body, array $current = []): array
+    {
+        $transport = (string) ($body['transport'] ?? ($current['transport'] ?? 'public'));
+        if (!in_array($transport, ServerUrl::TRANSPORTS, true)) {
+            Http::error('transport must be public, tailnet or custom', 400);
+        }
+        $url = array_key_exists('server_url', $body) ? trim((string) $body['server_url']) : (string) ($current['server_url'] ?? '');
+        if ($transport === 'public') {
+            return ['public', $url !== '' ? ServerUrl::validate($url) : null];
+        }
+        if ($url === '') {
+            Http::error($transport === 'tailnet' ? 'Enter the tailnet Server URL (use Detect to fill it in)' : 'Enter the Server URL', 400);
+        }
+        return [$transport, ServerUrl::validate($url)];
     }
 
     private function find(string $id): array
@@ -56,8 +116,12 @@ final class ScannerController
         $rows = Database::all(
             "SELECT n.*,
                 (SELECT COUNT(*) FROM scan_assignments a WHERE a.node_id = n.id AND a.status IN ('pending','running')) AS active_assignments,
-                (SELECT COUNT(*) FROM scan_assignments a WHERE a.node_id = n.id) AS total_assignments
-             FROM scanner_nodes n WHERE n.deleted_at IS NULL ORDER BY n.is_local DESC, n.name"
+                (SELECT COUNT(*) FROM scan_assignments a WHERE a.node_id = n.id) AS total_assignments,
+                d.id AS last_deploy_id, d.status AS last_deploy_status, d.step AS last_deploy_step, d.progress AS last_deploy_progress,
+                d.error AS last_deploy_error, COALESCE(d.finished_at, d.created_at) AS last_deploy_at
+             FROM scanner_nodes n
+             LEFT JOIN scanner_deploys d ON d.id = (SELECT MAX(id) FROM scanner_deploys WHERE node_id = n.id)
+             WHERE n.deleted_at IS NULL ORDER BY n.is_local DESC, n.name"
         );
         Http::json(array_map(fn ($n) => $this->present($n), $rows));
     }
@@ -105,20 +169,23 @@ final class ScannerController
 
     private function install(array $node, string $token): array
     {
-        $url = rtrim((string) env('APP_URL', ''), '/');
+        $url = ServerUrl::for($node);
         $poll = 10;
         $env = "AGENT_URL={$url}\nAGENT_TOKEN={$token}\nAGENT_POLL_SECONDS={$poll}\n";
         $unit = (string) @file_get_contents(base_path('deploy/roxipam-agent.service'));
+        $rel = '/opt/roxipam-agent/releases/' . NodeInfo::VERSION . '-manual';
         $commands = implode("\n", [
             'sudo apt-get install -y php-cli php-xml nmap iputils-ping curl',
             'sudo useradd --system --home-dir /opt/roxipam-agent --shell /usr/sbin/nologin roxipam-agent 2>/dev/null || true',
-            'sudo mkdir -p /opt/roxipam-agent',
-            "curl -fsSL -H 'Authorization: Bearer {$token}' {$url}/api/agent/bundle | sudo tar -xz -C /opt/roxipam-agent",
+            "sudo mkdir -p {$rel}",
+            "curl -fsSL -H 'Authorization: Bearer {$token}' {$url}/api/agent/bundle | sudo tar -xz -C {$rel}",
+            "sudo ln -sfn {$rel} /opt/roxipam-agent/current",
+            'sudo chown -R roxipam-agent:roxipam-agent /opt/roxipam-agent',
             "sudo tee /etc/roxipam-agent.env >/dev/null <<'ENV'",
             rtrim($env),
             'ENV',
             'sudo chmod 600 /etc/roxipam-agent.env',
-            'sudo cp /opt/roxipam-agent/deploy/roxipam-agent.service /etc/systemd/system/roxipam-agent.service',
+            'sudo cp /opt/roxipam-agent/current/deploy/roxipam-agent.service /etc/systemd/system/roxipam-agent.service',
             'sudo systemctl daemon-reload && sudo systemctl enable --now roxipam-agent',
             'journalctl -u roxipam-agent -f',
         ]);
@@ -134,6 +201,7 @@ final class ScannerController
             Http::error('kind must be internal or external', 400);
         }
         $allow = $this->parseAllowlist(Http::input('allowed_subnets', []));
+        [$transport, $serverUrl] = $this->transportFields(Http::body());
         $existing = Database::get('SELECT id, deleted_at FROM scanner_nodes WHERE name = ?', [$name]);
         if ($existing && $existing['deleted_at'] === null) {
             Http::error('A scanner node with that name already exists', 409);
@@ -141,18 +209,18 @@ final class ScannerController
         if ($existing) {
             $id = (int) $existing['id'];
             Database::run(
-                'UPDATE scanner_nodes SET kind = ?, allowed_subnets = ?, enabled = 1, deleted_at = NULL, capabilities = NULL, version = NULL, last_heartbeat_at = NULL, last_ip = NULL WHERE id = ?',
-                [$kind, json_encode($allow), $id]
+                'UPDATE scanner_nodes SET kind = ?, allowed_subnets = ?, transport = ?, server_url = ?, enabled = 1, deleted_at = NULL, capabilities = NULL, version = NULL, last_heartbeat_at = NULL, last_ip = NULL, reported_url = NULL, url_error = NULL, update_error = NULL WHERE id = ?',
+                [$kind, json_encode($allow), $transport, $serverUrl, $id]
             );
         } else {
             $id = Database::run(
-                'INSERT INTO scanner_nodes (name, kind, allowed_subnets, enabled) VALUES (?, ?, ?, 1)',
-                [$name, $kind, json_encode($allow)]
+                'INSERT INTO scanner_nodes (name, kind, allowed_subnets, transport, server_url, enabled) VALUES (?, ?, ?, ?, ?, 1)',
+                [$name, $kind, json_encode($allow), $transport, $serverUrl]
             )->lastInsertRowid;
         }
         $token = $this->issueToken($id);
         $node = Database::get('SELECT * FROM scanner_nodes WHERE id = ?', [$id]);
-        Audit::log(Auth::id(), $_SESSION['username'] ?? null, 'scanner.create', $name, ['kind' => $kind, 'allowed_subnets' => $allow]);
+        Audit::log(Auth::id(), $_SESSION['username'] ?? null, 'scanner.create', $name, ['kind' => $kind, 'allowed_subnets' => $allow, 'transport' => $transport, 'server_url' => $serverUrl]);
         Http::json(['node' => $this->present($node), 'token' => $token, 'install' => $this->install($node, $token)], 201);
     }
 
@@ -185,6 +253,13 @@ final class ScannerController
             $sets[] = 'allowed_subnets = ?';
             $vals[] = json_encode($this->parseAllowlist($body['allowed_subnets']));
         }
+        if (array_key_exists('transport', $body) || array_key_exists('server_url', $body)) {
+            [$transport, $serverUrl] = $this->transportFields($body, $node);
+            $sets[] = 'transport = ?';
+            $vals[] = $transport;
+            $sets[] = 'server_url = ?';
+            $vals[] = $serverUrl;
+        }
         $disabling = false;
         if (array_key_exists('enabled', $body)) {
             $enabled = filter_var($body['enabled'], FILTER_VALIDATE_BOOLEAN);
@@ -199,7 +274,7 @@ final class ScannerController
         if ($disabling) {
             FanOut::cancelForNode((int) $node['id'], 'Node disabled');
         }
-        Audit::log(Auth::id(), $_SESSION['username'] ?? null, 'scanner.update', $node['name'], array_intersect_key($body, array_flip(['name', 'kind', 'allowed_subnets', 'enabled'])));
+        Audit::log(Auth::id(), $_SESSION['username'] ?? null, 'scanner.update', $node['name'], array_intersect_key($body, array_flip(['name', 'kind', 'allowed_subnets', 'enabled', 'transport', 'server_url'])));
         Http::json($this->present($this->find($id)));
     }
 
@@ -224,7 +299,7 @@ final class ScannerController
         if ((int) $node['is_local']) {
             Http::error('The built-in local node has no token', 400);
         }
-        Database::run('UPDATE scanner_nodes SET token_hash = NULL, enabled = 0 WHERE id = ?', [$node['id']]);
+        Database::run('UPDATE scanner_nodes SET token_hash = NULL, pending_token_hash = NULL, enabled = 0 WHERE id = ?', [$node['id']]);
         FanOut::cancelForNode((int) $node['id'], 'Token revoked');
         Audit::log(Auth::id(), $_SESSION['username'] ?? null, 'scanner.revoke', $node['name']);
         Http::json($this->present($this->find($id)));
@@ -240,7 +315,7 @@ final class ScannerController
         $hasHistory = (int) Database::scalar('SELECT COUNT(*) FROM scan_assignments WHERE node_id = ?', [$node['id']], 0) > 0;
         if ($hasHistory) {
             FanOut::cancelForNode((int) $node['id'], 'Node removed');
-            Database::run('UPDATE scanner_nodes SET token_hash = NULL, enabled = 0, deleted_at = UTC_TIMESTAMP() WHERE id = ?', [$node['id']]);
+            Database::run('UPDATE scanner_nodes SET token_hash = NULL, pending_token_hash = NULL, deploy_credentials = NULL, enabled = 0, deleted_at = UTC_TIMESTAMP() WHERE id = ?', [$node['id']]);
         } else {
             Database::run('DELETE FROM scanner_nodes WHERE id = ?', [$node['id']]);
         }

@@ -46,6 +46,13 @@ $router->put('/api/scanners/(\d+)', 'ScannerController@update');
 $router->post('/api/scanners/(\d+)/rotate', 'ScannerController@rotate');
 $router->post('/api/scanners/(\d+)/revoke', 'ScannerController@revoke');
 $router->delete('/api/scanners/(\d+)', 'ScannerController@destroy');
+$router->get('/api/scanners/tailnet', 'ScannerDeployController@tailnet');
+$router->post('/api/scanners/(\d+)/deploy', 'ScannerDeployController@deploy');
+$router->get('/api/scanners/(\d+)/deploys', 'ScannerDeployController@history');
+$router->post('/api/scanners/(\d+)/retrust', 'ScannerDeployController@retrust');
+$router->delete('/api/scanners/(\d+)/credentials', 'ScannerDeployController@forget');
+$router->get('/api/scanner-deploys/(\d+)', 'ScannerDeployController@show');
+$router->get('/api/scanner-deploys/(\d+)/stream', 'ScannerDeployController@stream');
 
 $router->post('/api/agent/heartbeat', 'AgentController@heartbeat');
 $router->post('/api/agent/claim', 'AgentController@claim');

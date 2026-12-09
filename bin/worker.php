@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 require dirname(__DIR__) . '/bootstrap.php';
 
+use App\Deploy\Deployer;
 use App\Scanner\FanOut;
 use App\Scanner\NodeInfo;
 use App\Scanner\Scanner;
@@ -47,6 +48,7 @@ while ($running) {
         recoverStuckScans($stuckTimeoutMin, $children);
         FanOut::timeoutStale($stuckTimeoutMin);
         FanOut::finalizeReady();
+        Deployer::sweepStale();
         enqueueAutoScans();
         processQueue($children, $canFork);
     } catch (\Throwable $e) {
