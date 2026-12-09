@@ -2,6 +2,7 @@
 
 namespace App\Controllers;
 
+use App\Scanner\FanOut;
 use App\Support\Audit;
 use App\Support\Acl;
 use App\Support\Auth;
@@ -38,11 +39,28 @@ final class ScanController
             $auditParams['scan_params'] = $normalized;
         }
 
-        $res = Database::run(
-            'INSERT INTO scan_jobs (target, scan_type, created_by, scan_params) VALUES (?, ?, ?, ?)',
-            [$target, $type, Auth::id(), $paramsJson]
-        );
-        $job = Database::get('SELECT * FROM scan_jobs WHERE id = ?', [$res->lastInsertRowid]);
+        $nodeIds = Http::input('nodes');
+        $localId = FanOut::localNodeId();
+        $multi = is_array($nodeIds) && $nodeIds !== [] && array_map('intval', $nodeIds) !== [$localId];
+        if ($multi) {
+            Acl::require('scanners', 'execute');
+            try {
+                $job = FanOut::createJob($target, $type, $paramsJson, $nodeIds, Auth::id());
+            } catch (\InvalidArgumentException $e) {
+                Http::error($e->getMessage(), 400);
+            }
+            $auditParams['nodes'] = Database::all(
+                'SELECT n.id, n.name FROM scan_assignments a JOIN scanner_nodes n ON n.id = a.node_id WHERE a.job_id = ?',
+                [$job['id']]
+            );
+            $auditParams['consensus'] = $job['consensus'];
+        } else {
+            $res = Database::run(
+                'INSERT INTO scan_jobs (target, scan_type, created_by, scan_params) VALUES (?, ?, ?, ?)',
+                [$target, $type, Auth::id(), $paramsJson]
+            );
+            $job = Database::get('SELECT * FROM scan_jobs WHERE id = ?', [$res->lastInsertRowid]);
+        }
         $auditParams['jobId'] = $job['id'];
         Audit::log(Auth::id(), $_SESSION['username'], 'scan.start', $target, $auditParams);
         Http::json($job, 201);
@@ -70,7 +88,29 @@ final class ScanController
                 unset($scan['result_summary']['nmap_output']);
             }
         }
+        if ((int) ($scan['multi_node'] ?? 0)) {
+            $scan['assignments'] = Database::all(
+                'SELECT a.id, a.node_id, n.name, n.kind, n.is_local, a.status, a.progress, a.progress_text, a.ips_done, a.ips_total,
+                        a.started_at, a.completed_at, a.error
+                 FROM scan_assignments a JOIN scanner_nodes n ON n.id = a.node_id WHERE a.job_id = ? ORDER BY n.is_local DESC, n.name',
+                [$scan['id']]
+            );
+        }
         Http::json($scan);
+    }
+
+    public function comparison(string $id): void
+    {
+        Acl::require('scans', 'read');
+        Acl::require('scanners', 'read');
+        $scan = Database::get('SELECT id, multi_node FROM scan_jobs WHERE id = ?', [$id]);
+        if (!$scan) {
+            Http::error('Scan job not found', 404);
+        }
+        if (!(int) $scan['multi_node']) {
+            Http::error('Not a multi-node scan', 400);
+        }
+        Http::json(FanOut::comparison((int) $scan['id']));
     }
 
     public function stream(string $id): void

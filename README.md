@@ -26,6 +26,7 @@ Both are documented in full. Use whichever you prefer.
 - [Installation - bare metal (nginx + PHP-FPM + systemd)](#installation--bare-metal-nginx--php-fpm--systemd)
 - [Installation - Docker Compose](#installation--docker-compose)
 - [Scan types and custom scans](#scan-types-and-custom-scans)
+- [Distributed scanner nodes](#distributed-scanner-nodes)
 - [Importing existing data (SQLite to MySQL)](#importing-existing-data-sqlite-to-mysql)
 - [Rebranding (white-label)](#rebranding-white-label)
 - [Virtualizor integration (optional)](#virtualizor-integration-optional)
@@ -523,6 +524,142 @@ Scans; the details dialog has Overview, Results, and Parameters tabs.
 
 ---
 
+## Distributed scanner nodes
+
+By default every scan runs from one vantage point: the main server's worker.
+A firewall, a routing quirk or a rate limit between that box and the target looks
+exactly like a host being down. **Scanner nodes** add more vantage points. Any
+Linux box with `php-cli` and `nmap` (another server, a VPS in a different region,
+a box inside a customer's network) runs a small agent, takes scan assignments
+from the main server, and reports what *it* sees. The server keeps every node's
+view separately, shows them side by side, and derives the final IP status from
+all of them.
+
+- **Pull, not push.** The agent calls home over HTTPS (or your tailnet). Nothing
+  inbound is opened on the node, it works behind NAT, and it never holds database
+  credentials: only its own token.
+- **Same scanner.** The agent runs the same nmap + TCP banner + ICMP + UDP probes
+  as the worker (`Scanner::observeChunk`). It only observes; the server persists.
+  RIPE Atlas verification stays on the main server.
+- **The server decides what gets scanned.** An agent cannot pick targets. It
+  receives assignments created from the Scan page, and each node can be limited
+  to a subnet allowlist that the server enforces when the node claims work and
+  again on every result it posts.
+- **`local` is a node too.** The main server's worker is the built-in node
+  called `local`. It appears on the Scanners page (online while the worker runs)
+  and in every comparison.
+
+### How a multi-node scan runs
+
+1. On the Scan page, tick more than one node under **Scanner Nodes** (`local` is
+   preselected; leaving only `local` runs the classic single-node scan, unchanged).
+2. The server creates the scan job plus one *assignment* per node. The local
+   worker claims the `local` assignment; each agent claims its own on its next poll.
+3. Each node scans the target in chunks of `SCAN_CHUNK_SIZE` IPs and posts its
+   observations per chunk (status, open ports with service and banner, latency,
+   OS guess, nmap reason, and the confidence inputs), which also reports progress.
+   The job's progress is the average of its assignments.
+4. When every assignment has completed, failed, been cancelled, or timed out, the
+   worker **reconciles** the observations into `ip_addresses`, records history
+   and an audit entry, and writes the result summary.
+5. Scan details for the job get two extra tabs: **Nodes** (per-node status,
+   progress, errors) and **Comparison**, an IP x node matrix with status, open
+   ports and latency per cell, disagreements highlighted, a "disagreements only"
+   toggle, and the reconciled result column.
+
+An assignment a node never claims, or one with no progress for
+`STUCK_SCAN_TIMEOUT_MIN` minutes, is marked `timeout`; reconciliation then uses
+the nodes that did finish. If none finished, the job fails.
+
+### Consensus modes
+
+Set under **Settings > Scanning > Multi-node Consensus** (`scanner_consensus`).
+The mode is captured on the job when it is created.
+
+| Mode | An IP is `in_use` when | Notes |
+|------|------------------------|-------|
+| `majority` (default) | more than half of the nodes that finished saw it up | On a tie, `local`'s view wins; without `local` in the job a tie stays up. |
+| `any` | at least one node saw it up | Best for "is anything reachable from anywhere". |
+| `local_authoritative` | `local` saw it up | Remote nodes only annotate ports. Falls back to `majority` if `local` was not part of the job. |
+
+In every mode the stored open ports are the **union** across nodes, and each
+port carries `seen_by` / `nodes` (for example `22/tcp` open from 2 of 3 nodes).
+The existing reset-to-free behaviour (status `free`, ports and latency cleared)
+applies only to IPs that **no** node saw up. Reserved IPs stay reserved.
+
+### Installing an agent
+
+1. **Scanners** (Administration) > **Add Node**: give it a name, a kind
+   (`internal` or `external`, informational for now), and optionally a subnet
+   allowlist (one CIDR or IP per line; empty means any target).
+   Name, kind, allowlist and enabled can be changed later with **Edit**.
+2. The token is shown **once** with a copy-paste install snippet. On the node:
+
+```bash
+sudo apt-get install -y php-cli php-xml nmap iputils-ping curl
+sudo useradd --system --home-dir /opt/roxipam-agent --shell /usr/sbin/nologin roxipam-agent
+sudo mkdir -p /opt/roxipam-agent
+curl -fsSL -H 'Authorization: Bearer <token>' https://ipam.example.com/api/agent/bundle \
+  | sudo tar -xz -C /opt/roxipam-agent
+sudo tee /etc/roxipam-agent.env >/dev/null <<'ENV'
+AGENT_URL=https://ipam.example.com
+AGENT_TOKEN=<token>
+AGENT_POLL_SECONDS=10
+ENV
+sudo chmod 600 /etc/roxipam-agent.env
+sudo cp /opt/roxipam-agent/deploy/roxipam-agent.service /etc/systemd/system/
+sudo systemctl daemon-reload && sudo systemctl enable --now roxipam-agent
+journalctl -u roxipam-agent -f
+```
+
+The bundle endpoint returns only the agent and the scanner classes it needs
+(`bin/agent.php`, `src/Scanner/*`, `src/Support/IpUtils.php`, `helpers.php`, the
+systemd unit). No Composer, no `vendor/`, no database driver. A full git checkout
+works too: `php bin/agent.php` with `AGENT_URL` and `AGENT_TOKEN` in the
+environment or in the checkout's `.env`.
+
+The agent heartbeats its version and capabilities (nmap version, privileged nmap
+yes/no, IPv6 route, UDP probe support), claims an assignment, runs it, posts
+results, and repeats. If the server is unreachable it backs off exponentially (up
+to 5 minutes) and keeps retrying; result posts for a running assignment are
+retried for up to `AGENT_RESULT_RETRY_MINUTES` (default 30). If the agent restarts
+mid-scan it re-claims its running assignment and starts it over.
+
+By default the agent runs unprivileged, which covers the Quick, Standard and Deep
+profiles (`-sT` connect scans) and ICMP via the setuid/capability `ping`. Custom
+scans that need raw sockets (`-sS`, `-O`, ICMP discovery) are refused for nodes
+that reported `privileged: false`; to allow them, set `NMAP_SUDO=true` in the
+agent env and add a sudoers rule for `nmap` as described in
+[Privileged scans](#privileged-scans-syn-os-detection-icmp-ping).
+
+### Security model
+
+- Tokens are 48 random hex characters prefixed `rxa_`, stored only as SHA-256
+  (like API keys). **Rotate** issues a new token and invalidates the old one at
+  once; **Revoke** clears the token, disables the node, and cancels its pending
+  and running assignments. Disabling a node cancels its assignments too.
+  **Remove** takes the node off the list and kills its token. A node with scan
+  history is kept in the database so old comparisons still show its column;
+  adding a node with the same name later restores it with a fresh token.
+- `/api/agent/*` accepts only node tokens (`Authorization: Bearer` or
+  `X-Agent-Token`). Sessions and user API keys do not work there, and node tokens
+  do not work anywhere else. No session is started for agent requests.
+- A node only ever receives its own assignments. A claim for a target outside its
+  allowlist is refused and the assignment fails. Results are accepted only for an
+  assignment the node itself has claimed and that is still running; every IP must
+  belong to that assignment's target **and** the node's allowlist, otherwise the
+  whole batch is rejected (HTTP 422) and an audit entry is written.
+- Payloads are validated (IPv4 only, `up`/`down`, ports 1-65535 tcp/udp, string
+  fields truncated, at most 1024 observations and 512 ports per host, 4 MB per
+  request). Each node is limited to 120 requests per minute, and five bad tokens
+  from one IP lock that IP out of the agent API for 15 minutes.
+- ACL resource `scanners`: **read** shows the Scanners page and comparison
+  matrices, **write** adds, edits, rotates, revokes and removes nodes, **execute** allows
+  scans on more than one node. Defaults: operator read + execute, viewer read,
+  client none, admin everything.
+
+---
+
 ## Importing existing data (SQLite to MySQL)
 
 Migrate your production data from the old SQLite database into MySQL. The importer
@@ -798,7 +935,7 @@ can do, per resource, with three action levels:
 
 Resources cover subnets, IP addresses, scans, groups, tags, history, audit log,
 ping monitor, network tools, custom ports, Virtualizor, settings, branding,
-users, and API keys.
+users, API keys, and scanner nodes.
 
 ### How it works
 
@@ -840,7 +977,9 @@ All configuration is in `.env` (see `.env.example`). Key settings:
 - `NMAP_PATH`, `MTR_PATH`, `PING_PATH` - tool locations for the worker.
 - `SCAN_CHUNK_SIZE` - IPs per nmap invocation.
 - `WORKER_POLL_SECONDS` - how often the worker checks the queue.
-- `STUCK_SCAN_TIMEOUT_MIN` - a running job older than this is auto-failed.
+- `STUCK_SCAN_TIMEOUT_MIN` - a running job older than this is auto-failed. For multi-node scans it applies per node: an assignment that is not claimed, or sends no progress, for this long is timed out.
+- `AGENT_ONLINE_SECONDS` - a scanner node counts as online if it sent a heartbeat within this many seconds (default 90).
+- `AGENT_URL`, `AGENT_TOKEN`, `AGENT_POLL_SECONDS`, `AGENT_RESULT_RETRY_MINUTES` - used only by `bin/agent.php` on a scanner node (see [Distributed scanner nodes](#distributed-scanner-nodes)).
 - `CORS_ORIGINS` - comma-separated allowed origins for the dev SPA.
 - `VIRTUALIZOR_n_NAME` / `_IP` / `_KEY` / `_PASS` - one block per Virtualizor server, numbered from 1. Leave blank to disable sync. The `_IP` field accepts a hostname or an IP; use whatever your panel is reached at (for example `virt1.example.com`). The integration connects over HTTPS on port 4085 and authenticates with a Virtualizor **Admin API** key and password (generate these in the Virtualizor admin panel under API Credentials). Self-signed certificates are accepted.
 - `VIRTUALIZOR_VPS_ACT` - the Virtualizor action used when building a plain "manage VPS" link (default `managevps`). If your Virtualizor version opens the VPS management page under a different action name, set it here (for example `vpsmanage`). Only lowercase letters and underscores are accepted.
@@ -909,14 +1048,17 @@ ipam/
 │   └── uploads/            uploaded branding images
 ├── src/
 │   ├── Controllers/        one controller per API area, plus FrontendController
-│   ├── Scanner/            Scanner, UdpScanner, ScanProfile, RipeAtlas
+│   │                       (ScannerController = node admin, AgentController = /api/agent/*)
+│   ├── Scanner/            Scanner (observe + persist), UdpScanner, ScanProfile, RipeAtlas,
+│   │                       FanOut (multi-node jobs + reconciliation), Consensus, NodeInfo
 │   ├── Support/            Database, Auth, Acl, Http, Settings, Branding, IpUtils, and so on
 │   ├── views/
 │   │   ├── app/            server-rendered frontend: layout, login, one view per page
 │   │   └── admin/          white-label admin panel: layout, login, branding
 │   └── routes.php          route table (loaded by public/index.php)
 ├── bin/
-│   ├── worker.php          scan queue daemon (pcntl fan-out)
+│   ├── worker.php          scan queue daemon (pcntl fan-out), runs local assignments and reconciles
+│   ├── agent.php           scanner node agent (no DB, no Composer needed)
 │   ├── ping-monitor.php    ping monitor daemon
 │   └── provision-domain.sh nginx + certbot helper called by auto-provisioning
 ├── database/
@@ -924,7 +1066,8 @@ ipam/
 │   ├── migrate.php         creates/updates the schema and seeds defaults
 │   └── import_sqlite.php   SQLite to MySQL importer
 ├── deploy/
-│   └── ipam-provision.sudoers  sudoers rule for one-click domain provisioning
+│   ├── ipam-provision.sudoers  sudoers rule for one-click domain provisioning
+│   └── roxipam-agent.service   systemd unit for a scanner node agent
 ├── storage/
 │   ├── cache/              generated files (writable)
 │   └── logs/               application logs (writable)

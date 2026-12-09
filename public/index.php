@@ -7,7 +7,9 @@ require dirname(__DIR__) . '/bootstrap.php';
 use App\Support\Auth;
 use Bramus\Router\Router;
 
-Auth::boot();
+if (!str_starts_with((string) parse_url($_SERVER['REQUEST_URI'] ?? '/', PHP_URL_PATH), '/api/agent/')) {
+    Auth::boot();
+}
 
 if (!headers_sent()) {
     header('X-Content-Type-Options: nosniff');

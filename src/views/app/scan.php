@@ -38,6 +38,13 @@
                     </select>
                     <small id="scan-type-hint">Standard: common + service ports with version detection.</small>
                 </div>
+                <?php if (\App\Support\Acl::can('scanners', 'execute')): ?>
+                <div class="field" id="nodes-field" style="display:none">
+                    <label>Scanner Nodes</label>
+                    <div class="radio-row" id="node-picks" style="flex-wrap:wrap"></div>
+                    <small>Pick more than one node to compare vantage points. Local only keeps the classic single-node scan.</small>
+                </div>
+                <?php endif; ?>
                 <button class="btn btn-primary" id="start-scan" style="width:100%;margin-top:4px"><i class="fa-solid fa-play"></i> Start Scan</button>
             </div>
         </div>

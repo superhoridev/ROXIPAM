@@ -113,7 +113,7 @@ const Modal = {
     const overlay = el('div', 'modal-overlay show');
     overlay.id = 'app-modal';
     overlay.innerHTML = `
-      <div class="modal ${opts.large ? 'lg' : ''}">
+      <div class="modal ${opts.xl ? 'lg xl' : (opts.large ? 'lg' : '')}">
         <div class="modal-head">
           <div class="modal-title">${esc(title)}</div>
           <button class="modal-close" type="button">&times;</button>

@@ -224,4 +224,72 @@ CREATE TABLE IF NOT EXISTS role_permissions (
     UNIQUE KEY uniq_role_res_act (role, resource, action)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
+CREATE TABLE IF NOT EXISTS scanner_nodes (
+    id                INT AUTO_INCREMENT PRIMARY KEY,
+    name              VARCHAR(64)  NOT NULL,
+    is_local          TINYINT(1)   NOT NULL DEFAULT 0,
+    token_hash        CHAR(64)     NULL,
+    enabled           TINYINT(1)   NOT NULL DEFAULT 1,
+    kind              VARCHAR(16)  NOT NULL DEFAULT 'internal',
+    allowed_subnets   TEXT         NULL,
+    capabilities      TEXT         NULL,
+    version           VARCHAR(32)  NULL,
+    last_heartbeat_at DATETIME     NULL,
+    last_ip           VARCHAR(45)  NULL,
+    created_at        DATETIME     NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    deleted_at        DATETIME     NULL,
+    UNIQUE KEY uniq_scanner_name (name),
+    UNIQUE KEY uniq_scanner_token (token_hash)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+INSERT IGNORE INTO scanner_nodes (name, is_local, kind) VALUES ('local', 1, 'internal');
+
+CREATE TABLE IF NOT EXISTS scan_assignments (
+    id           INT AUTO_INCREMENT PRIMARY KEY,
+    job_id       INT NOT NULL,
+    node_id      INT NOT NULL,
+    status       VARCHAR(16)  NOT NULL DEFAULT 'pending',
+    progress     INT          NOT NULL DEFAULT 0,
+    progress_text VARCHAR(255) NOT NULL DEFAULT '',
+    ips_done     INT          NOT NULL DEFAULT 0,
+    ips_total    INT          NOT NULL DEFAULT 0,
+    started_at   DATETIME NULL,
+    completed_at DATETIME NULL,
+    updated_at   DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    error        TEXT NULL,
+    nmap_output  MEDIUMTEXT NULL,
+    created_at   DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    UNIQUE KEY uniq_assignment_job_node (job_id, node_id),
+    KEY idx_assignment_node_status (node_id, status),
+    KEY idx_assignment_status (status),
+    CONSTRAINT fk_assignment_job FOREIGN KEY (job_id)
+        REFERENCES scan_jobs(id) ON DELETE CASCADE,
+    CONSTRAINT fk_assignment_node FOREIGN KEY (node_id)
+        REFERENCES scanner_nodes(id) ON DELETE CASCADE
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+CREATE TABLE IF NOT EXISTS scan_observations (
+    id            INT AUTO_INCREMENT PRIMARY KEY,
+    job_id        INT NOT NULL,
+    assignment_id INT NOT NULL,
+    node_id       INT NOT NULL,
+    ip            VARCHAR(45) NOT NULL,
+    status        VARCHAR(8)  NOT NULL,
+    hostname      VARCHAR(255) NOT NULL DEFAULT '',
+    ports         TEXT NULL,
+    latency       INT NULL,
+    os            VARCHAR(64) NOT NULL DEFAULT 'unknown',
+    reason        VARCHAR(191) NULL,
+    confidence    TEXT NULL,
+    observed_at   DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    UNIQUE KEY uniq_observation (assignment_id, ip),
+    KEY idx_observation_job_ip (job_id, ip),
+    CONSTRAINT fk_observation_job FOREIGN KEY (job_id)
+        REFERENCES scan_jobs(id) ON DELETE CASCADE,
+    CONSTRAINT fk_observation_assignment FOREIGN KEY (assignment_id)
+        REFERENCES scan_assignments(id) ON DELETE CASCADE,
+    CONSTRAINT fk_observation_node FOREIGN KEY (node_id)
+        REFERENCES scanner_nodes(id) ON DELETE CASCADE
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
 SET FOREIGN_KEY_CHECKS = 1;

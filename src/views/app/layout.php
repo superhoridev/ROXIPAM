@@ -30,6 +30,7 @@ $adminNav = [
     ['id' => 'permissions', 'label' => 'Permissions', 'icon' => 'fa-user-shield', 'href' => '/permissions', 'show' => $isAdmin],
     ['id' => 'tags', 'label' => 'Tags', 'icon' => 'fa-tags', 'href' => '/tags', 'show' => $can('tags')],
     ['id' => 'audit', 'label' => 'Audit Log', 'icon' => 'fa-shield-halved', 'href' => '/audit', 'show' => $can('audit')],
+    ['id' => 'scanners', 'label' => 'Scanners', 'icon' => 'fa-satellite-dish', 'href' => '/scanners', 'show' => $can('scanners')],
     ['id' => 'virtualizor', 'label' => 'Virtualizor', 'icon' => 'fa-server', 'href' => '/virtualizor', 'show' => $can('virtualizor')],
     ['id' => 'branding', 'label' => 'Branding', 'icon' => 'fa-palette', 'href' => '/branding', 'show' => $can('branding')],
 ];

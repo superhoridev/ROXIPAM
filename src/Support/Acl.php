@@ -22,6 +22,7 @@ final class Acl
         'branding'    => 'Branding',
         'users'       => 'Users',
         'apikeys'     => 'API Keys',
+        'scanners'    => 'Scanner Nodes',
     ];
 
     public const ACTIONS = ['read', 'write', 'execute'];
@@ -43,6 +44,7 @@ final class Acl
         foreach (['users', 'apikeys', 'branding', 'settings', 'virtualizor'] as $res) {
             $operator[$res] = $none;
         }
+        $operator['scanners'] = ['read' => true, 'write' => false, 'execute' => true];
 
         $viewer = [];
         foreach (self::RESOURCES as $res => $_) {

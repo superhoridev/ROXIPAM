@@ -55,6 +55,9 @@ $addColumn('scan_jobs', 'result_summary', 'MEDIUMTEXT NULL');
 $addColumn('ip_addresses', 'vmid', 'VARCHAR(32) NULL');
 $addColumn('ip_addresses', 'vname', 'VARCHAR(255) NULL');
 $addColumn('ip_addresses', 'vserver', 'VARCHAR(191) NULL');
+$addColumn('scan_jobs', 'multi_node', 'TINYINT(1) NOT NULL DEFAULT 0');
+$addColumn('scan_jobs', 'consensus', 'VARCHAR(32) NULL');
+$addColumn('scanner_nodes', 'deleted_at', 'DATETIME NULL');
 
 if (in_array('--schema-only', $argv, true)) {
     fwrite(STDOUT, "✓ Schema ready (seeding skipped).\n");
@@ -88,6 +91,7 @@ $defaultSettings = [
     'ripe_atlas_probe_count' => '5',
     'ripe_atlas_min_confirm' => '3',
     'ripe_atlas_use_for_ambiguous' => 'true',
+    'scanner_consensus' => 'majority',
 ];
 foreach ($defaultSettings as $k => $v) {
     Database::run('INSERT IGNORE INTO settings (`key`, value) VALUES (?, ?)', [$k, $v]);

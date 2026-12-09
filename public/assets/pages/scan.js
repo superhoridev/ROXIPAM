@@ -7,6 +7,9 @@
     running: '<span class="badge badge-cyan"><span class="spinner" style="width:11px;height:11px"></span>Running</span>',
     completed: '<span class="badge badge-green"><i class="fa-solid fa-check"></i>Completed</span>',
     failed: '<span class="badge badge-red"><i class="fa-solid fa-xmark"></i>Failed</span>',
+    reconciling: '<span class="badge badge-magenta"><span class="spinner" style="width:11px;height:11px"></span>Reconciling</span>',
+    timeout: '<span class="badge badge-amber"><i class="fa-solid fa-clock"></i>Timeout</span>',
+    cancelled: '<span class="badge badge-gray"><i class="fa-solid fa-ban"></i>Cancelled</span>',
   };
   const TYPE_BADGE = {
     quick: '<span class="badge badge-magenta">Quick</span>',
@@ -38,6 +41,28 @@
       if (!subs.length) { sel.innerHTML = '<option value="">No subnets available</option>'; return; }
       sel.innerHTML = subs.map(s => `<option value="${esc(s.cidr)}">${esc(s.name)} (${esc(s.cidr)})</option>`).join('');
     } catch (e) { toast(e.message, 'err'); }
+  }
+
+  async function loadNodes() {
+    const field = document.getElementById('nodes-field');
+    if (!field) return;
+    try {
+      const nodes = (await API.get('/api/scanners')).filter(n => n.enabled && n.has_token);
+      if (nodes.length < 2) return;
+      document.getElementById('node-picks').innerHTML = nodes.map(n => `
+        <label class="check-opt" style="display:inline-flex;margin:0 16px 6px 0" title="${esc(n.allowed_subnets.length ? 'Allowlist: ' + n.allowed_subnets.join(', ') : 'Any target')}">
+          <input type="checkbox" class="node-pick" value="${n.id}" ${n.is_local ? 'checked' : ''}>
+          <span class="dot-status ${n.online ? 'up' : 'down'}"></span>${esc(n.name)}
+          <span class="muted mono" style="font-size:10px">${esc(n.kind)}</span>
+        </label>`).join('');
+      field.style.display = '';
+    } catch (e) { /* no scanner access: keep the classic form */ }
+  }
+
+  function selectedNodes() {
+    const picks = document.querySelectorAll('.node-pick');
+    if (!picks.length) return null;
+    return Array.from(picks).filter(p => p.checked).map(p => Number(p.value));
   }
 
   function target() {
@@ -108,6 +133,11 @@
     try {
       const body = { target: t, scan_type: scanTypeSel.value };
       if (scanTypeSel.value === 'custom') body.scan_params = customParams();
+      const nodes = selectedNodes();
+      if (nodes !== null) {
+        if (!nodes.length) { toast('Pick at least one scanner node', 'warn'); btn.disabled = false; return; }
+        body.nodes = nodes;
+      }
       await API.post('/api/scans', body);
       toast('Scan queued for ' + t, 'ok');
       loadScans();
@@ -127,12 +157,12 @@
       let html = '<div class="table-wrap"><table class="grid"><thead><tr><th>ID</th><th>Target</th><th>Type</th><th>Status</th><th style="min-width:220px">Progress</th><th>Started</th><th style="text-align:right">Info</th></tr></thead><tbody>';
       let active = false;
       scans.forEach(s => {
-        if (s.status === 'running' || s.status === 'pending') active = true;
+        if (s.status === 'running' || s.status === 'pending' || s.status === 'reconciling') active = true;
         const barCls = s.status === 'completed' ? 'done' : (s.status === 'failed' ? 'failed' : '');
         html += `<tr>
           <td class="mono">#${s.id}</td>
           <td class="ip-cell">${esc(s.target)}</td>
-          <td>${TYPE_BADGE[s.scan_type] || esc(s.scan_type)}</td>
+          <td>${TYPE_BADGE[s.scan_type] || esc(s.scan_type)}${Number(s.multi_node) ? ' <span class="badge badge-cyan" title="Multi-node scan"><i class="fa-solid fa-satellite-dish"></i>Multi</span>' : ''}</td>
           <td>${SCAN_STATUS[s.status] || esc(s.status)}</td>
           <td>
             <div class="progress"><div class="progress-bar ${barCls}" style="width:${s.progress || 0}%"></div></div>
@@ -185,7 +215,89 @@
     return head + `<div class="table-wrap"><table class="grid"><thead><tr><th>IP</th><th>Hostname</th><th>OS</th><th>Open Ports</th></tr></thead><tbody>${rows}</tbody></table></div>`;
   }
 
-  window.scanDetails = async function (id) {
+  function nodesTable(list) {
+    const rows = list.map(a => `<tr>
+      <td style="font-weight:600">${esc(a.name)} <span class="muted mono" style="font-size:10px">${esc(a.kind)}</span></td>
+      <td>${SCAN_STATUS[a.status] || esc(a.status)}</td>
+      <td style="min-width:160px"><div class="progress"><div class="progress-bar ${a.status === 'completed' ? 'done' : (['failed', 'timeout', 'cancelled'].includes(a.status) ? 'failed' : '')}" style="width:${a.status === 'completed' ? 100 : (a.progress || 0)}%"></div></div>
+        <div class="progress-text">${esc(a.ips_done + '/' + a.ips_total + ' IPs')}</div></td>
+      <td class="muted mono nowrap" style="font-size:12px">${a.started_at ? fmtDate(a.started_at) : '-'}</td>
+      <td class="muted mono nowrap" style="font-size:12px">${a.completed_at ? fmtDate(a.completed_at) : '-'}</td>
+      <td class="mono" style="font-size:12px;color:var(--red)">${esc(a.error || '')}</td>
+    </tr>`).join('');
+    return `<div class="table-wrap"><table class="grid"><thead><tr><th>Node</th><th>Status</th><th>Progress</th><th>Started</th><th>Finished</th><th>Error</th></tr></thead><tbody>${rows}</tbody></table></div>`;
+  }
+
+  function portKey(p) { return (p.proto || 'tcp') + '/' + p.port; }
+
+  function cellHtml(obs, rec, allKeys, voters) {
+    if (!obs) return '<td class="cell-missing">no data</td>';
+    const up = obs.status === 'up';
+    const diffStatus = rec && ((rec.status === 'in_use') !== up);
+    const keys = (obs.ports || []).map(portKey);
+    const majority = Object.keys(allKeys).filter(k => allKeys[k] * 2 > voters).sort();
+    const offMajority = majority.join(',') !== keys.slice().sort().join(',');
+    const missing = Object.keys(allKeys).filter(k => !keys.includes(k));
+    const ports = (obs.ports || []).map(p => {
+      const k = portKey(p);
+      const cls = (allKeys[k] || 0) < voters ? ' partial' : '';
+      return `<span class="port-pill${cls}" title="${esc([p.service, p.product, p.version].filter(Boolean).join(' ') + (p.banner ? ' | ' + p.banner : ''))}">${esc(k)}${p.service ? ' ' + esc(p.service) : ''}</span>`;
+    }).join('');
+    const notSeen = missing.length ? `<div class="cell-meta" style="color:var(--amber)">not open here: ${esc(missing.join(', '))}</div>` : '';
+    const meta = [obs.latency !== null && obs.latency !== undefined ? obs.latency + ' ms' : null, obs.os && obs.os !== 'unknown' ? obs.os : null, obs.reason || null].filter(Boolean).join(' · ');
+    return `<td class="${diffStatus || offMajority ? 'cell-diff' : ''}">
+      ${up ? '<span class="badge badge-green"><span class="dot-status up"></span>Up</span>' : '<span class="badge badge-gray">Down</span>'}
+      <div>${ports}</div>${notSeen}
+      <div class="cell-meta">${esc(meta)}</div></td>`;
+  }
+
+  function matrixHtml(c, onlyDiff) {
+    const nodes = c.nodes;
+    const rows = c.rows.filter(r => !onlyDiff || r.disagree);
+    const head = '<th>IP</th>' + nodes.map(n => `<th class="node-col">${esc(n.name)} <span class="badge ${n.kind === 'external' ? 'badge-amber' : 'badge-cyan'}" style="font-size:9px;padding:1px 5px">${esc(n.kind)}</span><div class="cell-meta">${esc(n.status)}</div></th>`).join('')
+      + `<th class="node-col">Reconciled<div class="cell-meta">${esc(c.consensus)}${c.provisional ? ' · provisional' : ''}</div></th>`;
+    if (!rows.length) {
+      return `<div class="empty" style="padding:24px"><i class="fa-solid ${onlyDiff ? 'fa-handshake' : 'fa-ghost'}"></i>${onlyDiff ? 'All nodes agree on every IP.' : 'No node saw any host up.'}</div>`;
+    }
+    const body = rows.map(r => {
+      const allKeys = {};
+      Object.values(r.cells).forEach(o => (o.ports || []).forEach(p => { allKeys[portKey(p)] = (allKeys[portKey(p)] || 0) + 1; }));
+      const voters = Object.keys(r.cells).length;
+      const rec = r.reconciled;
+      const recPorts = rec ? (rec.ports || []).map(p => `<span class="port-pill${p.seen_by < p.nodes ? ' partial' : ''}">${esc(portKey(p))} <span class="seen">${p.seen_by}/${p.nodes}</span></span>`).join('') : '';
+      const recCell = rec ? `<td class="reconciled">${statusBadge(rec.status)}<div class="cell-meta">up on ${rec.up}/${rec.total} · ${esc(rec.rule)}</div><div>${recPorts}</div></td>` : '<td class="reconciled cell-missing">pending</td>';
+      return `<tr class="${r.disagree ? 'row-diff' : ''}"><td class="ip-cell">${esc(r.ip)}${r.disagree ? '<div class="cell-meta" style="color:var(--magenta)"><i class="fa-solid fa-code-compare"></i> disagreement</div>' : ''}</td>`
+        + nodes.map(n => cellHtml(r.cells[String(n.node_id)], rec, allKeys, voters)).join('') + recCell + '</tr>';
+    }).join('');
+    return `<div class="table-wrap"><table class="grid matrix"><thead><tr>${head}</tr></thead><tbody>${body}</tbody></table></div>`;
+  }
+
+  async function loadComparison(m, id) {
+    const box = m.querySelector('[data-panel="cmp"]');
+    try {
+      const c = await API.get('/api/scans/' + id + '/comparison');
+      const render = () => {
+        const only = box.querySelector('#cmp-only') ? box.querySelector('#cmp-only').checked : c.disagreements > 0;
+        box.innerHTML = `
+          <div class="flex-between" style="margin-bottom:12px;flex-wrap:wrap;gap:10px">
+            <div class="matrix-legend">
+              <span><span class="swatch" style="background:var(--magenta)"></span>${c.disagreements} IP${c.disagreements === 1 ? '' : 's'} with disagreements</span>
+              <span><span class="swatch" style="background:rgba(255,138,85,0.35)"></span>node differs from the majority</span>
+              <span><span class="swatch" style="border:1px solid var(--amber)"></span>port not open from every node</span>
+              <span>${c.rows.length} IPs shown${c.quiet ? ', ' + c.quiet + ' down everywhere hidden' : ''}</span>
+            </div>
+            <label class="check-opt"><input type="checkbox" id="cmp-only" ${only ? 'checked' : ''}> Disagreements only</label>
+          </div>
+          ${matrixHtml(c, only)}`;
+        box.querySelector('#cmp-only').onchange = render;
+      };
+      render();
+    } catch (e) {
+      box.innerHTML = `<div class="empty" style="padding:24px"><i class="fa-solid fa-lock"></i>${esc(e.message)}</div>`;
+    }
+  }
+
+  window.scanDetails = async function (id, tab) {
     try {
       const s = await API.get('/api/scans/' + id);
       const dur = (s.started_at && s.completed_at)
@@ -211,27 +323,37 @@
       const nmapOut = (s.result_summary && s.result_summary.nmap_output) ? s.result_summary.nmap_output : '';
       const hasNmap = nmapOut.trim() !== '';
 
+      const multi = Number(s.multi_node) === 1;
       let body = '<div class="tabs">';
       body += '<div class="tab active" data-tab="ov">Overview</div>';
+      if (multi) body += '<div class="tab" data-tab="nodes">Nodes</div><div class="tab" data-tab="cmp">Comparison</div>';
       if (hasResults) body += '<div class="tab" data-tab="res">Results</div>';
       if (hasParams) body += '<div class="tab" data-tab="par">Parameters</div>';
       if (hasNmap) body += '<div class="tab" data-tab="raw">Nmap Output</div>';
       body += '</div>';
       body += `<div data-panel="ov">${overview}</div>`;
+      if (multi) {
+        body += `<div data-panel="nodes" style="display:none">${s.consensus ? `<div class="matrix-legend">Consensus mode: <span class="badge badge-magenta">${esc(s.consensus)}</span></div>` : ''}${nodesTable(s.assignments || [])}</div>`;
+        body += '<div data-panel="cmp" style="display:none"><div class="loading"><span class="spinner"></span> Loading comparison</div></div>';
+      }
       if (hasResults) body += `<div data-panel="res" style="display:none">${resultsTable(s.result_summary)}</div>`;
       if (hasParams) body += `<div data-panel="par" style="display:none">${paramTable(s.scan_params)}</div>`;
       if (hasNmap) body += `<div data-panel="raw" style="display:none"><pre class="nmap-output">${esc(nmapOut)}</pre></div>`;
 
       const m = Modal.open('Scan #' + s.id + ' Details', body,
-        `<button class="btn btn-ghost" onclick="Modal.close()">Close</button>`, { large: true });
-      m.querySelectorAll('.tab').forEach(tab => tab.onclick = () => {
-        m.querySelectorAll('.tab').forEach(t => t.classList.remove('active'));
-        tab.classList.add('active');
-        m.querySelectorAll('[data-panel]').forEach(p => p.style.display = p.getAttribute('data-panel') === tab.getAttribute('data-tab') ? '' : 'none');
-      });
+        `<button class="btn btn-ghost" onclick="Modal.close()">Close</button>`, multi ? { xl: true } : { large: true });
+      const show = (name) => {
+        m.querySelectorAll('.tab').forEach(t => t.classList.toggle('active', t.getAttribute('data-tab') === name));
+        m.querySelectorAll('[data-panel]').forEach(p => p.style.display = p.getAttribute('data-panel') === name ? '' : 'none');
+      };
+      m.querySelectorAll('.tab').forEach(t => t.onclick = () => show(t.getAttribute('data-tab')));
+      if (multi) loadComparison(m, s.id);
+      if (tab && m.querySelector(`.tab[data-tab="${tab}"]`)) show(tab);
     } catch (e) { toast(e.message, 'err'); }
   };
 
-  if (scanTypeSel) loadSubnets();
+  if (scanTypeSel) { loadSubnets(); loadNodes(); }
   loadScans();
+  const deep = new URLSearchParams(window.location.search);
+  if (deep.get('id')) window.scanDetails(Number(deep.get('id')), deep.get('tab') || undefined);
 })();

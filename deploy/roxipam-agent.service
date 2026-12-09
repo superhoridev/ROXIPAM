@@ -1,0 +1,20 @@
+[Unit]
+Description=ROXIPAM scanner agent
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=roxipam-agent
+Group=roxipam-agent
+EnvironmentFile=/etc/roxipam-agent.env
+WorkingDirectory=/opt/roxipam-agent
+ExecStart=/usr/bin/php /opt/roxipam-agent/bin/agent.php
+Restart=always
+RestartSec=10
+PrivateTmp=true
+ProtectSystem=full
+ProtectHome=true
+
+[Install]
+WantedBy=multi-user.target

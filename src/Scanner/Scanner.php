@@ -242,7 +242,7 @@ final class Scanner
         return ['args' => $args, 'xmlFile' => $xmlFile, 'normalFile' => $normalFile];
     }
 
-    private static function argsNeedPrivilege(array $args): bool
+    public static function argsNeedPrivilege(array $args): bool
     {
         $privilegedFlags = ['-sS', '-sA', '-sF', '-sN', '-sX', '-sU', '-O', '-PE', '-PP', '-PM', '-PS', '-PA', '-PO'];
         foreach ($args as $arg) {
@@ -275,7 +275,7 @@ final class Scanner
         2457 => ['service' => 'valheim', 'product' => 'Valheim Server'],
     ];
 
-    private static function parseNmapXml(string $xml): array
+    private static function parseNmapXml(string $xml, array $customPorts): array
     {
         $hosts = [];
         if (trim($xml) === '') {
@@ -288,7 +288,7 @@ final class Scanner
 
         $customMap = [];
         $customRanges = [];
-        foreach (Database::all('SELECT port, service, product FROM custom_ports') as $cp) {
+        foreach ($customPorts as $cp) {
             if (str_contains($cp['port'], '-')) {
                 [$start, $end] = array_map('intval', explode('-', $cp['port']));
                 $customRanges[] = ['start' => $start, 'end' => $end, 'service' => $cp['service'], 'product' => $cp['product']];
@@ -437,7 +437,7 @@ final class Scanner
         };
     }
 
-    private static function executeChunk(int $jobId, array $chunk, string $scanType, ?array $targetSubnet, bool $isCustomPool, bool $retryStealth = false, ?array $customParams = null): void
+    private static function runNmap(int $jobId, array $chunk, string $scanType, bool $retryStealth, ?array $customParams): string
     {
         ['args' => $args, 'xmlFile' => $xmlFile, 'normalFile' => $normalFile] = self::buildNmapArgs($chunk, $scanType, $jobId, $retryStealth, $customParams);
         $nmap = (string) env('NMAP_PATH', '/usr/bin/nmap');
@@ -477,24 +477,42 @@ final class Scanner
             $retryable = !$retryStealth && (str_contains($lc, 'too many') || str_contains($lc, 'refused') || str_contains($lc, 'blocked') || str_contains($lc, 'connection') || str_contains($lc, 'timeout'));
             if ($retryable) {
                 echo "[Scan {$jobId}] Target blocked/limited - retrying stealthily...\n";
-                self::executeChunk($jobId, $chunk, $scanType, $targetSubnet, $isCustomPool, true, $customParams);
-                return;
+                return self::runNmap($jobId, $chunk, $scanType, true, $customParams);
             }
             throw new \RuntimeException($err);
         }
 
+        return $xmlOutput;
+    }
+
+    public static function localContext(): array
+    {
+        return [
+            'customPorts' => Database::all('SELECT port, service, product FROM custom_ports'),
+            'previousState' => static function (array $chunk): array {
+                $preScan = [];
+                foreach ($chunk as $ip) {
+                    $rec = Database::get('SELECT id, ip, status, os FROM ip_addresses WHERE ip = ?', [$ip]);
+                    if ($rec) {
+                        $preScan[$rec['ip']] = $rec;
+                    }
+                }
+                return $preScan;
+            },
+            'atlas' => true,
+        ];
+    }
+
+    public static function observeChunk(int $jobId, array $chunk, string $scanType, ?array $customParams, array $context): array
+    {
+        $xmlOutput = self::runNmap($jobId, $chunk, $scanType, false, $customParams);
+
         $completedAt = gmdate('Y-m-d H:i:s');
 
-        $hosts = self::parseNmapXml($xmlOutput);
+        $hosts = self::parseNmapXml($xmlOutput, $context['customPorts'] ?? []);
         echo "[Scan {$jobId}] Layer 1 (nmap): parsed " . count($hosts) . " hosts\n";
 
-        $preScan = [];
-        foreach ($chunk as $ip) {
-            $rec = Database::get('SELECT id, ip, status, os FROM ip_addresses WHERE ip = ?', [$ip]);
-            if ($rec) {
-                $preScan[$rec['ip']] = $rec;
-            }
-        }
+        $preScan = isset($context['previousState']) ? ($context['previousState'])($chunk) : [];
 
         $layer2 = self::runLayer2($chunk);
         echo "[Scan {$jobId}] Layer 2 (TCP+ping): verified " . count($layer2) . " IPs\n";
@@ -589,7 +607,8 @@ final class Scanner
         }
         $allAmbiguous = array_values(array_unique(array_merge($ambiguous, $antiFlip)));
 
-        if (!empty($allAmbiguous) && RipeAtlas::isAvailable()) {
+        $atlas = [];
+        if (!empty($allAmbiguous) && !empty($context['atlas']) && RipeAtlas::isAvailable()) {
             echo "[Scan {$jobId}] Layer 3 (RIPE Atlas): verifying " . count($allAmbiguous) . " ambiguous IPs\n";
             $atlas = RipeAtlas::batchVerify($allAmbiguous);
             foreach ($hosts as &$h) {
@@ -616,10 +635,82 @@ final class Scanner
         $inUse = count(array_filter($hosts, fn ($h) => $h['status'] === 'in_use'));
         echo "[Scan {$jobId}] Scoring complete: {$inUse} in_use / " . (count($hosts) - $inUse) . " free\n";
 
-        self::persistResults($jobId, $chunk, $hosts, $preScan, $targetSubnet, $isCustomPool, $completedAt);
+        return ['hosts' => $hosts, 'layer2' => $layer2, 'atlas' => $atlas, 'preScan' => $preScan, 'completedAt' => $completedAt];
     }
 
-    private static function persistResults(int $jobId, array $chunk, array $hosts, array $preScan, ?array $targetSubnet, bool $isCustomPool, string $completedAt): void
+    private static function executeChunk(int $jobId, array $chunk, string $scanType, ?array $targetSubnet, bool $isCustomPool, ?array $customParams = null): void
+    {
+        $observed = self::observeChunk($jobId, $chunk, $scanType, $customParams, self::localContext());
+        self::persistResults($jobId, $chunk, $observed['hosts'], $observed['preScan'], $targetSubnet, $isCustomPool, $observed['completedAt']);
+    }
+
+    public static function toObservations(array $chunk, array $observed): array
+    {
+        $hostsByIp = [];
+        foreach ($observed['hosts'] as $h) {
+            $hostsByIp[$h['ip']] = $h;
+        }
+        $out = [];
+        foreach ($chunk as $ip) {
+            $h = $hostsByIp[$ip] ?? null;
+            $l2 = $observed['layer2'][$ip] ?? null;
+            $banners = [];
+            foreach ($l2['openPorts'] ?? [] as $p) {
+                if ($p['hasBanner']) {
+                    $banners[(int) $p['port']] = (string) $p['banner'];
+                }
+            }
+            $ports = [];
+            foreach ($h['ports'] ?? [] as $p) {
+                if (isset($banners[(int) $p['port']]) && ($p['proto'] ?? 'tcp') === 'tcp') {
+                    $p['banner'] = $banners[(int) $p['port']];
+                }
+                $ports[] = $p;
+            }
+            $out[] = [
+                'ip' => $ip,
+                'status' => ($h['status'] ?? 'free') === 'in_use' ? 'up' : 'down',
+                'hostname' => (string) ($h['hostname'] ?? ''),
+                'os' => (string) ($h['os'] ?? 'unknown'),
+                'ports' => $ports,
+                'latency' => $h['latency'] ?? ($l2['latency'] ?? null),
+                'reason' => $h ? (string) $h['scan_reason'] : 'no-response',
+                'confidence' => [
+                    'listed' => $h !== null,
+                    'score' => (int) ($h['_score'] ?? 0),
+                    'nmap_up' => (bool) ($h['nmapProvenUp'] ?? false),
+                    'closed_ports' => (bool) ($h['hasClosedPorts'] ?? false),
+                    'tcp' => (int) ($l2['scoreFromTcp'] ?? 0),
+                    'ping' => (bool) ($l2['pingOk'] ?? false),
+                    'atlas' => (int) ($observed['atlas'][$ip]['score'] ?? 0),
+                ],
+            ];
+        }
+        return $out;
+    }
+
+    public static function observeTargets(int $jobId, array $ips, string $scanType, ?array $customParams, array $context, int $chunkSize, callable $onChunk): void
+    {
+        $chunks = array_chunk($ips, max(1, $chunkSize));
+        $total = count($ips);
+        $done = 0;
+        foreach ($chunks as $chunk) {
+            $observed = self::observeChunk($jobId, $chunk, $scanType, $customParams, $context);
+            $done += count($chunk);
+            if ($onChunk($chunk, self::toObservations($chunk, $observed), $done, $total) === false) {
+                return;
+            }
+        }
+    }
+
+    public static function takeNmapOutput(int $jobId): string
+    {
+        $out = self::$nmapOutputBuffer[$jobId] ?? '';
+        unset(self::$nmapOutputBuffer[$jobId]);
+        return $out;
+    }
+
+    public static function persistResults(int $jobId, array $chunk, array $hosts, array $preScan, ?array $targetSubnet, bool $isCustomPool, string $completedAt): void
     {
 
         foreach ($chunk as $ip) {
@@ -703,6 +794,44 @@ final class Scanner
         }
     }
 
+    public static function resolveTarget(string $target): array
+    {
+        $targetIps = [];
+        $targetName = $target;
+        $targetSubnet = null;
+        $isCustomPool = str_starts_with($target, 'custom:');
+
+        if ($isCustomPool) {
+            $targetSubnet = Database::get('SELECT * FROM subnets WHERE cidr = ?', [$target]);
+            if ($targetSubnet) {
+                $targetName = "Pool '{$targetSubnet['name']}'";
+                $targetIps = array_column(Database::all('SELECT ip FROM ip_addresses WHERE subnet_id = ?', [$targetSubnet['id']]), 'ip');
+            }
+        } elseif (str_contains($target, '/')) {
+            $targetSubnet = Database::get('SELECT * FROM subnets WHERE cidr = ?', [$target]);
+            if ($targetSubnet) {
+                $targetName = "Subnet '{$targetSubnet['name']}'";
+            }
+            $targetIps = IpUtils::expandCidr($target);
+        } else {
+            $targetIps = [$target];
+            $targetSubnet = Database::get('SELECT * FROM subnets WHERE id = (SELECT subnet_id FROM ip_addresses WHERE ip = ? LIMIT 1)', [$target]);
+        }
+
+        return ['ips' => $targetIps, 'name' => $targetName, 'subnet' => $targetSubnet, 'isCustomPool' => $isCustomPool];
+    }
+
+    public static function customParams(array $job): ?array
+    {
+        if ($job['scan_type'] === 'custom' && !empty($job['scan_params'])) {
+            $decoded = json_decode((string) $job['scan_params'], true);
+            if (is_array($decoded)) {
+                return ScanProfile::normalize($decoded);
+            }
+        }
+        return null;
+    }
+
     public static function runScan(int $jobId): void
     {
         $job = Database::get('SELECT * FROM scan_jobs WHERE id = ?', [$jobId]);
@@ -716,35 +845,8 @@ final class Scanner
         }
 
         $now = gmdate('Y-m-d H:i:s');
-        $targetIps = [];
-        $targetName = $job['target'];
-        $targetSubnet = null;
-        $isCustomPool = str_starts_with($job['target'], 'custom:');
-
-        $customParams = null;
-        if ($job['scan_type'] === 'custom' && !empty($job['scan_params'])) {
-            $decoded = json_decode((string) $job['scan_params'], true);
-            if (is_array($decoded)) {
-                $customParams = ScanProfile::normalize($decoded);
-            }
-        }
-
-        if ($isCustomPool) {
-            $targetSubnet = Database::get('SELECT * FROM subnets WHERE cidr = ?', [$job['target']]);
-            if ($targetSubnet) {
-                $targetName = "Pool '{$targetSubnet['name']}'";
-                $targetIps = array_column(Database::all('SELECT ip FROM ip_addresses WHERE subnet_id = ?', [$targetSubnet['id']]), 'ip');
-            }
-        } elseif (str_contains($job['target'], '/')) {
-            $targetSubnet = Database::get('SELECT * FROM subnets WHERE cidr = ?', [$job['target']]);
-            if ($targetSubnet) {
-                $targetName = "Subnet '{$targetSubnet['name']}'";
-            }
-            $targetIps = IpUtils::expandCidr($job['target']);
-        } else {
-            $targetIps = [$job['target']];
-            $targetSubnet = Database::get('SELECT * FROM subnets WHERE id = (SELECT subnet_id FROM ip_addresses WHERE ip = ? LIMIT 1)', [$job['target']]);
-        }
+        ['ips' => $targetIps, 'name' => $targetName, 'subnet' => $targetSubnet, 'isCustomPool' => $isCustomPool] = self::resolveTarget($job['target']);
+        $customParams = self::customParams($job);
 
         if (empty($targetIps)) {
             Database::run(
@@ -773,7 +875,7 @@ final class Scanner
                 $text .= count($chunk) === 1 ? " (scanning {$chunk[0]})" : " (scanning {$chunk[0]} - " . end($chunk) . ')';
                 Database::run('UPDATE scan_jobs SET progress = ?, progress_text = ? WHERE id = ?', [$pct, $text, $jobId]);
 
-                self::executeChunk($jobId, $chunk, $job['scan_type'], $targetSubnet, $isCustomPool, false, $customParams);
+                self::executeChunk($jobId, $chunk, $job['scan_type'], $targetSubnet, $isCustomPool, $customParams);
                 $completed++;
             }
 
@@ -795,14 +897,15 @@ final class Scanner
         }
     }
 
-    private static function buildResultSummary(array $targetIps, string $targetName, int $jobId): array
+    public static function buildResultSummary(array $targetIps, string $targetName, int $jobId, ?string $nmapOutput = null): array
     {
         $hosts = [];
         $upCount = 0;
         $portCount = 0;
         $osCounts = [];
-        $nmapOutput = self::$nmapOutputBuffer[$jobId] ?? '';
-        unset(self::$nmapOutputBuffer[$jobId]);
+        if ($nmapOutput === null) {
+            $nmapOutput = self::takeNmapOutput($jobId);
+        }
 
         foreach ($targetIps as $ip) {
             $rec = Database::get('SELECT id, ip, hostname, status, os, open_ports, latency, scan_reason, last_seen FROM ip_addresses WHERE ip = ?', [$ip]);

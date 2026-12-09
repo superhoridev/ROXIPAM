@@ -4,6 +4,8 @@ declare(strict_types=1);
 
 require dirname(__DIR__) . '/bootstrap.php';
 
+use App\Scanner\FanOut;
+use App\Scanner\NodeInfo;
 use App\Scanner\Scanner;
 use App\Support\Database;
 use App\Support\IpUtils;
@@ -21,8 +23,11 @@ echo "  poll={$poll}s  stuck_timeout={$stuckTimeoutMin}m  fork=" . ($canFork ? '
 echo "================================================\n";
 
 Database::run(
-    "UPDATE scan_jobs SET status = 'failed', error_message = 'Scan interrupted (worker restarted)', completed_at = UTC_TIMESTAMP() WHERE status = 'running'"
+    "UPDATE scan_jobs SET status = 'failed', error_message = 'Scan interrupted (worker restarted)', completed_at = UTC_TIMESTAMP() WHERE status = 'running' AND multi_node = 0"
 );
+FanOut::failLocalRunning('Local scan interrupted (worker restarted)');
+Database::run("UPDATE scan_jobs SET status = 'running' WHERE status = 'reconciling' AND multi_node = 1");
+$localCapabilities = json_encode(NodeInfo::capabilities(), JSON_UNESCAPED_SLASHES);
 
 $running = true;
 if (function_exists('pcntl_signal')) {
@@ -38,7 +43,10 @@ if (function_exists('pcntl_signal')) {
 while ($running) {
     try {
         reapChildren($children, $canFork);
+        heartbeatLocalNode($localCapabilities);
         recoverStuckScans($stuckTimeoutMin, $children);
+        FanOut::timeoutStale($stuckTimeoutMin);
+        FanOut::finalizeReady();
         enqueueAutoScans();
         processQueue($children, $canFork);
     } catch (\Throwable $e) {
@@ -68,7 +76,7 @@ function reapChildren(array &$children, bool $canFork): void
 
 function recoverStuckScans(int $timeoutMin, array $children): void
 {
-    $stuck = Database::all("SELECT * FROM scan_jobs WHERE status IN ('pending','running')");
+    $stuck = Database::all("SELECT * FROM scan_jobs WHERE status IN ('pending','running') AND multi_node = 0");
     foreach ($stuck as $job) {
         $ref = $job['started_at'] ?: $job['created_at'] ?? gmdate('Y-m-d H:i:s');
         $elapsedMin = (time() - strtotime($ref . ' UTC')) / 60;
@@ -81,6 +89,14 @@ function recoverStuckScans(int $timeoutMin, array $children): void
             );
         }
     }
+}
+
+function heartbeatLocalNode(string $capabilities): void
+{
+    Database::run(
+        'UPDATE scanner_nodes SET last_heartbeat_at = UTC_TIMESTAMP(), version = ?, capabilities = ? WHERE is_local = 1',
+        [NodeInfo::VERSION, $capabilities]
+    );
 }
 
 function enqueueAutoScans(): void
@@ -137,6 +153,22 @@ function processQueue(array &$children, bool $canFork): void
 
     if ($canFork) {
         while (count($children) < $maxConcurrent) {
+            $assignment = FanOut::claimLocal();
+            if ($assignment) {
+                Database::disconnect();
+                $pid = pcntl_fork();
+                if ($pid === -1) {
+                    echo "[Worker] fork() failed; running assignment #{$assignment['id']} inline\n";
+                    FanOut::runLocalAssignment((int) $assignment['id']);
+                } elseif ($pid === 0) {
+                    FanOut::runLocalAssignment((int) $assignment['id']);
+                    exit(0);
+                } else {
+                    $children[$pid] = (int) $assignment['job_id'];
+                    echo "[Worker] Started local assignment #{$assignment['id']} of multi-node scan #{$assignment['job_id']} in child pid {$pid}\n";
+                }
+                continue;
+            }
             $job = claimNextPending();
             if (!$job) {
                 break;
@@ -160,8 +192,14 @@ function processQueue(array &$children, bool $canFork): void
         }
     } else {
 
-        $running = (int) Database::scalar("SELECT COUNT(*) FROM scan_jobs WHERE status = 'running'", [], 0);
+        $running = (int) Database::scalar("SELECT COUNT(*) FROM scan_jobs WHERE status = 'running' AND multi_node = 0", [], 0);
         if ($running >= $maxConcurrent) {
+            return;
+        }
+        $assignment = FanOut::claimLocal();
+        if ($assignment) {
+            echo "[Worker] Running local assignment #{$assignment['id']} of multi-node scan #{$assignment['job_id']} synchronously\n";
+            FanOut::runLocalAssignment((int) $assignment['id']);
             return;
         }
         $job = claimNextPending();
@@ -174,7 +212,7 @@ function processQueue(array &$children, bool $canFork): void
 
 function claimNextPending(): ?array
 {
-    $job = Database::get("SELECT * FROM scan_jobs WHERE status = 'pending' ORDER BY id ASC LIMIT 1");
+    $job = Database::get("SELECT * FROM scan_jobs WHERE status = 'pending' AND multi_node = 0 ORDER BY id ASC LIMIT 1");
     if (!$job) {
         return null;
     }

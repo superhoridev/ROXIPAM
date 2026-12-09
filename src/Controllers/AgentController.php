@@ -1,0 +1,299 @@
+<?php
+
+namespace App\Controllers;
+
+use App\Scanner\FanOut;
+use App\Scanner\Scanner;
+use App\Support\Audit;
+use App\Support\Database;
+use App\Support\Http;
+use App\Support\IpUtils;
+use App\Support\RateLimiter;
+
+final class AgentController
+{
+    private const MAX_BODY_BYTES = 4_000_000;
+    private const MAX_OBSERVATIONS = 1024;
+    private const MAX_PORTS = 512;
+    private const RATE_WINDOW = 60;
+    private const RATE_MAX = 120;
+
+    private function node(): array
+    {
+        $ip = Http::ip();
+        $lockKey = 'agent-auth:' . $ip;
+        if (!RateLimiter::check($lockKey)['allowed']) {
+            Http::error('Too many failed agent authentications', 429);
+        }
+
+        $token = null;
+        $auth = Http::header('Authorization') ?? ($_SERVER['REDIRECT_HTTP_AUTHORIZATION'] ?? null);
+        if ($auth && preg_match('/^Bearer\s+(\S+)$/i', $auth, $m)) {
+            $token = $m[1];
+        }
+        $token ??= Http::header('X-Agent-Token');
+        $node = null;
+        if ($token !== null && strlen($token) >= 20 && strlen($token) <= 200) {
+            $node = Database::get(
+                'SELECT * FROM scanner_nodes WHERE token_hash = ? AND is_local = 0',
+                [hash('sha256', $token)]
+            );
+        }
+        if (!$node || !(int) $node['enabled']) {
+            RateLimiter::recordFailure($lockKey);
+            Http::error($node ? 'Scanner node is disabled' : 'Invalid scanner token', $node ? 403 : 401);
+        }
+        RateLimiter::clear($lockKey);
+
+        $this->throttle((int) $node['id']);
+        if ((int) ($_SERVER['CONTENT_LENGTH'] ?? 0) > self::MAX_BODY_BYTES) {
+            Http::error('Payload too large', 413);
+        }
+        Database::run(
+            'UPDATE scanner_nodes SET last_heartbeat_at = UTC_TIMESTAMP(), last_ip = ? WHERE id = ?',
+            [substr($ip, 0, 45), $node['id']]
+        );
+        return $node;
+    }
+
+    private function throttle(int $nodeId): void
+    {
+        $dir = base_path('storage/cache/agent-rate');
+        if (!is_dir($dir)) {
+            @mkdir($dir, 0770, true);
+        }
+        $fh = @fopen("{$dir}/{$nodeId}.json", 'c+');
+        if (!$fh) {
+            return;
+        }
+        flock($fh, LOCK_EX);
+        $data = json_decode((string) stream_get_contents($fh), true);
+        $now = time();
+        if (!is_array($data) || ($now - (int) ($data['start'] ?? 0)) >= self::RATE_WINDOW) {
+            $data = ['start' => $now, 'count' => 0];
+        }
+        $data['count']++;
+        ftruncate($fh, 0);
+        rewind($fh);
+        fwrite($fh, json_encode($data));
+        flock($fh, LOCK_UN);
+        fclose($fh);
+        if ($data['count'] > self::RATE_MAX) {
+            header('Retry-After: ' . max(1, self::RATE_WINDOW - ($now - $data['start'])));
+            Http::error('Rate limit exceeded', 429);
+        }
+    }
+
+    public function heartbeat(): void
+    {
+        $node = $this->node();
+        $caps = Http::input('capabilities', []);
+        $clean = [];
+        if (is_array($caps)) {
+            foreach (array_slice($caps, 0, 20, true) as $k => $v) {
+                if (is_string($k) && preg_match('/^[a-z0-9_]{1,32}$/', $k) && (is_scalar($v) || $v === null)) {
+                    $clean[$k] = is_string($v) ? substr($v, 0, 120) : $v;
+                }
+            }
+        }
+        $version = substr(preg_replace('/[^0-9A-Za-z.\-+]/', '', (string) Http::input('version', '')), 0, 32);
+        Database::run(
+            'UPDATE scanner_nodes SET version = COALESCE(?, version), capabilities = COALESCE(?, capabilities) WHERE id = ?',
+            [$version ?: null, $clean ? json_encode($clean, JSON_UNESCAPED_SLASHES) : null, $node['id']]
+        );
+        Http::json(['ok' => true, 'node' => ['id' => (int) $node['id'], 'name' => $node['name'], 'kind' => $node['kind']]]);
+    }
+
+    public function claim(): void
+    {
+        $node = $this->node();
+        $claimed = FanOut::claimFor($node);
+        if ($claimed === null) {
+            Http::json(['assignment' => null]);
+        }
+        ['assignment' => $a, 'job' => $job, 'ips' => $ips] = $claimed;
+        Http::json(['assignment' => [
+            'id' => (int) $a['id'],
+            'job_id' => (int) $job['id'],
+            'target' => $job['target'],
+            'ips' => array_values($ips),
+            'scan_type' => $job['scan_type'],
+            'scan_params' => Scanner::customParams($job),
+            'chunk_size' => max(1, (int) env('SCAN_CHUNK_SIZE', 16)),
+            'context' => [
+                'customPorts' => Database::all('SELECT port, service, product FROM custom_ports'),
+            ],
+        ]]);
+    }
+
+    private function assignment(array $node): array
+    {
+        $id = (int) Http::input('assignment_id', 0);
+        $a = $id > 0 ? Database::get('SELECT * FROM scan_assignments WHERE id = ?', [$id]) : null;
+        if (!$a || (int) $a['node_id'] !== (int) $node['id']) {
+            Http::error('Assignment not found for this node', 404);
+        }
+        if ($a['status'] !== 'running') {
+            Http::error("Assignment is {$a['status']}", 409);
+        }
+        return $a;
+    }
+
+    public function progress(): void
+    {
+        $node = $this->node();
+        $a = $this->assignment($node);
+        $done = (int) Http::input('ips_done', 0);
+        $total = (int) $a['ips_total'];
+        FanOut::recordProgress($a, min($done, $total), $total, (string) Http::input('text', ''));
+        Http::json(['ok' => true]);
+    }
+
+    public function results(): void
+    {
+        $node = $this->node();
+        $a = $this->assignment($node);
+        $job = Database::get('SELECT * FROM scan_jobs WHERE id = ?', [$a['job_id']]);
+        $targetIps = array_flip(Scanner::resolveTarget($job['target'])['ips']);
+        $allowed = FanOut::allowedSubnets($node);
+
+        $raw = Http::input('observations', []);
+        if (!is_array($raw) || count($raw) > self::MAX_OBSERVATIONS) {
+            Http::error('observations must be an array of at most ' . self::MAX_OBSERVATIONS . ' items', 422);
+        }
+        $clean = [];
+        foreach (array_values($raw) as $i => $o) {
+            $err = null;
+            $obs = is_array($o) ? $this->validateObservation($o, $err) : null;
+            if ($obs === null) {
+                Http::error("observations[{$i}]: " . ($err ?? 'must be an object'), 422);
+            }
+            if (!isset($targetIps[$obs['ip']])) {
+                $this->rejectOutOfScope($node, $a, $obs['ip'], 'not part of the assignment target');
+            }
+            if (!FanOut::allowsIp($allowed, $obs['ip'])) {
+                $this->rejectOutOfScope($node, $a, $obs['ip'], 'outside the node allowlist');
+            }
+            $clean[$obs['ip']] = $obs;
+        }
+
+        FanOut::storeObservations($a, array_values($clean));
+        $done = Http::input('ips_done');
+        if ($done !== null) {
+            FanOut::recordProgress($a, min((int) $done, (int) $a['ips_total']), (int) $a['ips_total'], (string) Http::input('text', ''));
+        }
+
+        $error = Http::input('error');
+        if (Http::input('done') === true || $error !== null) {
+            $output = Http::input('nmap_output');
+            $status = $error !== null ? 'failed' : 'completed';
+            FanOut::finishAssignment((int) $a['id'], $status, $error !== null ? substr((string) $error, 0, 2000) : null, is_string($output) ? $output : null);
+            Http::json(['ok' => true, 'accepted' => count($clean), 'status' => $status]);
+        }
+        Http::json(['ok' => true, 'accepted' => count($clean)]);
+    }
+
+    private function rejectOutOfScope(array $node, array $a, string $ip, string $why): never
+    {
+        Audit::log(null, 'agent:' . $node['name'], 'scanner.results_rejected', $ip, ['assignment' => (int) $a['id'], 'reason' => $why]);
+        Http::error("IP {$ip} is {$why}", 422);
+    }
+
+    private function validateObservation(array $o, ?string &$err): ?array
+    {
+        $ip = (string) ($o['ip'] ?? '');
+        if (!IpUtils::isValidIPv4($ip)) {
+            $err = 'invalid ip';
+            return null;
+        }
+        $status = $o['status'] ?? null;
+        if (!in_array($status, ['up', 'down'], true)) {
+            $err = 'status must be up or down';
+            return null;
+        }
+        $latency = $o['latency'] ?? null;
+        if ($latency !== null && (!is_int($latency) || $latency < 0 || $latency > 600000)) {
+            $err = 'latency must be null or an integer of milliseconds';
+            return null;
+        }
+        $ports = $o['ports'] ?? [];
+        if (!is_array($ports) || count($ports) > self::MAX_PORTS) {
+            $err = 'ports must be an array of at most ' . self::MAX_PORTS . ' items';
+            return null;
+        }
+        $cleanPorts = [];
+        foreach ($ports as $p) {
+            $num = is_array($p) ? ($p['port'] ?? null) : null;
+            $proto = is_array($p) ? ($p['proto'] ?? 'tcp') : null;
+            if (!is_int($num) || $num < 1 || $num > 65535 || !in_array($proto, ['tcp', 'udp'], true)) {
+                $err = 'each port needs an integer port 1-65535 and proto tcp|udp';
+                return null;
+            }
+            $cp = ['port' => $num, 'proto' => $proto];
+            foreach (['service', 'product', 'version', 'extrainfo', 'banner'] as $f) {
+                if (isset($p[$f])) {
+                    if (!is_scalar($p[$f])) {
+                        $err = "port.{$f} must be a string";
+                        return null;
+                    }
+                    $cp[$f] = mb_substr((string) $p[$f], 0, 255);
+                } elseif ($f !== 'banner') {
+                    $cp[$f] = '';
+                }
+            }
+            $cleanPorts[] = $cp;
+        }
+        $os = (string) ($o['os'] ?? 'unknown');
+        if (!preg_match('/^[a-z0-9_.\- ]{1,64}$/i', $os)) {
+            $os = 'unknown';
+        }
+        $confidence = [];
+        if (isset($o['confidence']) && is_array($o['confidence'])) {
+            foreach (array_slice($o['confidence'], 0, 16, true) as $k => $v) {
+                if (is_string($k) && (is_int($v) || is_bool($v))) {
+                    $confidence[substr($k, 0, 32)] = $v;
+                }
+            }
+        }
+        return [
+            'ip' => $ip,
+            'status' => $status,
+            'hostname' => mb_substr((string) (is_scalar($o['hostname'] ?? '') ? ($o['hostname'] ?? '') : ''), 0, 255),
+            'ports' => $cleanPorts,
+            'latency' => $latency,
+            'os' => strtolower($os),
+            'reason' => mb_substr((string) (is_scalar($o['reason'] ?? '') ? ($o['reason'] ?? '') : ''), 0, 191),
+            'confidence' => $confidence,
+        ];
+    }
+
+    public function bundle(): void
+    {
+        $this->node();
+        $files = [
+            'bin/agent.php', 'deploy/roxipam-agent.service', 'src/Support/helpers.php', 'src/Support/IpUtils.php',
+            'src/Scanner/Scanner.php', 'src/Scanner/ScanProfile.php', 'src/Scanner/UdpScanner.php',
+            'src/Scanner/RipeAtlas.php', 'src/Scanner/NodeInfo.php',
+        ];
+        $base = (string) tempnam(sys_get_temp_dir(), 'agent');
+        @unlink($base);
+        $tmp = $base . '.tar';
+        try {
+            $tar = new \PharData($tmp);
+            foreach ($files as $f) {
+                $tar->addFile(base_path($f), $f);
+            }
+            $gz = $tar->compress(\Phar::GZ);
+            $gzPath = $gz->getPath();
+            unset($tar, $gz);
+            $body = (string) file_get_contents($gzPath);
+            @unlink($gzPath);
+        } finally {
+            @unlink($tmp);
+        }
+        Http::send($body, 'application/gzip', [
+            'Content-Disposition' => 'attachment; filename="roxipam-agent.tar.gz"',
+            'Content-Length' => (string) strlen($body),
+        ]);
+    }
+}

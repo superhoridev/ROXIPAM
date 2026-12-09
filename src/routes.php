@@ -38,6 +38,20 @@ $router->post('/api/scans', 'ScanController@store');
 $router->get('/api/scans', 'ScanController@index');
 $router->get('/api/scans/(\d+)/stream', 'ScanController@stream');
 $router->get('/api/scans/(\d+)', 'ScanController@show');
+$router->get('/api/scans/(\d+)/comparison', 'ScanController@comparison');
+
+$router->get('/api/scanners', 'ScannerController@index');
+$router->post('/api/scanners', 'ScannerController@store');
+$router->put('/api/scanners/(\d+)', 'ScannerController@update');
+$router->post('/api/scanners/(\d+)/rotate', 'ScannerController@rotate');
+$router->post('/api/scanners/(\d+)/revoke', 'ScannerController@revoke');
+$router->delete('/api/scanners/(\d+)', 'ScannerController@destroy');
+
+$router->post('/api/agent/heartbeat', 'AgentController@heartbeat');
+$router->post('/api/agent/claim', 'AgentController@claim');
+$router->post('/api/agent/progress', 'AgentController@progress');
+$router->post('/api/agent/results', 'AgentController@results');
+$router->get('/api/agent/bundle', 'AgentController@bundle');
 
 $router->get('/api/dashboard/client', 'DashboardController@client');
 $router->get('/api/dashboard/activity', 'DashboardController@activity');
@@ -146,6 +160,7 @@ $router->get('/tags', 'FrontendController@tags');
 $router->get('/audit', 'FrontendController@audit');
 $router->get('/virtualizor', 'FrontendController@virtualizor');
 $router->get('/branding', 'FrontendController@branding');
+$router->get('/scanners', 'FrontendController@scanners');
 $router->get('/ip/detail', 'FrontendController@ipDetail');
 
 $router->set404(function () {

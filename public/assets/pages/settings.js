@@ -13,6 +13,7 @@
             <div class="field"><label>Default Scan Type</label>${sel('s_default_scan_type', S.default_scan_type || 'standard', [['quick', 'Quick'], ['standard', 'Standard'], ['deep', 'Deep']])}</div>
             <div class="field"><label>Max Concurrent Scans</label><input class="input" type="number" id="s_max_concurrent_scans" value="${esc(S.max_concurrent_scans || '3')}" min="1" max="20"></div>
             <div class="field"><label>Scan Timeout (minutes)</label><input class="input" type="number" id="s_scan_timeout" value="${esc(S.scan_timeout || '30')}"></div>
+            <div class="field"><label>Multi-node Consensus</label>${sel('s_scanner_consensus', S.scanner_consensus || 'majority', [['majority', 'Majority (local breaks ties)'], ['any', 'Any node sees it up'], ['local_authoritative', 'Local authoritative (others annotate)']])}<small>How results from several scanner nodes become the final IP status.</small></div>
           </div></div>
           <div class="panel"><div class="panel-head"><div class="panel-title"><i class="fa-solid fa-clock"></i> Automation</div></div><div class="panel-body">
             <div class="field"><label class="check-opt"><input type="checkbox" id="s_auto_scan_enabled" ${bool(S.auto_scan_enabled) ? 'checked' : ''}> Enable automatic scans</label></div>
@@ -92,6 +93,7 @@
       default_scan_type: g('s_default_scan_type').value,
       max_concurrent_scans: g('s_max_concurrent_scans').value,
       scan_timeout: g('s_scan_timeout').value,
+      scanner_consensus: g('s_scanner_consensus').value,
       auto_scan_enabled: g('s_auto_scan_enabled').checked,
       auto_scan_interval: g('s_auto_scan_interval').value,
       auto_scan_time: g('s_auto_scan_time').value,

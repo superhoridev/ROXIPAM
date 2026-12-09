@@ -1,0 +1,526 @@
+<?php
+
+namespace App\Scanner;
+
+use App\Support\Audit;
+use App\Support\Database;
+use App\Support\IpUtils;
+use App\Support\Settings;
+use InvalidArgumentException;
+
+final class FanOut
+{
+    public const ACTIVE = ['pending', 'running'];
+    public const TERMINAL = ['completed', 'failed', 'timeout', 'cancelled'];
+    public const OUTPUT_CAP = 1_000_000;
+
+    public static function localNode(): ?array
+    {
+        return Database::get('SELECT * FROM scanner_nodes WHERE is_local = 1 ORDER BY id LIMIT 1');
+    }
+
+    public static function localNodeId(): ?int
+    {
+        $id = Database::scalar('SELECT id FROM scanner_nodes WHERE is_local = 1 ORDER BY id LIMIT 1');
+        return $id === null ? null : (int) $id;
+    }
+
+    public static function allowedSubnets(array $node): array
+    {
+        $decoded = json_decode((string) ($node['allowed_subnets'] ?? ''), true);
+        return is_array($decoded) ? array_values(array_filter($decoded, 'is_string')) : [];
+    }
+
+    public static function allowsIp(array $allowed, string $ip): bool
+    {
+        if ($allowed === []) {
+            return true;
+        }
+        foreach ($allowed as $cidr) {
+            if (str_contains($cidr, '/') ? IpUtils::ipInSubnet($ip, $cidr) : $cidr === $ip) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    public static function allowsIps(array $node, array $ips): bool
+    {
+        $allowed = self::allowedSubnets($node);
+        if ($allowed === []) {
+            return true;
+        }
+        foreach ($ips as $ip) {
+            if (!self::allowsIp($allowed, $ip)) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    public static function needsPrivilege(?array $customParams): bool
+    {
+        if ($customParams === null) {
+            return false;
+        }
+        return Scanner::argsNeedPrivilege(ScanProfile::buildArgs($customParams, '/dev/null', []));
+    }
+
+    public static function createJob(string $target, string $type, ?string $paramsJson, array $nodeIds, ?int $userId): array
+    {
+        $nodeIds = array_values(array_unique(array_map('intval', $nodeIds)));
+        if ($nodeIds === []) {
+            throw new InvalidArgumentException('Select at least one scanner node');
+        }
+        $resolved = Scanner::resolveTarget($target);
+        if ($resolved['ips'] === []) {
+            throw new InvalidArgumentException('Target has no IPs to scan');
+        }
+        $params = $paramsJson !== null ? ScanProfile::normalize((array) json_decode($paramsJson, true)) : null;
+
+        $nodes = [];
+        foreach ($nodeIds as $id) {
+            $node = Database::get('SELECT * FROM scanner_nodes WHERE id = ?', [$id]);
+            if (!$node) {
+                throw new InvalidArgumentException("Scanner node #{$id} does not exist");
+            }
+            if (!(int) $node['enabled'] || (!(int) $node['is_local'] && empty($node['token_hash']))) {
+                throw new InvalidArgumentException("Scanner node '{$node['name']}' is disabled or revoked");
+            }
+            if (!self::allowsIps($node, $resolved['ips'])) {
+                throw new InvalidArgumentException("Target {$target} is outside the allowlist of scanner node '{$node['name']}'");
+            }
+            if (!(int) $node['is_local'] && self::needsPrivilege($params)) {
+                $caps = json_decode((string) ($node['capabilities'] ?? ''), true);
+                if (is_array($caps) && empty($caps['privileged'])) {
+                    throw new InvalidArgumentException("Scanner node '{$node['name']}' cannot run privileged nmap scans (SYN/ACK/FIN, -O, ICMP discovery)");
+                }
+            }
+            $nodes[] = $node;
+        }
+
+        $mode = Consensus::normalizeMode(Settings::get('scanner_consensus'));
+        return Database::transaction(function () use ($target, $type, $paramsJson, $userId, $mode, $nodes, $resolved) {
+            $jobId = Database::run(
+                'INSERT INTO scan_jobs (target, scan_type, created_by, scan_params, multi_node, consensus) VALUES (?, ?, ?, ?, 1, ?)',
+                [$target, $type, $userId, $paramsJson, $mode]
+            )->lastInsertRowid;
+            foreach ($nodes as $node) {
+                Database::run(
+                    'INSERT INTO scan_assignments (job_id, node_id, ips_total, progress_text) VALUES (?, ?, ?, ?)',
+                    [$jobId, $node['id'], count($resolved['ips']), 'Waiting for node']
+                );
+            }
+            return Database::get('SELECT * FROM scan_jobs WHERE id = ?', [$jobId]);
+        });
+    }
+
+    public static function claimFor(array $node): ?array
+    {
+        $candidates = Database::all(
+            "SELECT a.* FROM scan_assignments a JOIN scan_jobs j ON j.id = a.job_id
+             WHERE a.node_id = ? AND a.status IN ('pending','running') AND j.status IN ('pending','running')
+             ORDER BY (a.status = 'running') DESC, a.id ASC LIMIT 5",
+            [$node['id']]
+        );
+        foreach ($candidates as $a) {
+            $job = Database::get('SELECT * FROM scan_jobs WHERE id = ?', [$a['job_id']]);
+            $resolved = Scanner::resolveTarget($job['target']);
+            if (!self::allowsIps($node, $resolved['ips'])) {
+                self::finishAssignment((int) $a['id'], 'failed', 'Target is outside this node\'s allowlist');
+                continue;
+            }
+            if ($a['status'] === 'pending') {
+                $claimed = Database::run(
+                    "UPDATE scan_assignments SET status = 'running', started_at = UTC_TIMESTAMP(), updated_at = UTC_TIMESTAMP(), progress_text = 'Claimed' WHERE id = ? AND status = 'pending'",
+                    [$a['id']]
+                );
+                if ($claimed->changes !== 1) {
+                    continue;
+                }
+            } else {
+                Database::run("UPDATE scan_assignments SET progress = 0, ips_done = 0, updated_at = UTC_TIMESTAMP(), progress_text = 'Re-claimed after node restart' WHERE id = ?", [$a['id']]);
+            }
+            self::refreshJob((int) $a['job_id']);
+            $a = Database::get('SELECT * FROM scan_assignments WHERE id = ?', [$a['id']]);
+            return ['assignment' => $a, 'job' => $job, 'ips' => $resolved['ips']];
+        }
+        return null;
+    }
+
+    public static function claimLocal(): ?array
+    {
+        $node = self::localNode();
+        if (!$node) {
+            return null;
+        }
+        $a = Database::get(
+            "SELECT a.* FROM scan_assignments a JOIN scan_jobs j ON j.id = a.job_id
+             WHERE a.node_id = ? AND a.status = 'pending' AND j.status IN ('pending','running') ORDER BY a.id ASC LIMIT 1",
+            [$node['id']]
+        );
+        if (!$a) {
+            return null;
+        }
+        $claimed = Database::run(
+            "UPDATE scan_assignments SET status = 'running', started_at = UTC_TIMESTAMP(), updated_at = UTC_TIMESTAMP(), progress_text = 'Claimed by local worker' WHERE id = ? AND status = 'pending'",
+            [$a['id']]
+        );
+        if ($claimed->changes !== 1) {
+            return null;
+        }
+        self::refreshJob((int) $a['job_id']);
+        return $a;
+    }
+
+    public static function runLocalAssignment(int $assignmentId): void
+    {
+        $a = Database::get('SELECT * FROM scan_assignments WHERE id = ?', [$assignmentId]);
+        if (!$a || $a['status'] !== 'running') {
+            return;
+        }
+        $jobId = (int) $a['job_id'];
+        try {
+            $job = Database::get('SELECT * FROM scan_jobs WHERE id = ?', [$jobId]);
+            $resolved = Scanner::resolveTarget($job['target']);
+            if ($resolved['ips'] === []) {
+                throw new \RuntimeException('Target has no IPs to scan');
+            }
+            $chunkSize = (int) env('SCAN_CHUNK_SIZE', 16);
+            $aborted = false;
+            Scanner::observeTargets($jobId, $resolved['ips'], $job['scan_type'], Scanner::customParams($job), Scanner::localContext(), $chunkSize,
+                function (array $chunk, array $observations, int $done, int $total) use ($a, &$aborted): bool {
+                    $status = Database::scalar('SELECT status FROM scan_assignments WHERE id = ?', [$a['id']]);
+                    if ($status !== 'running') {
+                        $aborted = true;
+                        return false;
+                    }
+                    self::storeObservations($a, $observations);
+                    self::recordProgress($a, $done, $total, "Scanned {$done}/{$total} IPs (last: " . end($chunk) . ')');
+                    return true;
+                }
+            );
+            if (!$aborted) {
+                self::finishAssignment($assignmentId, 'completed', null, Scanner::takeNmapOutput($jobId));
+            }
+        } catch (\Throwable $e) {
+            echo "[FanOut] local assignment #{$assignmentId} failed: {$e->getMessage()}\n";
+            self::finishAssignment($assignmentId, 'failed', $e->getMessage(), Scanner::takeNmapOutput($jobId));
+        }
+    }
+
+    public static function recordProgress(array $a, int $done, int $total, string $text): void
+    {
+        $pct = $total > 0 ? (int) floor(($done / $total) * 100) : 0;
+        Database::run(
+            "UPDATE scan_assignments SET progress = ?, ips_done = ?, ips_total = ?, progress_text = ?, updated_at = UTC_TIMESTAMP() WHERE id = ? AND status = 'running'",
+            [min(100, max(0, $pct)), max(0, $done), max(0, $total), substr($text, 0, 255), $a['id']]
+        );
+        self::refreshJob((int) $a['job_id']);
+    }
+
+    public static function storeObservations(array $a, array $observations): void
+    {
+        if ($observations === []) {
+            return;
+        }
+        Database::transaction(function () use ($a, $observations) {
+            foreach ($observations as $o) {
+                Database::run(
+                    'INSERT INTO scan_observations (job_id, assignment_id, node_id, ip, status, hostname, ports, latency, os, reason, confidence, observed_at)
+                     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, UTC_TIMESTAMP())
+                     ON DUPLICATE KEY UPDATE status = VALUES(status), hostname = VALUES(hostname), ports = VALUES(ports), latency = VALUES(latency),
+                        os = VALUES(os), reason = VALUES(reason), confidence = VALUES(confidence), observed_at = VALUES(observed_at)',
+                    [
+                        $a['job_id'], $a['id'], $a['node_id'], $o['ip'], $o['status'], substr((string) ($o['hostname'] ?? ''), 0, 255),
+                        json_encode(array_values($o['ports'] ?? []), JSON_UNESCAPED_SLASHES), $o['latency'] ?? null,
+                        substr((string) ($o['os'] ?? 'unknown'), 0, 64), substr((string) ($o['reason'] ?? ''), 0, 191),
+                        json_encode($o['confidence'] ?? new \stdClass(), JSON_UNESCAPED_SLASHES),
+                    ]
+                );
+            }
+        });
+    }
+
+    public static function finishAssignment(int $assignmentId, string $status, ?string $error = null, ?string $nmapOutput = null): bool
+    {
+        $res = Database::run(
+            "UPDATE scan_assignments SET status = ?, error = ?, completed_at = UTC_TIMESTAMP(), updated_at = UTC_TIMESTAMP(),
+                progress = IF(? = 'completed', 100, progress), progress_text = ?,
+                nmap_output = COALESCE(?, nmap_output)
+             WHERE id = ? AND status IN ('pending','running')",
+            [
+                $status, $error, $status, substr($status === 'completed' ? 'Completed' : ucfirst($status) . ($error ? ": {$error}" : ''), 0, 255),
+                $nmapOutput !== null && $nmapOutput !== '' ? substr($nmapOutput, 0, self::OUTPUT_CAP) : null,
+                $assignmentId,
+            ]
+        );
+        $jobId = Database::scalar('SELECT job_id FROM scan_assignments WHERE id = ?', [$assignmentId]);
+        if ($jobId !== null) {
+            self::refreshJob((int) $jobId);
+        }
+        return $res->changes === 1;
+    }
+
+    public static function cancelForNode(int $nodeId, string $reason): void
+    {
+        foreach (Database::all("SELECT id FROM scan_assignments WHERE node_id = ? AND status IN ('pending','running')", [$nodeId]) as $a) {
+            self::finishAssignment((int) $a['id'], 'cancelled', $reason);
+        }
+    }
+
+    public static function refreshJob(int $jobId): void
+    {
+        $rows = Database::all(
+            'SELECT a.status, a.progress, n.name FROM scan_assignments a JOIN scanner_nodes n ON n.id = a.node_id WHERE a.job_id = ? ORDER BY a.id',
+            [$jobId]
+        );
+        if ($rows === []) {
+            return;
+        }
+        $sum = 0;
+        $done = 0;
+        $started = false;
+        $parts = [];
+        foreach ($rows as $r) {
+            $terminal = in_array($r['status'], self::TERMINAL, true);
+            $sum += $terminal ? 100 : (int) $r['progress'];
+            $done += $terminal ? 1 : 0;
+            $started = $started || $r['status'] !== 'pending';
+            $parts[] = $r['name'] . ' ' . ($r['status'] === 'running' ? (int) $r['progress'] . '%' : $r['status']);
+        }
+        $pct = min(99, (int) floor($sum / count($rows)));
+        $text = substr("[{$done}/" . count($rows) . ' nodes done] ' . implode(', ', $parts), 0, 255);
+        if ($started) {
+            Database::run(
+                "UPDATE scan_jobs SET status = 'running', started_at = COALESCE(started_at, UTC_TIMESTAMP()), progress = ?, progress_text = ? WHERE id = ? AND status IN ('pending','running')",
+                [$pct, $text, $jobId]
+            );
+        } else {
+            Database::run("UPDATE scan_jobs SET progress_text = ? WHERE id = ? AND status = 'pending'", [$text, $jobId]);
+        }
+    }
+
+    public static function timeoutStale(int $timeoutMin): void
+    {
+        $stale = Database::all(
+            "SELECT a.id, a.status, n.name FROM scan_assignments a JOIN scanner_nodes n ON n.id = a.node_id
+             WHERE (a.status = 'pending' AND a.created_at < UTC_TIMESTAMP() - INTERVAL ? MINUTE)
+                OR (a.status = 'running' AND a.updated_at < UTC_TIMESTAMP() - INTERVAL ? MINUTE)",
+            [$timeoutMin, $timeoutMin]
+        );
+        foreach ($stale as $a) {
+            $why = $a['status'] === 'pending'
+                ? "Node '{$a['name']}' did not claim the assignment within {$timeoutMin} minutes"
+                : "Node '{$a['name']}' sent no progress for {$timeoutMin} minutes";
+            echo "[FanOut] Timing out assignment #{$a['id']}: {$why}\n";
+            self::finishAssignment((int) $a['id'], 'timeout', $why);
+        }
+    }
+
+    public static function failLocalRunning(string $reason): void
+    {
+        $local = self::localNodeId();
+        if ($local === null) {
+            return;
+        }
+        foreach (Database::all("SELECT id FROM scan_assignments WHERE node_id = ? AND status = 'running'", [$local]) as $a) {
+            self::finishAssignment((int) $a['id'], 'failed', $reason);
+        }
+    }
+
+    public static function finalizeReady(): void
+    {
+        $ready = Database::all(
+            "SELECT j.id FROM scan_jobs j
+             WHERE j.multi_node = 1 AND j.status IN ('pending','running')
+               AND EXISTS (SELECT 1 FROM scan_assignments a WHERE a.job_id = j.id)
+               AND NOT EXISTS (SELECT 1 FROM scan_assignments a WHERE a.job_id = j.id AND a.status IN ('pending','running'))"
+        );
+        foreach ($ready as $row) {
+            $claimed = Database::run("UPDATE scan_jobs SET status = 'reconciling', progress = 99, progress_text = 'Reconciling node results' WHERE id = ? AND status IN ('pending','running')", [$row['id']]);
+            if ($claimed->changes !== 1) {
+                continue;
+            }
+            try {
+                self::reconcile((int) $row['id']);
+            } catch (\Throwable $e) {
+                echo "[FanOut] reconcile of scan #{$row['id']} failed: {$e->getMessage()}\n";
+                Database::run(
+                    "UPDATE scan_jobs SET status = 'failed', completed_at = UTC_TIMESTAMP(), progress = 100, error_message = ? WHERE id = ?",
+                    ['Reconciliation failed: ' . $e->getMessage(), $row['id']]
+                );
+            }
+        }
+    }
+
+    public static function observationsByIp(int $jobId, ?array $assignmentIds = null): array
+    {
+        $rows = Database::all('SELECT * FROM scan_observations WHERE job_id = ? ORDER BY id', [$jobId]);
+        $byIp = [];
+        foreach ($rows as $r) {
+            if ($assignmentIds !== null && !in_array((int) $r['assignment_id'], $assignmentIds, true)) {
+                continue;
+            }
+            $byIp[$r['ip']][(int) $r['node_id']] = [
+                'status' => $r['status'],
+                'hostname' => $r['hostname'],
+                'ports' => json_decode((string) $r['ports'], true) ?: [],
+                'latency' => $r['latency'] !== null ? (int) $r['latency'] : null,
+                'os' => $r['os'],
+                'reason' => $r['reason'],
+                'confidence' => json_decode((string) $r['confidence'], true) ?: [],
+                'observed_at' => $r['observed_at'],
+            ];
+        }
+        return $byIp;
+    }
+
+    public static function reconcile(int $jobId): void
+    {
+        $job = Database::get('SELECT * FROM scan_jobs WHERE id = ?', [$jobId]);
+        $mode = Consensus::normalizeMode($job['consensus'] ?? null);
+        $assignments = Database::all(
+            'SELECT a.*, n.name AS node_name FROM scan_assignments a JOIN scanner_nodes n ON n.id = a.node_id WHERE a.job_id = ? ORDER BY a.id',
+            [$jobId]
+        );
+        $completedIds = [];
+        $failures = [];
+        $nmapOut = [];
+        $nodesSummary = [];
+        foreach ($assignments as $a) {
+            $nodesSummary[] = ['node_id' => (int) $a['node_id'], 'name' => $a['node_name'], 'status' => $a['status'], 'error' => $a['error']];
+            if ($a['status'] === 'completed') {
+                $completedIds[] = (int) $a['id'];
+            } else {
+                $failures[] = "{$a['node_name']}: {$a['status']}" . ($a['error'] ? " ({$a['error']})" : '');
+            }
+            if (!empty($a['nmap_output'])) {
+                $nmapOut[] = "### node {$a['node_name']}\n" . $a['nmap_output'];
+            }
+        }
+        $now = gmdate('Y-m-d H:i:s');
+        if ($completedIds === []) {
+            Database::run(
+                "UPDATE scan_jobs SET status = 'failed', completed_at = ?, progress = 100, progress_text = 'No scanner node completed', error_message = ? WHERE id = ?",
+                [$now, substr(implode('; ', $failures), 0, 60000), $jobId]
+            );
+            return;
+        }
+
+        $localId = self::localNodeId();
+        $resolved = Scanner::resolveTarget($job['target']);
+        $byIp = self::observationsByIp($jobId, $completedIds);
+
+        $order = array_flip($resolved['ips']);
+        uksort($byIp, static fn ($x, $y) => ($order[$x] ?? PHP_INT_MAX) <=> ($order[$y] ?? PHP_INT_MAX));
+
+        $preScan = [];
+        $hosts = [];
+        $resetIps = [];
+        $disagreements = 0;
+        foreach ($byIp as $ip => $byNode) {
+            $rec = Database::get('SELECT id, ip, status, os FROM ip_addresses WHERE ip = ?', [$ip]);
+            if ($rec) {
+                $preScan[$rec['ip']] = $rec;
+            }
+            $decision = Consensus::decide($byNode, $mode, $localId);
+            $listed = false;
+            foreach ($byNode as $obs) {
+                $listed = $listed || $obs['status'] === 'up' || !empty($obs['confidence']['listed']);
+            }
+            if ($decision['up'] === 0) {
+                $resetIps[] = $ip;
+            }
+            if ($listed) {
+                $hosts[] = Consensus::buildHost($ip, $byNode, $decision, $localId);
+            }
+            if (Consensus::disagrees($byNode)) {
+                $disagreements++;
+            }
+        }
+
+        Scanner::persistResults($jobId, $resetIps, $hosts, $preScan, $resolved['subnet'], $resolved['isCustomPool'], $now);
+
+        $summary = Scanner::buildResultSummary($resolved['ips'], $resolved['name'], $jobId, implode("\n\n", $nmapOut));
+        $summary['consensus'] = $mode;
+        $summary['nodes'] = $nodesSummary;
+        $summary['disagreements'] = $disagreements;
+
+        $text = "[{$resolved['name']}] Multi-node scan complete: " . count($completedIds) . '/' . count($assignments)
+            . " nodes, {$disagreements} disagreements, consensus {$mode}.";
+        Database::run(
+            "UPDATE scan_jobs SET status = 'completed', completed_at = ?, progress = 100, progress_text = ?, result_summary = ?, error_message = ? WHERE id = ?",
+            [$now, substr($text, 0, 255), json_encode($summary), $failures ? implode('; ', $failures) : null, $jobId]
+        );
+        if ($resolved['subnet'] && !empty($resolved['subnet']['id'])) {
+            Database::run('UPDATE subnets SET last_scan_at = ? WHERE id = ?', [$now, $resolved['subnet']['id']]);
+        }
+        Audit::log(null, 'system', 'scan.reconcile', $job['target'], [
+            'jobId' => $jobId, 'consensus' => $mode, 'nodes' => $nodesSummary,
+            'ips' => count($byIp), 'disagreements' => $disagreements,
+        ]);
+    }
+
+    public static function comparison(int $jobId): array
+    {
+        $job = Database::get('SELECT id, target, scan_type, status, consensus, multi_node FROM scan_jobs WHERE id = ?', [$jobId]);
+        $assignments = Database::all(
+            'SELECT a.id, a.node_id, a.status, a.progress, a.progress_text, a.error, a.started_at, a.completed_at, a.ips_done, a.ips_total,
+                    n.name, n.kind, n.is_local
+             FROM scan_assignments a JOIN scanner_nodes n ON n.id = a.node_id WHERE a.job_id = ? ORDER BY n.is_local DESC, n.name',
+            [$jobId]
+        );
+        $mode = Consensus::normalizeMode($job['consensus'] ?? null);
+        $finished = !in_array($job['status'], ['pending', 'running', 'reconciling'], true);
+        $completedNodes = [];
+        foreach ($assignments as $a) {
+            if ($a['status'] === 'completed') {
+                $completedNodes[(int) $a['node_id']] = true;
+            }
+        }
+        $localId = self::localNodeId();
+        $byIp = self::observationsByIp($jobId);
+        $resolved = Scanner::resolveTarget($job['target']);
+        $order = array_flip($resolved['ips']);
+        uksort($byIp, static fn ($x, $y) => ($order[$x] ?? PHP_INT_MAX) <=> ($order[$y] ?? PHP_INT_MAX));
+
+        $rows = [];
+        $quiet = 0;
+        $disagreements = 0;
+        foreach ($byIp as $ip => $byNode) {
+            $voting = $finished ? array_intersect_key($byNode, $completedNodes) : $byNode;
+            $decision = $voting ? Consensus::decide($voting, $mode, $localId) : null;
+            $disagree = Consensus::disagrees($byNode);
+            $interesting = $disagree;
+            foreach ($byNode as $obs) {
+                $interesting = $interesting || $obs['status'] === 'up' || !empty($obs['ports']);
+            }
+            if (!$interesting) {
+                $quiet++;
+                continue;
+            }
+            $disagreements += $disagree ? 1 : 0;
+            $cells = [];
+            foreach ($byNode as $nodeId => $obs) {
+                $cells[(string) $nodeId] = $obs;
+            }
+            $rows[] = [
+                'ip' => $ip,
+                'cells' => $cells,
+                'disagree' => $disagree,
+                'reconciled' => $decision ? $decision + ['ports' => Consensus::mergePorts($voting)] : null,
+            ];
+        }
+
+        return [
+            'job' => $job,
+            'consensus' => $mode,
+            'provisional' => !$finished,
+            'nodes' => $assignments,
+            'rows' => $rows,
+            'quiet' => $quiet,
+            'disagreements' => $disagreements,
+        ];
+    }
+}
