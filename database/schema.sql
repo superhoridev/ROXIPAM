@@ -177,6 +177,59 @@ CREATE TABLE IF NOT EXISTS custom_ports (
     created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
+CREATE TABLE IF NOT EXISTS virtualizor_servers (
+    id                INT AUTO_INCREMENT PRIMARY KEY,
+    source            VARCHAR(8)   NOT NULL DEFAULT 'ui',
+    env_slot          INT          NULL,
+    name              VARCHAR(191) NOT NULL,
+    host              VARCHAR(255) NOT NULL,
+    credentials       TEXT         NULL,
+    created_by        INT          NULL,
+    created_at        DATETIME     NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    updated_at        DATETIME     NULL,
+    last_sync_at      DATETIME     NULL,
+    last_sync_status  VARCHAR(16)  NULL,
+    last_sync_error   VARCHAR(255) NULL,
+    last_sync_summary TEXT         NULL,
+    last_success_at   DATETIME     NULL,
+    failing_since     DATETIME     NULL,
+    vps_count         INT          NULL,
+    UNIQUE KEY uniq_virt_env_slot (env_slot)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+CREATE TABLE IF NOT EXISTS virtualizor_vps (
+    id                 INT AUTO_INCREMENT PRIMARY KEY,
+    server_id          INT          NOT NULL,
+    vpsid              VARCHAR(32)  NOT NULL,
+    vps_name           VARCHAR(64)  NULL,
+    hostname           VARCHAR(255) NULL,
+    state              VARCHAR(24)  NOT NULL DEFAULT 'unknown',
+    suspend_reason     VARCHAR(255) NULL,
+    virt               VARCHAR(16)  NULL,
+    os_name            VARCHAR(128) NULL,
+    os_distro          VARCHAR(64)  NULL,
+    plan_id            VARCHAR(16)  NULL,
+    plan_name          VARCHAR(191) NULL,
+    ram_mb             INT          NULL,
+    cores              INT          NULL,
+    cpu_units          INT          NULL,
+    disk_gb            DECIMAL(12,2) NULL,
+    bandwidth_limit_gb DECIMAL(12,2) NULL,
+    bandwidth_used_gb  DECIMAL(12,2) NULL,
+    owner_uid          VARCHAR(16)  NULL,
+    owner_email        VARCHAR(191) NULL,
+    mac                VARCHAR(64)  NULL,
+    ipv4               TEXT         NULL,
+    ipv6               TEXT         NULL,
+    first_seen_at      DATETIME     NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    last_synced_at     DATETIME     NULL,
+    removed_at         DATETIME     NULL,
+    UNIQUE KEY uniq_virt_vps (server_id, vpsid),
+    KEY idx_virt_vps_state (state),
+    CONSTRAINT fk_virt_vps_server FOREIGN KEY (server_id)
+        REFERENCES virtualizor_servers(id) ON DELETE CASCADE
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
 CREATE INDEX idx_ip_subnet          ON ip_addresses(subnet_id);
 CREATE INDEX idx_ip_status          ON ip_addresses(status);
 CREATE INDEX idx_scan_status        ON scan_jobs(status);

@@ -87,6 +87,8 @@ $addIndex = static function (string $table, string $index, string $definition): 
 };
 $addIndex('scanner_nodes', 'uniq_scanner_pending_token', 'UNIQUE KEY uniq_scanner_pending_token (pending_token_hash)');
 
+App\Virtualizor\Migration::apply(static fn (string $line) => fwrite(STDOUT, $line . "\n"));
+
 if (in_array('--schema-only', $argv, true)) {
     fwrite(STDOUT, "✓ Schema ready (seeding skipped).\n");
     exit(0);

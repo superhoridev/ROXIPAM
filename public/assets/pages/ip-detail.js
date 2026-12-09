@@ -27,6 +27,7 @@
       renderPorts();
       loadHistory();
       loadPingState();
+      loadVps();
     } catch (e) { toast(e.message, 'err'); }
   }
   function renderPorts() {
@@ -36,6 +37,57 @@
     box.innerHTML = '<table class="grid"><thead><tr><th>Port</th><th>Service</th><th>Product</th></tr></thead><tbody>' +
       arr.map(p => `<tr><td class="mono" style="color:var(--cyan)">${p.port}/${esc(p.proto || 'tcp')}</td><td>${esc(p.service || '-')}</td><td class="muted">${esc(p.product || '')} ${esc(p.version || '')}</td></tr>`).join('') +
       '</tbody></table>';
+  }
+  const VPS_STATE = {
+    running: ['badge-green', 'Running'], stopped: ['badge-gray', 'Stopped'], suspended: ['badge-red', 'Suspended'],
+    'network-suspended': ['badge-red', 'Net suspended'], 'bandwidth-suspended': ['badge-amber', 'BW suspended'],
+    locked: ['badge-amber', 'Locked'], rescue: ['badge-magenta', 'Rescue'], unknown: ['badge-gray', 'Unknown'],
+  };
+  async function loadVps() {
+    const panel = document.getElementById('ipd-vps-panel');
+    if (!panel) return;
+    let d;
+    try { d = await API.get('/api/virtualizor/ips/' + id); } catch (e) { return; }
+    if (!d.linked) { panel.style.display = 'none'; return; }
+    panel.style.display = '';
+    const v = d.vps;
+    const gb = n => n == null ? '-' : (Math.round(n * 10) / 10) + ' GB';
+    const ram = mb => mb == null ? '-' : (mb >= 1024 ? (Math.round(mb / 102.4) / 10) + ' GB' : mb + ' MB');
+    let html = '';
+    if (d.orphaned_at) {
+      html += `<div style="border:1px solid rgba(255,138,85,0.4);background:rgba(255,138,85,0.08);padding:12px 14px;margin-bottom:14px;font-size:13px">
+        <span class="badge badge-amber"><i class="fa-solid fa-link-slash"></i>Orphaned</span>
+        <div style="margin-top:8px">${esc(d.server ? d.server.name : (d.server_label || 'The hypervisor'))} no longer reports VPS ${esc(d.vmid)} with this IP (flagged ${fmtRel(d.orphaned_at)}).</div>
+        ${d.can_write ? `<div style="margin-top:10px;display:flex;gap:8px"><button class="btn btn-sm btn-ghost" data-orphan="free">Unlink and free</button><button class="btn btn-sm btn-ghost" data-orphan="unlink">Unlink, keep status</button></div>` : ''}</div>`;
+    }
+    if (!v) {
+      html += `<dl class="kv"><dt>VPS</dt><dd class="mono">${esc(d.vmid)} ${d.vname ? '<span style="color:var(--magenta)">' + esc(d.vname) + '</span>' : ''}</dd>
+        <dt>Server</dt><dd>${esc(d.server ? d.server.name : (d.server_label || '-'))}</dd></dl>
+        <div class="muted mono" style="font-size:11px;margin-top:8px">${!d.server ? 'This link matches no configured Virtualizor server.' : (d.orphaned_at ? 'The VPS was deleted before ROXIPAM kept VPS records, so no details are available.' : 'No VPS record yet. It appears after the next sync.')}</div>`;
+    } else {
+      const [cls, label] = v.removed_at ? ['badge-gray', 'Removed'] : (VPS_STATE[v.state] || VPS_STATE.unknown);
+      const others = (v.ipv4 || []).filter(a => a !== (ip && ip.ip));
+      const bwText = v.bandwidth_limit_gb ? `${gb(v.bandwidth_used_gb)} of ${gb(v.bandwidth_limit_gb)}` : `${gb(v.bandwidth_used_gb)} (unmetered)`;
+      html += `<dl class="kv">
+        <dt>Server</dt><dd><span class="badge badge-blue"><i class="fa-solid fa-server" style="margin-right:5px"></i>${esc(d.server.name)}</span></dd>
+        <dt>VPS</dt><dd><a class="mono" href="${esc(v.link)}" target="_blank" rel="noopener">${esc(v.vpsid)}</a> <span class="muted">${esc(v.vps_name || '')}</span></dd>
+        <dt>Hostname</dt><dd>${esc(v.hostname || '-')}</dd>
+        <dt>State</dt><dd><span class="badge ${cls}">${label}</span>${v.suspend_reason ? `<div class="muted" style="font-size:12px;margin-top:4px">${esc(v.suspend_reason)}</div>` : ''}</dd>
+        <dt>Plan</dt><dd>${esc(v.plan_name || (v.plan_id ? '#' + v.plan_id : '-'))}</dd>
+        <dt>Resources</dt><dd class="mono" style="font-size:12px">${v.cores ?? '-'} vCPU, ${ram(v.ram_mb)} RAM, ${gb(v.disk_gb)} disk</dd>
+        <dt>Bandwidth</dt><dd class="mono" style="font-size:12px">${bwText}</dd>
+        <dt>Owner</dt><dd class="mono" style="font-size:12px">${esc(v.owner_email || '-')}</dd>
+        <dt>OS</dt><dd>${esc(v.os_distro || v.os_name || '-')}${v.virt ? ' <span class="muted mono" style="font-size:11px">' + esc(v.virt) + '</span>' : ''}</dd>
+        ${others.length ? `<dt>Other IPv4</dt><dd class="mono" style="font-size:12px">${others.map(esc).join('<br>')}</dd>` : ''}
+        <dt>IPv6</dt><dd class="mono" style="font-size:12px;color:var(--cyan)">${(v.ipv6 || []).length ? v.ipv6.map(esc).join('<br>') : '<span class="muted">-</span>'}</dd>
+        <dt>Synced</dt><dd>${v.removed_at ? 'removed ' + fmtRel(v.removed_at) : fmtRel(v.last_synced_at)}</dd>
+      </dl>`;
+    }
+    const box = document.getElementById('ipd-vps');
+    box.innerHTML = html;
+    box.querySelectorAll('[data-orphan]').forEach(b => b.onclick = async () => {
+      try { await API.post('/api/virtualizor/orphans/' + id, { action: b.dataset.orphan }); toast('Unlinked', 'ok'); load(); } catch (e) { toast(e.message, 'err'); }
+    });
   }
   async function loadHistory() {
     try {

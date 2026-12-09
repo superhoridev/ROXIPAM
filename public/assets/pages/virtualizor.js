@@ -1,75 +1,322 @@
 'use strict';
 (function () {
+  const page = document.getElementById('virt-page');
+  const canWrite = page.dataset.canWrite === '1';
+  const canExecute = page.dataset.canExecute === '1';
+  const params = new URLSearchParams(location.search);
+  let servers = [];
+  let manage = { enabled: false, reason: '' };
+  let vpsData = { vps: [], orphans: [] };
+  let filter = ['all', 'running', 'stopped', 'suspended', 'orphaned'].includes(params.get('filter')) ? params.get('filter') : 'all';
+  const SUSPENDED = ['suspended', 'network-suspended', 'bandwidth-suspended'];
+
+  const STATE = {
+    running: ['badge-green', 'Running'],
+    stopped: ['badge-gray', 'Stopped'],
+    suspended: ['badge-red', 'Suspended'],
+    'network-suspended': ['badge-red', 'Net suspended'],
+    'bandwidth-suspended': ['badge-amber', 'BW suspended'],
+    locked: ['badge-amber', 'Locked'],
+    rescue: ['badge-magenta', 'Rescue'],
+    unknown: ['badge-gray', 'Unknown'],
+  };
+  function stateBadge(v) {
+    if (v.removed_at) return '<span class="badge badge-gray virt-gone" title="No longer reported by the hypervisor">Removed</span>';
+    const [cls, label] = STATE[v.state] || STATE.unknown;
+    const dot = v.state === 'running' ? '<span class="dot-status up"></span>' : '';
+    return `<span class="badge ${cls}"${v.suspend_reason ? ` title="${esc(v.suspend_reason)}"` : ''}>${dot}${label}</span>`
+      + (v.suspend_reason ? `<div class="virt-sub">${esc(v.suspend_reason)}</div>` : '');
+  }
+  function syncBadge(s) {
+    if (!s.last_sync_status) return '<span class="badge badge-gray">Never</span>';
+    const map = { ok: ['badge-green', 'OK'], partial: ['badge-amber', 'Incomplete'], failed: ['badge-red', 'Failing'] };
+    const [cls, label] = map[s.last_sync_status] || ['badge-gray', s.last_sync_status];
+    return `<span class="badge ${cls}">${label}</span> <span class="mono muted" style="font-size:11px">${fmtRel(s.last_sync_at)}</span>`;
+  }
+  function gb(n) { return n == null ? '-' : (n >= 1024 ? (n / 1024).toFixed(1) + ' TB' : (Math.round(n * 10) / 10) + ' GB'); }
+  function ram(mb) { return mb == null ? '-' : (mb >= 1024 ? (Math.round(mb / 102.4) / 10) + ' GB' : mb + ' MB'); }
+  function bw(v) {
+    if (v.bandwidth_used_gb == null && v.bandwidth_limit_gb == null) return '<span class="muted">-</span>';
+    const used = v.bandwidth_used_gb || 0;
+    const limit = v.bandwidth_limit_gb || 0;
+    if (!limit) return `<div class="virt-bw">${gb(used)} <span class="muted">/ unmetered</span></div>`;
+    const pct = Math.min(100, used / limit * 100);
+    return `<div class="virt-bw">${gb(used)} / ${gb(limit)}<div class="bar"><i class="${pct >= 100 ? 'over' : pct >= 80 ? 'hot' : ''}" style="width:${pct.toFixed(1)}%"></i></div></div>`;
+  }
+  function ipList(v) {
+    const v4 = (v.ipv4 || []).map(a => `<span class="v4">${esc(a)}</span>`);
+    const v6 = (v.ipv6 || []).map(a => `<span class="v6" title="IPv6 (kept on the VPS record; ROXIPAM's IPAM is IPv4-only)">${esc(a)}</span>`);
+    return v4.length + v6.length ? `<div class="virt-ips">${v4.join('')}${v6.join('')}</div>` : '<span class="muted">-</span>';
+  }
+
   async function loadServers() {
     try {
       const d = await API.get('/api/virtualizor/servers');
-      document.getElementById('last-sync').textContent = d.lastSync ? 'Last sync: ' + fmtRel(d.lastSync) : 'Never synced';
-      const total = d.servers.reduce((a, s) => a + s.linked_ips, 0);
+      servers = d.servers;
+      manage = d.manage;
+      const running = d.running ? ' <span class="badge badge-cyan"><span class="spinner" style="width:10px;height:10px"></span> syncing</span>' : '';
+      const sched = d.settings.interval ? `every ${d.settings.interval} min` : 'schedule off';
+      document.getElementById('last-sync').innerHTML = (d.lastSync ? 'Last sync ' + fmtRel(d.lastSync) : 'Never synced') + ` <span class="muted">(${sched})</span>` + running;
+      const linked = servers.reduce((a, s) => a + s.linked_ips, 0);
+      const orphaned = servers.reduce((a, s) => a + s.orphaned_ips, 0);
+      const t = d.vps_totals || {};
+      const failing = servers.filter(s => s.last_sync_status && s.last_sync_status !== 'ok').length;
       document.getElementById('virt-stats').innerHTML = `
-        <div class="stat"><div class="stat-label"><i class="fa-solid fa-server"></i> Servers</div><div class="stat-value sm">${d.servers.length}</div></div>
-        <div class="stat accent-green"><div class="stat-label"><i class="fa-solid fa-link"></i> Linked IPs</div><div class="stat-value sm">${total}</div></div>`;
-      const box = document.getElementById('servers-list');
-      if (!d.servers.length) {
-        box.innerHTML = '<div class="empty"><i class="fa-solid fa-server"></i>No servers configured. Set VIRTUALIZOR_n_NAME / _IP / _KEY / _PASS in your .env and restart.</div>';
-        return;
-      }
-      let html = '<div class="table-wrap"><table class="grid"><thead><tr><th>Name</th><th>Host</th><th>Linked IPs</th><th>Panel</th><th style="text-align:right">Actions</th></tr></thead><tbody>';
-      d.servers.forEach(s => {
-        html += `<tr>
-          <td style="font-weight:600"><i class="fa-solid fa-server muted" style="margin-right:8px"></i>${esc(s.name)}</td>
-          <td class="ip-cell">${esc(s.ip)}</td>
-          <td><span class="badge badge-green">${s.linked_ips}</span></td>
-          <td><a href="${esc(s.panel_url)}" target="_blank" rel="noopener" class="mono" style="font-size:12px">:4085 <i class="fa-solid fa-arrow-up-right-from-square" style="font-size:10px"></i></a></td>
-          <td style="text-align:right"><div class="cell-actions">
-            <span id="test-${s.slot}"></span>
-            <button class="btn btn-sm btn-ghost" onclick="testServer(${s.slot})"><i class="fa-solid fa-plug-circle-check"></i> Test</button>
-            <button class="btn btn-sm btn-ghost" onclick="viewVps(${s.slot},'${esc(s.name)}')"><i class="fa-solid fa-list"></i> VPS List</button>
-          </div></td>
-        </tr>`;
-      });
-      html += '</tbody></table></div>';
-      box.innerHTML = html;
+        <div class="stat${failing ? ' accent-red' : ''}"><div class="stat-label"><i class="fa-solid fa-server"></i> Servers</div><div class="stat-value sm">${servers.length}</div><div class="stat-foot">${failing ? failing + ' not syncing cleanly' : 'all syncing'}</div></div>
+        <div class="stat"><div class="stat-label"><i class="fa-solid fa-cubes"></i> VPS</div><div class="stat-value sm">${t.total || 0}</div><div class="stat-foot">${t.running || 0} running, ${t.stopped || 0} stopped</div></div>
+        <div class="stat accent-green"><div class="stat-label"><i class="fa-solid fa-link"></i> Linked IPs</div><div class="stat-value sm">${linked}</div><div class="stat-foot">${d.unmatched_links ? d.unmatched_links + ' match no server' : 'IPv4 only'}</div></div>
+        <div class="stat clickable" onclick="virtFilter('suspended')"><div class="stat-label"><i class="fa-solid fa-ban"></i> Suspended</div><div class="stat-value sm">${t.suspended || 0}</div><div class="stat-foot">incl. network and bandwidth</div></div>
+        <div class="stat clickable" onclick="virtFilter('orphaned')"><div class="stat-label"><i class="fa-solid fa-link-slash"></i> Orphaned IPs</div><div class="stat-value sm" style="${orphaned ? 'color:var(--amber)' : ''}">${orphaned}</div><div class="stat-foot">stale links awaiting review</div></div>`;
+
+      document.getElementById('manage-notice').innerHTML = canWrite && !manage.enabled
+        ? `<div class="virt-notice"><i class="fa-solid fa-lock"></i> Adding servers here is disabled: ${esc(manage.reason)}. Servers from .env keep working.</div>` : '';
+      const addBtn = document.getElementById('add-server');
+      if (addBtn) { addBtn.disabled = !manage.enabled; addBtn.title = manage.enabled ? '' : manage.reason; }
+
+      const sel = document.getElementById('vps-server');
+      const cur = sel.value;
+      sel.innerHTML = '<option value="">All servers</option>' + servers.map(s => `<option value="${s.id}">${esc(s.name)}</option>`).join('');
+      sel.value = cur;
+
+      renderServers();
+      renderSettings(d.settings);
     } catch (e) { toast(e.message, 'err'); }
   }
 
-  window.testServer = async function (slot) {
-    const cell = document.getElementById('test-' + slot);
-    cell.innerHTML = '<span class="spinner"></span>';
+  function renderServers() {
+    const box = document.getElementById('servers-list');
+    if (!servers.length) {
+      box.innerHTML = `<div class="empty"><i class="fa-solid fa-server"></i>No servers configured. ${canWrite && manage.enabled ? 'Add one here, or set' : 'Set'} VIRTUALIZOR_n_NAME / _IP / _KEY / _PASS in .env and restart.</div>`;
+      return;
+    }
+    let html = '<div class="table-wrap"><table class="grid"><thead><tr><th>Name</th><th>Host</th><th>VPS</th><th>Linked IPs</th><th>Orphaned</th><th>Last sync</th><th style="text-align:right">Actions</th></tr></thead><tbody>';
+    servers.forEach(s => {
+      const src = s.source === 'env'
+        ? `<span class="pill-tag" style="color:var(--paper-dim);border-color:var(--line-2)" title="Configured in .env slot ${s.env_slot}; read-only here">from .env</span>`
+        : '<span class="pill-tag" style="color:var(--cyan);border-color:rgba(77,225,255,0.3)" title="Added in the UI; credentials encrypted at rest">ui</span>';
+      const sum = s.last_sync_summary || {};
+      const detail = s.last_sync_status && s.last_sync_status !== 'failed' && sum.pages ? `<div class="virt-sub">${sum.pages} page${sum.pages === 1 ? '' : 's'}, ${sum.ipv4 || 0} IPv4, ${sum.ipv6 || 0} IPv6</div>` : '';
+      const err = s.credential_problem || s.last_sync_error || (sum.guard || '');
+      const since = s.failing_since ? `<div class="virt-sub">failing since ${fmtRel(s.failing_since)}</div>` : '';
+      const ui = s.source === 'ui';
+      html += `<tr>
+        <td style="font-weight:600"><i class="fa-solid fa-server muted" style="margin-right:8px"></i>${esc(s.name)} ${src}</td>
+        <td class="ip-cell">${esc(s.host)}</td>
+        <td class="mono">${s.vps_count == null ? '<span class="muted">-</span>' : s.vps_count}</td>
+        <td><span class="badge badge-green">${s.linked_ips}</span></td>
+        <td>${s.orphaned_ips ? `<a href="#" onclick="virtFilter('orphaned', ${s.id});return false"><span class="badge badge-amber">${s.orphaned_ips}</span></a>` : '<span class="muted">0</span>'}</td>
+        <td>${syncBadge(s)}${detail}${since}${err ? `<div class="virt-err">${esc(err)}</div>` : ''}</td>
+        <td><div class="cell-actions">
+          ${canExecute ? `<button class="btn btn-sm btn-ghost" onclick="testServer(${s.id}, this)"><i class="fa-solid fa-plug-circle-check"></i> Test</button>` : ''}
+          <button class="btn btn-sm btn-ghost btn-icon" title="Show this server's VPS" onclick="virtFilter('all', ${s.id})"><i class="fa-solid fa-cubes"></i></button>
+          ${canWrite && ui ? `<button class="btn btn-sm btn-ghost btn-icon" title="Edit" onclick="editServer(${s.id})" ${manage.enabled ? '' : 'disabled'}><i class="fa-solid fa-pen"></i></button>
+            <button class="btn btn-sm btn-danger btn-icon" title="Remove" onclick="removeServer(${s.id})"><i class="fa-solid fa-trash"></i></button>` : ''}
+          <a href="${esc(s.panel_url)}" target="_blank" rel="noopener" class="btn btn-sm btn-ghost btn-icon" title="Open panel"><i class="fa-solid fa-arrow-up-right-from-square"></i></a>
+        </div></td>
+      </tr>`;
+    });
+    box.innerHTML = html + '</tbody></table></div>';
+  }
+
+  const POLICY = { orphan: 'Flag orphaned for review', free: 'Unlink and mark free', leave: 'Leave linked' };
+  function renderSettings(st) {
+    const box = document.getElementById('sync-settings');
+    if (!canWrite) {
+      box.innerHTML = `<div class="virt-notice" style="color:var(--paper-dim);border-top:1px solid var(--line-2);border-bottom:0">Scheduled sync ${st.interval ? 'every ' + st.interval + ' min' : 'off'}. Stale links: ${esc(POLICY[st.stale_policy])}.</div>`;
+      return;
+    }
+    box.innerHTML = `<div class="virt-settings" style="border-top:1px solid var(--line-2)">
+      <div class="field"><label>Scheduled sync (minutes)</label><input class="input mono" id="vs-interval" type="number" min="0" max="1440" value="${st.interval}"><small>0 turns it off. Runs in the worker.</small></div>
+      <div class="field" style="min-width:260px"><label>When a VPS or its IP disappears</label><select class="select" id="vs-policy">
+        ${Object.entries(POLICY).map(([k, v]) => `<option value="${k}" ${k === st.stale_policy ? 'selected' : ''}>${v}</option>`).join('')}</select>
+        <small>Applied only after a complete fetch. Reserved IPs are never changed.</small></div>
+      <button class="btn btn-ghost" id="vs-save" style="margin-bottom:22px"><i class="fa-solid fa-floppy-disk"></i> Save</button></div>`;
+    document.getElementById('vs-save').onclick = async () => {
+      try {
+        await API.put('/api/virtualizor/settings', { interval: Number(document.getElementById('vs-interval').value), stale_policy: document.getElementById('vs-policy').value });
+        toast('Sync settings saved', 'ok'); loadServers();
+      } catch (e) { toast(e.message, 'err'); }
+    };
+  }
+
+  async function loadVps() {
     try {
-      const r = await API.post('/api/virtualizor/test/' + slot, {});
-      if (r.reachable) { cell.innerHTML = `<span class="badge badge-green"><i class="fa-solid fa-check"></i>${r.vps_count} VPS</span>`; toast('Server reachable', 'ok'); }
-      else { cell.innerHTML = '<span class="badge badge-red">Unreachable</span>'; toast('Server unreachable', 'err'); }
-    } catch (e) { cell.innerHTML = '<span class="badge badge-red">Error</span>'; toast(e.message, 'err'); }
+      vpsData = await API.get('/api/virtualizor/vps');
+      renderVps();
+    } catch (e) { toast(e.message, 'err'); }
+  }
+
+  function matches(v, q) {
+    if (!q) return true;
+    return [v.vpsid, v.vps_name, v.hostname, v.owner_email, v.plan_name, v.os_distro, v.server_name, ...(v.ipv4 || []), ...(v.ipv6 || [])]
+      .some(x => x != null && String(x).toLowerCase().includes(q));
+  }
+
+  function renderVps() {
+    const sid = document.getElementById('vps-server').value;
+    const q = (document.getElementById('vps-search').value || '').toLowerCase().trim();
+    const inServer = x => !sid || String(x.server_id) === sid;
+    const live = vpsData.vps.filter(v => inServer(v) && !v.removed_at);
+    const orphans = vpsData.orphans.filter(inServer);
+    const orphanIps = orphans.reduce((a, g) => a + g.ips.length, 0);
+    const counts = {
+      all: live.length,
+      running: live.filter(v => v.state === 'running').length,
+      stopped: live.filter(v => v.state === 'stopped').length,
+      suspended: live.filter(v => SUSPENDED.includes(v.state)).length,
+      orphaned: orphanIps,
+    };
+    const labels = { all: 'All', running: 'Running', stopped: 'Stopped', suspended: 'Suspended', orphaned: 'Orphaned' };
+    document.getElementById('vps-filter').innerHTML = Object.keys(labels).map(k =>
+      `<div class="tab ${filter === k ? 'active' : ''}" onclick="virtFilter('${k}')">${labels[k]}<span class="n">${counts[k]}</span></div>`).join('');
+
+    const box = document.getElementById('vps-list');
+    if (filter === 'orphaned') { renderOrphans(box, orphans.filter(g => matches({ ...(g.vps || {}), vpsid: g.vmid, hostname: g.vname, server_name: g.server_name, ipv4: g.ips.map(i => i.ip) }, q))); return; }
+
+    const rows = live.filter(v => (filter === 'all' || (filter === 'suspended' ? SUSPENDED.includes(v.state) : v.state === filter)) && matches(v, q));
+    if (!rows.length) {
+      box.innerHTML = `<div class="empty"><i class="fa-solid fa-cubes"></i>${vpsData.vps.length ? 'No VPS match this filter.' : 'No VPS synced yet. Run a sync.'}</div>`;
+      return;
+    }
+    let html = '<div class="table-wrap"><table class="grid"><thead><tr><th>ID</th><th>VPS</th><th>State</th><th>Plan</th><th>Resources</th><th>Bandwidth</th><th>Owner</th><th>IPs</th><th>Synced</th></tr></thead><tbody>';
+    let group = null;
+    rows.forEach(v => {
+      if (v.server_name !== group) {
+        group = v.server_name;
+        const n = rows.filter(x => x.server_name === group).length;
+        html += `<tr class="virt-group"><td colspan="9"><i class="fa-solid fa-server" style="color:var(--magenta);margin-right:8px"></i>${esc(group)}<span class="muted">${n} VPS</span></td></tr>`;
+      }
+      html += `<tr>
+        <td class="mono"><a href="${esc(v.link)}" target="_blank" rel="noopener" title="Open in Virtualizor">${esc(v.vpsid)}</a></td>
+        <td><div style="font-weight:600">${esc(v.hostname || v.vps_name || '-')}</div><div class="virt-sub">${esc(v.vps_name || '')}${v.os_distro ? ' <span style="margin-left:8px">' + esc(v.os_distro) + '</span>' : ''}${v.virt ? ' <span style="margin-left:8px">' + esc(v.virt) + '</span>' : ''}</div></td>
+        <td>${stateBadge(v)}</td>
+        <td>${v.plan_name ? esc(v.plan_name) : (v.plan_id ? '<span class="mono muted">#' + esc(v.plan_id) + '</span>' : '<span class="muted">-</span>')}</td>
+        <td class="virt-res"><span>${v.cores ?? '-'} vCPU</span><span>${ram(v.ram_mb)}</span><span>${gb(v.disk_gb)}</span></td>
+        <td>${bw(v)}</td>
+        <td class="mono" style="font-size:12px">${esc(v.owner_email || '-')}</td>
+        <td>${ipList(v)}</td>
+        <td class="mono muted nowrap" style="font-size:11px">${fmtRel(v.last_synced_at)}</td>
+      </tr>`;
+    });
+    box.innerHTML = html + '</tbody></table></div>';
+  }
+
+  function renderOrphans(box, groups) {
+    if (!groups.length) { box.innerHTML = '<div class="empty"><i class="fa-solid fa-link-slash"></i>No orphaned IPs. Every linked IP is on a VPS its hypervisor still reports.</div>'; return; }
+    let html = '<div class="table-wrap"><table class="grid"><thead><tr><th>ID</th><th>Last known VPS</th><th>State</th><th>Owner</th><th>Orphaned IPs</th><th>Flagged</th></tr></thead><tbody>';
+    let group = null;
+    groups.forEach(g => {
+      if (g.server_name !== group) {
+        group = g.server_name;
+        html += `<tr class="virt-group"><td colspan="6"><i class="fa-solid fa-server" style="color:var(--magenta);margin-right:8px"></i>${esc(group || 'Unknown server')}</td></tr>`;
+      }
+      const v = g.vps;
+      const ips = g.ips.map(i => `<div style="display:flex;gap:8px;align-items:center;margin:2px 0">
+          <a class="ip-cell" href="/ip/detail?id=${i.id}">${esc(i.ip)}</a>${statusBadge(i.status)}
+          ${canWrite ? `<button class="btn btn-sm btn-ghost" onclick="resolveOrphan(${i.id}, 'free')" title="Unlink and mark free">Free</button><button class="btn btn-sm btn-ghost" onclick="resolveOrphan(${i.id}, 'unlink')" title="Unlink, keep status">Unlink</button>` : ''}</div>`).join('');
+      html += `<tr>
+        <td class="mono virt-gone">${esc(g.vmid)}</td>
+        <td><div style="font-weight:600">${esc((v && (v.hostname || v.vps_name)) || g.vname || '-')}</div>${v && v.removed_at ? `<div class="virt-sub">last seen ${fmtRel(v.last_synced_at)}</div>` : '<div class="virt-sub">deleted before ROXIPAM tracked VPS records</div>'}</td>
+        <td>${v ? stateBadge(v) : '<span class="badge badge-gray virt-gone">Gone</span>'}</td>
+        <td class="mono" style="font-size:12px">${esc((v && v.owner_email) || '-')}</td>
+        <td>${ips}</td>
+        <td class="mono muted nowrap" style="font-size:11px">${fmtRel(g.ips[0].orphaned_at)}</td>
+      </tr>`;
+    });
+    box.innerHTML = html + '</tbody></table></div>';
+  }
+
+  window.virtFilter = function (f, serverId) {
+    filter = f;
+    if (serverId !== undefined) document.getElementById('vps-server').value = String(serverId);
+    const u = new URL(location.href);
+    if (f === 'all') u.searchParams.delete('filter'); else u.searchParams.set('filter', f);
+    history.replaceState(null, '', u);
+    renderVps();
+    document.getElementById('vps-list').scrollIntoView({ behavior: 'smooth', block: 'nearest' });
   };
 
-  window.viewVps = async function (slot, name) {
-    Modal.open(name + ' - VPS List', '<div class="loading"><span class="spinner"></span> Querying hypervisor</div>', '<button class="btn btn-ghost" onclick="Modal.close()">Close</button>', { large: true });
+  window.resolveOrphan = async function (ipId, action) {
+    const ok = await confirmAction(action === 'free' ? 'Free this IP?' : 'Unlink this IP?',
+      action === 'free' ? 'Removes the stale VPS link and marks the IP free.' : 'Removes the stale VPS link and keeps the current status.', action === 'free' ? 'Free' : 'Unlink', action === 'free');
+    if (!ok) return;
+    try { await API.post('/api/virtualizor/orphans/' + ipId, { action }); toast('Done', 'ok'); refresh(); } catch (e) { toast(e.message, 'err'); }
+  };
+
+  window.testServer = async function (id, btn) {
+    const old = btn.innerHTML;
+    btn.disabled = true; btn.innerHTML = '<span class="spinner"></span>';
     try {
-      const r = await API.get('/api/virtualizor/vps/' + slot);
-      const body = document.querySelector('#app-modal .modal-body');
-      if (!r.ok || !r.vps || !r.vps.length) { body.innerHTML = '<div class="empty"><i class="fa-solid fa-inbox"></i>No VPS returned (check connectivity and credentials)</div>'; return; }
-      let html = '<div class="table-wrap"><table class="grid"><thead><tr><th>ID</th><th>Hostname</th><th>OS</th><th>Status</th><th>IPs</th><th></th></tr></thead><tbody>';
-      r.vps.forEach(v => {
-        const ips = v.ips.map(ip => `<span class="pill-tag" style="color:var(--cyan);border-color:rgba(77,225,255,0.3)">${esc(ip)}</span>`).join(' ');
-        html += `<tr>
-          <td class="mono">${esc(String(v.vpsid || '-'))}</td>
-          <td>${esc(v.hostname || '-')}</td>
-          <td>${esc(v.os_name || '-')}</td>
-          <td>${v.status ? '<span class="badge badge-green">Online</span>' : '<span class="badge badge-gray">Offline</span>'}</td>
-          <td>${ips || '<span class="muted">-</span>'}</td>
-          <td><a href="${esc(v.link)}" target="_blank" rel="noopener" class="btn btn-sm btn-ghost btn-icon"><i class="fa-solid fa-arrow-up-right-from-square"></i></a></td>
-        </tr>`;
-      });
-      html += '</tbody></table></div>';
-      body.innerHTML = html;
-    } catch (e) {
-      const body = document.querySelector('#app-modal .modal-body');
-      if (body) body.innerHTML = `<div class="empty">${esc(e.message)}</div>`;
-    }
+      const r = await API.post('/api/virtualizor/test/' + id, {});
+      if (r.ok) toast(`API answered: ${r.vps_count} VPS${r.complete ? '' : ' (incomplete: ' + (r.error || 'paging') + ')'}`, r.complete ? 'ok' : 'warn');
+      else toast('Test failed: ' + r.error, 'err');
+    } catch (e) { toast(e.message, 'err'); }
+    btn.disabled = false; btn.innerHTML = old;
+  };
+
+  function serverForm(s) {
+    const edit = !!s;
+    s = s || { name: '', host: '' };
+    return `
+      <div class="form-row">
+        <div class="field"><label>Name <span class="req">*</span></label><input class="input" id="vf-name" value="${esc(s.name)}" placeholder="Virt-1"></div>
+        <div class="field"><label>Host <span class="req">*</span></label><input class="input mono" id="vf-host" value="${esc(s.host)}" placeholder="virt1.example.com"><small>Hostname or IP. The Admin API is reached on https port 4085.</small></div>
+      </div>
+      <div class="form-row">
+        <div class="field"><label>Admin API key ${edit ? '' : '<span class="req">*</span>'}</label><input class="input mono" id="vf-key" autocomplete="off" placeholder="${edit ? 'unchanged' : ''}"></div>
+        <div class="field"><label>Admin API password ${edit ? '' : '<span class="req">*</span>'}</label><input class="input mono" id="vf-pass" type="password" autocomplete="new-password" placeholder="${edit ? 'unchanged' : ''}"></div>
+      </div>
+      <small class="mono muted" style="display:block;font-size:11px">${edit ? 'Leave both blank to keep the saved credentials. Changing the host needs them again. ' : ''}Stored encrypted with DEPLOY_SECRET_KEY and never shown again.</small>
+      <div id="vf-result" class="mono" style="font-size:12px;margin-top:12px"></div>`;
+  }
+  function formBody() {
+    return {
+      name: document.getElementById('vf-name').value.trim(),
+      host: document.getElementById('vf-host').value.trim(),
+      key: document.getElementById('vf-key').value.trim(),
+      pass: document.getElementById('vf-pass').value,
+    };
+  }
+  const testBtn = canExecute ? '<button class="btn btn-ghost" id="vf-test"><i class="fa-solid fa-plug-circle-check"></i> Test</button>' : '';
+  function wireTest(id) {
+    const btn = document.getElementById('vf-test');
+    if (!btn) return;
+    btn.onclick = async () => {
+      const out = document.getElementById('vf-result');
+      out.innerHTML = '<span class="spinner"></span> Testing';
+      try {
+        const r = await API.post('/api/virtualizor/servers/test', { ...formBody(), id: id || 0 });
+        out.innerHTML = r.ok ? `<span style="color:var(--green)"><i class="fa-solid fa-circle-check"></i> API answered: ${r.vps_count} VPS${r.complete ? '' : ' (incomplete)'}</span>`
+          : `<span style="color:var(--red)"><i class="fa-solid fa-circle-xmark"></i> ${esc(r.error)}</span>`;
+      } catch (e) { out.innerHTML = `<span style="color:var(--red)">${esc(e.message)}</span>`; }
+    };
+  }
+  const addBtn = document.getElementById('add-server');
+  if (addBtn) addBtn.onclick = () => {
+    if (!manage.enabled) { toast(manage.reason, 'warn'); return; }
+    Modal.open('Add Virtualizor Server', serverForm(), '<button class="btn btn-ghost" onclick="Modal.close()">Cancel</button>' + testBtn + '<button class="btn btn-primary" id="vf-save">Add</button>');
+    wireTest(0);
+    document.getElementById('vf-save').onclick = async () => {
+      try { await API.post('/api/virtualizor/servers', formBody()); Modal.close(); toast('Server added. Run a sync to pull its VPS.', 'ok'); loadServers(); } catch (e) { toast(e.message, 'err'); }
+    };
+  };
+  window.editServer = function (id) {
+    const s = servers.find(x => x.id === id);
+    if (!s) return;
+    Modal.open('Edit ' + s.name, serverForm(s), '<button class="btn btn-ghost" onclick="Modal.close()">Cancel</button>' + testBtn + '<button class="btn btn-primary" id="vf-save">Save</button>');
+    wireTest(id);
+    document.getElementById('vf-save').onclick = async () => {
+      try { await API.put('/api/virtualizor/servers/' + id, formBody()); Modal.close(); toast('Saved', 'ok'); refresh(); } catch (e) { toast(e.message, 'err'); }
+    };
+  };
+  window.removeServer = async function (id) {
+    const s = servers.find(x => x.id === id);
+    if (!s) return;
+    if (!await confirmAction('Remove ' + s.name + '?', 'Deletes the server, its saved credentials and its VPS records. Linked IPs keep their VPS id and name but are no longer synced or reconciled.', 'Remove')) return;
+    try { await API.del('/api/virtualizor/servers/' + id); toast('Removed', 'ok'); refresh(); } catch (e) { toast(e.message, 'err'); }
   };
 
   let syncedIps = [];
-
   async function loadSynced() {
     try {
       const d = await API.get('/api/virtualizor/synced');
@@ -82,46 +329,52 @@
     const box = document.getElementById('synced-list');
     if (!syncedIps.length) { box.innerHTML = '<div class="empty"><i class="fa-solid fa-network-wired"></i>No synced IPs yet. Run a sync.</div>'; return; }
     const f = (document.getElementById('synced-filter').value || '').toLowerCase().trim();
-    const rows = !f ? syncedIps : syncedIps.filter(ip =>
-      ip.ip.includes(f)
+    const onlyOrphans = document.getElementById('synced-orphaned').checked;
+    const rows = syncedIps.filter(ip => (!onlyOrphans || ip.virt_orphaned_at) && (!f
+      || ip.ip.includes(f)
       || (ip.vserver || '').toLowerCase().includes(f)
       || (ip.vname || '').toLowerCase().includes(f)
       || (ip.vmid || '').toString().toLowerCase().includes(f)
       || (ip.os || '').toLowerCase().includes(f)
-      || (ip.hostname || '').toLowerCase().includes(f)
-    );
+      || (ip.hostname || '').toLowerCase().includes(f)));
     if (!rows.length) { box.innerHTML = '<div class="empty"><i class="fa-solid fa-magnifying-glass"></i>No synced IPs match the filter.</div>'; return; }
-    let html = '<div class="table-wrap"><table class="grid"><thead><tr><th>IP</th><th>Server</th><th>vName</th><th>Hostname (rDNS)</th><th>OS</th><th>Subnet</th><th style="text-align:right">Manage</th></tr></thead><tbody>';
+    let html = '<div class="table-wrap"><table class="grid"><thead><tr><th>IP</th><th>Server</th><th>vName</th><th>VPS</th><th>Hostname</th><th>OS</th><th>Subnet</th><th style="text-align:right">Manage</th></tr></thead><tbody>';
     rows.forEach(ip => {
+      const vpsCell = ip.virt_orphaned_at
+        ? `<span class="badge badge-amber" title="The hypervisor no longer reports this VPS or IP"><i class="fa-solid fa-link-slash"></i>Orphaned</span>`
+        : (ip.vps_state ? stateBadge({ state: ip.vps_state }) : (ip.virt_server_id ? '<span class="muted">-</span>' : '<span class="badge badge-gray" title="Link matches no configured server">No server</span>'));
       html += `<tr>
         <td class="ip-cell clickable" onclick="window.location='/ip/detail?id=${ip.id}'">${esc(ip.ip)}</td>
         <td>${ip.vserver ? `<span class="badge badge-blue"><i class="fa-solid fa-server" style="margin-right:5px"></i>${esc(ip.vserver)}</span>` : '<span class="muted">-</span>'}</td>
-        <td>${ip.vname ? `<span style="color:var(--magenta)">${esc(ip.vname)}</span>` : '<span class="muted">-</span>'}</td>
+        <td>${ip.vname ? `<span style="color:var(--magenta)">${esc(ip.vname)}</span>` : '<span class="muted">-</span>'}<div class="virt-sub">VPS ${esc(ip.vmid)}</div></td>
+        <td>${vpsCell}</td>
         <td>${esc(ip.hostname || '') || '<span class="muted">-</span>'}</td>
         <td>${osBadge(ip.os)}</td>
         <td class="muted">${esc(ip.subnet_name || '-')}</td>
-        <td style="text-align:right">${ip.vmid ? `<button onclick="vpsSSO(${ip.id}, event)" class="btn btn-sm btn-ghost btn-icon" title="Open in Virtualizor (managevps)"><i class="fa-solid fa-up-right-from-square"></i></button>` : ''}</td>
+        <td style="text-align:right">${ip.vmid && !ip.virt_orphaned_at && canExecute ? `<button onclick="vpsSSO(${ip.id}, event)" class="btn btn-sm btn-ghost btn-icon" title="Open in Virtualizor"><i class="fa-solid fa-up-right-from-square"></i></button>` : ''}</td>
       </tr>`;
     });
-    html += '</tbody></table></div>';
-    box.innerHTML = html;
+    box.innerHTML = html + '</tbody></table></div>';
   }
 
   document.getElementById('synced-filter').oninput = renderSynced;
+  document.getElementById('synced-orphaned').onchange = renderSynced;
+  document.getElementById('vps-search').oninput = renderVps;
+  document.getElementById('vps-server').onchange = renderVps;
 
-  document.getElementById('sync-all').onclick = async () => {
-    const btn = document.getElementById('sync-all');
-    btn.disabled = true;
-    btn.innerHTML = '<span class="spinner"></span> Syncing';
+  const syncBtn = document.getElementById('sync-all');
+  if (syncBtn) syncBtn.onclick = async () => {
+    syncBtn.disabled = true;
+    syncBtn.innerHTML = '<span class="spinner"></span> Syncing';
     try {
       const r = await API.post('/api/virtualizor/sync', {});
       toast(r.message || 'Sync complete', 'ok');
-      loadServers(); loadSynced();
     } catch (e) { toast(e.message, 'err'); }
-    btn.disabled = false;
-    btn.innerHTML = '<i class="fa-solid fa-arrows-rotate"></i> Sync All';
+    syncBtn.disabled = false;
+    syncBtn.innerHTML = '<i class="fa-solid fa-arrows-rotate"></i> Sync All';
+    refresh();
   };
 
-  loadServers();
-  loadSynced();
+  function refresh() { loadServers(); loadVps(); loadSynced(); }
+  refresh();
 })();

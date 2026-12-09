@@ -139,6 +139,14 @@ $router->post('/api/virtualizor/test/(\d+)', 'VirtualizorController@test');
 $router->get('/api/virtualizor/vps/(\d+)', 'VirtualizorController@vps');
 $router->get('/api/virtualizor/synced', 'VirtualizorController@synced');
 $router->post('/api/virtualizor/sso/(\d+)', 'VirtualizorController@sso');
+$router->get('/api/virtualizor/vps', 'VirtualizorController@vpsList');
+$router->get('/api/virtualizor/ips/(\d+)', 'VirtualizorController@forIp');
+$router->post('/api/virtualizor/orphans/(\d+)', 'VirtualizorController@resolveOrphan');
+$router->put('/api/virtualizor/settings', 'VirtualizorController@saveSettings');
+$router->post('/api/virtualizor/servers/test', 'VirtualizorController@testDraft');
+$router->post('/api/virtualizor/servers', 'VirtualizorController@createServer');
+$router->put('/api/virtualizor/servers/(\d+)', 'VirtualizorController@updateServer');
+$router->delete('/api/virtualizor/servers/(\d+)', 'VirtualizorController@deleteServer');
 
 $router->get('/admin', 'BrandingController@adminHome');
 $router->get('/admin/login', 'BrandingController@loginForm');

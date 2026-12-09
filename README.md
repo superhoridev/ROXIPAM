@@ -1108,17 +1108,55 @@ inventory and give admins a one-click SSO button into the Virtualizor panel.
 
 ### What it does
 
-- **Sync:** for each configured server, the app lists the VPSes over the Admin
-  API and files each VPS IP into whichever subnet's CIDR contains it (status,
-  hostname, OS, VM ID, and the owning server name are recorded). Sync appends and
-  updates in place; it never creates duplicates. IPs outside every configured
-  subnet are skipped and counted in the result.
-- **Admin SSO:** on an IP that is linked to a VPS, an admin sees a button that
-  opens a Virtualizor admin session in a new tab (via the Admin API `act=sso`
-  call). This logs you into the Virtualizor panel itself. The button is
-  **admin-only** by design: Virtualizor's admin SSO logs in as the API key owner
-  (an administrator), so it is gated server-side with an admin check and hidden in
-  the UI for non-admins.
+- **Sync:** for each server the app pages through the Admin API's VPS list
+  (`act=vs`, 50 per page, until a short page; capped at `VIRTUALIZOR_MAX_PAGES`)
+  and links every VPS IPv4 address to its VPS: VM ID, VPS hostname, server and OS
+  are recorded on the IP, and an IP that is not in IPAM yet is added to whichever
+  subnet's CIDR contains it (IPs outside every subnet are skipped and counted).
+  An IP that moved to another VPS or another server is relinked, with the move in
+  its history. An empty hostname is filled from the VPS hostname; a hostname that
+  is already set (typed by hand or found by a scan) is never overwritten.
+- **VPS records:** each VPS is stored with its name, hostname, state (running,
+  stopped, suspended, network-suspended, bandwidth-suspended, locked, rescue),
+  suspend reason, plan, vCPU/RAM/disk, bandwidth used and limit, owner email, OS
+  and its IPv6 addresses/prefixes. The Virtualizor page shows them per server
+  with state badges and All / Running / Stopped / Suspended / Orphaned filters;
+  an IP's detail page shows its VPS.
+- **IPv6:** ROXIPAM's subnets and IP addresses are IPv4-only, so IPv6 is not
+  filed into IPAM. Each VPS's IPv6 addresses and prefixes (for example
+  `2001:db8:14:3::/64`) are kept on the VPS record and shown with it.
+- **Stale links:** after a server returns its **complete** VPS list, IPs still
+  linked to a VPS on that server that it no longer reports (the VPS was deleted,
+  or the IP was taken off it) are handled by the stale policy setting:
+  - **Flag orphaned for review** (default): the link stays, the IP gets an
+    Orphaned badge, and the Orphaned filter lists them with **Free** / **Unlink**
+    buttons.
+  - **Unlink and mark free:** the link is removed and the IP is set to free.
+  - **Leave linked:** nothing changes (the count shows in the sync result).
+
+  Each change is written to the IP's history, each server's batch to the audit
+  log, and one notification summarises the run. A server whose fetch failed or
+  came back incomplete (a page error, a repeated page, the page cap) is never
+  reconciled, and neither is one that reports zero VPS while IPs are linked to it.
+- **Reserved IPs are never changed** by sync or reconciliation: not their status,
+  link or hostname.
+- **Scheduled sync:** the worker (`bin/worker.php`) runs a sync every
+  *Scheduled sync* minutes (default 15, `0` = off), in a child process so scans
+  are not held up. A MySQL named lock means a scheduled and a manual sync never
+  overlap; the second one is refused ("already running"). Each server's last sync
+  time, result (OK / Incomplete / Failing) and error are shown on the
+  Virtualizor page. A notification fires when a server starts failing and once
+  more when it recovers, not on every run.
+- **Admin SSO:** on an IP that is linked to a VPS, users with the `virtualizor`
+  **execute** permission (admins by default) get a button that opens a
+  Virtualizor admin session in a new tab (via the Admin API `act=sso` call). This
+  logs you into the Virtualizor panel itself as the API key owner, which is why
+  it is not given to other roles by default.
+
+Servers are matched exactly: each linked IP stores the id of the server it came
+from. Links made before this existed are moved to server ids by `migrate.php`,
+matching the link's host exactly against a server host, then the stored server
+name; a link that matches nothing is counted and left alone.
 
 ### Setup
 
@@ -1134,7 +1172,19 @@ inventory and give admins a one-click SSO button into the Virtualizor panel.
    the allow list. If the key is restricted and your server's IP is not listed,
    both sync and SSO calls are rejected.
 
-4. Add one block per server to `.env`, numbered from 1:
+4. Add the server, either in the app or in `.env`.
+
+   **In the app** (needs `DEPLOY_SECRET_KEY`, see below): on the Virtualizor page,
+   **Add Server**, enter a name, the host and the key/password, press **Test**
+   (it reports how many VPS the API returned), then **Add**. Servers can be
+   edited, tested and removed there. The key and password are encrypted at rest
+   (XChaCha20-Poly1305 under `DEPLOY_SECRET_KEY`, bound to the server and its
+   host) and are never shown again; changing a server's host requires entering
+   them again. Without `DEPLOY_SECRET_KEY` the Add button is disabled and the page
+   says why. Adding, editing and removing need the `virtualizor` **write**
+   permission; Test and Sync need **execute**.
+
+   **In `.env`**, one block per server, numbered from 1:
 
    ```
    VIRTUALIZOR_1_NAME=Virt-2
@@ -1153,16 +1203,22 @@ inventory and give admins a one-click SSO button into the Virtualizor panel.
    - `_IP` is the hostname or IP the panel is reached at (no `https://`, no port).
      The integration always uses HTTPS on port 4085 (the Admin API port).
    - Slots are numbered 1 through 10; leave a block out to disable that server.
+   - `.env` servers appear on the Virtualizor page marked **from .env** and are
+     read-only there. Their credentials stay in `.env` and are never copied into
+     the database.
 
-5. Restart PHP-FPM (or the container). The Virtualizor page in the app can now
-   list servers and run a sync, and SSO buttons appear for admins on VPS-linked
-   IPs.
+5. Restart PHP-FPM (or the container) and the worker after changing `.env`. Set
+   the sync interval and stale policy under **Servers** on the Virtualizor page.
 
 Notes: the integration talks to the **Admin API on 4085**, not the enduser API on
-4083. Self-signed panel certificates are accepted. If a plain "manage VPS" link
-opens the wrong page on your Virtualizor version, set `VIRTUALIZOR_VPS_ACT`
-(default `managevps`, some builds use `vpsmanage`). The SSO button logs you into
-the panel; it does not deep-link to a specific VM.
+4083. Virtualizor only accepts the Admin API key and password as URL query
+parameters (a POST body is ignored), so every request URL carries them; the app
+never writes those URLs to logs, error messages, audit entries or API responses,
+and errors are reduced to a status or a scrubbed message. Self-signed panel
+certificates are accepted when `VIRTUALIZOR_VERIFY_TLS=false`. If a plain
+"manage VPS" link opens the wrong page on your Virtualizor version, set
+`VIRTUALIZOR_VPS_ACT` (default `managevps`, some builds use `vpsmanage`). The SSO
+button logs you into the panel; it does not deep-link to a specific VM.
 
 ---
 
@@ -1229,8 +1285,12 @@ All configuration is in `.env` (see `.env.example`). Key settings:
 - `TAILSCALE_PATH` - `tailscale` binary for Tailscale SSH deploys and tailnet address detection (default: found in `PATH`).
 - `DEPLOY_HEARTBEAT_TIMEOUT`, `DEPLOY_SCRIPT_TIMEOUT` - seconds a deploy waits for the agent's first heartbeat (default 120) and for the install script (default 900).
 - `CORS_ORIGINS` - comma-separated allowed origins for the dev SPA.
-- `VIRTUALIZOR_n_NAME` / `_IP` / `_KEY` / `_PASS` - one block per Virtualizor server, numbered from 1. Leave blank to disable sync. The `_IP` field accepts a hostname or an IP; use whatever your panel is reached at (for example `virt1.example.com`). The integration connects over HTTPS on port 4085 and authenticates with a Virtualizor **Admin API** key and password (generate these in the Virtualizor admin panel under API Credentials). Self-signed certificates are accepted.
+- `VIRTUALIZOR_n_NAME` / `_IP` / `_KEY` / `_PASS` - one block per Virtualizor server, numbered 1 to 10; shown in the app as read-only "from .env" servers. Leave blank to disable that slot (servers can also be added in the app). The `_IP` field accepts a hostname or an IP; use whatever your panel is reached at (for example `virt1.example.com`). The integration connects over HTTPS on port 4085 and authenticates with a Virtualizor **Admin API** key and password (generate these in the Virtualizor admin panel under API Credentials).
+- `VIRTUALIZOR_VERIFY_TLS` - verify the panel's TLS certificate (default `true`). Set `false` for Virtualizor's stock self-signed certificate.
 - `VIRTUALIZOR_VPS_ACT` - the Virtualizor action used when building a plain "manage VPS" link (default `managevps`). If your Virtualizor version opens the VPS management page under a different action name, set it here (for example `vpsmanage`). Only lowercase letters and underscores are accepted.
+- `VIRTUALIZOR_PAGE_SIZE` - VPS per Admin API page during sync (default 50, 5 to 500).
+- `VIRTUALIZOR_MAX_PAGES` - page cap per server per sync (default 100). Hitting it marks the server's sync Incomplete, so it is not reconciled.
+- `DEPLOY_SECRET_KEY` also encrypts the API credentials of Virtualizor servers added in the app; without it, only `.env` servers can be used.
 - `PROVISION_ENABLED` - master switch for the one-click domain auto-provisioning feature (default `false`). See the auto-provisioning section for the full setup.
 - `PROVISION_WEBROOT` - the app document root, used in the generated nginx config and as the certbot webroot parent.
 - `PROVISION_FPM` - the PHP-FPM socket or address the generated config points `fastcgi_pass` at (for example `unix:/run/php/php8.3-fpm.sock` or `127.0.0.1:9000`).
@@ -1238,12 +1298,14 @@ All configuration is in `.env` (see `.env.example`). Key settings:
 - `PROVISION_HELPER` - absolute path to `bin/provision-domain.sh`; must match the path in the sudoers rule exactly.
 - `PROVISION_LISTEN_ADDR` / `PROVISION_LISTEN_ADDR6` - IP address the generated server blocks bind to. Leave blank to auto-detect from your existing nginx sites (recommended). See the auto-provisioning section for why this matters.
 
-Virtualizor sync appends rather than replaces. An IP reported by a hypervisor
-that already exists is updated in place (status, hostname, OS, manage link). An IP
-that does not yet exist is added to whichever subnet's CIDR contains it. A
-reported IP that falls outside every configured subnet is skipped and counted in
-the sync result, since there is no subnet to file it under. Re-running a sync is
-idempotent and never creates duplicate rows.
+Virtualizor sync updates in place and never creates duplicate rows: an IP that
+already exists is relinked to the VPS that reports it, a new one is added to the
+subnet whose CIDR contains it, and one outside every subnet is skipped and
+counted. Stale links are handled by the stale policy (default: flag orphaned for
+review), only after a complete fetch of that server. The sync interval
+(`virtualizor_sync_interval`, minutes, default 15, `0` = off) and stale policy
+(`virtualizor_stale_policy`: `orphan`, `free` or `leave`) are settings edited on
+the Virtualizor page.
 
 Runtime scanner behaviour (auto-scan interval, RIPE Atlas keys, ping monitor
 toggle, concurrency limit, and so on) lives in the Settings table and is edited
