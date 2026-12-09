@@ -121,7 +121,34 @@ CREATE TABLE IF NOT EXISTS notifications (
     `read`     TINYINT NOT NULL DEFAULT 0,
     target_url VARCHAR(512) DEFAULT '',
     group_key  VARCHAR(191) NULL,
-    created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP
+    subject    VARCHAR(191) NULL,
+    state      VARCHAR(16)  NULL,
+    occurrence_id INT NULL,
+    repeats    INT NOT NULL DEFAULT 0,
+    flaps      INT NOT NULL DEFAULT 0,
+    dismissed  TINYINT NOT NULL DEFAULT 0,
+    created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    last_event_at DATETIME NULL
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+CREATE TABLE IF NOT EXISTS notification_groups (
+    occurrence_id INT PRIMARY KEY,
+    group_key   VARCHAR(191) NOT NULL,
+    head_id     INT NOT NULL,
+    items       INT NOT NULL,
+    events      INT NOT NULL,
+    unread      INT NOT NULL,
+    visible     INT NOT NULL,
+    first_at    DATETIME NOT NULL,
+    last_at     DATETIME NOT NULL,
+    max_rank    TINYINT NOT NULL,
+    unread_rank TINYINT NULL,
+    flaps       INT NOT NULL,
+    subjects    INT NOT NULL,
+    subject_min VARCHAR(191) NULL,
+    subject_max VARCHAR(191) NULL,
+    INDEX idx_ngroups_last (last_at, head_id),
+    INDEX idx_ngroups_unread (unread, unread_rank)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
 CREATE TABLE IF NOT EXISTS api_keys (

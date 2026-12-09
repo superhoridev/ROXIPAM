@@ -178,14 +178,58 @@ function initSearch() {
   });
 }
 
+const BELL_SEV = { danger: ['red', 'fa-triangle-exclamation'], warning: ['amber', 'fa-circle-exclamation'], success: ['green', 'fa-circle-check'], info: ['cyan', 'fa-circle-info'] };
+let bellData = null;
+
+function renderBellMenu() {
+  const menu = document.getElementById('bell-menu');
+  if (!menu || !bellData) return;
+  const items = bellData.groups.map(grp => {
+    const [c, i] = BELL_SEV[grp.max_severity] || BELL_SEV.info;
+    const extra = [];
+    if (grp.state_label) extra.push(`<span class="badge ${grp.state === 'up' ? 'badge-green' : 'badge-red'}">${esc(grp.state_label)}</span>`);
+    if (grp.flapping) extra.push(`<span class="badge badge-amber">flapped ${grp.flaps}×</span>`);
+    else if (grp.count > 1) extra.push(`<span class="badge badge-magenta">×${grp.count}</span>`);
+    if (grp.subjects_label) extra.push(`<span class="badge badge-gray">${esc(grp.subjects_label)}</span>`);
+    return `<a class="bell-item" href="/alerts?group=${grp.id}">
+      <i class="fa-solid ${i}" style="color:var(--${c})"></i>
+      <span class="bell-item-body"><span class="bell-item-title">${esc(grp.title)}</span><span class="bell-item-meta">${extra.join(' ')} <span class="mono">${fmtRel(grp.last_at)}</span></span></span>
+    </a>`;
+  }).join('');
+  const n = bellData.unreadCount;
+  const more = n > bellData.groups.length ? `<div class="bell-more mono">${n - bellData.groups.length} more unread group${n - bellData.groups.length === 1 ? '' : 's'}</div>` : '';
+  menu.innerHTML = `<div class="bell-head"><span>Alerts</span><span class="mono">${n} unread group${n === 1 ? '' : 's'}</span></div>
+    ${items || '<div class="empty" style="padding:24px"><i class="fa-solid fa-bell-slash"></i>Nothing unread</div>'}${more}
+    <div class="bell-foot"><button class="btn btn-sm btn-ghost" id="bell-read-all"${n ? '' : ' disabled'}><i class="fa-solid fa-check-double"></i> Mark all read</button><a class="btn btn-sm btn-primary" href="/alerts">Open alerts</a></div>`;
+  const ra = document.getElementById('bell-read-all');
+  if (ra) ra.onclick = async (e) => { e.stopPropagation(); try { await API.put('/api/notifications/read-all', {}); await initBell(); if (typeof window.reloadAlerts === 'function') window.reloadAlerts(); } catch (err) { toast(err.message, 'err'); } };
+}
+
 async function initBell() {
   const bell = document.getElementById('notif-count');
   if (!bell) return;
   try {
-    const d = await API.get('/api/notifications/preview');
-    if (d.unreadCount > 0) { bell.textContent = d.unreadCount > 99 ? '99+' : d.unreadCount; bell.style.display = 'flex'; }
+    bellData = await API.get('/api/notifications/preview');
+    const n = bellData.unreadCount;
+    if (n > 0) { bell.textContent = n > 99 ? '99+' : n; bell.style.display = 'flex'; }
     else bell.style.display = 'none';
+    renderBellMenu();
   } catch (e) {}
+}
+
+function initBellMenu() {
+  const btn = document.getElementById('notif-bell');
+  const menu = document.getElementById('bell-menu');
+  if (!btn || !menu) return;
+  btn.onclick = (e) => {
+    e.stopPropagation();
+    const open = !menu.classList.contains('show');
+    menu.classList.toggle('show', open);
+    btn.setAttribute('aria-expanded', open ? 'true' : 'false');
+    if (open) initBell();
+  };
+  document.addEventListener('click', (e) => { if (!menu.contains(e.target) && e.target !== btn) { menu.classList.remove('show'); btn.setAttribute('aria-expanded', 'false'); } });
+  document.addEventListener('keydown', (e) => { if (e.key === 'Escape') menu.classList.remove('show'); });
 }
 
 function initSidebar() {
@@ -202,7 +246,9 @@ async function logout() {
 document.addEventListener('DOMContentLoaded', () => {
   initSearch();
   initBell();
+  initBellMenu();
   initSidebar();
+  setInterval(initBell, 60000);
 });
 
 const PERSPECTIVE_BADGE = { external: 'badge-amber', internal: 'badge-cyan', mixed: 'badge-magenta', unknown: 'badge-gray' };

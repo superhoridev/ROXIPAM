@@ -37,14 +37,14 @@ while ($running) {
                     Database::run('INSERT INTO ping_history (ip_id, latency, reachable) VALUES (?, ?, 1)', [$t['ip_id'], $latency]);
                     $prev = Database::get('SELECT reachable FROM ping_history WHERE ip_id = ? ORDER BY checked_at DESC LIMIT 1 OFFSET 1', [$t['ip_id']]);
                     if ($prev && (int) $prev['reachable'] === 0) {
-                        Audit::notify('ping_recovered', "{$t['ip']} back online", "Latency: {$latency}ms", 'success', "/ip/detail?id={$t['ip_id']}");
+                        Audit::notify('ping_recovered', "{$t['ip']} back online", "Latency: {$latency}ms", 'success', "/ip/detail?id={$t['ip_id']}", "ping:{$t['ip']}", $t['ip'], 'up');
                     }
                 } else {
                     Database::run('INSERT INTO ping_history (ip_id, latency, reachable) VALUES (?, NULL, 0)', [$t['ip_id']]);
                     $prev = Database::get('SELECT reachable FROM ping_history WHERE ip_id = ? ORDER BY checked_at DESC LIMIT 1 OFFSET 1', [$t['ip_id']]);
                     if (!$prev || (int) $prev['reachable'] === 1) {
                         $label = $t['hostname'] ?: $t['ip'];
-                        Audit::notify('ping_failed', "{$t['ip']} unreachable", "{$label} failed ping", 'danger', "/ip/detail?id={$t['ip_id']}");
+                        Audit::notify('ping_failed', "{$t['ip']} unreachable", "{$label} failed ping", 'danger', "/ip/detail?id={$t['ip_id']}", "ping:{$t['ip']}", $t['ip'], 'down');
                     }
                 }
             }

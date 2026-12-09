@@ -82,6 +82,13 @@ $addColumn('subnets', 'auto_scan_nodes', 'TEXT NULL');
 $addColumn('subnets', 'auto_scan_external', 'TINYINT(1) NOT NULL DEFAULT 0');
 $addColumn('subnets', 'last_external_scan_at', 'DATETIME NULL');
 $addColumn('notifications', 'group_key', 'VARCHAR(191) NULL');
+$addColumn('notifications', 'subject', 'VARCHAR(191) NULL');
+$addColumn('notifications', 'state', 'VARCHAR(16) NULL');
+$addColumn('notifications', 'occurrence_id', 'INT NULL');
+$addColumn('notifications', 'repeats', 'INT NOT NULL DEFAULT 0');
+$addColumn('notifications', 'flaps', 'INT NOT NULL DEFAULT 0');
+$addColumn('notifications', 'dismissed', 'TINYINT NOT NULL DEFAULT 0');
+$addColumn('notifications', 'last_event_at', 'DATETIME NULL');
 $addColumn('scanner_deploys', 'privileged', 'TINYINT(1) NULL');
 $addColumn('exposure_findings', 'service_fps', 'TEXT NULL');
 $addColumn('exposure_findings', 'accepted_fps', 'TEXT NULL');
@@ -105,6 +112,10 @@ $addIndex = static function (string $table, string $index, string $definition): 
 };
 $addIndex('scanner_nodes', 'uniq_scanner_pending_token', 'UNIQUE KEY uniq_scanner_pending_token (pending_token_hash)');
 $addIndex('notifications', 'idx_notif_group', 'INDEX idx_notif_group (group_key)');
+$addIndex('notifications', 'idx_notif_occurrence', 'INDEX idx_notif_occurrence (occurrence_id, last_event_at)');
+$addIndex('notifications', 'idx_notif_type_occ', 'INDEX idx_notif_type_occ (type, occurrence_id)');
+$addIndex('notifications', 'idx_notif_sev_occ', 'INDEX idx_notif_sev_occ (severity, occurrence_id)');
+App\Support\Notifications::backfill(static fn (string $line) => fwrite(STDOUT, $line . "\n"));
 
 App\Virtualizor\Migration::apply(static fn (string $line) => fwrite(STDOUT, $line . "\n"));
 

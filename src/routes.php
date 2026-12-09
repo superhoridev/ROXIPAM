@@ -145,6 +145,13 @@ $router->get('/api/notifications/preview', 'NotificationController@preview');
 $router->put('/api/notifications/read-all', 'NotificationController@markAllRead');
 $router->delete('/api/notifications/clear', 'NotificationController@clear');
 $router->put('/api/notifications/(\d+)/read', 'NotificationController@markRead');
+$router->put('/api/notifications/(\d+)/dismiss', 'NotificationController@dismiss');
+$router->delete('/api/notifications/(\d+)', 'NotificationController@delete');
+$router->get('/api/notifications/settings', 'NotificationController@settings');
+$router->get('/api/notifications/groups/(\d+)', 'NotificationController@group');
+$router->put('/api/notifications/groups/(\d+)/read', 'NotificationController@markGroupRead');
+$router->put('/api/notifications/groups/(\d+)/dismiss', 'NotificationController@dismissGroup');
+$router->delete('/api/notifications/groups/(\d+)', 'NotificationController@deleteGroup');
 $router->get('/api/notifications', 'NotificationController@index');
 
 $router->get('/api/tools/traceroute', 'ToolController@traceroute');

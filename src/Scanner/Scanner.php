@@ -784,7 +784,7 @@ final class Scanner
                     Audit::logIpChange((int) $existing['id'], $oldStatus, $targetStatus, $oldOs, $host['os'] !== 'unknown' ? $host['os'] : $oldOs, 'scanner', "Scan #{$jobId} (confidence: " . ($host['_score'] ?? 0) . ')');
                 }
                 if ($oldStatus === 'in_use' && $targetStatus === 'free') {
-                    Audit::notify('ip_offline', "{$host['ip']} went offline", 'Previously online IP is now unreachable (confidence: ' . ($host['_score'] ?? 0) . ')', 'warning', "/ip/detail?id={$existing['id']}");
+                    Audit::notify('ip_offline', "{$host['ip']} went offline", 'Previously online IP is now unreachable (confidence: ' . ($host['_score'] ?? 0) . ')', 'warning', "/ip/detail?id={$existing['id']}", "scan:subnet:{$subnetId}:offline", $host['ip']);
                 }
 
                 $sets = ['status = ?', 'last_seen = ?', 'open_ports = ?', 'latency = ?', 'scan_reason = ?'];

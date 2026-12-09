@@ -5,54 +5,31 @@ namespace App\Controllers;
 use App\Support\Auth;
 use App\Support\Database;
 use App\Support\Http;
+use App\Support\Notifications;
 
 final class NotificationController
 {
     public function index(): void
     {
-        Auth::requireAuth();
-        if (Auth::role() === 'client') {
-            Http::error('Access denied', 403);
-        }
+        self::guard();
         $page = max(1, (int) Http::query('page', 1));
-        $limit = max(1, (int) Http::query('limit', 30));
-        $offset = ($page - 1) * $limit;
-
-        $where = '1=1';
-        $params = [];
-        if (Http::query('unread') === 'true') {
-            $where .= ' AND `read` = 0';
-        }
-        if ($severity = Http::query('severity')) {
-            $where .= ' AND severity = ?';
-            $params[] = $severity;
-        }
-        if ($type = Http::query('type')) {
-            $where .= ' AND type = ?';
-            $params[] = $type;
-        }
-        if ($search = Http::query('search')) {
-            $where .= ' AND (title LIKE ? OR message LIKE ?)';
-            $params[] = "%{$search}%";
-            $params[] = "%{$search}%";
-        }
-
-        $total = (int) Database::scalar("SELECT COUNT(*) FROM notifications WHERE {$where}", $params, 0);
-        $notifications = Database::all(
-            "SELECT * FROM notifications WHERE {$where} ORDER BY created_at DESC LIMIT ? OFFSET ?",
-            [...$params, $limit, $offset]
-        );
+        $limit = min(200, max(1, (int) Http::query('limit', 30)));
+        $filters = [
+            'unread' => Http::query('unread') === 'true',
+            'dismissed' => Http::query('dismissed') === 'true',
+            'severity' => (string) Http::query('severity', ''),
+            'type' => (string) Http::query('type', ''),
+            'search' => (string) Http::query('search', ''),
+        ];
+        [$groups, $total] = Notifications::groups($filters, $limit, ($page - 1) * $limit);
+        $unread = Notifications::unreadCounts();
 
         Http::json([
-            'notifications' => $notifications,
-            'unreadCount' => (int) Database::scalar('SELECT COUNT(*) FROM notifications WHERE `read` = 0', [], 0),
-            'severity_counts' => [
-                'info' => (int) Database::scalar("SELECT COUNT(*) FROM notifications WHERE `read` = 0 AND severity = 'info'", [], 0),
-                'warning' => (int) Database::scalar("SELECT COUNT(*) FROM notifications WHERE `read` = 0 AND severity = 'warning'", [], 0),
-                'danger' => (int) Database::scalar("SELECT COUNT(*) FROM notifications WHERE `read` = 0 AND severity = 'danger'", [], 0),
-                'success' => (int) Database::scalar("SELECT COUNT(*) FROM notifications WHERE `read` = 0 AND severity = 'success'", [], 0),
-            ],
+            'groups' => $groups,
+            'unreadCount' => $unread['total'],
+            'severity_counts' => $unread['severity'],
             'types' => array_column(Database::all('SELECT DISTINCT type FROM notifications ORDER BY type'), 'type'),
+            'window_hours' => Notifications::windowHours(),
             'pagination' => ['page' => $page, 'limit' => $limit, 'total' => $total, 'totalPages' => (int) ceil($total / $limit)],
         ]);
     }
@@ -61,41 +38,86 @@ final class NotificationController
     {
         Auth::requireAuth();
         if (Auth::role() === 'client') {
-            Http::json(['notifications' => [], 'unreadCount' => 0]);
+            Http::json(['groups' => [], 'unreadCount' => 0]);
         }
-        Http::json([
-            'notifications' => Database::all('SELECT * FROM notifications WHERE `read` = 0 ORDER BY created_at DESC LIMIT 5'),
-            'unreadCount' => (int) Database::scalar('SELECT COUNT(*) FROM notifications WHERE `read` = 0', [], 0),
-        ]);
+        [$groups] = Notifications::groups(['unread' => true], 6, 0);
+        Http::json(['groups' => $groups, 'unreadCount' => Notifications::unreadCounts()['total']]);
+    }
+
+    public function group(string $id): void
+    {
+        self::guard();
+        $group = Notifications::group((int) $id);
+        if ($group === null) {
+            Http::error('Notification group not found', 404);
+        }
+        Http::json(['group' => $group, 'items' => Notifications::items((int) $id), 'limit' => Notifications::ITEMS_LIMIT]);
+    }
+
+    public function markGroupRead(string $id): void
+    {
+        self::guard();
+        Http::json(['ok' => true, 'changed' => Notifications::markGroupRead((int) $id)]);
+    }
+
+    public function dismissGroup(string $id): void
+    {
+        self::guard();
+        Http::json(['ok' => true, 'changed' => Notifications::dismissGroup((int) $id)]);
+    }
+
+    public function deleteGroup(string $id): void
+    {
+        self::guard();
+        Http::json(['ok' => true, 'deleted' => Notifications::deleteGroup((int) $id)]);
     }
 
     public function markRead(string $id): void
     {
-        Auth::requireAuth();
-        if (Auth::role() === 'client') {
-            Http::error('Access denied', 403);
-        }
-        Database::run('UPDATE notifications SET `read` = 1 WHERE id = ?', [$id]);
-        Http::json(['ok' => true]);
+        self::guard();
+        Http::json(['ok' => true, 'changed' => Notifications::markRead((int) $id)]);
+    }
+
+    public function dismiss(string $id): void
+    {
+        self::guard();
+        Http::json(['ok' => true, 'changed' => Notifications::dismiss((int) $id)]);
+    }
+
+    public function delete(string $id): void
+    {
+        self::guard();
+        Http::json(['ok' => true, 'deleted' => Notifications::delete((int) $id)]);
     }
 
     public function markAllRead(): void
     {
-        Auth::requireAuth();
-        if (Auth::role() === 'client') {
-            Http::error('Access denied', 403);
-        }
-        Database::run('UPDATE notifications SET `read` = 1 WHERE `read` = 0');
-        Http::json(['ok' => true]);
+        self::guard();
+        Http::json(['ok' => true, 'changed' => Notifications::markAllRead()]);
     }
 
     public function clear(): void
+    {
+        self::guard();
+        Http::json(['ok' => true, 'deleted' => Notifications::clearRead()]);
+    }
+
+    public function settings(): void
+    {
+        self::guard();
+        Http::json([
+            'window_hours' => Notifications::windowHours(),
+            'dedupe' => (object) Notifications::dedupeSettings(),
+            'defaults' => ['window_hours' => Notifications::DEFAULT_WINDOW_HOURS, 'dedupe' => Notifications::DEFAULT_DEDUPE],
+            'types' => Notifications::types(),
+        ]);
+    }
+
+    private static function guard(): void
     {
         Auth::requireAuth();
         if (Auth::role() === 'client') {
             Http::error('Access denied', 403);
         }
-        Database::run('DELETE FROM notifications WHERE `read` = 1');
-        Http::json(['ok' => true]);
     }
 }

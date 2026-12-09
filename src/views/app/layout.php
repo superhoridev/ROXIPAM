@@ -112,7 +112,10 @@ foreach ($adminNav as $navItem) {
                 <div class="search-results" id="search-results"></div>
             </div>
             <div class="topbar-actions">
-                <button class="icon-btn" onclick="window.location='/alerts'"><i class="fa-solid fa-bell"></i><span class="dot" id="notif-count" style="display:none">0</span></button>
+                <div class="bell-wrap">
+                    <button class="icon-btn" id="notif-bell" title="Alerts" aria-haspopup="true" aria-expanded="false"><i class="fa-solid fa-bell"></i><span class="dot" id="notif-count" style="display:none">0</span></button>
+                    <div class="bell-menu" id="bell-menu" role="menu"></div>
+                </div>
             </div>
         </div>
         <div class="content">

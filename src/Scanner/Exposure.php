@@ -436,7 +436,8 @@ final class Exposure
             'Open from external node' . (count($names) === 1 ? '' : 's') . ': ' . implode(', ', $names) . '. ' . $conf,
             self::NOTIFY_SEVERITY[$severity] ?? 'warning',
             "/exposure?finding={$id}",
-            "exposure:{$ip}:{$port}"
+            "exposure:{$ip}:{$port}",
+            $ip
         );
     }
 }

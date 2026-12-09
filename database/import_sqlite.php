@@ -53,6 +53,7 @@ fwrite(STDOUT, "Clearing existing MySQL rows before import...\n");
 foreach (array_reverse($tables) as $t) {
     $mysql->exec("DELETE FROM `{$t}`");
 }
+$mysql->exec('DELETE FROM notification_groups');
 
 $totals = [];
 foreach ($tables as $table) {
@@ -96,6 +97,7 @@ foreach ($tables as $table) {
         $mysql->rollBack();
         fwrite(STDERR, "\nERROR importing {$table}: " . $e->getMessage() . "\n");
         $mysql->exec('SET FOREIGN_KEY_CHECKS = 1');
+App\Support\Notifications::backfill(static fn (string $line) => fwrite(STDOUT, $line . "\n"));
         exit(1);
     }
 
@@ -111,6 +113,7 @@ foreach ($tables as $table) {
 }
 
 $mysql->exec('SET FOREIGN_KEY_CHECKS = 1');
+App\Support\Notifications::backfill(static fn (string $line) => fwrite(STDOUT, $line . "\n"));
 
 fwrite(STDOUT, "\n✓ Import complete. " . array_sum($totals) . " rows across " . count(array_filter($totals)) . " tables.\n");
 

@@ -56,20 +56,12 @@ final class Audit
         string $message = '',
         string $severity = 'info',
         string $targetUrl = '',
-        ?string $groupKey = null
+        ?string $groupKey = null,
+        ?string $subject = null,
+        ?string $state = null
     ): void {
         try {
-            if ($groupKey === null) {
-                Database::run(
-                    'INSERT INTO notifications (type, title, message, severity, target_url) VALUES (?, ?, ?, ?, ?)',
-                    [$type, $title, $message, $severity, $targetUrl]
-                );
-            } else {
-                Database::run(
-                    'INSERT INTO notifications (type, title, message, severity, target_url, group_key) VALUES (?, ?, ?, ?, ?, ?)',
-                    [$type, $title, $message, $severity, $targetUrl, $groupKey]
-                );
-            }
+            Notifications::create($type, $title, $message, $severity, $targetUrl, $groupKey, $subject, $state);
         } catch (\Throwable $e) {
             error_log('[Notification] Failed to create: ' . $e->getMessage());
         }

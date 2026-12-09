@@ -232,7 +232,7 @@ final class DashboardController
                 'enabled' => ($settings['auto_scan_enabled'] ?? 'false') === 'true',
                 'interval' => $settings['auto_scan_interval'] ?? 'disabled',
             ],
-            'unread_notifications' => (int) Database::scalar('SELECT COUNT(*) FROM notifications WHERE `read` = 0', [], 0),
+            'unread_notifications' => \App\Support\Notifications::unreadCounts()['total'],
             'records' => [
                 'ips' => (int) Database::scalar('SELECT COUNT(*) FROM ip_addresses', [], 0),
                 'subnets' => (int) Database::scalar('SELECT COUNT(*) FROM subnets', [], 0),

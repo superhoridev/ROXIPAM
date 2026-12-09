@@ -151,7 +151,8 @@ final class Sync
                 implode(', ', $parts) . '. These IPs were linked to VPS the hypervisor no longer reports.'
                     . ($policy === 'orphan' ? ' Review them on the Virtualizor page.' : ''),
                 'warning',
-                '/virtualizor?filter=orphaned'
+                '/virtualizor?filter=orphaned',
+                'virtualizor:orphans'
             );
         }
 
@@ -401,10 +402,13 @@ final class Sync
                 ($partial ? 'The VPS list came back incomplete, so stale links are not being reconciled: ' : 'Sync cannot reach or read this server: ')
                     . ($stat['error'] ?? 'unknown error'),
                 $partial ? 'warning' : 'danger',
-                '/virtualizor'
+                '/virtualizor',
+                "virtualizor:{$srv['name']}",
+                (string) $srv['name'],
+                'down'
             );
         } elseif (!$failing && $wasFailing) {
-            Audit::notify('virtualizor', "Virtualizor: {$srv['name']} sync recovered", "{$srv['name']} answered with a complete VPS list again ({$stat['vps']} VPS).", 'success', '/virtualizor');
+            Audit::notify('virtualizor', "Virtualizor: {$srv['name']} sync recovered", "{$srv['name']} answered with a complete VPS list again ({$stat['vps']} VPS).", 'success', '/virtualizor', "virtualizor:{$srv['name']}", (string) $srv['name'], 'up');
         }
     }
 

@@ -1,12 +1,13 @@
 'use strict';
 (function () {
   let S = {};
+  let N = { window_hours: 24, dedupe: {}, defaults: { dedupe: {} }, types: [] };
   const bool = (v) => v === 'true' || v === true;
   function sel(id, val, opts) { return `<select class="select" id="${id}">${opts.map(o => `<option value="${o[0]}" ${val === o[0] ? 'selected' : ''}>${o[1]}</option>`).join('')}</select>`; }
 
   async function load() {
     try {
-      S = await API.get('/api/settings');
+      [S, N] = await Promise.all([API.get('/api/settings'), API.get('/api/notifications/settings')]);
       document.getElementById('settings-body').innerHTML = `
         <div class="grid-2">
           <div class="panel"><div class="panel-head"><div class="panel-title"><i class="fa-solid fa-terminal"></i> Scanning</div></div><div class="panel-body">
@@ -33,6 +34,19 @@
             </div>
           </div></div>
         </div>
+        <div class="panel" id="notifications" style="margin-top:18px"><div class="panel-head"><div class="panel-title"><i class="fa-solid fa-layer-group"></i> Notification Grouping</div></div><div class="panel-body">
+          <p class="muted" style="margin-top:0">Notifications about the same subject are shown as one group on Alerts and in the bell. Every notification is still stored individually.</p>
+          <div class="form-row" style="align-items:flex-start">
+            <div class="field" style="flex:0 0 240px"><label>Burst Window (hours)</label><input class="input" type="number" id="s_notify_group_window_hours" min="1" max="720" value="${esc(String(N.window_hours))}"><small>A new event joins its group's current entry when the group's last event was within this window; later it starts a new entry. Default ${esc(String(N.defaults.window_hours || 24))}h.</small></div>
+            <div class="field">
+              <label>Repeat Suppression (minutes, per type)</label>
+              <div class="table-wrap"><table class="grid"><thead><tr><th>Type</th><th style="width:150px">At most one per group every</th><th>Default</th></tr></thead><tbody>
+                ${N.types.map(t => `<tr><td class="mono">${esc(t)}</td><td><input class="input" type="number" min="0" max="1440" data-dedupe="${esc(t)}" value="${esc(String(N.dedupe[t] || 0))}" style="padding:5px 8px"></td><td class="muted mono" style="font-size:11px">${N.defaults.dedupe[t] ? N.defaults.dedupe[t] + ' min' : 'off'}</td></tr>`).join('')}
+              </tbody></table></div>
+              <small>0 = off. An identical repeat (same group, type and title) inside this many minutes is counted on the existing notification instead of creating a new one; the group's state, count and time still update.</small>
+            </div>
+          </div>
+        </div></div>
         <div class="panel" style="margin-top:18px"><div class="panel-head"><div class="panel-title"><i class="fa-solid fa-plug"></i> Custom Ports</div></div><div class="panel-body">
           <p class="muted" style="margin-top:0">Define port to service mappings the scanner uses to label open ports. Accepts a single port (80) or a range (22005-22006).</p>
           <div class="form-row" style="align-items:flex-end">
@@ -44,6 +58,7 @@
           <div id="cp-list"><div class="loading"><span class="spinner"></span> Loading ports</div></div>
         </div></div>`;
       loadPorts();
+      if (location.hash === '#notifications') document.getElementById('notifications').scrollIntoView();
       document.getElementById('cp-add').onclick = addPort;
     } catch (e) { toast(e.message, 'err'); }
   }
@@ -103,6 +118,8 @@
       ripe_atlas_api_key: g('s_ripe_atlas_api_key').value,
       ripe_atlas_probe_count: g('s_ripe_atlas_probe_count').value,
       ripe_atlas_min_confirm: g('s_ripe_atlas_min_confirm').value,
+      notify_group_window_hours: g('s_notify_group_window_hours').value,
+      notify_dedupe_minutes: Object.fromEntries([...document.querySelectorAll('[data-dedupe]')].map(i => [i.dataset.dedupe, Number(i.value) || 0])),
     };
     try { await API.put('/api/settings', body); toast('Settings saved', 'ok'); } catch (e) { toast(e.message, 'err'); }
   };
