@@ -641,9 +641,8 @@ mid-scan it re-claims its running assignment and starts it over.
 By default the agent runs unprivileged, which covers the Quick, Standard and Deep
 profiles (`-sT` connect scans) and ICMP via the setuid/capability `ping`. Custom
 scans that need raw sockets (`-sS`, `-O`, ICMP discovery) are refused for nodes
-that reported `privileged: false`; to allow them, set `NMAP_SUDO=true` in the
-agent env and add a sudoers rule for `nmap` as described in
-[Privileged scans](#privileged-scans-syn-os-detection-icmp-ping).
+that reported `privileged: false`; to allow them, turn on
+[Privileged scans](#privileged-scans-on-a-node) for the node.
 
 ### Deploying a node from the UI
 
@@ -671,7 +670,7 @@ On the node it runs one idempotent script as root (directly, through passwordles
    and flips the `current` symlink atomically (older releases beyond the last
    three are pruned),
 4. writes `AGENT_URL` and `AGENT_TOKEN` into `/etc/roxipam-agent.env` (mode 600),
-   keeping any other lines you added there (for example `NMAP_SUDO=true`),
+   keeping any other lines you added there (for example `AGENT_AUTO_UPDATE=false`),
 5. installs, enables and restarts `roxipam-agent.service`.
 
 The bundle is linted, self-tested (as `roxipam-agent`) and its systemd unit
@@ -733,6 +732,61 @@ directory, then `/usr/bin/php`, then `/usr/local/bin/php`), `TAILSCALE_PATH` (de
 `DEPLOY_SCRIPT_TIMEOUT` (seconds, default 900). The worker fails deploys whose job
 never started or died. Restarting PHP-FPM kills a deploy that is running, so do
 not restart it mid-deploy.
+
+### Privileged scans on a node
+
+Each node has a **Privileged scans** switch (Capabilities column; changing it
+needs `scanners` **write**). On, it lets that node's agent send raw packets
+(SYN/ACK/FIN scans, ICMP discovery) and do OS fingerprinting.
+
+It is applied by a deploy, which:
+
+- installs `libcap2-bin` (Debian/Ubuntu) or `libcap` (RHEL family) if `setcap` is missing,
+- copies the node's nmap binary to `/usr/local/lib/roxipam-agent/nmap`, owned
+  `root:roxipam-agent`, mode `0750`, with
+  `cap_net_raw,cap_net_admin,cap_net_bind_service+eip` file capabilities,
+- sets `NMAP_PATH` to that copy in `/etc/roxipam-agent.env`,
+- checks that `roxipam-agent` can run a SYN probe with it, that other users
+  cannot run it at all, and that the unit does not run with `NoNewPrivileges`
+  (which disables file capabilities),
+- succeeds only when the agent's first heartbeat reports privileged nmap.
+
+Only the agent user gets raw sockets: `/usr/bin/nmap` and every other user on the
+box are unchanged, and nothing runs as root. The copy is made from the system
+nmap at deploy time, so an `apt-get install --reinstall nmap` or an nmap upgrade
+does not touch it; deploy again after an nmap upgrade to refresh the copy.
+Turning the switch off and deploying removes the copy and the `NMAP_PATH`
+line, so the agent uses `/usr/bin/nmap` without raw sockets again.
+
+Applying it: when the node can be redeployed without typing a secret (Tailscale
+SSH, or saved credentials with `DEPLOY_SECRET_KEY` set) and you have `scanners`
+**execute**, flipping the switch starts that deploy at once. Otherwise the Deploy
+dialog opens so you can enter credentials. Until a deploy applies it the switch
+shows **pending**.
+
+What the badge shows is always what the agent *reports*, not what was asked for.
+The agent probes it every ten minutes, and at once when the nmap binary changes:
+
+- `root` when the agent runs as root,
+- `sudo` with `NMAP_SUDO`,
+- `caps` when `NMAP_PATH` can really open a raw socket (a SYN probe of 127.0.0.1).
+
+So if someone strips the capabilities, the node turns unprivileged on its next
+heartbeat and the switch shows pending. Raw-technique scans only go to nodes that
+report privileged.
+
+**Manual alternative (sudo): root-equivalent.** You can instead set
+`NMAP_SUDO=true` in `/etc/roxipam-agent.env` and add
+`roxipam-agent ALL=(root) NOPASSWD: /usr/bin/nmap` to sudoers. Be aware that
+nmap run through sudo can execute arbitrary code as root (NSE scripts,
+`--interactive` in old versions), so this makes the agent user effectively
+root. The switch does not manage this setup. Turning the switch on replaces it
+(the deploy removes `NMAP_SUDO` and tells you to delete the sudoers rule). With
+the switch off, a node privileged through sudo is reported as such.
+
+The built-in local node's privileges come from the worker's own setup
+([Privileged scans](#privileged-scans-syn-os-detection-icmp-ping)); its switch
+only shows what it reports.
 
 ### Agent self-update
 

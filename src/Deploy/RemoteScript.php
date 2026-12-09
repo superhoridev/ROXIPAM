@@ -13,14 +13,18 @@ namespace App\Deploy;
  */
 final class RemoteScript
 {
-    public static function build(string $serverUrl, string $token, string $version, int $pollSeconds = 10): string
+    public const NMAP_COPY_DIR = '/usr/local/lib/roxipam-agent';
+
+    public static function build(string $serverUrl, string $token, string $version, bool $privileged = false, int $pollSeconds = 10): string
     {
         $vars = sprintf(
-            "AGENT_URL=%s\nAGENT_TOKEN=%s\nAGENT_VERSION=%s\nPOLL_SECONDS=%d\n",
+            "AGENT_URL=%s\nAGENT_TOKEN=%s\nAGENT_VERSION=%s\nPOLL_SECONDS=%d\nPRIVILEGED=%d\nCAPDIR=%s\n",
             escapeshellarg(rtrim($serverUrl, '/')),
             escapeshellarg($token),
             escapeshellarg(preg_replace('/[^0-9A-Za-z.\-+]/', '', $version)),
-            max(2, $pollSeconds)
+            max(2, $pollSeconds),
+            $privileged ? 1 : 0,
+            escapeshellarg(self::NMAP_COPY_DIR)
         );
         return "#!/bin/bash\nroxipam_deploy() {\n" . $vars . self::BODY . "}\nroxipam_deploy </dev/null\n";
     }
@@ -138,9 +142,68 @@ AGENT
 ) || fail activate_failed "could not activate the release in $BASE as roxipam-agent"
 echo "Activated $REL"
 
-step 70 "Writing /etc/roxipam-agent.env"
 ENVF=/etc/roxipam-agent.env
-{ if [ -f "$ENVF" ]; then grep -vE '^(AGENT_URL|AGENT_TOKEN)=' "$ENVF" || true; fi; } > "$TMP/env"
+NMAP_COPY="$CAPDIR/nmap"
+CAPS=cap_net_raw,cap_net_admin,cap_net_bind_service+eip
+nmap_probe() { "$@" --privileged -sS -p 1 -n -Pn --max-retries 0 --host-timeout 10s 127.0.0.1 >"$TMP/probe.log" 2>&1; }
+if [ "$PRIVILEGED" = 1 ]; then
+  step 65 "Privileged scans: giving roxipam-agent its own raw-socket nmap"
+  if ! command -v setcap >/dev/null 2>&1 || ! command -v getcap >/dev/null 2>&1; then
+    if command -v apt-get >/dev/null 2>&1; then PKG=libcap2-bin; apt-get install -y -q -o Dpkg::Use-Pty=0 --no-install-recommends libcap2-bin >"$TMP/pkg.log" 2>&1 || true
+    else PKG=libcap; "$(command -v dnf || command -v yum)" -y install libcap >"$TMP/pkg.log" 2>&1 || true; fi
+    command -v setcap >/dev/null 2>&1 || { tail -n 15 "$TMP/pkg.log"; fail packages_failed "could not install $PKG (setcap)"; }
+    echo "Installed $PKG (setcap/getcap)"
+  fi
+  SRC=""
+  if [ -f "$ENVF" ]; then
+    SRC=$(sed -n 's/^NMAP_PATH=//p' "$ENVF" | tail -n 1 | tr -d "\"'")
+    [ "$SRC" = "$NMAP_COPY" ] && SRC=""
+  fi
+  [ -n "$SRC" ] || SRC=$(command -v nmap)
+  SRC=$(readlink -f "$SRC")
+  [ -x "$SRC" ] || fail privileged_failed "nmap binary $SRC not found"
+  install -d -m 755 -o root -g root "$CAPDIR"
+  if [ -f "$NMAP_COPY" ] && cmp -s "$SRC" "$NMAP_COPY" && [ "$(stat -c '%U:%G %a' "$NMAP_COPY")" = "root:roxipam-agent 750" ] \
+     && getcap "$NMAP_COPY" | grep -q 'cap_net_bind_service,cap_net_admin,cap_net_raw=eip'; then
+    echo "$NMAP_COPY is up to date ($(getcap "$NMAP_COPY" | sed 's/^[^ ]* //'))"
+  else
+    install -m 750 -o root -g roxipam-agent "$SRC" "$NMAP_COPY.new"
+    setcap "$CAPS" "$NMAP_COPY.new" || fail privileged_failed "setcap failed on $NMAP_COPY.new (filesystem without extended attributes?)"
+    mv -f "$NMAP_COPY.new" "$NMAP_COPY"
+    echo "Installed $NMAP_COPY from $SRC: root:roxipam-agent 0750, $(getcap "$NMAP_COPY" | sed 's/^[^ ]* //')"
+  fi
+  if ! (cd / && as_agent "$NMAP_COPY" --version >/dev/null 2>&1 && nmap_probe as_agent "$NMAP_COPY"); then
+    tail -n 5 "$TMP/probe.log"
+    fail privileged_failed "roxipam-agent still cannot open raw sockets with $NMAP_COPY (is /usr/local mounted nosuid, or is CAP_NET_RAW missing from this system's capability bounding set?)"
+  fi
+  echo "Checked: roxipam-agent can run a SYN probe with $NMAP_COPY"
+  if (cd / && runuser -u nobody -- "$NMAP_COPY" --version >/dev/null 2>&1); then
+    fail privileged_failed "$NMAP_COPY can be run by other users; refusing to leave it in place"
+  fi
+  echo "Checked: other users cannot run it (tried as nobody)"
+  SYSCAPS=$(getcap "$SRC" 2>/dev/null | sed 's/^[^ ]* //')
+  if [ -n "$SYSCAPS" ]; then echo "Note: $SRC itself has capabilities ($SYSCAPS); ROXIPAM did not set them"; else echo "$SRC has no capabilities (unchanged)"; fi
+elif [ -e "$CAPDIR" ]; then
+  step 65 "Privileged scans: off, removing roxipam-agent's raw-socket nmap"
+  rm -rf "${CAPDIR:?}"
+  echo "Removed $CAPDIR; the agent uses $(command -v nmap) without raw sockets again"
+fi
+
+step 70 "Writing /etc/roxipam-agent.env"
+{ if [ -f "$ENVF" ]; then grep -vE '^(AGENT_URL|AGENT_TOKEN)=' "$ENVF" | grep -vxF "NMAP_PATH=$NMAP_COPY" || true; fi; } > "$TMP/env"
+if [ "$PRIVILEGED" = 1 ]; then
+  if grep -qE '^NMAP_SUDO=' "$TMP/env"; then
+    grep -vE '^NMAP_SUDO=' "$TMP/env" > "$TMP/env.2" || true; mv "$TMP/env.2" "$TMP/env"
+    echo "Removed NMAP_SUDO from $ENVF: privileged scans use $NMAP_COPY instead of sudo"
+    RULES=$(grep -lsE 'roxipam-agent.*nmap' /etc/sudoers /etc/sudoers.d/* 2>/dev/null | tr '\n' ' ' || true)
+    [ -z "$RULES" ] || echo "Note: a sudoers rule letting roxipam-agent run nmap as root is still in $RULES; it is no longer needed and is root-equivalent, so remove it"
+  fi
+  if grep -qE '^NMAP_PATH=' "$TMP/env"; then
+    echo "Replaced $(grep -E '^NMAP_PATH=' "$TMP/env" | tail -n 1) in $ENVF (the copy was made from it)"
+    grep -vE '^NMAP_PATH=' "$TMP/env" > "$TMP/env.2" || true; mv "$TMP/env.2" "$TMP/env"
+  fi
+  echo "NMAP_PATH=$NMAP_COPY" >> "$TMP/env"
+fi
 grep -q '^AGENT_POLL_SECONDS=' "$TMP/env" || echo "AGENT_POLL_SECONDS=$POLL_SECONDS" >> "$TMP/env"
 printf 'AGENT_URL=%s\nAGENT_TOKEN=%s\n' "$AGENT_URL" "$AGENT_TOKEN" >> "$TMP/env"
 install -m 600 -o root -g root "$TMP/env" "$ENVF"
@@ -156,6 +219,9 @@ if ! systemctl is-active --quiet roxipam-agent; then
   fail service_failed "roxipam-agent.service did not stay running"
 fi
 journalctl -u roxipam-agent -n 5 --no-pager -o cat 2>/dev/null || true
+if [ "$PRIVILEGED" = 1 ] && [ "$(systemctl show -p NoNewPrivileges --value roxipam-agent 2>/dev/null)" = yes ]; then
+  fail privileged_failed "roxipam-agent.service runs with NoNewPrivileges (set by a drop-in or a sandboxing option), which disables file capabilities; remove it and deploy again"
+fi
 step 90 "Agent running; waiting for its first heartbeat"
 
 BASH;

@@ -47,6 +47,7 @@ final class ScannerDeployController
             'error' => $d['error'],
             'error_code' => $d['error_code'],
             'remember' => (bool) (int) $d['remember'],
+            'privileged' => $d['privileged'] === null ? null : (bool) (int) $d['privileged'],
             'created_by' => $d['created_by_name'],
             'created_at' => $d['created_at'],
             'started_at' => $d['started_at'],
@@ -148,14 +149,15 @@ final class ScannerDeployController
                 Http::error('A deploy is already running for this node', 409);
             }
             return (int) Database::run(
-                'INSERT INTO scanner_deploys (node_id, method, host, port, username, server_url, remember, created_by, created_by_name) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)',
-                [$node['id'], $method, $host, $port, $user, $serverUrl, $remember ? 1 : 0, Auth::id(), $_SESSION['username'] ?? null]
+                'INSERT INTO scanner_deploys (node_id, method, host, port, username, server_url, remember, privileged, created_by, created_by_name) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
+                [$node['id'], $method, $host, $port, $user, $serverUrl, $remember ? 1 : 0, (int) $node['privileged_desired'], Auth::id(), $_SESSION['username'] ?? null]
             )->lastInsertRowid;
         });
 
         Audit::log(Auth::id(), $_SESSION['username'] ?? null, 'scanner.deploy_start', $node['name'], [
             'deploy_id' => $deployId, 'method' => $method, 'target' => "{$host}:{$port}", 'user' => $user,
             'server_url' => $serverUrl, 'remember' => $remember, 'used_saved_credentials' => $useSaved,
+            'privileged' => (bool) (int) $node['privileged_desired'],
         ]);
         if (!Launcher::start($deployId, $secrets, $requireHostKey)) {
             Database::run(

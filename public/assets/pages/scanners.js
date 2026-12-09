@@ -51,17 +51,42 @@
     return `<div class="muted mono" style="font-size:11px;margin-top:4px"${click}><i class="fa-solid fa-rocket"></i> deployed ${esc(fmtRel(d.at))}</div>`;
   }
 
-  function capsHtml(c, seen) {
-    if (!c) return `<span class="muted mono" style="font-size:12px">${seen ? 'no capabilities reported' : 'no heartbeat yet'}</span>`;
+  const PRIV_WARNING = 'Lets this node\'s agent send raw packets (SYN/ACK/FIN scans, ICMP discovery) and do OS fingerprinting with its own nmap copy; nothing else on the node gets extra rights.';
+  const PRIV_VIA = { caps: 'capabilities', sudo: 'sudo', root: 'root' };
+
+  function privState(n) {
+    const reported = !!(n.capabilities && n.capabilities.privileged);
+    const busy = n.last_deploy && (n.last_deploy.status === 'pending' || n.last_deploy.status === 'running');
+    if (n.is_local) return { on: reported, pending: false, text: reported ? 'on via ' + (PRIV_VIA[n.capabilities.privilege] || 'sudo') + ' (main server setup)' : 'off (main server setup)' };
+    if (!n.privileged_desired && reported && !busy && n.capabilities.privilege !== 'caps') {
+      return { on: false, pending: false, text: 'off here; node is privileged via ' + (PRIV_VIA[n.capabilities.privilege] || 'a manual setup') + ' set up by hand' };
+    }
+    if (!!n.privileged_desired === reported) {
+      return { on: reported, pending: false, text: reported ? 'on' + (n.capabilities.privilege ? ' via ' + (PRIV_VIA[n.capabilities.privilege] || n.capabilities.privilege) : '') : 'off' };
+    }
+    return { on: !!n.privileged_desired, pending: true, text: busy ? (n.privileged_desired ? 'turning on: deploying' : 'turning off: deploying') : (n.privileged_desired ? 'pending: will turn on at next deploy' : 'pending: will turn off at next deploy') };
+  }
+
+  function privSwitch(n) {
+    const st = privState(n);
+    const editable = canWrite && !n.is_local;
+    const color = st.pending ? 'var(--yellow)' : (st.on ? 'var(--green)' : 'var(--paper-dim)');
+    return `<div style="margin-top:8px"><label class="switch ${st.pending ? 'pending' : ''}" title="${esc(n.is_local ? 'The main server worker\'s privileges come from its own setup (NMAP_SUDO / sudoers); see README.' : PRIV_WARNING)}">
+      <input type="checkbox" ${st.on ? 'checked' : ''} ${editable ? `onchange="togglePrivileged(${Number(n.id)}, this)"` : 'disabled'}><span class="track"></span><span>Privileged scans</span></label>
+      <div class="mono" style="font-size:11px;margin-top:3px;color:${color}">${esc(st.text)}</div></div>`;
+  }
+
+  function capsHtml(c, seen, n) {
+    if (!c) return `<span class="muted mono" style="font-size:12px">${seen ? 'no capabilities reported' : 'no heartbeat yet'}</span>${n ? privSwitch(n) : ''}`;
     const tags = [];
-    tags.push(c.privileged ? '<span class="pill-tag" style="color:var(--green);border-color:rgba(69,245,176,0.35)">privileged</span>'
+    tags.push(c.privileged ? `<span class="pill-tag" style="color:var(--green);border-color:rgba(69,245,176,0.35)" title="nmap has raw sockets via ${esc(PRIV_VIA[c.privilege] || c.privilege || 'unknown')}">privileged</span>`
       : '<span class="pill-tag" style="color:var(--paper-dim);border-color:var(--line-2)">unprivileged</span>');
     tags.push(c.ipv6 ? '<span class="pill-tag" style="color:var(--cyan);border-color:rgba(77,225,255,0.3)">ipv6</span>'
       : '<span class="pill-tag" style="color:var(--paper-dimmer);border-color:var(--line-2);text-decoration:line-through">ipv6</span>');
     tags.push(c.udp ? '<span class="pill-tag" style="color:var(--cyan);border-color:rgba(77,225,255,0.3)">udp</span>'
       : '<span class="pill-tag" style="color:var(--paper-dimmer);border-color:var(--line-2);text-decoration:line-through">udp</span>');
     const meta = [c.nmap ? 'nmap ' + c.nmap : 'nmap missing', c.php ? 'php ' + c.php : null, c.hostname || null].filter(Boolean);
-    return tags.join(' ') + `<div class="muted mono" style="font-size:11px;margin-top:4px">${esc(meta.join(' · '))}</div>`;
+    return tags.join(' ') + `<div class="muted mono" style="font-size:11px;margin-top:4px">${esc(meta.join(' · '))}</div>` + (n ? privSwitch(n) : '');
   }
 
   function statusHtml(n) {
@@ -100,7 +125,7 @@
           <td style="min-width:190px;max-width:260px">${transportHtml(n)}</td>
           <td><span class="badge ${n.kind === 'external' ? 'badge-amber' : 'badge-cyan'}">${esc(n.kind)}</span></td>
           <td>${versionHtml(n)}</td>
-          <td>${capsHtml(n.capabilities, n.last_heartbeat_at)}</td>
+          <td>${capsHtml(n.capabilities, n.last_heartbeat_at, n)}</td>
           <td>${allow}</td>
           <td class="mono" style="font-size:12px">${n.active_assignments ? `<span style="color:var(--cyan)">${n.active_assignments} active</span> / ` : ''}${n.total_assignments}</td>
           ${showActions ? `<td style="text-align:right">${actions}</td>` : ''}
@@ -152,7 +177,9 @@
           <button class="btn btn-ghost" id="sn-detect" type="button" title="Fill in this server's tailnet address"><i class="fa-solid fa-magnifying-glass"></i> Detect</button>
         </div>
         <small id="sn-url-hint"></small></div>
-      ${n.id ? `<div class="field"><label class="check-opt"><input type="checkbox" id="sn-enabled" ${n.enabled ? 'checked' : ''}> Enabled</label></div>` : ''}`;
+      ${n.id ? `<div class="field"><label class="check-opt"><input type="checkbox" id="sn-enabled" ${n.enabled ? 'checked' : ''}> Enabled</label></div>`
+        : `<div class="field"><label class="switch" style="font-size:12px"><input type="checkbox" id="sn-privileged"><span class="track"></span><span>Privileged scans</span></label>
+          <small>${esc(PRIV_WARNING)} Applied by the first deploy.</small></div>`}`;
   }
 
   function wireTransport() {
@@ -198,6 +225,8 @@
       transport: document.getElementById('sn-transport').value, server_url: document.getElementById('sn-url').value.trim() };
     const en = document.getElementById('sn-enabled');
     if (en) b.enabled = en.checked;
+    const pr = document.getElementById('sn-privileged');
+    if (pr) b.privileged = pr.checked;
     return b;
   }
 
@@ -241,6 +270,9 @@
           <span class="badge ${TRANSPORT_BADGE[n.transport] || 'badge-gray'}">${esc(n.transport)}</span></div>
         <div class="mono" style="margin-top:6px;word-break:break-all">${esc(n.server_url || 'APP_URL is not set')}</div>
         ${canWrite ? '<div class="muted" style="margin-top:4px">Change it with Edit; running agents follow on their next heartbeat.</div>' : ''}
+        <div style="margin-top:8px;padding-top:8px;border-top:1px solid var(--line-2)"><span class="muted mono" style="text-transform:uppercase;letter-spacing:.06em;font-size:11px">Privileged scans</span>
+          <b style="margin-left:6px;color:${n.privileged_desired ? 'var(--green)' : 'var(--paper-dim)'}">${n.privileged_desired ? 'on' : 'off'}</b>
+          <span class="muted">${n.privileged_desired ? ': this deploy gives roxipam-agent its own raw-socket nmap.' : (n.capabilities && n.capabilities.privilege === 'caps' ? ': this deploy removes the raw-socket nmap copy.' : '')}</span></div>
       </div>
       <div class="tabs" id="dp-tabs" style="margin-bottom:16px">
         ${['key', 'password', 'tailscale'].map(m => `<div class="tab ${m === method ? 'active' : ''}" data-m="${m}"><i class="fa-solid ${m === 'key' ? 'fa-key' : (m === 'password' ? 'fa-lock' : 'fa-shield-halved')}"></i> ${METHOD_LABEL[m]}</div>`).join('')}
@@ -327,6 +359,42 @@
         load();
       } catch (e) { toast(e.message, 'err'); btn.disabled = false; }
     };
+  };
+
+  function autoDeployBody(n) {
+    const b = n.saved_credentials_usable ? n.saved_credentials_for : null;
+    if (b) return { body: { method: b.method, host: b.host, port: b.port, username: b.username, use_saved: true }, how: 'with the saved credentials (' + b.label + ')' };
+    const d = n.deploy_defaults;
+    if (d && d.method === 'tailscale') return { body: { method: 'tailscale', host: d.host, port: d.port, username: d.username }, how: 'over Tailscale SSH as ' + d.username + '@' + d.host };
+    return null;
+  }
+
+  window.togglePrivileged = async function (id, input) {
+    const n = byId[id];
+    if (!n) return;
+    const want = input.checked;
+    input.checked = !want;
+    const auto = canExecute ? autoDeployBody(n) : null;
+    const how = !canExecute ? 'It applies at the next deploy (deploying needs scanners execute).'
+      : (auto ? `It applies now: the node is redeployed ${auto.how}.` : 'It applies with a deploy: the Deploy dialog opens next so you can enter the credentials.');
+    const text = want
+      ? `${PRIV_WARNING} The deploy gives the roxipam-agent user its own copy of nmap with raw-socket capabilities; /usr/bin/nmap and other users are not changed. ${how}`
+      : `The deploy removes the agent's raw-socket nmap copy; SYN/ACK/FIN, -O and ICMP-discovery scans are then refused for this node. ${how}`;
+    if (!await confirmAction((want ? 'Turn on' : 'Turn off') + ' privileged scans on ' + n.name, text, want ? 'Turn on' : 'Turn off', want)) return;
+    try {
+      await API.put('/api/scanners/' + id, { privileged: want });
+      await load();
+    } catch (e) { toast(e.message, 'err'); return; }
+    if (!canExecute) { toast('Saved; applies at the next deploy', 'ok'); return; }
+    if (!auto) { deployScanner(id); return; }
+    try {
+      const r = await API.post('/api/scanners/' + id + '/deploy', auto.body);
+      showDeploy(r.deploy.id);
+      load();
+    } catch (e) {
+      toast(e.message + ' Opening the Deploy dialog.', 'warn');
+      deployScanner(id);
+    }
   };
 
   async function retrustHostKey(id, reopen) {

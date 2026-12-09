@@ -517,17 +517,13 @@ $runAssignment = static function (array $a) use ($post, &$running): void {
 
 agent_log('ROXIPAM scanner agent ' . NodeInfo::VERSION . " starting: server {$url}, poll {$poll}s, " . $agent->describeLayout());
 $capabilities = NodeInfo::capabilities();
-$capsAt = time();
 $backoff = 0;
 $failures = 0;
 $announced = false;
 
 while ($running) {
     try {
-        if (time() - $capsAt > 600) {
-            $capabilities = NodeInfo::capabilities();
-            $capsAt = time();
-        }
+        $capabilities = NodeInfo::capabilities();
         [$status, $data] = $client->call('POST', '/api/agent/heartbeat', $agent->heartbeat($capabilities), 20);
         if ($status === 401 || $status === 403) {
             agent_log("Token rejected (HTTP {$status}: " . ($data['error'] ?? '') . '); retrying in 60s');

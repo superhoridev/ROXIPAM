@@ -252,6 +252,7 @@ CREATE TABLE IF NOT EXISTS scanner_nodes (
     deploy_port       INT          NULL,
     deploy_user       VARCHAR(64)  NULL,
     deploy_credentials TEXT        NULL,
+    privileged_desired TINYINT(1)  NOT NULL DEFAULT 0,
     UNIQUE KEY uniq_scanner_name (name),
     UNIQUE KEY uniq_scanner_token (token_hash),
     UNIQUE KEY uniq_scanner_pending_token (pending_token_hash)
@@ -324,6 +325,7 @@ CREATE TABLE IF NOT EXISTS scanner_deploys (
     error         TEXT         NULL,
     error_code    VARCHAR(32)  NULL,
     remember      TINYINT(1)   NOT NULL DEFAULT 0,
+    privileged    TINYINT(1)   NULL,
     pid           INT          NULL,
     created_by    INT          NULL,
     created_by_name VARCHAR(191) NULL,

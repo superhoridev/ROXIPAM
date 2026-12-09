@@ -274,6 +274,18 @@ textarea.input { resize: vertical; min-height: 84px; font-family: var(--font-mon
 .radio-opt input { accent-color: var(--magenta); }
 .check-opt { display: flex; align-items: center; gap: 9px; cursor: pointer; font-size: 13px; color: var(--paper); }
 .check-opt input { width: 16px; height: 16px; accent-color: var(--magenta); }
+.switch { position: relative; display: inline-flex; align-items: center; gap: 8px; cursor: pointer; font-family: var(--font-mono); font-size: 11px; color: var(--paper-dim); letter-spacing: .04em; user-select: none; }
+.switch input { position: absolute; opacity: 0; width: 1px; height: 1px; margin: 0; }
+.switch .track { position: relative; flex: none; width: 30px; height: 16px; border: 1px solid var(--line-2); background: var(--void-2); transition: background .15s, border-color .15s; }
+.switch .track::after { content: ''; position: absolute; top: 2px; left: 2px; width: 10px; height: 10px; background: var(--paper-dimmer); transition: left .15s, background .15s; }
+.switch input:checked + .track { border-color: rgba(69, 245, 176, 0.5); background: rgba(69, 245, 176, 0.12); }
+.switch input:checked + .track::after { left: 16px; background: var(--green); }
+.switch.pending input + .track { border-color: rgba(255, 207, 92, 0.6); }
+.switch.pending input:checked + .track::after { background: var(--yellow); }
+.switch input:disabled + .track { opacity: .55; }
+.switch input:disabled ~ span { cursor: default; }
+.switch:has(input:disabled) { cursor: default; }
+.switch input:focus-visible + .track { outline: 1px solid var(--magenta); outline-offset: 2px; }
 
 /* ===== progress ===== */
 .progress { height: 6px; background: var(--void-2); border: 1px solid var(--line-2); overflow: hidden; position: relative; }

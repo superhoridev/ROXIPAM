@@ -72,6 +72,8 @@ $addColumn('scanner_nodes', 'deploy_host', 'VARCHAR(255) NULL');
 $addColumn('scanner_nodes', 'deploy_port', 'INT NULL');
 $addColumn('scanner_nodes', 'deploy_user', 'VARCHAR(64) NULL');
 $addColumn('scanner_nodes', 'deploy_credentials', 'TEXT NULL');
+$addColumn('scanner_nodes', 'privileged_desired', 'TINYINT(1) NOT NULL DEFAULT 0');
+$addColumn('scanner_deploys', 'privileged', 'TINYINT(1) NULL');
 
 $addIndex = static function (string $table, string $index, string $definition): void {
     $exists = Database::get(

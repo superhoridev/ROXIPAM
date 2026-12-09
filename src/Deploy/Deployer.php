@@ -151,7 +151,11 @@ final class Deployer
             $this->line('Logged in; running as root via ' . ['root' => 'the root account', 'sudo-nopasswd' => 'passwordless sudo', 'sudo-password' => 'sudo with the password'][$privilege]);
 
             Database::run('UPDATE scanner_nodes SET pending_token_hash = ? WHERE id = ?', [$tokenHash, $node['id']]);
-            $script = RemoteScript::build($deploy['server_url'], $token, NodeInfo::VERSION);
+            $privileged = (bool) (int) ($deploy['privileged'] ?? $node['privileged_desired'] ?? 0);
+            $this->line('Privileged scans: ' . ($privileged
+                ? 'on (raw-socket nmap through file capabilities, for roxipam-agent only)'
+                : 'off'));
+            $script = RemoteScript::build($deploy['server_url'], $token, NodeInfo::VERSION, $privileged);
             $code = $session->runScript($script, fn (string $d) => $this->consume($d), max(120, (int) env('DEPLOY_SCRIPT_TIMEOUT', 900)), fn () => $this->touch());
             $this->consume("\n");
             if ($this->failReason !== null) {
@@ -186,8 +190,19 @@ final class Deployer
                     . 's. Check that the node can reach that Server URL (firewall, DNS, tailnet listener), then deploy again.'
                 );
             }
-            $last = Database::get('SELECT last_ip, version FROM scanner_nodes WHERE id = ?', [$node['id']]);
+            $last = Database::get('SELECT last_ip, version, capabilities FROM scanner_nodes WHERE id = ?', [$node['id']]);
             $this->line('First heartbeat received from ' . ($last['last_ip'] ?? '?') . ', agent ' . ($last['version'] ?? '?'));
+            $caps = json_decode((string) ($last['capabilities'] ?? ''), true);
+            $reported = is_array($caps) && !empty($caps['privileged']);
+            $via = is_array($caps) && is_string($caps['privilege'] ?? null) ? $caps['privilege'] : null;
+            $this->line('The agent reports ' . ($reported ? 'privileged nmap' . ($via ? " (via {$via})" : '') : 'unprivileged nmap'));
+            if ($privileged && !$reported) {
+                throw new DeployError('privileged_mismatch', 'The agent connected but reports unprivileged nmap, so Privileged scans did not take effect. See the log above.');
+            }
+            if (!$privileged && $reported) {
+                $this->line('Note: Privileged scans are off and ROXIPAM\'s nmap copy is removed, but the node is privileged through a setup made by hand'
+                    . ($via ? " ({$via})" : '') . ' in /etc/roxipam-agent.env or sudoers. The switch does not touch that.');
+            }
 
             $sets = 'host_key_target = ?, host_key_type = ?, host_key_fingerprint = ?, deploy_method = ?, deploy_host = ?, deploy_port = ?, deploy_user = ?';
             $vals = [$target, $key['type'], $key['fingerprint'], $method, $host, $port, $user];
@@ -209,6 +224,7 @@ final class Deployer
             Audit::log($deploy['created_by'] ? (int) $deploy['created_by'] : null, $deploy['created_by_name'], 'scanner.deploy', $node['name'], [
                 'deploy_id' => $this->deployId, 'method' => $method, 'target' => $target, 'user' => $user,
                 'host_key' => $key['fingerprint'], 'server_url' => $deploy['server_url'], 'remembered' => (bool) (int) $deploy['remember'],
+                'privileged' => $privileged,
             ]);
             return true;
         } catch (\Throwable $e) {

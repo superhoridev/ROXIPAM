@@ -69,6 +69,7 @@ final class ScannerController
             'url_error' => $n['url_error'] ?? null,
             'update_error' => $n['update_error'] ?? null,
             'server_version' => NodeInfo::VERSION,
+            'privileged_desired' => (bool) (int) ($n['privileged_desired'] ?? 0),
             'host_key' => !empty($n['host_key_fingerprint']) ? [
                 'target' => $n['host_key_target'], 'type' => $n['host_key_type'], 'fingerprint' => $n['host_key_fingerprint'],
             ] : null,
@@ -202,6 +203,7 @@ final class ScannerController
         }
         $allow = $this->parseAllowlist(Http::input('allowed_subnets', []));
         [$transport, $serverUrl] = $this->transportFields(Http::body());
+        $privileged = filter_var(Http::input('privileged', false), FILTER_VALIDATE_BOOLEAN) ? 1 : 0;
         $existing = Database::get('SELECT id, deleted_at FROM scanner_nodes WHERE name = ?', [$name]);
         if ($existing && $existing['deleted_at'] === null) {
             Http::error('A scanner node with that name already exists', 409);
@@ -209,18 +211,18 @@ final class ScannerController
         if ($existing) {
             $id = (int) $existing['id'];
             Database::run(
-                'UPDATE scanner_nodes SET kind = ?, allowed_subnets = ?, transport = ?, server_url = ?, enabled = 1, deleted_at = NULL, capabilities = NULL, version = NULL, last_heartbeat_at = NULL, last_ip = NULL, reported_url = NULL, url_error = NULL, update_error = NULL WHERE id = ?',
-                [$kind, json_encode($allow), $transport, $serverUrl, $id]
+                'UPDATE scanner_nodes SET kind = ?, allowed_subnets = ?, transport = ?, server_url = ?, privileged_desired = ?, enabled = 1, deleted_at = NULL, capabilities = NULL, version = NULL, last_heartbeat_at = NULL, last_ip = NULL, reported_url = NULL, url_error = NULL, update_error = NULL WHERE id = ?',
+                [$kind, json_encode($allow), $transport, $serverUrl, $privileged, $id]
             );
         } else {
             $id = Database::run(
-                'INSERT INTO scanner_nodes (name, kind, allowed_subnets, transport, server_url, enabled) VALUES (?, ?, ?, ?, ?, 1)',
-                [$name, $kind, json_encode($allow), $transport, $serverUrl]
+                'INSERT INTO scanner_nodes (name, kind, allowed_subnets, transport, server_url, privileged_desired, enabled) VALUES (?, ?, ?, ?, ?, ?, 1)',
+                [$name, $kind, json_encode($allow), $transport, $serverUrl, $privileged]
             )->lastInsertRowid;
         }
         $token = $this->issueToken($id);
         $node = Database::get('SELECT * FROM scanner_nodes WHERE id = ?', [$id]);
-        Audit::log(Auth::id(), $_SESSION['username'] ?? null, 'scanner.create', $name, ['kind' => $kind, 'allowed_subnets' => $allow, 'transport' => $transport, 'server_url' => $serverUrl]);
+        Audit::log(Auth::id(), $_SESSION['username'] ?? null, 'scanner.create', $name, ['kind' => $kind, 'allowed_subnets' => $allow, 'transport' => $transport, 'server_url' => $serverUrl, 'privileged' => (bool) $privileged]);
         Http::json(['node' => $this->present($node), 'token' => $token, 'install' => $this->install($node, $token)], 201);
     }
 
@@ -260,6 +262,10 @@ final class ScannerController
             $sets[] = 'server_url = ?';
             $vals[] = $serverUrl;
         }
+        if (array_key_exists('privileged', $body)) {
+            $sets[] = 'privileged_desired = ?';
+            $vals[] = filter_var($body['privileged'], FILTER_VALIDATE_BOOLEAN) ? 1 : 0;
+        }
         $disabling = false;
         if (array_key_exists('enabled', $body)) {
             $enabled = filter_var($body['enabled'], FILTER_VALIDATE_BOOLEAN);
@@ -274,7 +280,7 @@ final class ScannerController
         if ($disabling) {
             FanOut::cancelForNode((int) $node['id'], 'Node disabled');
         }
-        Audit::log(Auth::id(), $_SESSION['username'] ?? null, 'scanner.update', $node['name'], array_intersect_key($body, array_flip(['name', 'kind', 'allowed_subnets', 'enabled', 'transport', 'server_url'])));
+        Audit::log(Auth::id(), $_SESSION['username'] ?? null, 'scanner.update', $node['name'], array_intersect_key($body, array_flip(['name', 'kind', 'allowed_subnets', 'enabled', 'transport', 'server_url', 'privileged'])));
         Http::json($this->present($this->find($id)));
     }
 

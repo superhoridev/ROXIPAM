@@ -20,6 +20,13 @@ final class AgentController
     private const RATE_WINDOW = 60;
     private const RATE_MAX = 120;
 
+    /**
+     * Returns ['version' => ?string, 'capabilities' => ?string] for the request being handled. Called
+     * only after authentication and the size check, so the promoting UPDATE can store the new agent's
+     * capabilities atomically with its token.
+     */
+    private ?\Closure $promoteWith = null;
+
     private function node(bool $promote = true): array
     {
         $ip = Http::ip();
@@ -43,15 +50,6 @@ final class AgentController
                 [$hash, $hash]
             );
             $pending = $node !== null && hash_equals((string) $node['pending_token_hash'], $hash);
-            if ($pending && $promote) {
-                // First heartbeat from a freshly deployed agent: its token replaces the old one.
-                Database::run(
-                    'UPDATE scanner_nodes SET token_hash = pending_token_hash, pending_token_hash = NULL, enabled = 1 WHERE id = ? AND pending_token_hash = ?',
-                    [$node['id'], $hash]
-                );
-                $node = Database::get('SELECT * FROM scanner_nodes WHERE id = ?', [$node['id']]);
-                $pending = false;
-            }
         }
         if (!$node || (!(int) $node['enabled'] && !$pending)) {
             RateLimiter::recordFailure($lockKey);
@@ -62,6 +60,17 @@ final class AgentController
         $this->throttle((int) $node['id']);
         if ((int) ($_SERVER['CONTENT_LENGTH'] ?? 0) > self::MAX_BODY_BYTES) {
             Http::error('Payload too large', 413);
+        }
+        if ($pending && $promote) {
+            // First request from a freshly deployed agent: its token replaces the old one.
+            $with = $this->promoteWith ? ($this->promoteWith)() : [];
+            Database::run(
+                'UPDATE scanner_nodes SET token_hash = pending_token_hash, pending_token_hash = NULL, enabled = 1,'
+                . ' version = COALESCE(?, version), capabilities = COALESCE(?, capabilities) WHERE id = ? AND pending_token_hash = ?',
+                [$with['version'] ?? null, $with['capabilities'] ?? null, $node['id'], $hash]
+            );
+            $node = Database::get('SELECT * FROM scanner_nodes WHERE id = ?', [$node['id']]);
+            $pending = false;
         }
         if (!$pending) {
             Database::run(
@@ -100,9 +109,9 @@ final class AgentController
         }
     }
 
-    public function heartbeat(): void
+    /** @return array{version: ?string, capabilities: ?string} */
+    private static function heartbeatFields(): array
     {
-        $node = $this->node();
         $caps = Http::input('capabilities', []);
         $clean = [];
         if (is_array($caps)) {
@@ -113,9 +122,17 @@ final class AgentController
             }
         }
         $version = substr(preg_replace('/[^0-9A-Za-z.\-+]/', '', (string) Http::input('version', '')), 0, 32);
+        return ['version' => $version ?: null, 'capabilities' => $clean ? json_encode($clean, JSON_UNESCAPED_SLASHES) : null];
+    }
+
+    public function heartbeat(): void
+    {
+        $this->promoteWith = static fn (): array => self::heartbeatFields();
+        $node = $this->node();
+        ['version' => $version, 'capabilities' => $capsJson] = self::heartbeatFields();
         $agent = Http::input('agent');
         $sets = 'version = COALESCE(?, version), capabilities = COALESCE(?, capabilities)';
-        $vals = [$version ?: null, $clean ? json_encode($clean, JSON_UNESCAPED_SLASHES) : null];
+        $vals = [$version, $capsJson];
         if (is_array($agent)) {
             $text = static fn ($v, int $max) => is_string($v) && trim($v) !== '' ? mb_substr(trim($v), 0, $max) : null;
             $sets .= ', reported_url = ?, url_error = ?, update_error = ?';
