@@ -129,6 +129,11 @@ final class BrandingController
         Http::json(['domains' => Database::all('SELECT id, domain, is_primary, created_at FROM domains WHERE tenant_id = @tenant ORDER BY is_primary DESC, domain ASC')]);
     }
 
+    /**
+     * POST /api/domains {domain, tenant_id?, is_primary?, provision?}: maps a new domain to a tenant
+     * (the acting one when tenant_id is missing). Domains are a platform resource: only
+     * super-admins write them, and every write below works on any tenant's domain.
+     */
     public function domainAdd(): void
     {
         Auth::requireSuperAdmin();
@@ -139,42 +144,47 @@ final class BrandingController
         if ($domain === '' || !preg_match('/^[a-z0-9.-]+\.[a-z]{2,}$/', $domain)) {
             Http::error('Enter a valid domain like ipam.example.com', 400);
         }
-        if (Database::get('SELECT id FROM domains WHERE domain = ?', [$domain])) {
+        if (Tenant::system(static fn () => Database::get('SELECT id FROM domains WHERE domain = ?', [$domain]))) {
             Http::error('Domain already exists', 409);
         }
-        $rawPrimary = Http::input('is_primary');
-        $isPrimary = ($rawPrimary === true || $rawPrimary === 'true' || $rawPrimary === '1' || $rawPrimary === 1) ? 1 : 0;
-        if ($isPrimary) {
-            Database::run('UPDATE domains SET is_primary = 0 WHERE tenant_id = @tenant');
-        }
-        $res = Database::run('INSERT INTO domains (tenant_id, domain, is_primary) VALUES (@tenant, ?, ?)', [$domain, $isPrimary]);
-        Audit::log(Auth::id(), Auth::username(), 'domain.add', $domain);
+        $tenant = self::targetTenant();
+        $isPrimary = self::flag(Http::input('is_primary'));
+        TenantController::plan(['steps' => [['op' => 'map', 'domain' => $domain, 'to' => $tenant['slug'], 'primary' => $isPrimary]]], false, 400);
+        $row = Tenant::system(static fn () => Database::get('SELECT id, is_primary FROM domains WHERE domain = ?', [$domain]));
+        Tenant::run($tenant['id'], static fn () => Audit::log(Auth::id(), Auth::username(), 'domain.add', $domain));
 
         $provision = null;
-        $rawProv = Http::input('provision');
-        $wantProvision = ($rawProv === true || $rawProv === 'true' || $rawProv === '1' || $rawProv === 1);
-        if ($wantProvision && Provisioner::enabled()) {
+        if (self::flag(Http::input('provision')) && Provisioner::enabled()) {
             $provision = Provisioner::provision($domain);
             Audit::log(Auth::id(), Auth::username(), 'domain.provision', $domain, ['ok' => $provision['ok'] ?? false]);
         }
-        Http::json(['id' => $res->lastInsertRowid, 'domain' => $domain, 'is_primary' => $isPrimary, 'provision' => $provision], 201);
+        Http::json(['id' => (int) $row['id'], 'domain' => $domain, 'tenant_id' => $tenant['id'], 'is_primary' => (int) $row['is_primary'], 'provision' => $provision], 201);
+    }
+
+    /** PUT /api/domains/{id} {tenant_id, is_primary?}: points a mapped domain at another tenant. */
+    public function domainMove(string $id): void
+    {
+        Auth::requireSuperAdmin();
+        $d = self::platformDomain($id);
+        $tenant = self::targetTenant();
+        if ($tenant['id'] === (int) $d['tenant_id']) {
+            Http::json(['ok' => true, 'changed' => false]);
+        }
+        TenantController::plan(['steps' => [['op' => 'map', 'domain' => $d['domain'], 'to' => $tenant['slug'], 'primary' => self::flag(Http::input('is_primary'))]]], false, 400);
+        Http::json(['ok' => true, 'changed' => true, 'tenant_id' => $tenant['id']]);
     }
 
     public function domainProvision(string $id): void
     {
         Auth::requireSuperAdmin();
-        $d = Database::get('SELECT * FROM domains WHERE id = ? AND tenant_id = @tenant', [$id]);
-        if (!$d) {
-            Http::error('Domain not found', 404);
-        }
+        $d = self::platformDomain($id);
         if (!Provisioner::enabled()) {
             Http::error('Auto-provisioning is disabled. Set PROVISION_ENABLED=true and configure sudoers (see README).', 400);
         }
         $result = Provisioner::provision($d['domain']);
-        Audit::log(Auth::id(), Auth::username(), 'domain.provision', $d['domain'], ['ok' => $result['ok'] ?? false]);
+        Tenant::run((int) $d['tenant_id'], static fn () => Audit::log(Auth::id(), Auth::username(), 'domain.provision', $d['domain'], ['ok' => $result['ok'] ?? false]));
         if (empty($result['ok'])) {
             Http::json(['ok' => false, 'error' => $result['error'] ?? 'Provisioning failed', 'output' => $result['output'] ?? ''], 200);
-            return;
         }
         Http::json(['ok' => true, 'message' => $result['message'] ?? 'Provisioned', 'output' => $result['output'] ?? '']);
     }
@@ -182,57 +192,88 @@ final class BrandingController
     public function domainRenewCert(string $id): void
     {
         Auth::requireSuperAdmin();
-        $d = Database::get('SELECT * FROM domains WHERE id = ? AND tenant_id = @tenant', [$id]);
-        if (!$d) {
-            Http::error('Domain not found', 404);
-        }
+        $d = self::platformDomain($id);
         if (!Provisioner::enabled()) {
             Http::error('Auto-provisioning is disabled. Set PROVISION_ENABLED=true and configure sudoers (see README).', 400);
         }
         $result = Provisioner::renew($d['domain']);
-        Audit::log(Auth::id(), Auth::username(), 'domain.renew_cert', $d['domain'], ['ok' => $result['ok'] ?? false]);
+        Tenant::run((int) $d['tenant_id'], static fn () => Audit::log(Auth::id(), Auth::username(), 'domain.renew_cert', $d['domain'], ['ok' => $result['ok'] ?? false]));
         if (empty($result['ok'])) {
             Http::json(['ok' => false, 'error' => $result['error'] ?? 'Renewal failed', 'output' => $result['output'] ?? ''], 200);
-            return;
         }
         Http::json(['ok' => true, 'message' => $result['message'] ?? 'Certificate regenerated', 'output' => $result['output'] ?? '']);
     }
 
+    /**
+     * DELETE /api/domains/{id}: unmaps a domain (its host then lands in the default tenant) and drops
+     * its branding overrides. ?deprovision=1 also removes its nginx config and certificate.
+     */
     public function domainDelete(string $id): void
     {
         Auth::requireSuperAdmin();
-        $d = Database::get('SELECT * FROM domains WHERE id = ? AND tenant_id = @tenant', [$id]);
-        if (!$d) {
-            Http::error('Domain not found', 404);
-        }
-        if (Provisioner::enabled()) {
-            Provisioner::deprovision($d['domain']);
-            Audit::log(Auth::id(), Auth::username(), 'domain.deprovision', $d['domain']);
-        }
-        Database::run('DELETE FROM domains WHERE id = ? AND tenant_id = @tenant', [$id]);
-        Branding::forget(array_keys(Branding::DEFAULTS), $d['domain']);
-        self::removeUploads($d['domain']);
-        Audit::log(Auth::id(), Auth::username(), 'domain.delete', $d['domain']);
+        $d = self::platformDomain($id);
+        $deprovision = Http::query('deprovision') === null || self::flag(Http::query('deprovision'));
+        Tenant::run((int) $d['tenant_id'], static function () use ($d, $deprovision): void {
+            if ($deprovision && Provisioner::enabled()) {
+                Provisioner::deprovision($d['domain']);
+                Audit::log(Auth::id(), Auth::username(), 'domain.deprovision', $d['domain']);
+            }
+            Database::run('DELETE FROM domains WHERE id = ? AND tenant_id = @tenant', [$d['id']]);
+            if ((int) $d['is_primary'] === 1) {
+                $next = Database::scalar('SELECT id FROM domains WHERE tenant_id = @tenant ORDER BY id LIMIT 1');
+                if ($next !== null) {
+                    Database::run('UPDATE domains SET is_primary = 1 WHERE id = ? AND tenant_id = @tenant', [$next]);
+                }
+            }
+            Branding::forget(array_keys(Branding::DEFAULTS), $d['domain']);
+            self::removeUploads($d['domain']);
+            Audit::log(Auth::id(), Auth::username(), 'domain.delete', $d['domain']);
+        });
+        Tenant::system(static fn () => Audit::log(Auth::id(), Auth::username(), 'domain.unmap', $d['domain'], ['tenant_id' => (int) $d['tenant_id']]));
         Http::json(['ok' => true]);
     }
 
     public function domainPrimary(string $id): void
     {
         Auth::requireSuperAdmin();
-        $d = Database::get('SELECT * FROM domains WHERE id = ? AND tenant_id = @tenant', [$id]);
+        $d = self::platformDomain($id);
+        Tenant::run((int) $d['tenant_id'], static function () use ($d): void {
+            Database::run('UPDATE domains SET is_primary = (id = ?) WHERE tenant_id = @tenant', [$d['id']]);
+            Audit::log(Auth::id(), Auth::username(), 'domain.primary', $d['domain']);
+        });
+        Http::json(['ok' => true]);
+    }
+
+    /** Any tenant's domain by id (super-admin endpoints only). */
+    private static function platformDomain(string $id): array
+    {
+        $d = Tenant::system(static fn () => Database::get('SELECT id, tenant_id, domain, is_primary FROM domains WHERE id = ?', [(int) $id]));
         if (!$d) {
             Http::error('Domain not found', 404);
         }
-        Database::run('UPDATE domains SET is_primary = 0 WHERE tenant_id = @tenant');
-        Database::run('UPDATE domains SET is_primary = 1 WHERE id = ? AND tenant_id = @tenant', [$id]);
-        Audit::log(Auth::id(), Auth::username(), 'domain.primary', $d['domain']);
-        Http::json(['ok' => true]);
+        return $d;
+    }
+
+    /** The tenant named by tenant_id in the body, else the acting tenant. */
+    private static function targetTenant(): array
+    {
+        $ref = Http::input('tenant_id');
+        $tenant = $ref === null || $ref === '' ? Tenant::find(Tenant::id()) : (is_numeric($ref) ? Tenant::find((int) $ref) : null);
+        if ($tenant === null) {
+            Http::error('Tenant not found', 404);
+        }
+        return $tenant;
+    }
+
+    private static function flag(mixed $v): bool
+    {
+        return $v === true || $v === 'true' || $v === '1' || $v === 1;
     }
 
     public function nginxConfig(): void
     {
         Auth::requireSuperAdmin();
-        $domains = Database::all('SELECT domain, is_primary FROM domains WHERE tenant_id = @tenant ORDER BY is_primary DESC, domain ASC');
+        $domains = Tenant::system(static fn () => Database::all('SELECT domain, is_primary FROM domains ORDER BY is_primary DESC, domain ASC'));
         $root = trim((string) ($_GET['root'] ?? '/var/www/ipam/public'));
         $fpm = trim((string) ($_GET['fpm'] ?? 'unix:/run/php/php8.3-fpm.sock'));
         $email = trim((string) ($_GET['email'] ?? 'admin@example.com'));
@@ -438,6 +479,9 @@ final class BrandingController
     {
         if ($domain === null || $domain === '') {
             return;
+        }
+        if (!Auth::isSuperAdmin()) {
+            Http::error('Per-domain branding is managed by a super-admin', 403);
         }
         if (!Database::get('SELECT id FROM domains WHERE tenant_id = @tenant AND domain = ?', [$domain])) {
             Http::error('Domain not found', 404);

@@ -22,6 +22,12 @@ declare(strict_types=1);
  * /api/tenants/switch changes what every list route returns; API keys are refused at another
  * tenant's host and a super-admin key follows X-Tenant; a suspended tenant's users get 403;
  * domain endpoints are super-admin only. Tenant A's admin in the route table is a plain admin.
+ * Phase 4: every platform endpoint (tenants, moves, domains, super-admins, system settings, the
+ * platform audit) answers 403 to every tenant role and changes nothing; the platform pages send
+ * them home; a super-admin creates, renames, suspends and resumes tenants, maps, moves and
+ * unmaps domains, promotes and demotes (never the last), edits system settings apart from tenant
+ * settings, and moves a subnet A -> B: conflicts are listed, the dry run changes nothing, the
+ * commit matches the preview, and every row either tenant keeps is unchanged.
  *
  * Every route needs an entry in the case table below, so a new route without an isolation case
  * fails the run. It refuses to touch a database that already has tables.
@@ -482,6 +488,24 @@ $cases = [
     'GET /api/auth/me' => [['GET', '/api/auth/me', null, 'any']],
     'GET /api/tenants' => [['GET', '/api/tenants', null, 'deny']],
     'POST /api/tenants/switch' => [['POST', '/api/tenants/switch', ['tenant_id' => $b['tenant']], 'deny']],
+    'POST /api/tenants' => [['POST', '/api/tenants', ['name' => 'Hijack', 'slug' => 'hijack'], 'deny']],
+    'POST /api/tenants/move' => [
+        ['POST', '/api/tenants/move', ['from' => $b['tenant'], 'to' => $a['tenant'], 'subnets' => [$b['only_subnet']], 'dry_run' => false], 'deny'],
+        ['POST', '/api/tenants/move', ['from' => $b['tenant'], 'to' => $a['tenant'], 'subnets' => [$b['only_subnet']], 'dry_run' => true], 'deny'],
+    ],
+    'PUT /api/tenants/(\d+)' => [['PUT', "/api/tenants/{$b['tenant']}", ['name' => 'Hijack', 'scan_any_target' => true], 'deny'], ['PUT', "/api/tenants/{$a['tenant']}", ['scan_any_target' => false], 'deny']],
+    'POST /api/tenants/(\d+)/suspend' => [['POST', "/api/tenants/{$b['tenant']}/suspend", null, 'deny']],
+    'POST /api/tenants/(\d+)/resume' => [['POST', "/api/tenants/{$b['tenant']}/resume", null, 'deny']],
+    'GET /api/tenants/(\d+)/movable' => [['GET', "/api/tenants/{$b['tenant']}/movable", null, 'deny'], ['GET', "/api/tenants/{$a['tenant']}/movable", null, 'deny']],
+    'GET /api/platform/audit' => [['GET', '/api/platform/audit', null, 'deny']],
+    'GET /api/platform/domains' => [['GET', '/api/platform/domains', null, 'deny']],
+    'GET /api/platform/users' => [['GET', '/api/platform/users', null, 'deny'], ['GET', '/api/platform/users?q=' . urlencode(strtolower(MARK_B)), null, 'deny']],
+    'PUT /api/platform/users/(\d+)/super-admin' => [
+        ['PUT', "/api/platform/users/{$a['users']['viewer']}/super-admin", ['is_super_admin' => true], 'deny'],
+        ['PUT', "/api/platform/users/{$b['users']['admin']}/super-admin", ['is_super_admin' => true], 'deny'],
+    ],
+    'GET /api/system/settings' => [['GET', '/api/system/settings', null, 'deny']],
+    'PUT /api/system/settings' => [['PUT', '/api/system/settings', ['max_concurrent_scans' => 1], 'deny']],
 
     'GET /api/branding' => [['GET', '/api/branding', null, 'any']],
     'GET /api/branding/admin' => [['GET', '/api/branding/admin', null, 'any']],
@@ -490,6 +514,7 @@ $cases = [
     'POST /api/branding/reset-color' => [['POST', '/api/branding/reset-color', ['domain' => $b['domain_name'], 'key' => 'primary_color'], 'denyBody']],
     'GET /api/domains' => [['GET', '/api/domains', null, 'any']],
     'POST /api/domains' => [['POST', '/api/domains', ['domain' => $b['domain_name'], 'provision' => false], 'denyBody']],
+    'PUT /api/domains/(\d+)' => [['PUT', "/api/domains/{$b['domain']}", ['tenant_id' => $a['tenant']], 'deny'], ['PUT', "/api/domains/{$a['domain']}", ['tenant_id' => $b['tenant']], 'deny']],
     'DELETE /api/domains/(\d+)' => [['DELETE', "/api/domains/{$b['domain']}", null, 'deny']],
     'POST /api/domains/(\d+)/primary' => [['POST', "/api/domains/{$b['domain']}/primary", null, 'deny']],
     'POST /api/domains/(\d+)/provision' => [['POST', "/api/domains/{$b['domain']}/provision", null, 'deny']],
@@ -685,7 +710,7 @@ $cases = [
     'GET /setup' => [['GET', '/setup', null, 'any']],
     'POST /setup' => [['POST', '/setup', ['__form' => ['username' => 'intruder', 'password' => 'long-enough-1', 'password_confirm' => 'long-enough-1']], 'any']],
 ];
-foreach (['/login', '/', '/subnets', '/scan', '/groups', '/history', '/alerts', '/settings', '/users', '/permissions', '/tags', '/audit', '/virtualizor', '/branding', '/scanners', '/exposure'] as $page) {
+foreach (['/login', '/', '/subnets', '/scan', '/groups', '/history', '/alerts', '/settings', '/users', '/permissions', '/tags', '/audit', '/virtualizor', '/branding', '/scanners', '/exposure', '/tenants', '/domains', '/super-admins', '/system'] as $page) {
     $cases["GET {$page}"] = [['GET', $page, null, 'any']];
 }
 $cases['GET /subnets/detail'] = [['GET', "/subnets/detail?id={$b['subnet']}", null, 'any']];
@@ -1042,6 +1067,218 @@ $ok($before === $checksum($tidB), "the A sync left tenant B (which also holds 10
 proc_terminate($stub);
 @unlink($vpsFile);
 @unlink($serverLog . '.stub');
+
+// ---------------------------------------------------------------------------------------------
+$step('Phase 4: platform admin API (tenants, domains, super-admins, system settings, moves)');
+$http('POST', '/api/tenants/switch', ['tenant_id' => $tidA], $rootA);
+$platform = [
+    ['GET', '/api/tenants', null], ['POST', '/api/tenants', ['name' => 'Nope', 'slug' => 'nope']],
+    ['PUT', "/api/tenants/{$tidB}", ['name' => 'Nope']], ['PUT', "/api/tenants/{$tidA}", ['scan_any_target' => false]],
+    ['POST', "/api/tenants/{$tidB}/suspend", null], ['POST', "/api/tenants/{$tidB}/resume", null],
+    ['GET', "/api/tenants/{$tidA}/movable", null], ['GET', "/api/tenants/{$tidB}/movable", null],
+    ['POST', '/api/tenants/move', ['from' => $tidA, 'to' => $tidB, 'subnets' => [$A['only_subnet']], 'dry_run' => true]],
+    ['GET', '/api/platform/audit', null], ['GET', '/api/platform/domains', null], ['GET', '/api/platform/users', null],
+    ['PUT', "/api/platform/users/{$A['users']['viewer']}/super-admin", ['is_super_admin' => true]],
+    ['PUT', "/api/platform/users/{$rootId}/super-admin", ['is_super_admin' => false]],
+    ['GET', '/api/system/settings', null], ['PUT', '/api/system/settings', ['max_concurrent_scans' => 1]],
+    ['POST', '/api/domains', ['domain' => 'p4.example.test', 'tenant_id' => $tidA]], ['PUT', "/api/domains/{$B['domain']}", ['tenant_id' => $tidA]],
+    ['DELETE', "/api/domains/{$B['domain']}", null], ['POST', "/api/domains/{$B['domain']}/primary", null],
+];
+foreach (ROLES as $role) {
+    $identities["{$role}/session"] = ['session' => (string) $login($A['usernames'][$role])];
+}
+$nonSuper = $identities + ['B admin/session' => $bAdmin, 'B admin/key' => ['key' => $B['keys']['admin'], 'host' => $bHost]];
+$noKeys = static fn (array $c): array => array_diff_key($c, ['api_keys' => true]);
+$beforeA = $noKeys($checksum($tidA));
+$beforeB = $noKeys($checksum($tidB));
+$sysBefore = $q("SELECT GROUP_CONCAT(CONCAT(`key`, '=', value) ORDER BY `key`) FROM settings")->fetchColumn();
+$wrong = [];
+foreach ($platform as [$m, $p, $bd]) {
+    foreach ($nonSuper as $label => $who) {
+        $r = $http($m, $p, $bd, $who);
+        if ($r['status'] !== 403 || $leak($r['body']) !== null) {
+            $wrong[] = "{$label} {$m} {$p} -> {$r['status']}";
+        }
+    }
+}
+$ok(!$wrong, 'every platform endpoint answers 403 to every tenant admin, operator, viewer and client (session and key): ' . implode(', ', array_slice($wrong, 0, 8)));
+$ok($beforeA === $noKeys($checksum($tidA)) && $beforeB === $noKeys($checksum($tidB)), 'the refused platform calls changed neither tenant (API key last-used times aside): ' . $diff($beforeA, $checksum($tidA)) . ' / ' . $diff($beforeB, $checksum($tidB)));
+$ok($sysBefore === $q("SELECT GROUP_CONCAT(CONCAT(`key`, '=', value) ORDER BY `key`) FROM settings")->fetchColumn(), 'and left the system settings alone');
+foreach (['/tenants', '/domains', '/super-admins', '/system'] as $page) {
+    $r = $http('GET', $page, null, $identities['admin/session']);
+    $loc = implode(' ', array_filter($r['headers'], static fn ($h) => stripos($h, 'Location:') === 0));
+    $ok($r['status'] === 302 && str_contains($loc, 'Location: /'), "a tenant admin opening {$page} is sent home ({$r['status']} {$loc})");
+    $r = $http('GET', $page, null, $rootA);
+    $ok($r['status'] === 200 && str_contains($r['body'], 'nav-section-platform') && str_contains($r['body'], 'id="tenant-pill"'), "the super-admin gets {$page} with the Platform nav and the tenant switcher");
+}
+$r = $http('GET', '/', null, $identities['admin/session']);
+$ok($r['status'] === 200 && !str_contains($r['body'], 'nav-section-platform') && !str_contains($r['body'], 'tenant-pill') && str_contains($r['body'], 'class="user-tenant"'), 'a tenant admin sees no Platform nav and no switcher, only its tenant name in the sidebar');
+$r = $http('GET', '/', null, $rootB);
+$ok(str_contains($r['body'], 'class="tenant-strip"') && str_contains($r['body'], 'Return to'), 'a super-admin acting outside their home tenant gets the switch strip');
+$r = $http('GET', '/', null, $rootA);
+$ok(!str_contains($r['body'], 'class="tenant-strip"'), 'and no strip at home');
+
+// Tenants: list with counts, create, rename, scan policy, suspend and resume.
+$d = json_decode($http('GET', '/api/tenants', null, $rootA)['body'], true) ?: [];
+$rowB = array_values(array_filter($d['tenants'] ?? [], static fn ($t) => $t['id'] === $tidB))[0] ?? [];
+$dbCounts = [
+    'users' => (int) $q('SELECT COUNT(*) FROM users WHERE tenant_id = ?', [$tidB])->fetchColumn(),
+    'subnets' => (int) $q('SELECT COUNT(*) FROM subnets WHERE tenant_id = ?', [$tidB])->fetchColumn(),
+    'ips' => (int) $q('SELECT COUNT(*) FROM ip_addresses WHERE tenant_id = ?', [$tidB])->fetchColumn(),
+    'nodes' => (int) $q('SELECT COUNT(*) FROM scanner_nodes WHERE tenant_id = ? AND deleted_at IS NULL', [$tidB])->fetchColumn(),
+];
+$ok($rowB !== [] && array_intersect_key($rowB, $dbCounts) == $dbCounts && $rowB['scan_any_target'] === false, 'GET /api/tenants lists B with its users, subnets, IPs and nodes counts: ' . json_encode($rowB));
+$r = $http('POST', '/api/tenants', ['name' => 'Tenant C', 'slug' => 'tenant-c', 'domain' => 'c-only.example.test'], $rootA);
+$c = json_decode($r['body'], true)['tenant'] ?? [];
+$tidC = (int) ($c['id'] ?? 0);
+$ok($r['status'] === 201 && $tidC > 0 && $c['domains'] === ['c-only.example.test'], "the super-admin creates tenant C with a domain ({$r['status']} " . substr($r['body'], 0, 160) . ')');
+$ok((int) $q('SELECT COUNT(*) FROM tags WHERE tenant_id = ?', [$tidC])->fetchColumn() === 8 && (int) $q('SELECT COUNT(*) FROM users WHERE tenant_id = ?', [$tidC])->fetchColumn() === 0, 'C is seeded with the default tags and has no users');
+$ok((int) $q("SELECT COUNT(*) FROM audit_log WHERE tenant_id IS NULL AND action = 'tenant.create' AND username = ? AND user_id = ?", [$rootName, $rootId])->fetchColumn() === 1, 'the creation is a platform audit event under the super-admin\'s name');
+$ok($http('POST', '/api/tenants', ['name' => 'Again', 'slug' => 'tenant-c'], $rootA)['status'] === 409, 'a second tenant with the same slug is 409');
+$ok($http('POST', '/api/tenants', ['name' => 'Bad', 'slug' => 'Bad Slug!'], $rootA)['status'] === 400, 'an invalid slug is 400');
+$ok($http('POST', '/api/tenants', ['name' => 'Dup domain', 'slug' => 'dup-domain', 'domain' => $bHost], $rootA)['status'] === 409, "a new tenant cannot take B's domain");
+$r = $http('PUT', "/api/tenants/{$tidC}", ['name' => 'Tenant C renamed', 'scan_any_target' => true], $rootA);
+$ok($r['status'] === 200 && $q('SELECT CONCAT(name, "|", scan_any_target) FROM tenants WHERE id = ?', [$tidC])->fetchColumn() === 'Tenant C renamed|1', "rename and scan_any_target apply ({$r['status']})");
+$ok((int) $q("SELECT COUNT(*) FROM audit_log WHERE tenant_id = ? AND action = 'tenant.scan_policy'", [$tidC])->fetchColumn() === 1, 'the scan policy change is audited in the tenant');
+$ok($http('PUT', "/api/tenants/{$tidC}", ['name' => ''], $rootA)['status'] === 400, 'an empty name is 400');
+$ok($http('PUT', '/api/tenants/999999', ['name' => 'x'], $rootA)['status'] === 404, 'an unknown tenant is 404');
+$r = $http('POST', "/api/tenants/{$tidA}/suspend", null, $rootA);
+$ok($r['status'] === 400 && str_contains($r['body'], 'default tenant'), "the default tenant cannot be suspended ({$r['status']})");
+$ok($http('POST', "/api/tenants/{$tidB}/suspend", null, $rootA)['status'] === 200 && $q('SELECT status FROM tenants WHERE id = ?', [$tidB])->fetchColumn() === 'suspended', 'the super-admin suspends B');
+$ok($http('GET', '/api/subnets', null, $bAdmin)['status'] === 403, "B's admin is shut out at once");
+$ok($http('POST', "/api/tenants/{$tidB}/resume", null, $rootA)['status'] === 200 && $http('GET', '/api/subnets', null, $bAdmin)['status'] === 200, 'resuming B lets its admin back in');
+
+// Domains: map, move between tenants, unmap.
+$d = json_decode($http('GET', '/api/platform/domains', null, $rootA)['body'], true) ?: [];
+$names = array_column($d['domains'] ?? [], 'tenant_id', 'domain');
+$ok(($names[$A['domain_name']] ?? null) == $tidA && ($names[$bHost] ?? null) == $tidB && ($names['c-only.example.test'] ?? null) == $tidC, 'the platform domain list shows every tenant\'s domains with their tenant');
+$r = $http('POST', '/api/domains', ['domain' => 'p4.example.test', 'tenant_id' => $tidC, 'provision' => false], $rootA);
+$p4 = (int) (json_decode($r['body'], true)['id'] ?? 0);
+$ok($r['status'] === 201 && (int) $q('SELECT tenant_id FROM domains WHERE id = ?', [$p4])->fetchColumn() === $tidC, "the super-admin maps a domain to C while acting in A ({$r['status']})");
+$ok($http('POST', '/api/domains', ['domain' => 'p4.example.test', 'tenant_id' => $tidB], $rootA)['status'] === 409, 'mapping a mapped domain again is 409');
+$ok($http('POST', '/api/domains', ['domain' => 'p5.example.test', 'tenant_id' => 999999], $rootA)['status'] === 404, 'mapping to an unknown tenant is 404');
+$r = $http('PUT', "/api/domains/{$p4}", ['tenant_id' => $tidB], $rootA);
+$ok($r['status'] === 200 && (int) $q('SELECT tenant_id FROM domains WHERE id = ?', [$p4])->fetchColumn() === $tidB, "the domain moves to B ({$r['status']})");
+$ok($branding('p4.example.test') === 'Footer ' . MARK_B, 'and its login page now carries B\'s branding');
+$ok($http('POST', "/api/domains/{$p4}/primary", null, $rootA)['status'] === 200 && (int) $q('SELECT COUNT(*) FROM domains WHERE tenant_id = ? AND is_primary = 1', [$tidB])->fetchColumn() === 1
+    && (int) $q('SELECT is_primary FROM domains WHERE id = ?', [$p4])->fetchColumn() === 1, 'make-primary leaves B with exactly one primary domain');
+$ok($http('DELETE', "/api/domains/{$p4}", null, $rootA)['status'] === 200 && (int) $q('SELECT COUNT(*) FROM domains WHERE id = ?', [$p4])->fetchColumn() === 0, 'the domain is unmapped');
+$ok($branding('p4.example.test') === 'Footer ' . MARK_A, 'an unmapped domain lands in the default tenant again');
+$ok((int) $q('SELECT COUNT(*) FROM domains WHERE tenant_id = ? AND is_primary = 1', [$tidB])->fetchColumn() === 1, 'unmapping B\'s primary domain hands primary to its other domain');
+$ok((int) $q("SELECT COUNT(*) FROM audit_log WHERE tenant_id IS NULL AND action IN ('domain.map', 'domain.unmap') AND target = 'p4.example.test' AND username = ?", [$rootName])->fetchColumn() === 3, 'map, move and unmap are platform audit events');
+$r = $http('POST', '/api/branding/save', ['__form' => ['domain' => $A['domain_name'], 'site_name' => 'Per-domain']], $identities['admin/session']);
+$ok($r['status'] === 403, "a tenant admin can no longer write per-domain branding, even for its own domain ({$r['status']})");
+
+// Super-admins: list across tenants, promote, demote, never the last one.
+$d = json_decode($http('GET', '/api/platform/users', null, $rootA)['body'], true) ?: [];
+$tenantsSeen = array_unique(array_column($d['users'] ?? [], 'tenant_id'));
+$ok(in_array($tidA, array_map('intval', $tenantsSeen), true) && in_array($tidB, array_map('intval', $tenantsSeen), true) && ($d['super_admins'] ?? 0) === 1, 'the super-admin list spans both tenants and counts one super-admin');
+$r = $http('PUT', "/api/platform/users/{$rootId}/super-admin", ['is_super_admin' => false], $rootA);
+$ok($r['status'] === 400 && str_contains($r['body'], 'last super-admin') && (int) $q('SELECT is_super_admin FROM users WHERE id = ?', [$rootId])->fetchColumn() === 1, "the last super-admin cannot be demoted ({$r['status']})");
+$r = $http('PUT', "/api/platform/users/{$B['users']['viewer']}/super-admin", ['is_super_admin' => true], $rootA);
+$ok($r['status'] === 200 && (int) $q('SELECT is_super_admin FROM users WHERE id = ?', [$B['users']['viewer']])->fetchColumn() === 1, "the super-admin promotes B's viewer ({$r['status']})");
+$bViewerS = ['session' => (string) $login($B['usernames']['viewer'], $bHost), 'host' => $bHost];
+$ok($http('GET', '/api/tenants', null, $bViewerS)['status'] === 200, 'the promoted user reaches the platform API');
+$users = json_decode($http('GET', '/api/users', null, $rootA)['body'], true) ?: [];
+$ok(isset($users[0]) && array_key_exists('is_super_admin', $users[0]), 'GET /api/users carries is_super_admin for a super-admin');
+$users = json_decode($http('GET', '/api/users', null, $identities['admin/session'])['body'], true) ?: [];
+$ok(isset($users[0]) && !array_key_exists('is_super_admin', $users[0]), 'and hides it from a tenant admin');
+$r = $http('PUT', "/api/platform/users/{$B['users']['viewer']}/super-admin", ['is_super_admin' => false], $bViewerS);
+$ok($r['status'] === 200 && (int) $q('SELECT is_super_admin FROM users WHERE id = ?', [$B['users']['viewer']])->fetchColumn() === 0, 'a super-admin can demote themselves while another remains');
+$ok($http('GET', '/api/tenants', null, $bViewerS)['status'] === 403, 'and the demotion applies to the live session at once');
+$ok($http('PUT', "/api/platform/users/{$rootId}/super-admin", ['is_super_admin' => 'maybe'], $rootA)['status'] === 400, 'a non-boolean flag is 400');
+$ok($http('PUT', '/api/platform/users/999999/super-admin', ['is_super_admin' => true], $rootA)['status'] === 404, 'an unknown user is 404');
+$ok((int) $q("SELECT COUNT(*) FROM audit_log WHERE tenant_id IS NULL AND action IN ('super_admin.add', 'super_admin.remove') AND username = ?", [$rootName])->fetchColumn() === 1
+    && (int) $q("SELECT COUNT(*) FROM audit_log WHERE tenant_id = ? AND action IN ('super_admin.add', 'super_admin.remove')", [$tidB])->fetchColumn() === 2, 'promotions and demotions are audited on the platform and in the user\'s tenant');
+
+// System settings, apart from tenant settings.
+$r = $http('GET', '/api/system/settings', null, $rootA);
+$sys = json_decode($r['body'], true)['settings'] ?? [];
+$ok($r['status'] === 200 && array_keys($sys) === ['max_concurrent_scans', 'scan_timeout', 'ping_monitor_interval'], 'GET /api/system/settings returns exactly the three system keys: ' . implode(',', array_keys($sys)));
+$r = $http('PUT', '/api/system/settings', ['max_concurrent_scans' => 5, 'scan_timeout' => '45', 'ping_monitor_interval' => 90], $rootA);
+$ok($r['status'] === 200 && $q("SELECT GROUP_CONCAT(CONCAT(`key`, '=', value) ORDER BY `key`) FROM settings WHERE `key` IN ('max_concurrent_scans', 'scan_timeout', 'ping_monitor_interval')")->fetchColumn() === 'max_concurrent_scans=5,ping_monitor_interval=90,scan_timeout=45', "the super-admin saves them ({$r['status']})");
+foreach ([['max_concurrent_scans' => 0], ['scan_timeout' => 'x'], ['theme' => 'dark'], ['ping_monitor_interval' => 5]] as $bad) {
+    $ok($http('PUT', '/api/system/settings', $bad, $rootA)['status'] === 400, 'an invalid system setting is 400: ' . json_encode($bad));
+}
+$ok((string) $q("SELECT value FROM settings WHERE `key` = 'max_concurrent_scans'")->fetchColumn() === '5', 'a refused save changes nothing');
+foreach (['root' => $rootA, 'tenant admin' => $identities['admin/session']] as $label => $who) {
+    $s = json_decode($http('GET', '/api/settings', null, $who)['body'], true) ?: [];
+    $ok(!array_intersect(array_keys($s), ['max_concurrent_scans', 'scan_timeout', 'ping_monitor_interval']), "the tenant Settings API ({$label}) carries no system key");
+}
+$http('PUT', '/api/settings', ['max_concurrent_scans' => '9', 'scan_timeout' => '9'], $rootA);
+$ok((string) $q("SELECT value FROM settings WHERE `key` = 'max_concurrent_scans'")->fetchColumn() === '5' && (int) $q("SELECT COUNT(*) FROM tenant_settings WHERE `key` IN ('max_concurrent_scans', 'scan_timeout')")->fetchColumn() === 0, 'PUT /api/settings no longer writes system keys anywhere');
+$ok((int) $q("SELECT COUNT(*) FROM audit_log WHERE tenant_id IS NULL AND action = 'system_settings.update'")->fetchColumn() === 1, 'the system settings change is a platform audit event');
+
+// Move a subnet A -> B: preview, conflicts, confirm; moved and left-behind rows.
+$mv = $ins('subnets', ['tenant_id' => $tidA, 'name' => 'Mover', 'cidr' => '10.77.0.0/29', 'description' => 'moves to B']);
+$mvIps = [];
+foreach ([1, 2, 3] as $n) {
+    $mvIps[$n] = $ins('ip_addresses', ['tenant_id' => $tidA, 'subnet_id' => $mv, 'ip' => "10.77.0.{$n}", 'hostname' => "mover{$n}", 'status' => 'in_use', 'open_ports' => '[]']);
+    $ins('ip_history', ['tenant_id' => $tidA, 'ip_id' => $mvIps[$n], 'old_status' => 'free', 'new_status' => 'in_use', 'changed_by' => 'scanner']);
+}
+$ins('ping_targets', ['tenant_id' => $tidA, 'ip_id' => $mvIps[1], 'enabled' => 1]);
+$ins('ping_history', ['tenant_id' => $tidA, 'ip_id' => $mvIps[1], 'latency' => 3, 'reachable' => 1]);
+$ins('ip_tags', ['tenant_id' => $tidA, 'ip_id' => $mvIps[1], 'tag_id' => $A['tag']]);
+$ins('ip_group_members', ['tenant_id' => $tidA, 'group_id' => $A['group'], 'ip_id' => $mvIps[2]]);
+$sum = static function (string $table, int $tid, string $where = '', array $params = []) use ($q, $columns): string {
+    $expr = 'CONCAT_WS(\'|\', ' . implode(', ', array_map(static fn ($c) => "COALESCE(`{$c}`, '\\\\N')", $columns[$table])) . ')';
+    $row = $q("SELECT COUNT(*) AS n, COALESCE(SUM(CRC32({$expr})), 0) AS s FROM `{$table}` WHERE tenant_id = ? {$where}", [$tid, ...$params])->fetch();
+    return "{$row['n']}:{$row['s']}";
+};
+$moving = implode(',', $mvIps);
+$stay = static fn (int $tid) => [
+    'subnets' => $sum('subnets', $tid, "AND id <> {$mv}"), 'ip_addresses' => $sum('ip_addresses', $tid, "AND id NOT IN ({$moving})"),
+    'ip_history' => $sum('ip_history', $tid, "AND ip_id NOT IN ({$moving})"), 'ping_history' => $sum('ping_history', $tid, "AND ip_id NOT IN ({$moving})"),
+    'ip_group_members' => $sum('ip_group_members', $tid, "AND ip_id NOT IN ({$moving})"), 'ip_tags' => $sum('ip_tags', $tid, "AND ip_id NOT IN ({$moving})"),
+    'tags' => $sum('tags', $tid), 'ip_groups' => $sum('ip_groups', $tid), 'users' => $sum('users', $tid), 'scan_jobs' => $sum('scan_jobs', $tid),
+];
+$fullA = $checksum($tidA);
+$fullB = $checksum($tidB);
+$r = $http('GET', "/api/tenants/{$tidA}/movable", null, $rootA);
+$mvList = json_decode($r['body'], true) ?: [];
+$ok($r['status'] === 200 && in_array('Mover', array_column($mvList['subnets'] ?? [], 'name'), true) && $leak($r['body']) === null, "the movable list of A holds Mover and nothing of B ({$r['status']})");
+$r = $http('POST', '/api/tenants/move', ['from' => $tidA, 'to' => $tidB, 'subnets' => [$A['subnet']], 'dry_run' => true], $rootA);
+$ok($r['status'] === 409 && str_contains($r['body'], 'already exists') && $fullA === $checksum($tidA), "moving A's LAN into B, which has the same CIDR, is a 409 conflict and changes nothing ({$r['status']})");
+$r = $http('POST', '/api/tenants/move', ['from' => $tidA, 'to' => $tidB, 'subnets' => [$B['subnet']], 'dry_run' => true], $rootA);
+$ok($r['status'] === 404, "a subnet id that is not in the source tenant is 404 ({$r['status']})");
+$r = $http('POST', '/api/tenants/move', ['from' => $tidA, 'to' => $tidA, 'subnets' => [$mv], 'dry_run' => true], $rootA);
+$ok($r['status'] === 400, 'moving into the same tenant is 400');
+$r = $http('POST', '/api/tenants/move', ['from' => $tidA, 'to' => $tidB, 'subnets' => [$mv], 'dry_run' => true], $rootA);
+$body = json_decode($r['body'], true) ?: [];
+$ok($r['status'] === 409 && array_filter($body['conflicts'] ?? [], static fn ($c) => str_contains($c, 'COLO-01')) && $fullA === $checksum($tidA), "a member IP of a group that stays is a listed conflict ({$r['status']} " . substr($r['body'], 0, 200) . ')');
+$req = ['from' => $tidA, 'to' => $tidB, 'subnets' => [$mv], 'options' => ['drop_cross_group_members' => true], 'dry_run' => true];
+$r = $http('POST', '/api/tenants/move', $req, $rootA);
+$prev = json_decode($r['body'], true) ?: [];
+$ok($r['status'] === 200 && $prev['dry_run'] === true && ($prev['counts']['moved']['subnets'] ?? 0) === 1 && ($prev['counts']['moved']['ip_addresses'] ?? 0) === 3
+    && ($prev['counts']['moved']['ip_history'] ?? 0) === 3 && ($prev['counts']['deleted']['ip_group_members'] ?? 0) === 1, 'the dry run previews 1 subnet, 3 IPs, 3 history rows and 1 dropped membership: ' . json_encode($prev['counts'] ?? null));
+$ok($fullA === $checksum($tidA) && $fullB === $checksum($tidB) && (int) $q('SELECT tenant_id FROM subnets WHERE id = ?', [$mv])->fetchColumn() === $tidA, 'the dry run rolled back: neither tenant changed');
+$stayA = $stay($tidA);
+$stayB = $stay($tidB);
+$req['dry_run'] = false;
+$r = $http('POST', '/api/tenants/move', $req, $rootA);
+$done = json_decode($r['body'], true) ?: [];
+$ok($r['status'] === 200 && $done['counts'] == $prev['counts'], "the confirmed move does exactly what the preview showed ({$r['status']})");
+$ok((int) $q('SELECT tenant_id FROM subnets WHERE id = ?', [$mv])->fetchColumn() === $tidB
+    && (int) $q("SELECT COUNT(*) FROM ip_addresses WHERE tenant_id = ? AND id IN ({$moving}) AND subnet_id = ?", [$tidB, $mv])->fetchColumn() === 3
+    && (int) $q("SELECT COUNT(*) FROM ip_history WHERE tenant_id = ? AND ip_id IN ({$moving})", [$tidB])->fetchColumn() === 3
+    && (int) $q("SELECT COUNT(*) FROM ping_history WHERE tenant_id = ? AND ip_id IN ({$moving})", [$tidB])->fetchColumn() === 1
+    && (int) $q("SELECT COUNT(*) FROM ip_group_members WHERE ip_id IN ({$moving})")->fetchColumn() === 0, 'the subnet, its IPs, history and ping rows are in B, ids kept; the split group membership is gone');
+$tagB = $q("SELECT t.name FROM ip_tags it JOIN tags t ON t.id = it.tag_id AND t.tenant_id = it.tenant_id WHERE it.ip_id = ?", [$mvIps[1]])->fetchColumn();
+$ok($tagB === 'shared-tag' && (int) $q('SELECT tenant_id FROM ip_tags WHERE ip_id = ?', [$mvIps[1]])->fetchColumn() === $tidB, "the IP's tag maps to B's own tag of the same name");
+$ok($stayA === $stay($tidA), 'every row A keeps is unchanged: ' . $diff($stayA, $stay($tidA)));
+$ok($stayB === $stay($tidB), 'every row B already had is unchanged: ' . $diff($stayB, $stay($tidB)));
+$ok(str_contains($http('GET', '/api/subnets', null, $bAdmin)['body'], 'Mover') && !str_contains($http('GET', '/api/subnets', null, $identities['admin/session'])['body'], 'Mover'), "B's admin now sees Mover and A's admin no longer does");
+$ok((int) $q("SELECT COUNT(*) FROM audit_log WHERE tenant_id IS NULL AND username = ? AND action = 'tenant.move'", [$rootName])->fetchColumn() >= 1, 'the move is a platform audit event under the super-admin\'s name');
+$r = $http('POST', '/api/tenants/move', $req, $rootA);
+$ok($r['status'] === 404, "repeating the move finds nothing left in A ({$r['status']})");
+$r = $http('GET', '/api/platform/audit', null, $rootA);
+$ok($r['status'] === 200 && str_contains($r['body'], 'tenant.create') && !str_contains($r['body'], '"ip.update"'), 'the platform audit view lists platform events only');
+$q('DELETE FROM tenant_settings WHERE tenant_id = ?', [$tidC]);
+$q('DELETE FROM tags WHERE tenant_id = ?', [$tidC]);
+$q('DELETE FROM exposure_rules WHERE tenant_id = ?', [$tidC]);
+$q('DELETE FROM audit_log WHERE tenant_id = ?', [$tidC]);
+$q('DELETE FROM domains WHERE tenant_id = ?', [$tidC]);
+$q('DELETE FROM tenants WHERE id = ?', [$tidC]);
 
 // ---------------------------------------------------------------------------------------------
 $step('Guard: an unscoped statement raises TenantScopeError');

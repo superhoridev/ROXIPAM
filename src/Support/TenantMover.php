@@ -47,8 +47,11 @@ final class TenantMover
     private array $files = [];
     private bool $dryRun = false;
 
-    /** @param callable(string): void $out */
-    public function __construct(private $out)
+    /**
+     * @param callable(string): void $out
+     * @param array{id: int, username: string}|null $actor who the audit entries name (the CLI when null)
+     */
+    public function __construct(private $out, private ?array $actor = null)
     {
     }
 
@@ -1157,15 +1160,15 @@ final class TenantMover
     {
         Database::run(
             'INSERT INTO audit_log (tenant_id, user_id, username, action, target, details) VALUES (NULL, ?, ?, ?, ?, ?)',
-            [$userId, 'cli', $action, $target, json_encode($details, JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE)]
+            [$userId ?? $this->actor['id'] ?? null, $this->actor['username'] ?? 'cli', $action, $target, json_encode($details, JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE)]
         );
     }
 
     private function auditIn(int $tenant, string $action, string $target, array $details): void
     {
         Database::run(
-            'INSERT INTO audit_log (tenant_id, user_id, username, action, target, details) VALUES (?, NULL, ?, ?, ?, ?)',
-            [$tenant, 'cli', $action, $target, json_encode($details, JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE)]
+            'INSERT INTO audit_log (tenant_id, user_id, username, action, target, details) VALUES (?, ?, ?, ?, ?, ?)',
+            [$tenant, $this->actor['id'] ?? null, $this->actor['username'] ?? 'cli', $action, $target, json_encode($details, JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE)]
         );
     }
 

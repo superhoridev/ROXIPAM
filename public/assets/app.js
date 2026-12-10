@@ -232,6 +232,75 @@ function initBellMenu() {
   document.addEventListener('keydown', (e) => { if (e.key === 'Escape') menu.classList.remove('show'); });
 }
 
+const TENANT_PARENT = { '/subnets/detail': '/subnets', '/groups/detail': '/groups', '/ip/detail': '/subnets' };
+let tenantData = null;
+
+async function switchTenant(id) {
+  try {
+    await API.post('/api/tenants/switch', { tenant_id: id });
+  } catch (e) { toast(e.message, 'err'); return; }
+  window.location = TENANT_PARENT[location.pathname] || location.pathname;
+}
+
+function renderTenantMenu(filter) {
+  const menu = document.getElementById('tenant-menu');
+  if (!menu || !tenantData) return;
+  const q = (filter || '').trim().toLowerCase();
+  const list = tenantData.tenants.filter(t => !q || t.name.toLowerCase().includes(q) || t.slug.includes(q) || t.domains.some(d => d.includes(q)));
+  const items = list.map(t => {
+    const current = t.id === tenantData.acting_tenant_id;
+    const home = t.id === tenantData.home_tenant_id;
+    const marks = [];
+    if (home) marks.push('<span class="tenant-mark" title="Your own tenant"><i class="fa-solid fa-house"></i></span>');
+    if (t.status === 'suspended') marks.push('<span class="badge badge-red">suspended</span>');
+    return `<button type="button" class="tenant-item${current ? ' is-current' : ''}" data-tenant-id="${t.id}" role="menuitemradio" aria-checked="${current}">
+      <span class="tenant-item-body"><span class="tenant-item-name">${esc(t.name)} ${marks.join(' ')}</span>
+      <span class="tenant-item-meta mono">${esc(t.domains[0] || t.slug)}${t.domains.length > 1 ? ' +' + (t.domains.length - 1) : ''}</span></span>
+      <span class="tenant-item-ips mono">${t.ips.toLocaleString()}<small>IPs</small></span>
+      ${current ? '<i class="fa-solid fa-check tenant-item-check"></i>' : ''}
+    </button>`;
+  }).join('');
+  const body = menu.querySelector('.tenant-list');
+  if (body) { body.innerHTML = items || '<div class="empty" style="padding:20px">No tenant matches</div>'; return; }
+  menu.innerHTML = `<div class="bell-head"><span>Act in tenant</span><span class="mono">${tenantData.tenants.length} tenant${tenantData.tenants.length === 1 ? '' : 's'}</span></div>
+    <div class="tenant-search"><i class="fa-solid fa-magnifying-glass"></i><input type="text" id="tenant-search" placeholder="Name, slug or domain" autocomplete="off" aria-label="Find a tenant"></div>
+    <div class="tenant-list">${items}</div>
+    <div class="bell-foot"><a class="btn btn-sm btn-ghost" href="/domains"><i class="fa-solid fa-globe"></i> Domains</a><a class="btn btn-sm btn-primary" href="/tenants">Manage tenants</a></div>`;
+  const input = menu.querySelector('#tenant-search');
+  input.oninput = () => renderTenantMenu(input.value);
+  input.onkeydown = (e) => {
+    if (e.key === 'Enter') { const first = menu.querySelector('.tenant-item:not(.is-current)'); if (first) first.click(); }
+  };
+}
+
+function initTenantSwitcher() {
+  document.querySelectorAll('[data-tenant-switch]').forEach(b => { b.onclick = () => switchTenant(+b.dataset.tenantSwitch); });
+  const btn = document.getElementById('tenant-pill');
+  const menu = document.getElementById('tenant-menu');
+  if (!btn || !menu) return;
+  const close = () => { menu.classList.remove('show'); btn.setAttribute('aria-expanded', 'false'); };
+  btn.onclick = async (e) => {
+    e.stopPropagation();
+    if (menu.classList.contains('show')) { close(); return; }
+    menu.classList.add('show');
+    btn.setAttribute('aria-expanded', 'true');
+    if (!tenantData) {
+      menu.innerHTML = '<div class="loading"><span class="spinner"></span></div>';
+      try { tenantData = await API.get('/api/tenants'); } catch (err) { menu.innerHTML = `<div class="empty" style="padding:20px">${esc(err.message)}</div>`; return; }
+    }
+    renderTenantMenu('');
+    const input = menu.querySelector('#tenant-search');
+    if (input) { input.value = ''; if (window.matchMedia('(pointer: fine)').matches) input.focus(); }
+  };
+  menu.onclick = (e) => {
+    e.stopPropagation();
+    const item = e.target.closest('.tenant-item');
+    if (item && !item.classList.contains('is-current')) { item.disabled = true; switchTenant(+item.dataset.tenantId); }
+  };
+  document.addEventListener('click', (e) => { if (!menu.contains(e.target) && !btn.contains(e.target)) close(); });
+  document.addEventListener('keydown', (e) => { if (e.key === 'Escape') close(); });
+}
+
 function initSidebar() {
   const toggle = document.getElementById('menu-toggle');
   const sidebar = document.getElementById('sidebar');
@@ -269,6 +338,7 @@ document.addEventListener('DOMContentLoaded', () => {
   initBell();
   initBellMenu();
   initSidebar();
+  initTenantSwitcher();
   setInterval(initBell, 60000);
 });
 

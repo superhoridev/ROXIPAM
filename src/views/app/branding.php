@@ -2,8 +2,10 @@
 <div class="page-head">
     <div><h1 class="page-title">Branding</h1><div class="page-sub">White-label Identity</div></div>
     <div class="page-head-actions" style="display:flex;gap:10px;align-items:center">
+        <?php if (\App\Support\Auth::isSuperAdmin()): ?>
         <label class="mono" style="font-size:12px;color:var(--paper-dim)">Editing:</label>
         <select class="select" id="brand-domain" style="min-width:200px"><option value="">Default (all domains)</option></select>
+        <?php endif; ?>
         <button class="btn btn-primary" id="brand-save"><i class="fa-solid fa-floppy-disk"></i> Save Branding</button>
     </div>
 </div>
@@ -87,25 +89,9 @@
     </div>
 </div>
 
-<div class="panel" style="margin-top:18px"><div class="panel-head"><div class="panel-title"><i class="fa-solid fa-globe"></i> Domains</div></div><div class="panel-body">
-    <div id="dom-not-ready" class="panel" style="display:none;margin-bottom:14px;border-color:var(--amber)"><div class="panel-body" style="padding:12px 16px"><small style="color:var(--amber)"><i class="fa-solid fa-triangle-exclamation" style="margin-right:6px"></i>The domains table does not exist yet. Run <span class="mono">php database/migrate.php</span> on the server, then reload this page.</small></div></div>
-    <p class="muted" style="margin-top:0">Add every domain this install answers on. Each domain can have its own branding (select it above). One database, one set of IPs, different white-labeling per domain.</p>
-    <div class="form-row" style="align-items:flex-end">
-        <div class="field"><label>Domain</label><input class="input mono" id="dom-name" placeholder="ipam.example.com"></div>
-        <div class="field" style="flex:0 0 auto"><label class="check-opt"><input type="checkbox" id="dom-primary"> Primary</label></div>
-        <div class="field" id="dom-provision-row" style="flex:0 0 auto;display:none"><label class="check-opt"><input type="checkbox" id="dom-provision"> Provision now (nginx + SSL)</label></div>
-        <div class="field" style="flex:0 0 auto"><button class="btn btn-primary" id="dom-add"><i class="fa-solid fa-plus"></i> Add Domain</button></div>
-    </div>
-    <p class="muted" id="dom-provision-note" style="display:none;font-size:13px"><i class="fa-solid fa-circle-info" style="margin-right:6px"></i>Auto-provisioning is off. Set <span class="mono">PROVISION_ENABLED=true</span> and install the sudoers rule (see README) to enable one-click nginx + SSL setup. Until then, use the config generator below.</p>
+<div class="panel" style="margin-top:18px"><div class="panel-head"><div class="panel-title"><i class="fa-solid fa-globe"></i> Domains</div>
+    <?php if (\App\Support\Auth::isSuperAdmin()): ?><a class="btn btn-sm btn-ghost" href="/domains"><i class="fa-solid fa-arrow-up-right-from-square"></i> Manage domains</a><?php endif; ?>
+</div><div class="panel-body">
+    <p class="muted" style="margin-top:0">Visitors on these domains land in this organisation and see its branding. Domains are managed by a super-admin.</p>
     <div id="dom-list"><div class="loading"><span class="spinner"></span> Loading domains</div></div>
-</div></div>
-
-<div class="panel" style="margin-top:18px"><div class="panel-head"><div class="panel-title"><i class="fa-solid fa-server"></i> Nginx Config Generator</div></div><div class="panel-body">
-    <p class="muted" style="margin-top:0">Generates an nginx config (PHP-FPM) with an HTTP to HTTPS redirect and TLS block per domain, plus the certbot commands to issue Let's Encrypt certificates.</p>
-    <div class="form-row">
-        <div class="field"><label>Web Root</label><input class="input mono" id="ng-root" value="/var/www/ipam/public"></div>
-        <div class="field"><label>PHP-FPM Socket/Port</label><input class="input mono" id="ng-fpm" value="unix:/run/php/php8.3-fpm.sock"><small>e.g. unix:/run/php/php8.3-fpm.sock or 127.0.0.1:9000</small></div>
-        <div class="field"><label>Let's Encrypt Email</label><input class="input mono" id="ng-email" placeholder="admin@example.com"></div>
-    </div>
-    <button class="btn btn-primary" id="ng-download"><i class="fa-solid fa-download"></i> Download nginx config</button>
 </div></div>

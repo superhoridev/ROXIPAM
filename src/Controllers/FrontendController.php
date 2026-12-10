@@ -40,6 +40,14 @@ final class FrontendController
         }
     }
 
+    private function requireSuperAdmin(): void
+    {
+        if (!Auth::isSuperAdmin()) {
+            header('Location: /');
+            exit;
+        }
+    }
+
     private function blockClient(): void
     {
         if (Scope::isClient()) {
@@ -87,4 +95,8 @@ final class FrontendController
     public function virtualizor(): void { $this->requirePage('virtualizor'); $this->shell('virtualizor', 'Virtualizor', 'virtualizor', 'virtualizor'); }
     public function branding(): void { $this->requirePage('branding'); $this->shell('branding', 'Branding', 'branding', 'branding'); }
     public function ipDetail(): void { $this->shell('ip-detail', 'IP Detail', 'subnets', 'ip-detail'); }
+    public function tenants(): void { $this->requireSuperAdmin(); $this->shell('tenants', 'Tenants', 'tenants', 'tenants'); }
+    public function domains(): void { $this->requireSuperAdmin(); $this->shell('domains', 'Domains', 'domains', 'domains'); }
+    public function superAdmins(): void { $this->requireSuperAdmin(); $this->shell('super-admins', 'Super-admins', 'super-admins', 'super-admins'); }
+    public function system(): void { $this->requireSuperAdmin(); $this->shell('system', 'System Settings', 'system', 'system'); }
 }

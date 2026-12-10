@@ -10,7 +10,7 @@
       await loadGroups();
       const users = await API.get('/api/users');
       const box = document.getElementById('users-table');
-      let html = '<div class="table-wrap"><table class="grid"><thead><tr><th>Username</th><th>Role</th><th>Group</th><th>Last Login</th><th>Created</th><th style="text-align:right">Actions</th></tr></thead><tbody>';
+      let html = '<div class="table-wrap"><table class="grid"><thead><tr><th>Username</th><th>Role</th><th>Group</th><th>Last Login</th><th>Created</th>' + (window.APP.isSuperAdmin ? '<th>Super-admin</th>' : '') + '<th style="text-align:right">Actions</th></tr></thead><tbody>';
       users.forEach(u => {
         html += `<tr>
           <td style="font-weight:600"><i class="fa-solid fa-user muted" style="margin-right:8px"></i>${esc(u.username)}</td>
@@ -18,6 +18,7 @@
           <td class="muted">${esc(u.group_name || '-')}</td>
           <td class="muted mono nowrap" style="font-size:12px">${u.last_login_at ? fmtRel(u.last_login_at) : 'never'}</td>
           <td class="muted mono nowrap" style="font-size:12px">${fmtDate(u.created_at)}</td>
+          ${window.APP.isSuperAdmin ? `<td><label class="switch" title="Super-admins act as admin in every tenant"><input type="checkbox" data-super="${u.id}" data-name="${esc(u.username)}" ${u.is_super_admin ? 'checked' : ''}><span class="track"></span><span>${u.is_super_admin ? 'yes' : 'no'}</span></label></td>` : ''}
           <td style="text-align:right"><div class="cell-actions">
             <button class="btn btn-sm btn-ghost btn-icon" title="Edit" onclick='editUser(${JSON.stringify(u)})'><i class="fa-solid fa-pen"></i></button>
             <button class="btn btn-sm btn-danger btn-icon" title="Delete" onclick="delUser(${u.id},'${esc(u.username)}')"><i class="fa-solid fa-trash"></i></button>
@@ -26,7 +27,17 @@
       });
       html += '</tbody></table></div>';
       box.innerHTML = html;
+      box.querySelectorAll('[data-super]').forEach(c => { c.onchange = () => toggleSuper(c); });
     } catch (e) { toast(e.message, 'err'); }
+  }
+  async function toggleSuper(c) {
+    const on = c.checked;
+    const msg = on
+      ? `Make ${c.dataset.name} a super-admin? They can then open every tenant and manage tenants, domains and system settings.`
+      : `Remove ${c.dataset.name}'s super-admin rights? They keep their role here.`;
+    if (!await confirmAction(on ? 'Promote to super-admin' : 'Demote super-admin', msg, on ? 'Promote' : 'Demote', !on)) { c.checked = !on; return; }
+    try { await API.put(`/api/platform/users/${c.dataset.super}/super-admin`, { is_super_admin: on }); toast('Saved', 'ok'); } catch (e) { toast(e.message, 'err'); }
+    load();
   }
   function roleOpts(sel) { return ['admin', 'operator', 'viewer', 'client'].map(r => `<option value="${r}" ${sel === r ? 'selected' : ''}>${r}</option>`).join(''); }
   function groupOpts(sel) {

@@ -9,12 +9,11 @@ use App\Support\Database;
 use App\Support\Http;
 use App\Support\Notifications;
 use App\Support\Settings;
-use App\Support\SystemSettings;
 
 final class SettingsController
 {
     private const ALLOWED = [
-        'default_scan_type', 'max_concurrent_scans', 'scan_timeout', 'timezone',
+        'default_scan_type', 'timezone',
         'date_format', 'auto_scan_enabled', 'auto_scan_interval', 'auto_scan_time',
         'site_url', 'alert_subnet_threshold', 'ping_monitor_enabled',
         'ripe_atlas_enabled', 'ripe_atlas_api_key', 'ripe_atlas_probe_count',
@@ -61,19 +60,17 @@ final class SettingsController
             }
             $body['notify_dedupe_minutes'] = json_encode((object) $clean);
         }
-        $superAdmin = Auth::isSuperAdmin();
         foreach (self::SECRETS as $key) {
             if (array_key_exists($key, $body) && (string) $body[$key] !== '' && (string) $body[$key] === self::mask((string) Settings::get($key, ''))) {
                 unset($body[$key]);
             }
         }
-        Database::transaction(function () use ($body, $superAdmin) {
+        Database::transaction(function () use ($body) {
             foreach ($body as $key => $value) {
-                if (!in_array($key, self::ALLOWED, true) || (SystemSettings::isSystem($key) && !$superAdmin)) {
+                if (!in_array($key, self::ALLOWED, true)) {
                     continue;
                 }
-                $value = is_bool($value) ? ($value ? 'true' : 'false') : (string) $value;
-                SystemSettings::isSystem($key) ? SystemSettings::set($key, $value) : Settings::set($key, $value);
+                Settings::set($key, is_bool($value) ? ($value ? 'true' : 'false') : (string) $value);
             }
         });
         foreach (self::SECRETS as $key) {
@@ -87,20 +84,12 @@ final class SettingsController
 
     /**
      * The current tenant's declared settings (never branding, sync state or another tenant's keys),
-     * with secrets masked. The install-wide keys this page edits are added for super-admins only,
-     * because they change the box for every tenant.
+     * with secrets masked. The install-wide keys live apart, in GET/PUT /api/system/settings.
      */
     private static function visible(): array
     {
-        $declared = array_values(array_unique([
-            ...array_keys(Settings::TENANT_DEFAULTS),
-            ...array_filter(self::ALLOWED, static fn (string $k) => !SystemSettings::isSystem($k)),
-        ]));
+        $declared = array_values(array_unique([...array_keys(Settings::TENANT_DEFAULTS), ...self::ALLOWED]));
         $stored = Settings::all();
-        if (Auth::isSuperAdmin()) {
-            $declared = [...$declared, ...array_keys(SystemSettings::DEFAULTS)];
-            $stored += SystemSettings::all();
-        }
         sort($declared);
         $out = [];
         foreach ($declared as $key) {

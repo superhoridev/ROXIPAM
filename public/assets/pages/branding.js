@@ -2,7 +2,6 @@
 (function () {
   const g = (id) => document.getElementById(id);
   let currentDomain = '';
-  let provisionEnabled = false;
 
   const PALETTE = [
     { key: 'color_magenta', label: 'Magenta', def: '#ff2bd6' },
@@ -60,9 +59,6 @@
       const url = currentDomain ? '/api/branding/admin?domain=' + encodeURIComponent(currentDomain) : '/api/branding/admin';
       const d = await API.get(url);
       const b = d.branding;
-      provisionEnabled = !!d.provision_enabled;
-      const notReady = g('dom-not-ready');
-      if (notReady) notReady.style.display = (d.domains_ready === false) ? '' : 'none';
       g('b-site_name').value = b.site_name || '';
       g('b-tagline').value = b.tagline || '';
       g('b-login_subtitle').value = b.login_subtitle || '';
@@ -77,7 +73,6 @@
       });
       populateDomainSelect(d.domains || []);
       renderDomainList(d.domains || []);
-      updateProvisionUi();
       updatePreview();
       updateHint();
     } catch (e) { toast(e.message, 'err'); }
@@ -96,15 +91,9 @@
     } catch (e) { toast(e.message, 'err'); }
   };
 
-  function updateProvisionUi() {
-    const row = g('dom-provision-row');
-    if (row) row.style.display = provisionEnabled ? '' : 'none';
-    const note = g('dom-provision-note');
-    if (note) note.style.display = provisionEnabled ? 'none' : '';
-  }
-
   function populateDomainSelect(domains) {
     const sel = g('brand-domain');
+    if (!sel) return;
     const val = currentDomain;
     sel.innerHTML = '<option value="">Default (all domains)</option>' +
       domains.map(d => `<option value="${esc(d.domain)}" ${val === d.domain ? 'selected' : ''}>${esc(d.domain)}${d.is_primary ? ' (primary)' : ''}</option>`).join('');
@@ -123,7 +112,7 @@
     }
   }
 
-  g('brand-domain').addEventListener('change', () => { currentDomain = g('brand-domain').value; load(); });
+  if (g('brand-domain')) g('brand-domain').addEventListener('change', () => { currentDomain = g('brand-domain').value; load(); });
 
   function normHex(v, fallback) { return /^#[0-9a-fA-F]{6}$/.test(v || '') ? v : fallback; }
 
@@ -189,86 +178,11 @@
 
   function renderDomainList(domains) {
     const box = g('dom-list');
-    if (!domains.length) { box.innerHTML = '<div class="empty"><i class="fa-solid fa-globe"></i>No domains added yet.</div>'; return; }
-    let html = '<div class="table-wrap"><table class="grid"><thead><tr><th>Domain</th><th>Primary</th><th style="text-align:right">Actions</th></tr></thead><tbody>';
-    domains.forEach(d => {
-      const provBtn = provisionEnabled ? `<button class="btn btn-sm btn-ghost" onclick="domProvision(${d.id},'${esc(d.domain)}',this)" title="Write nginx config, obtain SSL cert, reload nginx"><i class="fa-solid fa-wand-magic-sparkles"></i> Provision</button> ` : '';
-      const certBtn = provisionEnabled ? `<button class="btn btn-sm btn-ghost" onclick="domRenewCert(${d.id},'${esc(d.domain)}',this)" title="Force-regenerate the Let's Encrypt certificate now"><i class="fa-solid fa-certificate"></i> Regen cert</button> ` : '';
-      html += `<tr>
-        <td class="mono">${esc(d.domain)}</td>
-        <td>${d.is_primary ? '<span class="badge badge-magenta">Primary</span>' : `<button class="btn btn-sm btn-ghost" onclick="domSetPrimary(${d.id})">Set primary</button>`}</td>
-        <td style="text-align:right"><div class="cell-actions" style="justify-content:flex-end;flex-wrap:wrap">${provBtn}${certBtn}<button class="btn btn-sm btn-danger" onclick="domDelete(${d.id},'${esc(d.domain)}')" title="Remove domain, nginx config and certificate"><i class="fa-solid fa-trash"></i> Remove</button></div></td>
-      </tr>`;
-    });
-    html += '</tbody></table></div>';
-    box.innerHTML = html;
+    if (!domains.length) { box.innerHTML = '<div class="empty"><i class="fa-solid fa-globe"></i>No domain points at this organisation. It is reached on the server\'s own address.</div>'; return; }
+    box.innerHTML = '<div class="table-wrap"><table class="grid"><thead><tr><th>Domain</th><th>Primary</th></tr></thead><tbody>' +
+      domains.map(d => `<tr><td class="mono">${esc(d.domain)}</td><td>${d.is_primary == 1 ? '<span class="badge badge-magenta">primary</span>' : ''}</td></tr>`).join('') +
+      '</tbody></table></div>';
   }
-
-  g('dom-add').onclick = async () => {
-    const domain = g('dom-name').value.trim();
-    if (!domain) { toast('Enter a domain', 'warn'); return; }
-    const body = { domain, is_primary: g('dom-primary').checked };
-    if (provisionEnabled && g('dom-provision') && g('dom-provision').checked) body.provision = true;
-    try {
-      const r = await API.post('/api/domains', body);
-      g('dom-name').value = '';
-      g('dom-primary').checked = false;
-      if (g('dom-provision')) g('dom-provision').checked = false;
-      if (r.provision) {
-        if (r.provision.ok) toast('Domain added and provisioned: ' + (r.provision.message || ''), 'ok');
-        else toast('Domain added, provisioning issue: ' + (r.provision.error || ''), 'warn');
-      } else {
-        toast('Domain added', 'ok');
-      }
-      load();
-    } catch (e) { toast(e.message, 'err'); }
-  };
-
-  window.domProvision = async function (id, domain, btn) {
-    if (!await confirmAction('Provision Domain', `Write the nginx config for "${domain}", obtain a Let's Encrypt certificate, and reload nginx?\n\nDNS for ${domain} must already point at this server and port 80 must be reachable.`, 'Provision')) return;
-    if (btn) { btn.disabled = true; btn.innerHTML = '<i class="fa-solid fa-spinner fa-spin"></i> Working'; }
-    try {
-      const r = await API.post('/api/domains/' + id + '/provision', {});
-      if (r.ok) toast('Provisioned: ' + (r.message || domain), 'ok');
-      else toast('Provisioning issue: ' + (r.error || 'failed'), 'warn');
-    } catch (e) { toast(e.message, 'err'); }
-    finally { load(); }
-  };
-
-  window.domRenewCert = async function (id, domain, btn) {
-    if (!await confirmAction('Regenerate Certificate', `Force-regenerate the Let's Encrypt certificate for "${domain}" now?\n\nDNS for ${domain} must point at this server and port 80 must be reachable. This counts against Let's Encrypt rate limits, so avoid repeating it unnecessarily.`, 'Regenerate')) return;
-    if (btn) { btn.disabled = true; btn.innerHTML = '<i class="fa-solid fa-spinner fa-spin"></i> Working'; }
-    try {
-      const r = await API.post('/api/domains/' + id + '/renew-cert', {});
-      if (r.ok) toast('Certificate regenerated: ' + (r.message || domain), 'ok');
-      else toast('Renewal issue: ' + (r.error || 'failed'), 'warn');
-    } catch (e) { toast(e.message, 'err'); }
-    finally { load(); }
-  };
-
-  window.domDelete = async function (id, domain) {
-    const detail = provisionEnabled
-      ? `Remove "${domain}"? This deletes its nginx config, its Let's Encrypt certificate, and its branding. IPs and data are not affected.`
-      : `Remove "${domain}" and its branding? IPs and data are not affected.`;
-    if (!await confirmAction('Remove Domain', detail, 'Remove')) return;
-    try {
-      const r = await API.del('/api/domains/' + id);
-      if (currentDomain === domain) currentDomain = '';
-      toast('Domain removed', 'ok');
-      load();
-    } catch (e) { toast(e.message, 'err'); }
-  };
-
-  window.domSetPrimary = async function (id) {
-    try { await API.post('/api/domains/' + id + '/primary', {}); toast('Primary domain updated', 'ok'); load(); } catch (e) { toast(e.message, 'err'); }
-  };
-
-  g('ng-download').onclick = () => {
-    const root = encodeURIComponent(g('ng-root').value.trim() || '/var/www/ipam/public');
-    const fpm = encodeURIComponent(g('ng-fpm').value.trim() || 'unix:/run/php/php8.3-fpm.sock');
-    const email = encodeURIComponent(g('ng-email').value.trim() || 'admin@example.com');
-    window.location = `/api/nginx-config?root=${root}&fpm=${fpm}&email=${email}`;
-  };
 
   load();
 })();

@@ -15,6 +15,12 @@ if (!empty($user['group_id'])) {
     $userGroupName = $ug['name'] ?? null;
 }
 
+$isSuperAdmin = \App\Support\Auth::isSuperAdmin();
+$actingTenantId = \App\Support\Tenant::idOrNull();
+$actingTenant = $actingTenantId !== null ? \App\Support\Tenant::find($actingTenantId) : null;
+$homeTenantId = \App\Support\Auth::homeTenantId();
+$homeTenant = $isSuperAdmin && $homeTenantId !== null && $actingTenant !== null && $homeTenantId !== $actingTenant['id'] ? \App\Support\Tenant::find($homeTenantId) : null;
+
 $can = fn($res, $act = 'read') => \App\Support\Acl::can($res, $act);
 $nav = [
     ['id' => 'dashboard', 'label' => 'Dashboard', 'icon' => 'fa-gauge-high', 'href' => '/', 'show' => true],
@@ -34,6 +40,12 @@ $adminNav = [
     ['id' => 'scanners', 'label' => 'Scanners', 'icon' => 'fa-satellite-dish', 'href' => '/scanners', 'show' => $can('scanners')],
     ['id' => 'virtualizor', 'label' => 'Virtualizor', 'icon' => 'fa-server', 'href' => '/virtualizor', 'show' => $can('virtualizor')],
     ['id' => 'branding', 'label' => 'Branding', 'icon' => 'fa-palette', 'href' => '/branding', 'show' => $can('branding')],
+];
+$platformNav = [
+    ['id' => 'tenants', 'label' => 'Tenants', 'icon' => 'fa-building', 'href' => '/tenants'],
+    ['id' => 'domains', 'label' => 'Domains', 'icon' => 'fa-globe', 'href' => '/domains'],
+    ['id' => 'super-admins', 'label' => 'Super-admins', 'icon' => 'fa-user-astronaut', 'href' => '/super-admins'],
+    ['id' => 'system', 'label' => 'System', 'icon' => 'fa-sliders', 'href' => '/system'],
 ];
 $hasAdminNav = false;
 foreach ($adminNav as $navItem) {
@@ -90,6 +102,14 @@ foreach ($adminNav as $navItem) {
                     </a>
                 <?php endforeach; ?>
             <?php endif; ?>
+            <?php if ($isSuperAdmin): ?>
+                <div class="nav-section nav-section-platform">Platform</div>
+                <?php foreach ($platformNav as $item): ?>
+                    <a href="<?= e($item['href']) ?>" class="nav-item <?= $activeNav === $item['id'] ? 'active' : '' ?>">
+                        <i class="fa-solid <?= e($item['icon']) ?>"></i><span><?= e($item['label']) ?></span>
+                    </a>
+                <?php endforeach; ?>
+            <?php endif; ?>
         </nav>
         <?php if (!empty($branding['footer_text'])): ?>
         <div class="sidebar-footer"><?= e($branding['footer_text']) ?></div>
@@ -98,7 +118,7 @@ foreach ($adminNav as $navItem) {
             <div class="user-avatar"><?= e($initial) ?></div>
             <div class="user-meta">
                 <div class="user-name"><?= e($user['username'] ?? 'user') ?></div>
-                <div class="user-role"><?= e($role) ?><?php if ($userGroupName): ?> &middot; <?= e($userGroupName) ?><?php endif; ?></div>
+                <div class="user-role"><?= e($role) ?><?php if ($actingTenant !== null): ?> &middot; <span class="user-tenant"><?= e($actingTenant['name']) ?></span><?php endif; ?><?php if ($userGroupName): ?> &middot; <?= e($userGroupName) ?><?php endif; ?></div>
             </div>
             <a href="#" class="user-logout" onclick="logout();return false" title="Log out"><i class="fa-solid fa-right-from-bracket"></i></a>
         </div>
@@ -114,18 +134,33 @@ foreach ($adminNav as $navItem) {
                 <div class="search-results" id="search-results"></div>
             </div>
             <div class="topbar-actions">
+                <?php if ($isSuperAdmin && $actingTenant !== null): ?>
+                <div class="tenant-wrap">
+                    <button class="tenant-pill<?= $homeTenant !== null ? ' is-away' : '' ?>" id="tenant-pill" type="button" title="Acting tenant: <?= e($actingTenant['name']) ?>" aria-haspopup="true" aria-expanded="false">
+                        <span class="tenant-pill-dot"></span><span class="tenant-pill-name"><?= e($actingTenant['name']) ?></span><i class="fa-solid fa-chevron-down"></i>
+                    </button>
+                    <div class="tenant-menu" id="tenant-menu" role="menu"></div>
+                </div>
+                <?php endif; ?>
                 <div class="bell-wrap">
                     <button class="icon-btn" id="notif-bell" title="Alerts" aria-haspopup="true" aria-expanded="false"><i class="fa-solid fa-bell"></i><span class="dot" id="notif-count" style="display:none">0</span></button>
                     <div class="bell-menu" id="bell-menu" role="menu"></div>
                 </div>
             </div>
         </div>
+        <?php if ($homeTenant !== null): ?>
+        <div class="tenant-strip" role="status">
+            <i class="fa-solid fa-user-astronaut"></i>
+            <span>Super-admin &middot; viewing <b><?= e($actingTenant['name']) ?></b><?php if ($actingTenant['status'] === 'suspended'): ?> <span class="badge badge-red">suspended</span><?php endif; ?></span>
+            <button type="button" class="tenant-strip-return" data-tenant-switch="<?= (int) $homeTenant['id'] ?>">Return to <?= e($homeTenant['name']) ?> <i class="fa-solid fa-arrow-right-to-bracket"></i></button>
+        </div>
+        <?php endif; ?>
         <div class="content">
             <?= $content ?>
         </div>
     </div>
 </div>
-<script>window.APP = { isAdmin: <?= $isAdmin ? 'true' : 'false' ?>, isClient: <?= $isClient ? 'true' : 'false' ?>, isViewer: <?= $isViewer ? 'true' : 'false' ?>, canManage: <?= $canManage ? 'true' : 'false' ?>, role: <?= json_encode($role) ?> };</script>
+<script>window.APP = { isAdmin: <?= $isAdmin ? 'true' : 'false' ?>, isClient: <?= $isClient ? 'true' : 'false' ?>, isViewer: <?= $isViewer ? 'true' : 'false' ?>, canManage: <?= $canManage ? 'true' : 'false' ?>, role: <?= json_encode($role) ?>, isSuperAdmin: <?= $isSuperAdmin ? 'true' : 'false' ?>, tenant: <?= json_encode($actingTenant !== null ? ['id' => $actingTenant['id'], 'slug' => $actingTenant['slug'], 'name' => $actingTenant['name']] : null, JSON_HEX_TAG | JSON_HEX_AMP) ?>, homeTenantId: <?= json_encode($homeTenantId) ?> };</script>
 <script src="/assets/app.js?v=<?= (int) @filemtime(__DIR__ . '/../../../public/assets/app.js') ?>"></script>
 <?php if (!empty($pageScript)): ?><script src="/assets/pages/<?= e($pageScript) ?>.js?v=<?= (int) @filemtime(__DIR__ . '/../../../public/assets/pages/' . basename((string) $pageScript) . '.js') ?>"></script><?php endif; ?>
 </body>

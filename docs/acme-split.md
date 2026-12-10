@@ -24,7 +24,15 @@ php bin/tenant.php move-subnet <name|id> --to <slug> [--from <slug>]
 php bin/tenant.php apply-plan <plan.json> [--reverse] [--dry-run]
 ```
 
-## Plans
+## From the web (super-admins)
+
+The Platform section of the sidebar runs the same operations through the same code, audited under the super-admin's username instead of `cli`:
+
+- **Tenants**: list with users, subnets, IPs and nodes; create (seeded like `create`), rename, suspend and resume, and the scan target policy (`scan_any_target`). The **Move data** tab moves subnets, and optionally users, nodes, Virtualizor servers and IP groups, as one batch: a preview runs the move as a dry run with exact counts; conflicts are listed with the three resolutions below as tick boxes; the move itself needs the subnet name typed (the destination slug when several subnets move). **Platform audit** lists the `tenant_id IS NULL` entries.
+- **Domains**: map a domain to any tenant, point a mapped domain at another tenant, set the primary, unmap (the host then lands in the default tenant), provision and renew TLS, and the nginx config for every domain.
+- **Super-admins**: promote and demote across tenants; the last one cannot be demoted.
+- **System**: `max_concurrent_scans`, `scan_timeout` and `ping_monitor_interval`, which no longer appear on a tenant's Settings page.
+
 
 A plan is a JSON file: `from` and `to` (tenant slugs), optional `options` (conflict resolutions, below) and a list of `steps`. The steps run in order inside one transaction, except that **all `move-*` steps run together, as one batch**, at the position of the first one. The batch therefore sees the final picture: a group moving together with the subnet that holds its member IPs is not a conflict.
 

@@ -17,11 +17,20 @@ final class UserController
     public function index(): void
     {
         Acl::require('users', 'read');
-        Http::json(Database::all(
-            'SELECT u.id, u.username, u.role, u.group_id, u.created_at, u.last_login_at, g.name AS group_name
+        $rows = Database::all(
+            'SELECT u.id, u.username, u.role, u.group_id, u.created_at, u.last_login_at, u.is_super_admin, g.name AS group_name
              FROM users u LEFT JOIN ip_groups g ON g.id = u.group_id AND g.tenant_id = u.tenant_id
              WHERE u.tenant_id = @tenant ORDER BY u.id ASC'
-        ));
+        );
+        $super = Auth::isSuperAdmin();
+        Http::json(array_map(static function (array $u) use ($super): array {
+            if ($super) {
+                $u['is_super_admin'] = (int) $u['is_super_admin'] === 1;
+            } else {
+                unset($u['is_super_admin']);
+            }
+            return $u;
+        }, $rows));
     }
 
     public function store(): void

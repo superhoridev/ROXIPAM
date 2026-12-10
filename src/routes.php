@@ -8,6 +8,18 @@ $router->get('/api/auth/me', 'AuthController@me');
 
 $router->get('/api/tenants', 'TenantController@index');
 $router->post('/api/tenants/switch', 'TenantController@switch');
+$router->post('/api/tenants', 'TenantController@store');
+$router->post('/api/tenants/move', 'TenantController@move');
+$router->put('/api/tenants/(\d+)', 'TenantController@update');
+$router->post('/api/tenants/(\d+)/suspend', 'TenantController@suspend');
+$router->post('/api/tenants/(\d+)/resume', 'TenantController@resume');
+$router->get('/api/tenants/(\d+)/movable', 'TenantController@movable');
+$router->get('/api/platform/audit', 'TenantController@audit');
+$router->get('/api/platform/domains', 'PlatformController@domains');
+$router->get('/api/platform/users', 'PlatformController@users');
+$router->put('/api/platform/users/(\d+)/super-admin', 'PlatformController@setSuperAdmin');
+$router->get('/api/system/settings', 'PlatformController@systemSettings');
+$router->put('/api/system/settings', 'PlatformController@updateSystemSettings');
 
 $router->get('/api/branding', 'BrandingController@publicConfig');
 $router->get('/api/branding/admin', 'BrandingController@apiGet');
@@ -16,6 +28,7 @@ $router->post('/api/branding/reset', 'BrandingController@apiReset');
 $router->post('/api/branding/reset-color', 'BrandingController@apiResetColor');
 $router->get('/api/domains', 'BrandingController@domainsList');
 $router->post('/api/domains', 'BrandingController@domainAdd');
+$router->put('/api/domains/(\d+)', 'BrandingController@domainMove');
 $router->delete('/api/domains/(\d+)', 'BrandingController@domainDelete');
 $router->post('/api/domains/(\d+)/primary', 'BrandingController@domainPrimary');
 $router->post('/api/domains/(\d+)/provision', 'BrandingController@domainProvision');
@@ -207,6 +220,10 @@ $router->get('/branding', 'FrontendController@branding');
 $router->get('/scanners', 'FrontendController@scanners');
 $router->get('/exposure', 'FrontendController@exposure');
 $router->get('/ip/detail', 'FrontendController@ipDetail');
+$router->get('/tenants', 'FrontendController@tenants');
+$router->get('/domains', 'FrontendController@domains');
+$router->get('/super-admins', 'FrontendController@superAdmins');
+$router->get('/system', 'FrontendController@system');
 
 $router->set404(function () {
     $path = parse_url($_SERVER['REQUEST_URI'] ?? '/', PHP_URL_PATH) ?: '/';
