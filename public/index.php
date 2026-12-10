@@ -28,7 +28,7 @@ if ($origin && in_array($origin, $allowed, true)) {
     header('Access-Control-Allow-Origin: ' . $origin);
     header('Access-Control-Allow-Credentials: true');
     header('Vary: Origin');
-    header('Access-Control-Allow-Headers: Content-Type, X-Requested-With, X-Api-Key');
+    header('Access-Control-Allow-Headers: Content-Type, X-Requested-With, X-Api-Key, X-Tenant');
     header('Access-Control-Allow-Methods: GET, POST, PUT, DELETE, OPTIONS');
 }
 if (($_SERVER['REQUEST_METHOD'] ?? 'GET') === 'OPTIONS') {
@@ -67,7 +67,7 @@ if ($requestPath !== '/' && !str_contains($requestPath, '..') && !str_starts_wit
 Setup::web($requestPath);
 
 if (!str_starts_with($requestPath, '/api/agent/')) {
-    Auth::enterSessionTenant();
+    Auth::enterRequestTenant($requestPath);
 }
 
 $router = new Router();

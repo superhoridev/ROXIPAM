@@ -25,24 +25,25 @@ final class AuthController
             Http::error("Account locked. Try again in {$rate['remaining_minutes']} minute(s).", 429);
         }
 
-        $user = Tenant::system(static fn () => Database::get('SELECT * FROM users WHERE username = ?', [$username]));
-        if (!$user || !password_verify($password, $user['password_hash'])) {
+        [$user, $refused] = Auth::attempt((string) $username, (string) $password, 'app');
+        if ($user === null) {
             RateLimiter::recordFailure($username);
-            Audit::log(null, $username, 'auth.login_failed', $username, 'Invalid credentials');
+            if ($refused === 'suspended') {
+                Http::error('This organisation is suspended', 403);
+            }
             Http::error('Invalid credentials', 401);
         }
 
         RateLimiter::clear($username);
         Auth::login($user);
-        Tenant::set((int) $user['tenant_id']);
-        Database::run('UPDATE users SET last_login_at = UTC_TIMESTAMP() WHERE id = ? AND tenant_id = @tenant', [$user['id']]);
+        Tenant::run((int) $user['tenant_id'], static fn () => Database::run('UPDATE users SET last_login_at = UTC_TIMESTAMP() WHERE id = ? AND tenant_id = @tenant', [$user['id']]));
         Audit::log((int) $user['id'], $user['username'], 'auth.login', $user['username'], ['ip' => Http::ip()]);
 
         Http::json([
             'id'       => (int) $user['id'],
             'username' => $user['username'],
-            'role'     => $user['role'],
-            'group_id' => $user['group_id'] !== null ? (int) $user['group_id'] : null,
+            'role'     => Auth::role(),
+            'group_id' => Auth::groupId(),
         ]);
     }
 
@@ -87,6 +88,7 @@ final class AuthController
             Http::error('New password must be at least 8 characters', 400);
         }
         $target = Scoped::findOr404('users', $userId, 'User');
+        UserController::guardSuperAdmin($target);
         $hash = password_hash($new, PASSWORD_BCRYPT);
         Database::run('UPDATE users SET password_hash = ? WHERE id = ? AND tenant_id = @tenant', [$hash, $userId]);
         Audit::log(Auth::id(), Auth::username(), 'auth.password_reset', $target['username'], ['admin' => Auth::username()]);
@@ -99,11 +101,15 @@ final class AuthController
             Http::error('Not authenticated', 401);
         }
         $u = Auth::user();
+        $tenant = Tenant::find(Tenant::id());
         Http::json([
-            'id'       => $u['id'],
-            'username' => $u['username'],
-            'role'     => $u['role'],
-            'group_id' => $u['group_id'],
+            'id'             => $u['id'],
+            'username'       => $u['username'],
+            'role'           => $u['role'],
+            'group_id'       => $u['group_id'],
+            'is_super_admin' => Auth::isSuperAdmin(),
+            'tenant'         => $tenant !== null ? ['id' => $tenant['id'], 'slug' => $tenant['slug'], 'name' => $tenant['name']] : null,
+            'home_tenant_id' => Auth::homeTenantId(),
         ]);
     }
 }

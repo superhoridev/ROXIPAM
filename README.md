@@ -731,8 +731,14 @@ migration step.
   table, with `(tenant_id, parent_id)` foreign keys so a row can never point into
   another tenant). Tenant settings and branding live in `tenant_settings`; the
   `settings` table keeps only the install-wide keys (`App\Support\SystemSettings`).
-  A web request runs in the logged-in user's tenant (an `X-Api-Key` request in the
-  key's tenant; anonymous pages in the default tenant). The worker and ping monitor
+  A web request starts in the tenant its host points at (`domains`; unmapped hosts
+  such as the bare IP land in the default tenant), so the login page carries that
+  tenant's branding. Users log in only at their own tenant's hosts; anywhere else
+  they get the same "Invalid credentials" as a wrong password. A super-admin
+  (`users.is_super_admin`) logs in at any host, acts as admin in the host's tenant,
+  and switches tenants with `POST /api/tenants/switch`. An `X-Api-Key` request runs in
+  the key's tenant and is refused (403) at another tenant's host; a super-admin's key
+  follows an `X-Tenant: <slug>` header. A suspended tenant's users get 403. The worker and ping monitor
   claim work across tenants and then run each job or target inside its own tenant;
   an agent runs in its node's tenant. Each connection carries the tenant in the
   `@tenant` session variable, every query filters on it, and `App\Support\TenantGuard`
@@ -742,8 +748,10 @@ migration step.
   statements and letting them run. `php tests/tenant-sql-lint.php` checks every SQL
   statement in the code statically, and `scripts/check-tenant-isolation.sh` drives
   every route as one tenant against another holding the same CIDRs. Tenants are
-  created and listed with `php bin/tenant.php create <slug> <name>` and
-  `php bin/tenant.php list`. Two tenants may hold the same CIDR and the same IPs.
+  created and managed with `php bin/tenant.php` (create, map/unmap a domain, rename,
+  suspend/resume, super-admin add/remove, and moving users, nodes, Virtualizor
+  servers, groups and subnets between tenants, one by one or as a plan with
+  `apply-plan`; see [docs/acme-split.md](docs/acme-split.md)). Two tenants may hold the same CIDR and the same IPs.
   Schema version 2 (tenants) can be reversed with
   `php database/migrate.php --down 1` while no other tenant owns rows: stop the web
   server and daemons first, and check out the previous release right after.

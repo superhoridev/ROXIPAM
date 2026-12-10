@@ -16,6 +16,12 @@ declare(strict_types=1);
  * nmap/ping binaries and change only A; a Virtualizor sync against a stub API links only A's IPs;
  * notifications for the same IP fold per tenant; node A's token cannot claim or post B's work;
  * an unscoped statement raises TenantScopeError; the guard log has no TenantScopeError.
+ * Phase 3: the host picks the tenant (mapped domain, else the default); a user logging in at
+ * another tenant's host gets exactly the wrong-password answer; a session does not carry over to
+ * another tenant's host; login issues a new session id; a super-admin logs in at both hosts and
+ * /api/tenants/switch changes what every list route returns; API keys are refused at another
+ * tenant's host and a super-admin key follows X-Tenant; a suspended tenant's users get 403;
+ * domain endpoints are super-admin only. Tenant A's admin in the route table is a plain admin.
  *
  * Every route needs an entry in the case table below, so a new route without an isolation case
  * fails the run. It refuses to touch a database that already has tables.
@@ -114,6 +120,7 @@ $list = json_decode($out, true);
 $ok($code === 0 && is_array($list) && count($list) === 2, 'tenant.php list --json lists 2 tenants: ' . trim($out)) || exit(1);
 $tidA = (int) $list[0]['id'];
 $tidB = (int) $list[1]['id'];
+$slugA = (string) $list[0]['slug'];
 $ok((int) $list[0]['is_default'] === 1 && (int) $list[1]['is_default'] === 0 && (int) $list[1]['scan_any_target'] === 0, 'A is the default tenant, B may not scan any target');
 
 // ---------------------------------------------------------------------------------------------
@@ -254,6 +261,24 @@ $seed = static function (int $tid, string $mark, string $side) use ($ins, $q): a
 
 $A = $seed($tidA, MARK_A, 'a');
 $B = $seed($tidB, MARK_B, 'b');
+$rootName = 'platform-root';
+[$code, $out] = $sh('bin/tenant.php super-admin remove ' . escapeshellarg($A['usernames']['admin']));
+$ok($code === 1 && str_contains($out, 'last super-admin'), 'super-admin remove refuses the last super-admin: ' . trim($out));
+$rootId = $ins('users', ['tenant_id' => $tidA, 'username' => $rootName, 'password_hash' => password_hash(PASSWORD, PASSWORD_BCRYPT), 'role' => 'viewer']);
+$rootKey = 'roxy_' . bin2hex(random_bytes(24));
+$ins('api_keys', ['tenant_id' => $tidA, 'name' => 'root key', 'key_hash' => hash('sha256', $rootKey), 'prefix' => substr($rootKey, 0, 12) . '...', 'user_id' => $rootId]);
+[$code, $out] = $sh('bin/tenant.php super-admin add ' . escapeshellarg($rootName) . ' --dry-run');
+$ok($code === 0 && (int) $q('SELECT is_super_admin FROM users WHERE id = ?', [$rootId])->fetchColumn() === 0, 'super-admin add --dry-run changes nothing: ' . trim($out));
+[$code, $out] = $sh('bin/tenant.php super-admin add ' . escapeshellarg($rootName));
+$ok($code === 0, 'super-admin add: ' . trim($out));
+[$code, $out] = $sh('bin/tenant.php super-admin add ' . escapeshellarg($rootName));
+$ok($code === 0 && str_contains($out, 'no changes'), 'super-admin add again is a no-op: ' . trim($out));
+[$code, $out] = $sh('bin/tenant.php super-admin remove ' . escapeshellarg($A['usernames']['admin']));
+$ok($code === 0, 'super-admin remove demotes the first admin: ' . trim($out));
+$supers = $q('SELECT username FROM users WHERE is_super_admin = 1')->fetchAll(PDO::FETCH_COLUMN);
+$ok($supers === [$rootName], 'the only super-admin is ' . $rootName . ' (got ' . implode(',', $supers) . ')');
+$ok((int) $q("SELECT COUNT(*) FROM audit_log WHERE tenant_id IS NULL AND action IN ('super_admin.add', 'super_admin.remove')")->fetchColumn() === 2, 'promotion and demotion are platform audit events');
+RateLimiter::clear($rootName);
 foreach ([...array_values($A['usernames']), ...array_values($B['usernames'])] as $username) {
     RateLimiter::clear($username);
 }
@@ -340,6 +365,9 @@ $http = static function (string $method, string $path, ?array $body = null, ?arr
             $content = json_encode($body);
         }
     }
+    if (isset($who['host'])) {
+        $headers[] = 'Host: ' . $who['host'];
+    }
     if (isset($who['session'])) {
         $headers[] = 'Cookie: ' . $who['session'];
         $headers[] = 'X-Requested-With: XMLHttpRequest';
@@ -365,8 +393,8 @@ $http = static function (string $method, string $path, ?array $body = null, ?arr
     return ['status' => $status, 'body' => (string) $resp, 'headers' => $h];
 };
 
-$login = static function (string $username) use ($http): ?string {
-    $r = $http('POST', '/api/auth/login', ['username' => $username, 'password' => PASSWORD]);
+$login = static function (string $username, ?string $host = null) use ($http): ?string {
+    $r = $http('POST', '/api/auth/login', ['username' => $username, 'password' => PASSWORD], $host !== null ? ['host' => $host] : null);
     foreach ($r['headers'] as $line) {
         if (preg_match('/^Set-Cookie:\s*([^=;]+=[^;]+)/i', $line, $m)) {
             return $r['status'] === 200 ? $m[1] : null;
@@ -382,7 +410,9 @@ foreach (ROLES as $role) {
     $identities["{$role}/session"] = ['session' => (string) $cookie];
     $identities["{$role}/key"] = ['key' => $A['keys'][$role]];
 }
-$bAdmin = ['session' => (string) $login($B['usernames']['admin'])];
+$bHost = $B['domain_name'];
+$bAdmin = ['session' => (string) $login($B['usernames']['admin'], $bHost), 'host' => $bHost];
+$ok($bAdmin['session'] !== '', 'tenant-B admin logs in at its own host ' . $bHost);
 
 $leak = static function (string $body): ?string {
     foreach ([MARK_B, strtolower(MARK_B), 'ripe-' . strtolower(MARK_B)] as $needle) {
@@ -450,6 +480,8 @@ $cases = [
     'PUT /api/auth/password' => [['PUT', '/api/auth/password', ['currentPassword' => 'not-the-password', 'newPassword' => 'whatever-123'], 'any']],
     'PUT /api/auth/reset-password/(\d+)' => [['PUT', "/api/auth/reset-password/{$b['users']['viewer']}", ['newPassword' => 'changed-12345'], 'deny']],
     'GET /api/auth/me' => [['GET', '/api/auth/me', null, 'any']],
+    'GET /api/tenants' => [['GET', '/api/tenants', null, 'deny']],
+    'POST /api/tenants/switch' => [['POST', '/api/tenants/switch', ['tenant_id' => $b['tenant']], 'deny']],
 
     'GET /api/branding' => [['GET', '/api/branding', null, 'any']],
     'GET /api/branding/admin' => [['GET', '/api/branding/admin', null, 'any']],
@@ -715,6 +747,179 @@ $throwaway = ['session' => (string) $login($A['usernames']['viewer'])];
 $r = $http('POST', '/api/auth/logout', null, $throwaway);
 $ok($r['status'] === 200, "POST /api/auth/logout: status {$r['status']}");
 $ok($before === $checksum($tidB), 'anonymous routes left tenant B unchanged');
+
+// ---------------------------------------------------------------------------------------------
+$step('Phase 3: host -> tenant, wrong-domain login, super-admin switching, API keys per host, suspension');
+$aHost = $A['domain_name'];
+$branding = static fn (?string $host): string => (string) (json_decode($http('GET', '/api/branding', null, $host !== null ? ['host' => $host] : null)['body'], true)['footer_text'] ?? '');
+$ok($branding($bHost) === 'Footer ' . MARK_B, "the login page at {$bHost} carries tenant B's branding (" . $branding($bHost) . ')');
+$ok($branding($aHost) === 'Footer ' . MARK_A, "the login page at {$aHost} carries tenant A's branding");
+$ok($branding(null) === 'Footer ' . MARK_A, 'an unmapped host (127.0.0.1) lands in the default tenant A');
+$ok($branding('WWW.' . strtoupper($bHost) . ':8443') === 'Footer ' . MARK_B, 'the host is normalised (case, www., port) before the lookup');
+
+$attempt = static function (string $username, string $password, ?string $host) use ($http): array {
+    $r = $http('POST', '/api/auth/login', ['username' => $username, 'password' => $password], $host !== null ? ['host' => $host] : null);
+    $cookie = null;
+    foreach ($r['headers'] as $line) {
+        if (preg_match('/^Set-Cookie:\s*([^=;]+=[^;]+)/i', $line, $m)) {
+            $cookie = $m[1];
+        }
+    }
+    return [$r['status'], $r['body'], $cookie];
+};
+foreach ([[$A['usernames']['viewer'], $bHost], [$B['usernames']['viewer'], $aHost], [$B['usernames']['viewer'], null], [$A['usernames']['admin'], $bHost]] as [$user, $host]) {
+    RateLimiter::clear($user);
+    $wrongDomain = $attempt($user, PASSWORD, $host);
+    $wrongPassword = $attempt($user, 'not-the-password', $host);
+    $at = $host ?? '127.0.0.1';
+    $ok($wrongDomain[0] === 401 && $wrongDomain[1] === $wrongPassword[1] && $wrongDomain[0] === $wrongPassword[0], "{$user} at {$at}: the right password gets exactly the wrong-password answer ({$wrongDomain[0]} " . trim($wrongDomain[1]) . ')');
+    $ok($wrongDomain[2] === null || $http('GET', '/api/auth/me', null, ['session' => $wrongDomain[2], 'host' => $host])['status'] === 401, "{$user} at {$at}: no session");
+    RateLimiter::clear($user);
+}
+$ok((int) $q("SELECT COUNT(*) FROM audit_log WHERE tenant_id IS NULL AND action = 'auth.login_wrong_domain'")->fetchColumn() === 4, 'each wrong-domain login is a platform audit event');
+$ok((int) $q("SELECT COUNT(*) FROM audit_log WHERE tenant_id = ? AND action = 'auth.login_failed' AND details LIKE 'Wrong domain%'", [$tidB])->fetchColumn() === 2, "and a failed login in the user's own tenant");
+$r = $http('POST', '/admin/login', ['__form' => ['username' => $A['usernames']['admin'], 'password' => PASSWORD]], ['host' => $bHost]);
+$ok($r['status'] === 200 && str_contains($r['body'], 'Invalid credentials or not an admin.'), "the legacy /admin/login refuses A's admin at {$bHost} with its generic error");
+RateLimiter::clear('admin:' . $A['usernames']['admin']);
+
+$viewerA = $identities['viewer/session'];
+$ok($http('GET', '/api/auth/me', null, $viewerA)['status'] === 200, 'A viewer session works at the unmapped host');
+$ok($http('GET', '/api/auth/me', null, $viewerA + ['host' => $aHost])['status'] === 200, "and at A's own domain");
+$ok($http('GET', '/api/subnets', null, $viewerA + ['host' => $bHost])['status'] === 401, "the same session cookie sent to {$bHost} is not authenticated there");
+$throwaway = ['session' => (string) $login($A['usernames']['viewer'])];
+$http('GET', '/api/auth/me', null, $throwaway + ['host' => $bHost]);
+$ok($http('GET', '/api/auth/me', null, $throwaway)['status'] === 401, 'a session sent to another tenant\'s host is ended, not just refused');
+
+$fixation = 'roxyfixation' . bin2hex(random_bytes(8));
+$r = $http('POST', '/api/auth/login', ['username' => $A['usernames']['operator'], 'password' => PASSWORD], ['session' => 'roxy_ipam_sid=' . $fixation]);
+$issued = null;
+foreach ($r['headers'] as $line) {
+    if (preg_match('/^Set-Cookie:\s*roxy_ipam_sid=([^;]+)/i', $line, $m)) {
+        $issued = $m[1];
+    }
+}
+$ok($r['status'] === 200 && $issued !== null && $issued !== $fixation, 'login issues a fresh session id (no session fixation)');
+
+$rootA = ['session' => (string) $login($rootName)];
+$rootB = ['session' => (string) $login($rootName, $bHost), 'host' => $bHost];
+$ok($rootA['session'] !== '' && $rootB['session'] !== '', 'the super-admin logs in at both hosts');
+$me = json_decode($http('GET', '/api/auth/me', null, $rootB)['body'], true) ?: [];
+$ok(($me['tenant']['id'] ?? 0) === $tidB && ($me['role'] ?? '') === 'admin' && ($me['is_super_admin'] ?? false) === true && ($me['home_tenant_id'] ?? 0) === $tidA, "at {$bHost} the super-admin acts in B, as admin: " . json_encode($me));
+$r = $http('GET', '/api/tenants', null, $rootA);
+$tenants = json_decode($r['body'], true)['tenants'] ?? [];
+$ok($r['status'] === 200 && count($tenants) === 2, 'GET /api/tenants lists both tenants for the super-admin');
+$ok($http('GET', '/api/tenants', null, $identities['admin/session'])['status'] === 403, 'GET /api/tenants is refused to a tenant admin');
+$ok($http('POST', '/api/tenants/switch', ['tenant_id' => $tidB], $identities['admin/session'])['status'] === 403, 'POST /api/tenants/switch is refused to a tenant admin');
+$ok($http('POST', '/api/tenants/switch', ['tenant_id' => 999999], $rootA)['status'] === 404, 'switching to a missing tenant is 404');
+$lists = ['/api/subnets', '/api/ips/all?limit=200', '/api/groups', '/api/users', '/api/scanners', '/api/exposure/findings', '/api/exposure/policy',
+    '/api/audit', '/api/history/recent', '/api/notifications', '/api/ping/targets', '/api/virtualizor/servers', '/api/virtualizor/vps',
+    '/api/apikeys', '/api/domains', '/api/dashboard', '/api/scans', '/api/search?q=host1', '/api/history/export/all?format=csv'];
+// Failed logins are audited in the host tenant under the username that was typed; drop the ones
+// this run typed with the other tenant's usernames so the audit list carries only its own marker.
+$q("DELETE FROM audit_log WHERE action IN ('auth.login_failed', 'branding.login_failed') AND ((tenant_id = ? AND username LIKE ?) OR (tenant_id = ? AND username LIKE ?))", [$tidA, '%' . strtolower(MARK_B) . '%', $tidB, '%' . strtolower(MARK_A) . '%']);
+$sees = static function (array $who, string $mark, string $other) use ($http, $lists, $A, $B): array {
+    $bad = [];
+    foreach ($lists as $path) {
+        $r = $http('GET', $path, null, $who);
+        [$mine, $theirs] = [$mark, $other];
+        if ($path === '/api/domains') {
+            [$mine, $theirs] = $mark === MARK_A ? [$A['domain_name'], $B['domain_name']] : [$B['domain_name'], $A['domain_name']];
+        }
+        if ($r['status'] !== 200 || stripos($r['body'], $mine) === false || stripos($r['body'], $theirs) !== false) {
+            $bad[] = "{$path} ({$r['status']}" . (stripos($r['body'], $theirs) !== false ? ', shows the other tenant' : ', misses its own rows') . ')';
+        }
+    }
+    return $bad;
+};
+$bad = $sees($rootA, MARK_A, MARK_B);
+$ok(!$bad, 'before switching, every list route shows A only: ' . implode(', ', $bad));
+$r = $http('POST', '/api/tenants/switch', ['tenant_id' => $tidB], $rootA);
+$ok($r['status'] === 200, "the super-admin switches to B ({$r['status']})");
+$bad = $sees($rootA, MARK_B, MARK_A);
+$ok(!$bad, 'after switching to B, every list route shows B only: ' . implode(', ', $bad));
+$ok((int) $q("SELECT COUNT(*) FROM audit_log WHERE tenant_id IS NULL AND action = 'tenant.switch'")->fetchColumn() === 1
+    && (int) $q("SELECT COUNT(*) FROM audit_log WHERE tenant_id = ? AND action = 'tenant.switch'", [$tidB])->fetchColumn() === 1, 'the switch is audited as a platform event and in B');
+$before = $checksum($tidB);
+$r = $http('POST', '/api/tags', ['name' => 'made-by-super-admin'], $rootA);
+$ok($r['status'] >= 200 && $r['status'] < 300 && (int) $q("SELECT COUNT(*) FROM tags WHERE tenant_id = ? AND name = 'made-by-super-admin'", [$tidB])->fetchColumn() === 1, 'a write after the switch lands in B');
+$ok(str_contains((string) $q("SELECT details FROM audit_log WHERE tenant_id = ? AND action LIKE 'tag.%' ORDER BY id DESC LIMIT 1", [$tidB])->fetchColumn(), '"super_admin":true'), "the super-admin's action in B is audited there with super_admin: true");
+$q("DELETE FROM tags WHERE tenant_id = ? AND name = 'made-by-super-admin'", [$tidB]);
+$q("DELETE FROM audit_log WHERE tenant_id = ? AND action LIKE 'tag.%'", [$tidB]);
+$r = $http('POST', '/api/tenants/switch', ['slug' => 'roxy-missing'], $rootA);
+$ok($r['status'] === 404, 'switching by an unknown slug is 404');
+$http('POST', '/api/tenants/switch', ['tenant_id' => $tidA], $rootA);
+$bad = $sees($rootA, MARK_A, MARK_B);
+$ok(!$bad, 'switching back to A shows A only again: ' . implode(', ', $bad));
+
+$keyA = $A['keys']['viewer'];
+$keyB = $B['keys']['viewer'];
+$ok($http('GET', '/api/subnets', null, ['key' => $keyA])['status'] === 200, "A's API key works at the unmapped host");
+$ok($http('GET', '/api/subnets', null, ['key' => $keyA, 'host' => $aHost])['status'] === 200, "A's API key works at A's domain");
+$r = $http('GET', '/api/subnets', null, ['key' => $keyA, 'host' => $bHost]);
+$ok($r['status'] === 403 && str_contains($r['body'], 'API key belongs to another organisation') && $leak($r['body']) === null, "A's API key at {$bHost} is 403 ({$r['status']})");
+$ok($http('GET', '/api/subnets', null, ['key' => $keyB, 'host' => $aHost])['status'] === 403, "B's API key at {$aHost} is 403");
+$r = $http('GET', '/api/subnets', null, ['key' => $keyB, 'host' => $bHost]);
+$ok($r['status'] === 200 && str_contains($r['body'], MARK_B), "B's API key works at B's domain");
+$ok($http('GET', '/api/subnets', null, ['key' => $keyA] + ['session' => 'x'])['status'] === 200, 'a key next to a bogus cookie still works');
+$xt = static fn (?string $host) => ['key' => $rootKey] + ($host !== null ? ['host' => $host] : []);
+$hx = static function (string $path, array $who, ?string $tenant) use ($base): array {
+    $ctx = stream_context_create(['http' => ['method' => 'GET', 'ignore_errors' => true, 'header' => implode("\r\n", array_filter([
+        'X-Api-Key: ' . $who['key'], isset($who['host']) ? 'Host: ' . $who['host'] : null, $tenant !== null ? 'X-Tenant: ' . $tenant : null,
+    ]))]]);
+    $body = (string) @file_get_contents($base . $path, false, $ctx);
+    preg_match('#^HTTP/\S+\s+(\d{3})#', $http_response_header[0] ?? '', $m);
+    return [(int) ($m[1] ?? 0), $body];
+};
+[$st, $body] = $hx('/api/subnets', $xt(null), null);
+$ok($st === 200 && str_contains($body, MARK_A) && !str_contains($body, MARK_B), 'a super-admin key at the unmapped host acts in its own tenant');
+[$st, $body] = $hx('/api/subnets', $xt($bHost), null);
+$ok($st === 200 && str_contains($body, MARK_B) && !str_contains($body, MARK_A), "a super-admin key at {$bHost} acts in B");
+[$st, $body] = $hx('/api/subnets', $xt(null), 'tenant-b');
+$ok($st === 200 && str_contains($body, MARK_B) && !str_contains($body, MARK_A), 'a super-admin key with X-Tenant: tenant-b acts in B');
+[$st] = $hx('/api/subnets', $xt(null), 'no-such-tenant');
+$ok($st === 404, 'X-Tenant naming no tenant is 404');
+[$st] = $hx('/api/subnets', ['key' => $keyA], 'tenant-b');
+$ok($st === 403, "a tenant user's key with X-Tenant naming another tenant is 403");
+
+$ok($http('POST', '/api/domains', ['domain' => 'new-a.example.test', 'provision' => false], $identities['admin/session'])['status'] === 403, 'a tenant admin cannot map domains');
+$before = (string) $q('SELECT password_hash FROM users WHERE id = ?', [$rootId])->fetchColumn();
+$ok($http('PUT', "/api/auth/reset-password/{$rootId}", ['newPassword' => 'taken-over-123'], $identities['admin/session'])['status'] === 403, "a tenant admin cannot reset the super-admin's password");
+$ok($http('PUT', "/api/users/{$rootId}", ['password' => 'taken-over-123', 'role' => 'viewer'], $identities['admin/session'])['status'] === 403, 'or change the super-admin account');
+$ok($http('DELETE', "/api/users/{$rootId}", null, $identities['admin/session'])['status'] === 403, 'or delete it');
+$ok((string) $q('SELECT password_hash FROM users WHERE id = ?', [$rootId])->fetchColumn() === $before && (int) $q('SELECT COUNT(*) FROM users WHERE id = ?', [$rootId])->fetchColumn() === 1, 'the super-admin account is untouched');
+$http('POST', '/api/tenants/switch', ['tenant_id' => $tidB], $rootA);
+$r = $http('POST', '/api/apikeys', ['name' => 'from b'], $rootA);
+$ok($r['status'] === 400 && str_contains($r['body'], 'own organisation'), "a super-admin acting in B is told to create keys in their own tenant ({$r['status']})");
+$http('POST', '/api/tenants/switch', ['tenant_id' => $tidA], $rootA);
+$r = $http('POST', '/api/apikeys', ['name' => 'root home key'], $rootA);
+$ok($r['status'] >= 200 && $r['status'] < 300, "back home the super-admin creates a key ({$r['status']})");
+$r = $http('POST', '/api/domains', ['domain' => 'new-a.example.test', 'provision' => false], $rootA);
+$ok($r['status'] >= 200 && $r['status'] < 300, "the super-admin can ({$r['status']} " . substr($r['body'], 0, 120) . ')');
+$q("DELETE FROM domains WHERE domain = 'new-a.example.test'");
+
+[$code, $out] = $sh('bin/tenant.php suspend ' . escapeshellarg($slugA));
+$ok($code === 1 && str_contains($out, 'default tenant'), 'the default tenant cannot be suspended: ' . trim($out));
+$bViewer = ['session' => (string) $login($B['usernames']['viewer'], $bHost), 'host' => $bHost];
+[$code, $out] = $sh('bin/tenant.php suspend tenant-b');
+$ok($code === 0, 'suspend tenant-b: ' . trim($out));
+$r = $http('GET', '/api/subnets', null, $bViewer);
+$ok($r['status'] === 403 && str_contains($r['body'], 'suspended'), "a suspended tenant's session gets 403 ({$r['status']} " . trim($r['body']) . ')');
+[$st, $body] = $attempt($B['usernames']['admin'], PASSWORD, $bHost);
+$ok($st === 403 && str_contains($body, 'suspended'), "a suspended tenant's user cannot log in ({$st})");
+[$st, $body] = $attempt($B['usernames']['admin'], 'not-the-password', $bHost);
+$ok($st === 401, 'a wrong password at a suspended tenant is still the generic 401');
+RateLimiter::clear($B['usernames']['admin']);
+$ok($http('GET', '/api/subnets', null, ['key' => $keyB, 'host' => $bHost])['status'] === 403, "a suspended tenant's API key gets 403");
+$r = $http('GET', '/api/subnets', null, $rootB);
+$ok($r['status'] === 200 && str_contains($r['body'], MARK_B), 'a super-admin still reaches a suspended tenant');
+[$code, $out] = $sh('bin/tenant.php resume tenant-b');
+$ok($code === 0 && $http('GET', '/api/subnets', null, ['key' => $keyB, 'host' => $bHost])['status'] === 200, 'resume tenant-b lets its users back in: ' . trim($out));
+$bAdmin = ['session' => (string) $login($B['usernames']['admin'], $bHost), 'host' => $bHost];
+
+$q('UPDATE users SET role = ? WHERE id = ?', ['viewer', $A['users']['operator']]);
+$r = $http('POST', '/api/tags', ['name' => 'demoted-write'], $identities['operator/session']);
+$ok($r['status'] === 403, "a role change applies to a live session at once ({$r['status']})");
+$q('UPDATE users SET role = ? WHERE id = ?', ['operator', $A['users']['operator']]);
 
 // ---------------------------------------------------------------------------------------------
 $step('Agent API: node A cannot claim or post tenant B work');

@@ -2,10 +2,24 @@
 
 namespace App\Support;
 
+/**
+ * Who the request is and which tenant it acts in.
+ *
+ * Web requests start in the host tenant (Tenant::boot: the tenant the request's domain points at,
+ * else the default tenant). A session reloads its user row on every request, so role changes,
+ * demotions and suspensions apply at once. A super-admin acts in the tenant they switched to
+ * (acting_tenant_id in the session), else the host tenant, and acts as admin there. Anyone else
+ * acts in their own tenant, and only on a host that resolves to it. An X-Api-Key request acts as the
+ * key's user in the key's tenant and is refused on another tenant's domain; a super-admin's key acts
+ * in the tenant an X-Tenant header names, else the mapped host's tenant, else its own.
+ */
 final class Auth
 {
-    /** @var array{id: int, username: string, role: string, group_id: ?int}|null the X-Api-Key identity of this request */
+    /** @var array{id: int, tenant_id: int, username: string, role: string, group_id: ?int, is_super_admin: bool}|null the X-Api-Key identity of this request */
     private static ?array $apiUser = null;
+
+    /** @var array{id: int, tenant_id: int, username: string, role: string, group_id: ?int, is_super_admin: bool}|null the session user, reloaded this request */
+    private static ?array $sessionUser = null;
 
     public static function boot(): void
     {
@@ -24,22 +38,125 @@ final class Auth
         session_start();
     }
 
+    /**
+     * Starts a session for $user (a users row) with a fresh session id, which closes session
+     * fixation. A super-admin starts in the host tenant; anyone else in their own.
+     */
     public static function login(array $user): void
     {
+        if (session_status() === PHP_SESSION_ACTIVE && !headers_sent()) {
+            session_regenerate_id(true);
+        }
         $_SESSION['userId']   = (int) $user['id'];
         $_SESSION['username'] = $user['username'];
         $_SESSION['role']     = $user['role'];
         $_SESSION['group_id'] = $user['group_id'] !== null ? (int) $user['group_id'] : null;
+        unset($_SESSION['acting_tenant_id']);
+        self::$sessionUser = self::identity($user);
+        $acting = self::$sessionUser['is_super_admin'] ? (Tenant::hostId() ?? self::$sessionUser['tenant_id']) : self::$sessionUser['tenant_id'];
+        Tenant::set($acting);
     }
 
     public static function logout(): void
     {
         $_SESSION = [];
+        self::$sessionUser = null;
         if (ini_get('session.use_cookies')) {
             $params = session_get_cookie_params();
             setcookie(session_name(), '', time() - 42000, $params['path'], $params['domain'], $params['secure'], $params['httponly']);
         }
-        session_destroy();
+        if (session_status() === PHP_SESSION_ACTIVE) {
+            session_destroy();
+        }
+    }
+
+    /**
+     * Checks a username and password for a login at the current host (both the app and the legacy
+     * /admin panel use it). Returns [user row, null] on success, else [null, reason]:
+     *   'invalid'    wrong username or password, or (D6) a non-super-admin whose tenant is not the
+     *                host tenant; both get the same generic answer, so the reply never shows that
+     *                the account exists elsewhere. The wrong-domain case is audited as a platform
+     *                event and as a failed login in the user's own tenant.
+     *   'suspended'  the right password, but the user's tenant is suspended.
+     * The caller records the rate-limit failure.
+     *
+     * @return array{0: ?array, 1: ?string}
+     */
+    public static function attempt(string $username, string $password, string $via): array
+    {
+        $user = Tenant::system(static fn () => Database::get('SELECT * FROM users WHERE username = ?', [$username]));
+        if (!$user || !password_verify($password, (string) $user['password_hash'])) {
+            Audit::log(null, $username, 'auth.login_failed', $username, 'Invalid credentials');
+            return [null, 'invalid'];
+        }
+        $super = (int) ($user['is_super_admin'] ?? 0) === 1;
+        $host = Tenant::hostId();
+        if (!$super && $host !== null && (int) $user['tenant_id'] !== $host) {
+            $details = ['host' => Branding::currentDomain(), 'via' => $via, 'ip' => Http::ip()];
+            Tenant::system(static fn () => Audit::log(null, $username, 'auth.login_wrong_domain', $username, $details));
+            Tenant::run((int) $user['tenant_id'], static fn () => Audit::log(null, $username, 'auth.login_failed', $username, 'Wrong domain: ' . $details['host']));
+            return [null, 'invalid'];
+        }
+        if (!$super && Tenant::isSuspended((int) $user['tenant_id'])) {
+            return [null, 'suspended'];
+        }
+        return [$user, null];
+    }
+
+    /**
+     * Web requests (public/index.php): enter the host tenant, then reload the session user and enter
+     * the tenant they act in. A session whose user is gone, or (for a non-super-admin) whose tenant is
+     * not the host tenant, is ended. A suspended tenant's users get 403 on the API and are logged out
+     * on pages.
+     */
+    public static function enterRequestTenant(string $path): void
+    {
+        $host = Tenant::boot(Branding::currentDomain());
+        if (empty($_SESSION['userId'])) {
+            return;
+        }
+        $row = Tenant::system(static fn () => Database::get(
+            'SELECT id, tenant_id, username, role, group_id, is_super_admin FROM users WHERE id = ?',
+            [(int) $_SESSION['userId']]
+        ));
+        if ($row === null) {
+            $_SESSION = [];
+            return;
+        }
+        $user = self::identity($row);
+        if (!$user['is_super_admin'] && $host !== null && $user['tenant_id'] !== $host) {
+            $_SESSION = [];
+            return;
+        }
+        self::$sessionUser = $user;
+        $_SESSION['username'] = $user['username'];
+        $_SESSION['role'] = $user['role'];
+        $_SESSION['group_id'] = $user['group_id'];
+
+        if ($user['is_super_admin']) {
+            $acting = isset($_SESSION['acting_tenant_id']) ? Tenant::find((int) $_SESSION['acting_tenant_id']) : null;
+            if ($acting === null) {
+                unset($_SESSION['acting_tenant_id']);
+            }
+            Tenant::set($acting['id'] ?? $host ?? $user['tenant_id']);
+            return;
+        }
+        unset($_SESSION['acting_tenant_id']);
+        Tenant::set($user['tenant_id']);
+        if (Tenant::isSuspended($user['tenant_id']) && $path !== '/api/auth/logout') {
+            if (str_starts_with($path, '/api/')) {
+                Http::error('This organisation is suspended', 403);
+            }
+            self::$sessionUser = null;
+            $_SESSION = [];
+        }
+    }
+
+    /** A super-admin's session switches the tenant it acts in (POST /api/tenants/switch). */
+    public static function switchTenant(int $tenantId): void
+    {
+        $_SESSION['acting_tenant_id'] = $tenantId;
+        Tenant::set($tenantId);
     }
 
     public static function check(): bool
@@ -47,19 +164,22 @@ final class Auth
         return self::$apiUser !== null || !empty($_SESSION['userId']);
     }
 
+    /** True when this request is authenticated by X-Api-Key rather than a session. */
+    public static function viaApiKey(): bool
+    {
+        return self::$apiUser !== null;
+    }
+
     public static function user(): ?array
     {
-        if (self::$apiUser !== null) {
-            return self::$apiUser;
-        }
         if (!self::check()) {
             return null;
         }
         return [
-            'id'       => $_SESSION['userId'],
-            'username' => $_SESSION['username'] ?? null,
-            'role'     => $_SESSION['role'] ?? null,
-            'group_id' => $_SESSION['group_id'] ?? null,
+            'id'       => self::id(),
+            'username' => self::username(),
+            'role'     => self::role(),
+            'group_id' => self::groupId(),
         ];
     }
 
@@ -73,53 +193,55 @@ final class Auth
         return self::$apiUser['username'] ?? $_SESSION['username'] ?? null;
     }
 
+    /** The role in the acting tenant. A super-admin acts as admin in every tenant. */
     public static function role(): ?string
     {
+        if (self::isSuperAdmin()) {
+            return 'admin';
+        }
         return self::$apiUser['role'] ?? $_SESSION['role'] ?? null;
     }
 
     public static function groupId(): ?int
     {
+        if (self::isSuperAdmin()) {
+            return null;
+        }
         if (self::$apiUser !== null) {
             return self::$apiUser['group_id'];
         }
         return $_SESSION['group_id'] ?? null;
     }
 
-    /**
-     * Whether the current user is flagged super-admin (users.is_super_admin). Phase 2 only uses it to
-     * guard install-wide settings; switching tenants arrives with phase 3.
-     */
+    /** Whether the current user is a super-admin (users.is_super_admin, as reloaded this request). */
     public static function isSuperAdmin(): bool
     {
-        $id = self::id();
-        if ($id === null) {
-            return false;
-        }
-        return (int) Database::scalar('SELECT is_super_admin FROM users WHERE id = ? AND tenant_id = @tenant', [$id], 0) === 1;
+        return (self::$apiUser ?? self::$sessionUser)['is_super_admin'] ?? false;
     }
 
-    /**
-     * Web requests: a logged-in session runs in its user's tenant. Anonymous requests stay in the
-     * default tenant that Setup::web() entered. A session whose user no longer exists is ended.
-     */
-    public static function enterSessionTenant(): void
+    /** The tenant the current user belongs to (not the one a super-admin acts in). */
+    public static function homeTenantId(): ?int
     {
-        if (empty($_SESSION['userId'])) {
-            return;
-        }
-        $tenantId = Tenant::system(static fn () => Database::scalar('SELECT tenant_id FROM users WHERE id = ?', [(int) $_SESSION['userId']]));
-        if ($tenantId === null) {
-            $_SESSION = [];
-            return;
-        }
-        Tenant::set((int) $tenantId);
+        return (self::$apiUser ?? self::$sessionUser)['tenant_id'] ?? null;
+    }
+
+    /** @param array<string, mixed> $row */
+    private static function identity(array $row): array
+    {
+        return [
+            'id'             => (int) $row['id'],
+            'tenant_id'      => (int) $row['tenant_id'],
+            'username'       => (string) $row['username'],
+            'role'           => (string) $row['role'],
+            'group_id'       => $row['group_id'] !== null ? (int) $row['group_id'] : null,
+            'is_super_admin' => (int) ($row['is_super_admin'] ?? 0) === 1,
+        ];
     }
 
     /**
-     * An X-Api-Key request acts as the key's user in the key's tenant. The identity is held for
-     * this request only and never written into the session, so a key used next to a browser
-     * cookie cannot change that session.
+     * An X-Api-Key request acts as the key's user. The identity is held for this request only and
+     * never written into the session, so a key used next to a browser cookie cannot change that
+     * session. A key used at another tenant's domain gets 403; unmapped hosts are accepted.
      */
     private static function tryApiKey(): bool
     {
@@ -132,7 +254,7 @@ final class Auth
         }
         $hash = hash('sha256', $apiKey);
         $key = Tenant::system(static fn () => Database::get(
-            'SELECT ak.id, ak.user_id, ak.tenant_id, u.username, u.role, u.group_id
+            'SELECT ak.id, ak.user_id, ak.tenant_id, u.username, u.role, u.group_id, u.is_super_admin
              FROM api_keys ak JOIN users u ON u.id = ak.user_id AND u.tenant_id = ak.tenant_id
              WHERE ak.key_hash = ?',
             [$hash]
@@ -140,14 +262,31 @@ final class Auth
         if (!$key) {
             Http::error('Invalid API key', 401);
         }
-        Tenant::set((int) $key['tenant_id']);
-        self::$apiUser = [
-            'id'       => (int) $key['user_id'],
-            'username' => $key['username'],
-            'role'     => $key['role'],
-            'group_id' => $key['group_id'] !== null ? (int) $key['group_id'] : null,
-        ];
-        Database::run('UPDATE api_keys SET last_used = UTC_TIMESTAMP() WHERE id = ? AND tenant_id = @tenant', [$key['id']]);
+        $user = self::identity(['id' => $key['user_id']] + $key);
+        $keyTenant = $user['tenant_id'];
+        $named = trim((string) Http::header('X-Tenant'));
+        $namedTenant = $named !== '' ? Tenant::findBySlug($named) : null;
+
+        if ($user['is_super_admin']) {
+            if ($named !== '' && $namedTenant === null) {
+                Http::error('Unknown tenant in X-Tenant', 404);
+            }
+            $acting = $namedTenant['id'] ?? (Tenant::hostMapped() ? Tenant::hostId() : null) ?? $keyTenant;
+        } else {
+            $other = (Tenant::hostMapped() && Tenant::hostId() !== $keyTenant)
+                || ($named !== '' && ($namedTenant['id'] ?? null) !== $keyTenant);
+            if ($other) {
+                Http::error('API key belongs to another organisation', 403);
+            }
+            if (Tenant::isSuspended($keyTenant)) {
+                Http::error('This organisation is suspended', 403);
+            }
+            $acting = $keyTenant;
+        }
+
+        Tenant::run($keyTenant, static fn () => Database::run('UPDATE api_keys SET last_used = UTC_TIMESTAMP() WHERE id = ? AND tenant_id = @tenant', [$key['id']]));
+        self::$apiUser = $user;
+        Tenant::set((int) $acting);
         return true;
     }
 
@@ -174,6 +313,15 @@ final class Auth
         self::requireAuth();
         if (self::role() !== 'admin') {
             Http::error('Admin access required', 403);
+        }
+    }
+
+    /** Platform endpoints: tenants, domains, install-wide settings. */
+    public static function requireSuperAdmin(): void
+    {
+        self::requireAuth();
+        if (!self::isSuperAdmin()) {
+            Http::error('Super-admin access required', 403);
         }
     }
 

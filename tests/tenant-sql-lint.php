@@ -27,6 +27,7 @@ use App\Support\TenantGuard;
 /** Files whose every statement runs inside Tenant::system(); the guard skips them at run time. */
 const SYSTEM_FILES = [
     'src/Support/TenancyMigration.php' => 'schema migration; Migrator runs it inside Tenant::system()',
+    'src/Support/TenantMover.php' => 'platform CLI (bin/tenant.php); apply() refuses to run outside Tenant::system()',
 ];
 
 const DIRS = ['src', 'bin', 'public', 'database'];

@@ -1,0 +1,34 @@
+{
+  "description": "ACME split: Acme Hosting leaves Example Org with its users, nodes, Virtualizor servers, groups and pools",
+  "from": "example-org",
+  "to": "acme",
+  "options": {},
+  "steps": [
+    {"op": "create", "slug": "acme", "name": "Acme Hosting", "domain": "ipam.acme.example", "adopt_branding": true},
+    {"op": "copy-settings", "keys": [
+      "default_scan_type", "timezone", "date_format", "auto_scan_enabled", "auto_scan_interval", "auto_scan_time",
+      "alert_subnet_threshold", "alert_offline_critical", "ping_monitor_enabled", "scanner_consensus",
+      "notify_group_window_hours", "notify_dedupe_minutes", "virtualizor_sync_interval", "virtualizor_stale_policy"
+    ]},
+    {"op": "copy-custom-ports"},
+
+    {"op": "move-user", "username": "admin", "expect": {"role": "admin"}},
+    {"op": "move-user", "username": "bob@example.test", "expect": {"role": "admin"}},
+    {"op": "move-user", "username": "client-co", "expect": {"role": "client"}},
+    {"op": "move-user", "username": "test", "expect": {"role": "viewer"}},
+
+    {"op": "move-node", "name": "edge-1"},
+    {"op": "move-node", "name": "edge-2"},
+    {"op": "move-node", "name": "edge-3"},
+    {"op": "move-node", "name": "edge-4"},
+
+    {"op": "move-virtualizor", "name": "Virt-1"},
+    {"op": "move-virtualizor", "name": "Virt-2"},
+
+    {"op": "move-group", "name": "ACME", "expect": {"members": 11}},
+    {"op": "move-group", "name": "#COLO-01", "expect": {"members": 2}},
+
+    {"op": "move-subnet", "subnet": "Pool 203.0.113.x", "id": 8, "expect": {"ips": 19}},
+    {"op": "move-subnet", "subnet": "Pool 198.51.100.x", "id": 9, "expect": {"ips": 61}}
+  ]
+}

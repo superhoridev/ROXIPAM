@@ -8,6 +8,7 @@ use App\Support\Auth;
 use App\Support\Database;
 use App\Support\Http;
 use App\Support\Scoped;
+use App\Support\Tenant;
 
 final class ApiKeyController
 {
@@ -28,6 +29,9 @@ final class ApiKeyController
         $name = Http::input('name');
         if (!$name) {
             Http::error('Key name is required', 400);
+        }
+        if (Auth::homeTenantId() !== null && Auth::homeTenantId() !== Tenant::id()) {
+            Http::error('An API key belongs to your own organisation: switch back to it to create one', 400);
         }
 
         $rawKey = 'roxy_' . bin2hex(random_bytes(24));

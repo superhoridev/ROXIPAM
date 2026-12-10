@@ -61,6 +61,7 @@ final class UserController
     {
         Acl::require('users', 'write');
         $user = Scoped::findOr404('users', $id, 'User');
+        self::guardSuperAdmin($user);
         $role = Http::input('role');
         $password = Http::input('password');
         $groupId = Http::input('group_id');
@@ -91,8 +92,12 @@ final class UserController
     {
         Acl::require('users', 'write');
         $user = Scoped::findOr404('users', $id, 'User');
+        self::guardSuperAdmin($user);
         if ((int) $user['id'] === Auth::id()) {
             Http::error('Cannot delete yourself', 400);
+        }
+        if ((int) $user['is_super_admin'] === 1 && (int) Tenant::system(static fn () => Database::scalar('SELECT COUNT(*) FROM users WHERE is_super_admin = 1')) <= 1) {
+            Http::error('Cannot delete the last super-admin', 400);
         }
         $adminCount = (int) Database::scalar("SELECT COUNT(*) FROM users WHERE tenant_id = @tenant AND role = 'admin'", [], 0);
         if ($user['role'] === 'admin' && $adminCount <= 1) {
@@ -101,5 +106,13 @@ final class UserController
         Database::run('DELETE FROM users WHERE id = ? AND tenant_id = @tenant', [$id]);
         Audit::log(Auth::id(), Auth::username(), 'user.delete', $user['username']);
         Http::json(['ok' => true]);
+    }
+
+    /** Only a super-admin may change, reset or delete a super-admin's account. */
+    public static function guardSuperAdmin(array $user): void
+    {
+        if ((int) ($user['is_super_admin'] ?? 0) === 1 && !Auth::isSuperAdmin()) {
+            Http::error('Only a super-admin can change a super-admin account', 403);
+        }
     }
 }

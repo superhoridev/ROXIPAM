@@ -1,0 +1,83 @@
+# Moving data between tenants (`bin/tenant.php`)
+
+`bin/tenant.php` is the super-admin's command line for tenants. Every command that changes data:
+
+- runs in **one transaction**;
+- takes `--dry-run`, which does all the work, prints the per-table counts and rolls back;
+- writes a **platform audit entry** (`audit_log.tenant_id IS NULL`, username `cli`) and one in each tenant it touches;
+- **changes nothing when run again** ("already in 'acme'", "no changes (already applied)").
+
+```
+php bin/tenant.php list [--json]
+php bin/tenant.php create <slug> <name> [--domain <host> [--adopt-branding]] [--scan-any-target]
+php bin/tenant.php map <domain> --to <slug> [--primary]
+php bin/tenant.php unmap <domain> --to <slug> [--return-branding]
+php bin/tenant.php rename <slug> <name>
+php bin/tenant.php suspend|resume <slug>
+php bin/tenant.php super-admin add|remove|list [<username>]
+php bin/tenant.php copy-settings --from <slug> --to <slug> <key>...
+php bin/tenant.php move-user <username> --to <slug>
+php bin/tenant.php move-node <name> --to <slug> [--from <slug>]
+php bin/tenant.php move-virtualizor <server name> --to <slug> [--from <slug>]
+php bin/tenant.php move-group <name> --to <slug> [--from <slug>]
+php bin/tenant.php move-subnet <name|id> --to <slug> [--from <slug>]
+php bin/tenant.php apply-plan <plan.json> [--reverse] [--dry-run]
+```
+
+## Plans
+
+A plan is a JSON file: `from` and `to` (tenant slugs), optional `options` (conflict resolutions, below) and a list of `steps`. The steps run in order inside one transaction, except that **all `move-*` steps run together, as one batch**, at the position of the first one. The batch therefore sees the final picture: a group moving together with the subnet that holds its member IPs is not a conflict.
+
+| Step | Fields |
+|------|--------|
+| `create` | `slug`, `name`, optional `domain`, `adopt_branding`, `scan_any_target` |
+| `map` / `unmap` | `domain`, `to`, optional `primary` / `return_branding` |
+| `rename` | `slug`, `name` |
+| `suspend` / `resume` | `slug` |
+| `super-admin-add` / `super-admin-remove` | `username` |
+| `copy-settings` | `keys` (from `from` to `to`; never `branding_*`) |
+| `copy-custom-ports` | (from `from` to `to`, ports the destination lacks) |
+| `move-user` | `username`, optional `expect: {"role": ...}` |
+| `move-node` | `name` |
+| `move-virtualizor` | `name`, optional `expect: {"vps": n}` |
+| `move-group` | `name`, optional `expect: {"members": n}` |
+| `move-subnet` | `subnet` (name or id), optional `id` (must match), `expect: {"ips": n}` |
+
+`expect` guards a plan written against one database from running against a different one: a mismatch stops the run before anything changes.
+
+`apply-plan plan.json --reverse` builds the inverse plan: every move goes back to `from`, each `create … --domain` becomes `unmap <domain> --to <from> --return-branding`, and super-admin steps flip. Copied settings and ports stay in the emptied tenant; the tenant itself is not deleted.
+
+[`acme-split.plan.json`](acme-split.plan.json) is the live ACME split.
+
+## What moves with what
+
+Rows keep their ids; only `tenant_id` changes, so totals stay the same.
+
+| Item | Moves with it |
+|------|---------------|
+| user | its API keys and the audit entries it made. `is_super_admin` is cleared (refused for the last super-admin). If its role is custom, the role is copied to the destination; if the destination has no permission rows for its role, the source's rows are copied. |
+| scanner node | its deploy history. Subnet and IP perspective overrides that would point at a node in the other tenant are deleted. `subnets.auto_scan_nodes` lists drop node ids of the other tenant. Refused while one of its assignments is unfinished. |
+| Virtualizor server | its VPS rows. A server from an `.env` slot needs `VIRTUALIZOR_<n>_TENANT=<destination slug>` in `.env` first (or no value when the destination is the default tenant); otherwise the run stops, because the next sync would recreate the server in the tenant `.env` names and drop its VPS. |
+| IP group | its memberships. |
+| subnet | its IPs, `ip_history`, tags (each `ip_tags` row points at the destination's tag of the same name; a missing tag moves when only moving IPs use it, else a copy is created), group memberships, ping targets and history, perspectives, subnet- and IP-scoped exposure rules, exposure findings (by subnet, or by address when the finding has no subnet), exposure ports and hosts, per-IP perspectives, and the scan jobs whose target resolves only to moving subnets, with their assignments and observations. |
+| any of the above | notifications about a moving IP (by `target_url` or subject), a moving finding or a moving Virtualizor server, each with its whole occurrence and its `notification_groups` summary row. |
+
+Scan jobs whose target spans moving and staying subnets stay in the source and are listed as a note. Jobs with no subnet (ad-hoc targets) stay. A moving IP address that also exists in a staying subnet keeps its exposure ports, hosts and per-IP perspectives in the source (a note says so).
+
+## Cross-tenant references
+
+Before changing anything the batch checks every reference that would cross tenants and stops with a list. Three can be resolved explicitly with a plan option or a CLI flag:
+
+| Conflict | Resolution |
+|----------|------------|
+| a moving group has a member IP that stays, or a moving IP sits in a staying group | `drop_cross_group_members` / `--drop-cross-group-members` deletes those memberships |
+| a moving user's group stays, or a moving group's user stays | `clear_user_groups` / `--clear-user-groups` clears `users.group_id` |
+| a moving IP is linked to a staying Virtualizor server, or the reverse | `unlink_vps` / `--unlink-vps` clears the IP's Virtualizor link |
+
+Always refused: a name or CIDR that already exists in the destination, running scans on moving subnets or nodes, an `.env` Virtualizor slot not pointed at the destination, the last super-admin, and a plan whose `expect` does not match.
+
+The moves run with `FOREIGN_KEY_CHECKS` off, because the composite foreign keys cannot follow a group and its member IPs changing tenant in one step. Before commit, every foreign key in `information_schema` is re-checked for orphans, together with the references the app keeps in one tenant itself (`users.group_id`, `ip_addresses.virt_server_id`, perspective `node_id`s, `exposure_findings.subnet_id`, notification groups). Any new violation rolls the whole run back.
+
+## Tests
+
+`scripts/check-acme-split.sh` (MariaDB in Docker, `MARIADB_IMAGE`, default 10.6) runs the shipped plan, mapped onto the names in the live-shaped fixture `tests/fixtures/v1-sample.sql`: dry run, apply, re-run, the reverse (compared row by row with the state before the split), apply again, then logins per host and scans, the agent API, ping, notifications, exposure and a Virtualizor sync, all landing in acme.

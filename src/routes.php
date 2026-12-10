@@ -6,6 +6,9 @@ $router->put('/api/auth/password', 'AuthController@changePassword');
 $router->put('/api/auth/reset-password/(\d+)', 'AuthController@resetPassword');
 $router->get('/api/auth/me', 'AuthController@me');
 
+$router->get('/api/tenants', 'TenantController@index');
+$router->post('/api/tenants/switch', 'TenantController@switch');
+
 $router->get('/api/branding', 'BrandingController@publicConfig');
 $router->get('/api/branding/admin', 'BrandingController@apiGet');
 $router->post('/api/branding/save', 'BrandingController@apiSave');

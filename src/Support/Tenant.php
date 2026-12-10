@@ -14,6 +14,8 @@ final class Tenant
 {
     private static ?int $id = null;
     private static bool $system = false;
+    private static ?int $hostId = null;
+    private static bool $hostMapped = false;
 
     public static function id(): int
     {
@@ -109,6 +111,55 @@ final class Tenant
         }
         self::set($id);
         return true;
+    }
+
+    /**
+     * Web requests: the tenant the request host points at (domains.domain), else the default
+     * tenant for unmapped hosts (the bare IP, localhost, tailnet names). The request enters it, so
+     * anonymous pages and the login form carry that tenant's branding. Returns null before the
+     * first admin has created a tenant.
+     */
+    public static function boot(string $host): ?int
+    {
+        $domain = Branding::normalizeDomain($host);
+        $mapped = $domain === '' ? null : self::system(static fn () => Database::scalar('SELECT tenant_id FROM domains WHERE domain = ?', [$domain]));
+        self::$hostMapped = $mapped !== null;
+        self::$hostId = $mapped !== null ? (int) $mapped : self::defaultIdOrNull();
+        if (self::$hostId !== null) {
+            self::set(self::$hostId);
+        }
+        return self::$hostId;
+    }
+
+    /** The host tenant that boot() resolved, or null outside a web request. */
+    public static function hostId(): ?int
+    {
+        return self::$hostId;
+    }
+
+    /** Whether the request host is a mapped domain (false for unmapped hosts that fall back to the default tenant). */
+    public static function hostMapped(): bool
+    {
+        return self::$hostMapped;
+    }
+
+    /** @return array{id: int, slug: string, name: string, status: string, is_default: int}|null */
+    public static function find(int $id): ?array
+    {
+        $row = self::system(static fn () => Database::get('SELECT id, slug, name, status, is_default FROM tenants WHERE id = ?', [$id]));
+        return $row === null ? null : ['id' => (int) $row['id'], 'slug' => (string) $row['slug'], 'name' => (string) $row['name'], 'status' => (string) $row['status'], 'is_default' => (int) $row['is_default']];
+    }
+
+    /** @return array{id: int, slug: string, name: string, status: string, is_default: int}|null */
+    public static function findBySlug(string $slug): ?array
+    {
+        $id = self::system(static fn () => Database::scalar('SELECT id FROM tenants WHERE slug = ?', [$slug]));
+        return $id === null ? null : self::find((int) $id);
+    }
+
+    public static function isSuspended(int $id): bool
+    {
+        return (self::find($id)['status'] ?? 'active') === 'suspended';
     }
 
     /**

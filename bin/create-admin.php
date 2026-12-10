@@ -5,7 +5,7 @@ declare(strict_types=1);
 /*
  * Creates or resets an admin account from the command line (install.sh uses it).
  *
- *   printf '%s\n' "$password" | php bin/create-admin.php <username> [<email>]
+ *   printf '%s\n' "$password" | php bin/create-admin.php <username> [<email>] [--org=<organisation name>]
  *
  * The password comes on stdin (8 characters or more). On a new install, with no admin yet,
  * this is the first admin: Setup::createFirstAdmin() creates the default tenant, its
@@ -22,10 +22,23 @@ use App\Support\Migrator;
 use App\Support\Setup;
 use App\Support\Tenant;
 
-$username = (string) ($argv[1] ?? '');
-$email = (string) ($argv[2] ?? '');
+$orgName = 'Default';
+$positional = [];
+foreach (array_slice($argv, 1) as $arg) {
+    if (str_starts_with($arg, '--org=')) {
+        $orgName = trim(substr($arg, 6));
+    } else {
+        $positional[] = $arg;
+    }
+}
+$username = (string) ($positional[0] ?? '');
+$email = (string) ($positional[1] ?? '');
+if ($orgName === '' || mb_strlen($orgName) > 191) {
+    fwrite(STDERR, "--org: 1-191 characters\n");
+    exit(1);
+}
 if ($username === '' || in_array($username, ['-h', '--help'], true)) {
-    fwrite(STDERR, "usage: printf '%s\\n' \"\$password\" | php bin/create-admin.php <username> [<email>]\n");
+    fwrite(STDERR, "usage: printf '%s\\n' \"\$password\" | php bin/create-admin.php <username> [<email>] [--org=<organisation name>]\n");
     exit(2);
 }
 if (!preg_match('/^[A-Za-z0-9_.@-]{1,64}$/', $username)) {
@@ -62,7 +75,7 @@ try {
         ));
         echo "reset the password of '{$username}' and made it an admin\n";
     } else {
-        $user = Setup::createFirstAdmin($username, $hash, $email);
+        $user = Setup::createFirstAdmin($username, $hash, $email, $orgName);
         if ($user === null) {
             Tenant::run(Tenant::defaultId(), static fn () => Database::run(
                 "INSERT INTO users (tenant_id, username, password_hash, role, email, is_super_admin) VALUES (@tenant, ?, ?, 'admin', ?, 1)",

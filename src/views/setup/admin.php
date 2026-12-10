@@ -64,6 +64,10 @@ $logoUrl = $payload['logo_url'];
             </div>
             <?php endif; ?>
             <div class="field">
+                <label for="org_name">Organisation name</label>
+                <input class="input" type="text" id="org_name" name="org_name" value="<?= e($orgName) ?>" maxlength="191" required>
+            </div>
+            <div class="field">
                 <label for="username">Username</label>
                 <input class="input" type="text" id="username" name="username" value="<?= e($username) ?>" autocomplete="username"
                        pattern="[A-Za-z0-9_.@\-]{1,64}" maxlength="64" autofocus required>

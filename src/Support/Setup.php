@@ -118,9 +118,13 @@ final class Setup
         return 0;
     }
 
+    /**
+     * Whether the install has its first admin, so /setup stays locked: a super-admin or an admin
+     * exists. An admin alone keeps it locked too, so losing every super-admin never reopens setup.
+     */
     public static function adminExists(): bool
     {
-        return (bool) Tenant::system(static fn () => Database::scalar("SELECT EXISTS(SELECT 1 FROM users WHERE role = 'admin')"));
+        return (bool) Tenant::system(static fn () => Database::scalar("SELECT EXISTS(SELECT 1 FROM users WHERE is_super_admin = 1 OR role = 'admin')"));
     }
 
     /**
@@ -192,11 +196,15 @@ final class Setup
     {
         self::connect();
         try {
-            $row = Tenant::system(static fn () => Database::connection()->query(
-                "SELECT (SELECT value FROM schema_meta WHERE name = 'version') AS v,
-                        EXISTS(SELECT 1 FROM users WHERE role = 'admin') AS a"
-            )->fetch(PDO::FETCH_ASSOC));
-            return ['version' => (int) ($row['v'] ?? 0), 'admin' => (bool) ($row['a'] ?? false)];
+            $version = (int) Tenant::system(static fn () => Database::connection()->query(
+                "SELECT value FROM schema_meta WHERE name = 'version'"
+            )->fetchColumn());
+            $admin = Tenant::system(static fn () => Database::connection()->query(
+                $version >= 2
+                    ? "SELECT EXISTS(SELECT 1 FROM users WHERE is_super_admin = 1 OR role = 'admin')"
+                    : "SELECT EXISTS(SELECT 1 FROM users WHERE role = 'admin')"
+            )->fetchColumn());
+            return ['version' => $version, 'admin' => (bool) $admin];
         } catch (PDOException $e) {
             if ((int) ($e->errorInfo[1] ?? 0) === 1146) {
                 return ['version' => 0, 'admin' => false];

@@ -131,7 +131,7 @@ final class BrandingController
 
     public function domainAdd(): void
     {
-        Acl::require('branding', 'write');
+        Auth::requireSuperAdmin();
         if (!Database::tableExists('domains')) {
             Http::error('The domains table does not exist yet. Run: php database/migrate.php', 400);
         }
@@ -162,7 +162,7 @@ final class BrandingController
 
     public function domainProvision(string $id): void
     {
-        Acl::require('branding', 'execute');
+        Auth::requireSuperAdmin();
         $d = Database::get('SELECT * FROM domains WHERE id = ? AND tenant_id = @tenant', [$id]);
         if (!$d) {
             Http::error('Domain not found', 404);
@@ -181,7 +181,7 @@ final class BrandingController
 
     public function domainRenewCert(string $id): void
     {
-        Acl::require('branding', 'execute');
+        Auth::requireSuperAdmin();
         $d = Database::get('SELECT * FROM domains WHERE id = ? AND tenant_id = @tenant', [$id]);
         if (!$d) {
             Http::error('Domain not found', 404);
@@ -200,7 +200,7 @@ final class BrandingController
 
     public function domainDelete(string $id): void
     {
-        Acl::require('branding', 'write');
+        Auth::requireSuperAdmin();
         $d = Database::get('SELECT * FROM domains WHERE id = ? AND tenant_id = @tenant', [$id]);
         if (!$d) {
             Http::error('Domain not found', 404);
@@ -218,7 +218,7 @@ final class BrandingController
 
     public function domainPrimary(string $id): void
     {
-        Acl::require('branding', 'write');
+        Auth::requireSuperAdmin();
         $d = Database::get('SELECT * FROM domains WHERE id = ? AND tenant_id = @tenant', [$id]);
         if (!$d) {
             Http::error('Domain not found', 404);
@@ -231,7 +231,7 @@ final class BrandingController
 
     public function nginxConfig(): void
     {
-        Acl::require('branding', 'read');
+        Auth::requireSuperAdmin();
         $domains = Database::all('SELECT domain, is_primary FROM domains WHERE tenant_id = @tenant ORDER BY is_primary DESC, domain ASC');
         $root = trim((string) ($_GET['root'] ?? '/var/www/ipam/public'));
         $fpm = trim((string) ($_GET['fpm'] ?? 'unix:/run/php/php8.3-fpm.sock'));
@@ -352,18 +352,19 @@ final class BrandingController
             return;
         }
 
-        $user = Tenant::system(static fn () => Database::get('SELECT * FROM users WHERE username = ?', [$username]));
-        if (!$user || !password_verify($password, $user['password_hash']) || $user['role'] !== 'admin') {
+        [$user, $refused] = Auth::attempt($username, $password, 'admin-panel');
+        $admin = $user !== null && ($user['role'] === 'admin' || (int) $user['is_super_admin'] === 1);
+        if (!$admin) {
             RateLimiter::recordFailure('admin:' . $username);
             Audit::log(null, $username, 'branding.login_failed', $username, 'Admin panel');
-            echo render('admin/login', ['error' => 'Invalid credentials or not an admin.', 'branding' => Branding::all()]);
+            $error = $refused === 'suspended' ? 'This organisation is suspended.' : 'Invalid credentials or not an admin.';
+            echo render('admin/login', ['error' => $error, 'branding' => Branding::all()]);
             return;
         }
 
         RateLimiter::clear('admin:' . $username);
         Auth::login($user);
-        Tenant::set((int) $user['tenant_id']);
-        Database::run('UPDATE users SET last_login_at = UTC_TIMESTAMP() WHERE id = ? AND tenant_id = @tenant', [$user['id']]);
+        Tenant::run((int) $user['tenant_id'], static fn () => Database::run('UPDATE users SET last_login_at = UTC_TIMESTAMP() WHERE id = ? AND tenant_id = @tenant', [$user['id']]));
         header('Location: /admin/branding');
         exit;
     }

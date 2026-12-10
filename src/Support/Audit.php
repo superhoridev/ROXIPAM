@@ -12,6 +12,13 @@ final class Audit
         string $target = '',
         mixed $details = ''
     ): void {
+        if ($userId !== null && $userId === Auth::id() && Auth::isSuperAdmin() && Tenant::idOrNull() !== null && Tenant::idOrNull() !== Auth::homeTenantId()) {
+            if (is_array($details)) {
+                $details['super_admin'] = true;
+            } elseif ($details === '' || $details === null) {
+                $details = ['super_admin' => true];
+            }
+        }
         try {
             Database::run(
                 'INSERT INTO audit_log (tenant_id, user_id, username, action, target, details) VALUES (@tenant, ?, ?, ?, ?, ?)',

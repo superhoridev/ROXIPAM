@@ -14,7 +14,10 @@ declare(strict_types=1);
  *      super-admin, that tenant's default settings, tags and sensitive-port rules and the
  *      `local` scanner node, and nothing else; a re-run of migrate.php then changes nothing;
  *   3. repeats step 2 in a second database the way install.sh does it: migrate.php
- *      --schema-only, bin/create-admin.php with the password on stdin, then migrate.php.
+ *      --schema-only, bin/create-admin.php with the password on stdin, then migrate.php;
+ *   4. repeats it in a third database through the real /setup form (php -S): an empty
+ *      organisation name is refused, then the organisation name entered becomes the default
+ *      tenant's name and slug, the first admin is signed in, and /setup locks.
  * It refuses to touch a database that already has tables.
  *
  *   php tests/fresh-install-check.php
@@ -41,6 +44,7 @@ $fail = static function (string $msg) use (&$failures): void {
 
 $dbName = (string) env('DB_DATABASE', 'roxy_ipam');
 $installDb = $dbName . '_installer';
+$setupDb = $dbName . '_setup';
 $server = new PDO(
     sprintf('mysql:host=%s;port=%s;charset=utf8mb4', (string) env('DB_HOST', '127.0.0.1'), (string) env('DB_PORT', '3306')),
     (string) env('DB_USERNAME', 'root'),
@@ -52,7 +56,7 @@ $q = static function (string $sql, array $params = []) use ($server): PDOStateme
     $st->execute($params);
     return $st;
 };
-foreach ([$dbName, $installDb] as $schema) {
+foreach ([$dbName, $installDb, $setupDb] as $schema) {
     $existing = (int) $q('SELECT COUNT(*) FROM information_schema.TABLES WHERE TABLE_SCHEMA = ?', [$schema])->fetchColumn();
     if ($existing > 0) {
         fwrite(STDERR, "Refusing to run: database `{$schema}` already has {$existing} tables. Point DB_DATABASE at a missing or empty database.\n");
@@ -104,15 +108,15 @@ $expectCounts = static function (string $label, string $schema, array $seeds) us
 };
 
 /** The state right after the first admin exists: one default tenant with exactly its defaults. */
-$expectFirstAdmin = static function (string $label, string $schema, string $username) use ($q, $fail, $expectCounts): void {
+$expectFirstAdmin = static function (string $label, string $schema, string $username, string $org = 'Default', array $extra = []) use ($q, $fail, $expectCounts): void {
     $tenantSettings = count(Settings::TENANT_DEFAULTS) + 1;
-    $expectCounts($label, $schema, [
+    $expectCounts($label, $schema, $extra + [
         'tenants' => 1, 'users' => 1, 'tenant_settings' => $tenantSettings, 'settings' => count(SystemSettings::DEFAULTS),
         'tags' => count(Tenants::DEFAULT_TAGS), 'exposure_rules' => count(ExposurePolicy::DEFAULTS), 'scanner_nodes' => 1, 'schema_meta' => 1,
     ]);
     $t = $q("SELECT * FROM `{$schema}`.tenants")->fetchAll();
-    if (count($t) !== 1 || (int) $t[0]['is_default'] !== 1 || (int) $t[0]['scan_any_target'] !== 1 || $t[0]['slug'] !== 'default' || $t[0]['name'] !== 'Default' || $t[0]['status'] !== 'active') {
-        $fail("{$label}: expected one active default tenant `default` with scan_any_target, got " . json_encode($t));
+    if (count($t) !== 1 || (int) $t[0]['is_default'] !== 1 || (int) $t[0]['scan_any_target'] !== 1 || $t[0]['slug'] !== Tenants::slugFor($org) || $t[0]['name'] !== $org || $t[0]['status'] !== 'active') {
+        $fail("{$label}: expected one active default tenant `" . Tenants::slugFor($org) . "` named {$org} with scan_any_target, got " . json_encode($t));
         return;
     }
     $tid = (int) $t[0]['id'];
@@ -214,6 +218,11 @@ $expectFirstAdmin('after createFirstAdmin', $dbName, 'first-admin');
 if (Setup::createFirstAdmin('second-admin', password_hash('x', PASSWORD_BCRYPT), null) !== null) {
     $fail('a second createFirstAdmin() was not refused');
 }
+$q("UPDATE `{$dbName}`.users SET is_super_admin = 0");
+if (!Setup::adminExists()) {
+    $fail('with no super-admin left, an admin must still keep /setup locked');
+}
+$q("UPDATE `{$dbName}`.users SET is_super_admin = 1");
 $before = $checksum($dbName);
 [$rc, $out] = $run($dbName, 'database/migrate.php');
 if ($rc !== 0) {
@@ -249,6 +258,89 @@ if ($rc !== 0 || !password_verify('a-new-password', $hash) || (int) $q("SELECT C
     echo "re-running bin/create-admin.php reset the password and created nothing\n";
 }
 $q("DROP DATABASE `{$installDb}`");
+
+echo "\n== 4. The /setup form (database `{$setupDb}`, php -S): organisation name\n";
+[$rc, $out] = $run($setupDb, 'database/migrate.php');
+if ($rc !== 0) {
+    $fail("migrate.php for the /setup database exited with {$rc}: {$out}");
+}
+$port = random_int(20000, 40000);
+$log = sys_get_temp_dir() . '/roxipam-fresh-setup-' . getmypid() . '.log';
+$web = proc_open(
+    'exec env DB_DATABASE=' . escapeshellarg($setupDb) . ' APP_URL=http://127.0.0.1:' . $port . ' ' . escapeshellarg(PHP_BINARY) . ' -S 127.0.0.1:' . $port . ' -t public public/index.php',
+    [0 => ['file', '/dev/null', 'r'], 1 => ['file', $log, 'a'], 2 => ['file', $log, 'a']],
+    $webPipes,
+    $root
+);
+for ($i = 0; $i < 150 && !@fsockopen('127.0.0.1', $port); $i++) {
+    usleep(100_000);
+}
+if (!@fsockopen('127.0.0.1', $port)) {
+    $fail("php -S did not start on port {$port}: " . substr((string) @file_get_contents($log), 0, 300));
+}
+$cookie = '';
+$req = static function (string $method, string $path, ?array $form = null) use ($port, &$cookie): array {
+    $headers = ['Host: setup.example.test'];
+    if ($cookie !== '') {
+        $headers[] = 'Cookie: ' . $cookie;
+    }
+    if ($form !== null) {
+        $headers[] = 'Content-Type: application/x-www-form-urlencoded';
+    }
+    $ctx = stream_context_create(['http' => ['method' => $method, 'header' => implode("\r\n", $headers), 'content' => $form !== null ? http_build_query($form) : null, 'ignore_errors' => true, 'follow_location' => 0]]);
+    $body = (string) @file_get_contents("http://127.0.0.1:{$port}{$path}", false, $ctx);
+    $status = 0;
+    $location = '';
+    foreach ($http_response_header ?? [] as $line) {
+        if (preg_match('#^HTTP/\S+\s+(\d{3})#', $line, $m)) {
+            $status = (int) $m[1];
+        } elseif (preg_match('/^Set-Cookie:\s*([^=;]+=[^;]+)/i', $line, $m)) {
+            $cookie = $m[1];
+        } elseif (preg_match('/^Location:\s*(\S+)/i', $line, $m)) {
+            $location = $m[1];
+        }
+    }
+    return [$status, $body, $location];
+};
+[$st, $body] = $req('GET', '/setup');
+preg_match('/name="csrf" value="([^"]+)"/', $body, $m);
+$csrf = $m[1] ?? '';
+if ($st !== 200 || $csrf === '' || !str_contains($body, 'name="org_name"')) {
+    $fail("GET /setup did not show the form with an organisation name field ({$st})");
+}
+$org = 'Acme Networks';
+$form = ['csrf' => $csrf, 'org_name' => '  ', 'username' => 'acme-admin', 'email' => '', 'password' => 'setup-password-1', 'password_confirm' => 'setup-password-1'];
+[$st, $body] = $req('POST', '/setup', $form);
+if ($st !== 422 || !str_contains($body, 'Organisation name')) {
+    $fail("POST /setup with a blank organisation name was not refused ({$st})");
+}
+if ((int) $q("SELECT COUNT(*) FROM `{$setupDb}`.tenants")->fetchColumn() !== 0) {
+    $fail('the refused /setup created a tenant');
+}
+[$st, $body, $location] = $req('POST', '/setup', ['org_name' => $org] + $form);
+if ($st !== 303 || $location !== '/') {
+    $fail("POST /setup did not create the admin ({$st} {$location}): " . substr(strip_tags($body), 0, 200));
+}
+$expectFirstAdmin('/setup form', $setupDb, 'acme-admin', $org, ['audit_log' => 1]);
+[$st, $body] = $req('GET', '/api/auth/me');
+$me = json_decode($body, true) ?: [];
+if ($st !== 200 || ($me['username'] ?? '') !== 'acme-admin' || ($me['tenant']['name'] ?? '') !== $org || ($me['is_super_admin'] ?? false) !== true) {
+    $fail("after /setup the admin is not signed in to {$org} as a super-admin ({$st} {$body})");
+}
+[$st, , $location] = $req('GET', '/setup');
+if ($st !== 303 || $location !== '/login') {
+    $fail("/setup did not lock after the first admin ({$st} {$location})");
+}
+proc_terminate($web);
+$serverLog = (string) @file_get_contents($log);
+@unlink($log);
+if (str_contains($serverLog, 'PHP Fatal') || str_contains($serverLog, 'TenantScopeError')) {
+    $fail('the /setup server logged an error: ' . substr($serverLog, 0, 400));
+}
+if (!$failures) {
+    echo "/setup created the default tenant '" . Tenants::slugFor($org) . "' ({$org}) with its first super-admin, signed in, and locked\n";
+}
+$q("DROP DATABASE `{$setupDb}`");
 
 if ($failures) {
     echo "\nFAIL: fresh install is not as expected\n";
