@@ -10,17 +10,209 @@ is server-rendered PHP with a vanilla-JS layer that talks to the JSON API, so
 there is no Node build step and nothing to compile. Data lives in MySQL/MariaDB
 instead of SQLite.
 
-There are two ways to run it:
+There are three ways to run it:
 
-- **Bare metal / VM** with nginx + PHP-FPM and systemd services - full walkthrough below.
+- **[Quick install](#quick-install)** - `install.sh` turns a fresh Ubuntu/Debian
+  server into a working bare-metal install in one command, and upgrades it later.
+- **Bare metal / VM** with nginx + PHP-FPM and systemd services - full walkthrough below
+  (what the installer automates).
 - **Docker Compose** - the whole stack (app, database, scan worker, ping monitor) in one command.
 
-Both are documented in full. Use whichever you prefer.
+---
+
+## Quick install
+
+`install.sh` at the repository root installs everything the
+[bare-metal walkthrough](#installation--bare-metal-nginx--php-fpm--systemd)
+describes: nginx, PHP-FPM, MariaDB, Composer, nmap, mtr and certbot; a database
+and user with a random password; `.env` with generated secrets; the schema; the
+first admin; the nginx site; the `ipam-worker` and `ipam-ping-monitor` units;
+and optionally a Let's Encrypt certificate. Running it again upgrades the
+install in place.
+
+**Supported:** Ubuntu 22.04, Ubuntu 24.04 and Debian 12, on x86_64 or aarch64,
+with systemd. Anything else (including Rocky/Alma) is refused with a message;
+follow the manual walkthrough there. PHP is the distro's own (8.1 on 22.04, 8.2 on
+Debian 12, 8.3 on 24.04) unless a newer `phpX.Y-fpm` is already installed (for
+example from the ondrej PPA), which is then used.
+
+### Once the repository is public
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/superhoridev/roxipam/main/install.sh \
+  | sudo bash -s -- --domain ipam.example.com --admin-email you@example.com
+```
+
+Point the domain's DNS at the server first so certbot can get a certificate.
+Leave out the flags to be asked for everything instead (the prompts read from
+the terminal, so they work through the pipe too).
+
+### While the repository is private
+
+The installer needs a way to read the code. Pick one:
+
+- **Deploy key (recommended for servers).** Create a key on the server and add
+  the `.pub` as a read-only deploy key under the repository's Settings › Deploy
+  keys. The installer remembers the key, so later upgrades need nothing else.
+
+  ```bash
+  sudo ssh-keygen -t ed25519 -N '' -C "roxipam@$(hostname)" -f /root/.ssh/roxipam_deploy
+  sudo cat /root/.ssh/roxipam_deploy.pub          # add this on GitHub
+  # get install.sh onto the server (gh, scp, or curl with a token), then:
+  sudo bash install.sh --repo git@github.com:superhoridev/roxipam.git \
+    --deploy-key /root/.ssh/roxipam_deploy --domain ipam.example.com --admin-email you@example.com
+  ```
+
+- **HTTPS token.** A fine-grained token with read access to the repository's
+  contents. It is used for that run only and never written to disk, so pass it
+  again on each upgrade. Keep it out of the command line:
+
+  ```bash
+  read -rs ROXIPAM_GIT_TOKEN && export ROXIPAM_GIT_TOKEN
+  curl -fsSL -H "Authorization: Bearer $ROXIPAM_GIT_TOKEN" \
+    https://raw.githubusercontent.com/superhoridev/roxipam/main/install.sh -o install.sh
+  sudo --preserve-env=ROXIPAM_GIT_TOKEN bash install.sh --domain ipam.example.com --admin-email you@example.com
+  ```
+
+- **A checkout you already have.** Clone with your own credentials and run the
+  installer from inside it; it copies that tree to `/var/www/ipam`. To upgrade,
+  `git pull` in the checkout and run it again.
+
+  ```bash
+  git clone https://github.com/superhoridev/roxipam.git && cd roxipam
+  sudo ./install.sh --domain ipam.example.com --admin-email you@example.com
+  ```
+
+- **A release tarball:** `--tarball-url https://.../roxipam.tar.gz` (a token in
+  `ROXIPAM_GIT_TOKEN` is sent as a bearer token).
+
+### What you get
+
+At the end the installer checks that `/login` answers 200 and that the services
+are active, then prints the URL, the admin username and password (a generated
+password is printed only during that run, right after it is created and again in
+the summary, and stored nowhere), where `.env` is, and how to
+update. Without `--admin-password` the password is generated; to set your own
+non-interactively, export `ROXIPAM_ADMIN_PASSWORD` rather than passing the flag,
+so it does not show up in the process list. The installer creates the schema
+without seed data, sets up that admin, and only then runs the seeding migration,
+so the `admin`/`admin` account `migrate.php` would otherwise seed never exists.
+Until the admin is set, nginx also serves only the ACME challenge (everything
+else answers 503).
+
+| Path | What |
+|------|------|
+| `/var/www/ipam` | the app (a git checkout with the git source); owned by root, `storage/` and `public/uploads/` by www-data |
+| `/var/www/ipam/.env` | secrets: `SESSION_SECRET`, `DEPLOY_SECRET_KEY`, DB password. Mode 640, root:www-data |
+| `/etc/roxipam/install.conf` | the options this install was made with (no secrets), reused by upgrades |
+| `/etc/roxipam/managed.sha256` | checksums of the config files the installer wrote, to spot hand edits |
+| `/etc/nginx/sites-available/ipam` | the vhost (HTTP, or HTTP→HTTPS redirect plus TLS once a certificate exists) |
+| `/etc/systemd/system/ipam-worker.service`, `ipam-ping-monitor.service` | the two daemons |
+| `/root/ipam-backup-<UTC time>/db.sql` | the database dump taken before each upgrade (mode 600) |
+
+The stock PHP-FPM `www` pool (www-data, `/run/php/phpX.Y-fpm.sock`) is used as
+is; no pool changes are needed. Back up `DEPLOY_SECRET_KEY` somewhere other than
+your database dumps: without it, stored deploy credentials cannot be decrypted.
+
+### Updating (re-running)
+
+```bash
+sudo bash /var/www/ipam/install.sh --yes            # git source: same repo and ref as last time
+sudo bash /var/www/ipam/install.sh --yes --ref v1.2 # or move to another branch/tag/commit
+cd ~/roxipam && git pull && sudo ./install.sh --yes # local-checkout source: run it from the checkout
+sudo bash /var/www/ipam/install.sh --yes --tarball-url https://.../roxipam-1.3.tar.gz   # tarball source
+```
+
+The summary at the end of every run prints the right command for that install.
+
+A re-run detects the existing install (its `.env`) and upgrades it:
+
+1. Installs any missing packages (packages already installed are not upgraded).
+2. Dumps the database to `/root/ipam-backup-<time>/db.sql`, with the previous
+   commit in `code-commit.txt` next to it.
+3. Stops `ipam-worker` and `ipam-ping-monitor` (in-flight scans get 30 s).
+4. Updates the code: `git fetch` plus a fast-forward (it refuses if tracked
+   files have local changes), or a fresh copy of the tarball/checkout.
+5. Runs `composer install --no-dev` and `php database/migrate.php`.
+6. Restarts PHP-FPM, then starts the worker and ping monitor, then reloads nginx.
+
+It never regenerates secrets, never recreates the database and never rewrites
+`.env`. When `.env.example` gained keys your `.env` lacks, it names them. nginx
+files, units and sudoers rules it wrote itself are updated only if nobody edited
+them since; an edited one is kept, the installer prints a diff and saves its
+own version under `/etc/roxipam/proposed/`. If something fails after the
+services were stopped, it starts them again and tells you where the backup is.
+Re-running after a failed first run resumes where it stopped.
+
+An install made by hand from the walkthrough below (no `/etc/roxipam`) is
+adopted: the installer updates code, dependencies and schema and restarts the
+services, but leaves its `.env`, nginx config, units and sudoers files alone
+(showing diffs). The privileged-scan mode is detected from `NMAP_SUDO` and
+nmap's capabilities.
+
+### Options
+
+| Option | Default | Meaning |
+|--------|---------|---------|
+| `-y`, `--yes`, `--non-interactive` | ask | Never prompt; use flags, environment and defaults. |
+| `--domain NAME` | (required on first install) | Domain the panel is served on. An IP address or `localhost` works with `--no-tls`. |
+| `--admin-user NAME` | `admin` | First admin. With another name, an `admin` account still exists with a random unknown password (viewer role when the installer creates it), because migrations would seed `admin`/`admin` if it were missing. |
+| `--admin-email EMAIL` | none | Used for Let's Encrypt and `PROVISION_LE_EMAIL`. |
+| `--admin-password PASS` | generated | At least 8 characters. Prefer `ROXIPAM_ADMIN_PASSWORD`. Given on a re-run, it sets that account's password (the way back in if it was lost). |
+| `--no-tls` | TLS on | HTTP only; no certbot. |
+| `--tls-email EMAIL` | `--admin-email` | Let's Encrypt account email. |
+| `--db local\|external` | `local` | `local` installs MariaDB and creates the database and user. `external` uses an existing database (it must already exist). |
+| `--db-host`, `--db-port` | `127.0.0.1`, `3306` | For `--db external`. |
+| `--db-name`, `--db-user` | `roxy_ipam` | Database and user names. |
+| `--db-password PASS` | generated (local) | For `--db external`; prefer `ROXIPAM_DB_PASSWORD`. |
+| `--privileged-scans caps\|sudo\|off` | `caps` | How the local worker runs raw-socket nmap; see [Privileged scans](#privileged-scans-syn-os-detection-icmp-ping). `caps` also adds an apt hook that re-applies the capabilities when nmap is upgraded. `off` gives the worker no raw-socket capabilities at all. |
+| `--with-provisioning` / `--without-provisioning` | off | One-click domain provisioning: installs the sudoers rule for `bin/provision-domain.sh` and sets `PROVISION_ENABLED=true`. Refused unless root alone can modify the helper. |
+| `--with-tailnet-listener` / `--without-tailnet-listener` | off | Agent-only nginx listener on `tailscale ip -4` (port 80, `/api/agent/` only) and an nginx drop-in ordering it after `tailscaled`. |
+| `--install-dir DIR` | `/var/www/ipam` | Install path. |
+| `--php-version X.Y` | see above | PHP version to install and use. |
+| `--source git\|local\|tarball` | auto | Last run's source; else git if the install dir is a checkout; else `local` when run from inside a checkout; else git. |
+| `--repo URL` | `https://github.com/superhoridev/roxipam.git` | Git URL (https or `git@`). |
+| `--ref REF` | `main` | Branch, tag or commit. |
+| `--git-token TOKEN` | none | HTTPS token for a private repo. Prefer `ROXIPAM_GIT_TOKEN`. Not stored. |
+| `--deploy-key PATH` | none | SSH key for a `git@` URL; stored as `core.sshCommand` in the checkout for upgrades. |
+| `--tarball-url URL` | none | Install from a `.tar.gz` (implies `--source tarball`). |
+| `--no-backup` | backup | Skip the pre-upgrade database dump. |
+| `--backup-dir DIR` | `/root` | Where the `ipam-backup-*` directories go. |
+
+Environment variables: `ROXIPAM_DOMAIN`, `ROXIPAM_ADMIN_USER`,
+`ROXIPAM_ADMIN_EMAIL`, `ROXIPAM_ADMIN_PASSWORD`, `ROXIPAM_DB_PASSWORD`,
+`ROXIPAM_GIT_TOKEN`, `ROXIPAM_REPO`, `ROXIPAM_REF`, `ROXIPAM_INSTALL_DIR`.
+Flags win over them.
+
+### Removing an install
+
+The installer has no uninstall mode. To remove ROXIPAM by hand (back up the
+database and `.env` first if you may want them):
+
+```bash
+sudo systemctl disable --now ipam-worker ipam-ping-monitor
+sudo rm -f /etc/systemd/system/ipam-worker.service /etc/systemd/system/ipam-ping-monitor.service
+sudo rm -rf /etc/systemd/system/nginx.service.d/roxipam-tailnet.conf
+sudo systemctl daemon-reload
+sudo rm -f /etc/nginx/sites-enabled/ipam /etc/nginx/sites-available/ipam \
+           /etc/nginx/sites-enabled/ipam-agent-tailnet /etc/nginx/sites-available/ipam-agent-tailnet
+sudo systemctl reload nginx
+sudo rm -f /etc/sudoers.d/ipam-nmap /etc/sudoers.d/ipam-provision /etc/apt/apt.conf.d/99roxipam-nmap-caps
+sudo setcap -r "$(readlink -f "$(command -v nmap)")" 2>/dev/null || true
+sudo mysql -e "DROP DATABASE roxy_ipam; DROP USER 'roxy_ipam'@'localhost', 'roxy_ipam'@'127.0.0.1';"
+sudo certbot delete --cert-name ipam.example.com      # if a certificate was issued
+sudo rm -rf /var/www/ipam /etc/roxipam
+```
+
+Packages (nginx, PHP, MariaDB, nmap, certbot) stay installed; remove them with
+apt if nothing else uses them. Backups in `/root/ipam-backup-*` are left for you
+to delete.
 
 ---
 
 ## Contents
 
+- [Quick install](#quick-install)
 - [What changed from the Node version](#what-changed-from-the-node-version)
 - [Requirements](#requirements)
 - [Installation - bare metal (nginx + PHP-FPM + systemd)](#installation--bare-metal-nginx--php-fpm--systemd)
@@ -320,7 +512,7 @@ RestartSec=5
 KillMode=mixed
 TimeoutStopSec=30
 AmbientCapabilities=CAP_NET_RAW CAP_NET_ADMIN
-CapabilityBoundingSet=CAP_NET_RAW CAP_NET_ADMIN
+CapabilityBoundingSet=CAP_NET_RAW CAP_NET_ADMIN CAP_NET_BIND_SERVICE
 
 [Install]
 WantedBy=multi-user.target
@@ -344,6 +536,11 @@ sudo apt install -y libcap2-bin
 sudo setcap cap_net_raw,cap_net_admin,cap_net_bind_service+eip $(which nmap)
 getcap $(which nmap)   # should print the three capabilities
 ```
+
+The worker unit's `CapabilityBoundingSet` must include every capability you
+gave nmap (all three above, as in the unit shown earlier). If it leaves one out,
+the kernel refuses to execute nmap at all, and every scan, presets included,
+fails with "nmap exited with code 127".
 
 That is all that is required. When a scan uses a privileged option, the worker
 automatically adds nmap's `--privileged` flag so nmap uses the granted
@@ -378,7 +575,7 @@ Steps:
 
    ```ini
    AmbientCapabilities=CAP_NET_RAW CAP_NET_ADMIN
-   CapabilityBoundingSet=CAP_NET_RAW CAP_NET_ADMIN
+   CapabilityBoundingSet=CAP_NET_RAW CAP_NET_ADMIN CAP_NET_BIND_SERVICE
    ```
 
    With sudo mode, nmap runs as real root so it does not need those
@@ -1538,7 +1735,12 @@ from the app UI.
 
 ## Updating
 
-**Bare metal:**
+**Installed with `install.sh`:** run it again (`sudo bash /var/www/ipam/install.sh --yes`);
+see [Updating (re-running)](#updating-re-running). It also works on an install
+made by hand from the walkthrough, and does the steps below for you, with a
+database backup first.
+
+**Bare metal (by hand):**
 
 ```bash
 cd /var/www/ipam
