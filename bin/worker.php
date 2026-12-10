@@ -22,7 +22,7 @@ $canFork = function_exists('pcntl_fork') && function_exists('pcntl_waitpid');
 $children = [];
 
 echo "================================================\n";
-echo "  Roxy IPAM scan worker started\n";
+echo "  ROXIPAM scan worker started\n";
 echo "  poll={$poll}s  stuck_timeout={$stuckTimeoutMin}m  fork=" . ($canFork ? 'yes' : 'no') . "\n";
 echo "================================================\n";
 

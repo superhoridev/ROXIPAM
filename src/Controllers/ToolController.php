@@ -50,7 +50,7 @@ final class ToolController
             $out = stream_get_contents($pipes[1]);
             if ($out !== '' && $out !== false) {
 
-                $out = preg_replace('/HOST:\s+[a-zA-Z0-9.\-]+/', 'HOST: ROXY IPAM', $out);
+                $out = preg_replace('/HOST:\s+[a-zA-Z0-9.\-]+/', 'HOST: ROXIPAM', $out);
                 echo $out;
                 flush();
             }

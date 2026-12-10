@@ -269,7 +269,7 @@ final class BrandingController
         $allNames = implode(' ', array_map(static fn ($d) => $d['domain'], $domains));
         $certbotDomains = implode(' ', array_map(static fn ($d) => '-d ' . $d['domain'], $domains));
 
-        $out = "# Roxy IPAM nginx configuration\n";
+        $out = "# ROXIPAM nginx configuration\n";
         $out .= "# Generated for domains: {$allNames}\n";
         $out .= "# PHP-FPM: {$fpm}\n";
         $out .= "# Web root: {$root}\n#\n";

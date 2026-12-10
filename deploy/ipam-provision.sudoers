@@ -1,4 +1,4 @@
-# Roxy IPAM domain auto-provisioning
+# ROXIPAM domain auto-provisioning
 #
 # Grants the web server user (www-data) permission to run ONLY the provisioning
 # helper as root, with no password. This is the single privileged entry point

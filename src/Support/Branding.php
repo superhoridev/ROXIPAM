@@ -6,7 +6,7 @@ final class Branding
 {
 
     public const DEFAULTS = [
-        'site_name'       => 'Roxy IPAM',
+        'site_name'       => 'ROXIPAM',
         'tagline'         => 'Network Manager',
         'primary_color'   => '#ff2bd6',
         'accent_color'    => '#ff8a55',

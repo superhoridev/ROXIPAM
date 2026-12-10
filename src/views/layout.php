@@ -2,7 +2,7 @@
 
 $primary = $branding['primary_color'] ?? '#6c63ff';
 $accent  = $branding['accent_color'] ?? '#8b5cf6';
-$siteName = $branding['site_name'] ?? 'Roxy IPAM';
+$siteName = $branding['site_name'] ?? 'ROXIPAM';
 ?>
 <!doctype html>
 <html lang="en">

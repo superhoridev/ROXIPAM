@@ -128,7 +128,7 @@
   function normHex(v, fallback) { return /^#[0-9a-fA-F]{6}$/.test(v || '') ? v : fallback; }
 
   function updatePreview() {
-    const name = g('b-site_name').value || 'Roxy IPAM';
+    const name = g('b-site_name').value || 'ROXIPAM';
     const tag = g('b-tagline').value || '';
     const primary = normHex(g('b-primary_color').value, '#ff2bd6');
     const accent = normHex(g('b-accent_color').value, '#ff8a55');
@@ -177,7 +177,7 @@
   };
 
   g('brand-reset').onclick = async () => {
-    const scope = currentDomain ? `branding for ${currentDomain}` : 'the default Roxy IPAM identity';
+    const scope = currentDomain ? `branding for ${currentDomain}` : 'the default ROXIPAM identity';
     if (!await confirmAction('Reset Branding', `Restore ${scope} and remove uploaded logo/favicon?`, 'Reset')) return;
     try {
       await API.post('/api/branding/reset', currentDomain ? { domain: currentDomain } : {});

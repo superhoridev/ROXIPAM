@@ -120,7 +120,7 @@ ob_start(); ?>
 
             <div class="card">
                 <h2 class="card-title">Reset</h2>
-                <p class="muted">Restore the default Roxy IPAM identity and remove uploaded images.</p>
+                <p class="muted">Restore the default ROXIPAM identity and remove uploaded images.</p>
                 <form method="post" action="/admin/branding/reset" onsubmit="return confirm('Reset branding to defaults? Uploaded logos will be deleted.');">
                     <button type="submit" class="btn btn-danger">Reset to defaults</button>
                 </form>

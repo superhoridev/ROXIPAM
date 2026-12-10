@@ -64,11 +64,11 @@
             <div class="panel-head"><div class="panel-title"><i class="fa-solid fa-eye"></i> Live Preview</div></div>
             <div class="panel-body">
                 <div style="border:1px solid var(--line);padding:12px;background:var(--void-2);margin-bottom:14px">
-                    <div style="display:flex;align-items:center;gap:8px;font-family:var(--font-mono);font-size:11px;color:var(--paper-dim)"><span class="dot-status up" id="pv-dot"></span><span id="pv-title">Roxy IPAM - Network Manager</span></div>
+                    <div style="display:flex;align-items:center;gap:8px;font-family:var(--font-mono);font-size:11px;color:var(--paper-dim)"><span class="dot-status up" id="pv-dot"></span><span id="pv-title">ROXIPAM - Network Manager</span></div>
                 </div>
                 <div style="display:flex;align-items:center;gap:12px;margin-bottom:16px">
                     <img id="pv-logo" src="/logo.png" style="width:40px;height:40px;object-fit:contain">
-                    <span class="page-title" id="pv-name" style="font-size:20px">Roxy IPAM</span>
+                    <span class="page-title" id="pv-name" style="font-size:20px">ROXIPAM</span>
                 </div>
                 <div style="display:flex;gap:10px;align-items:center">
                     <button class="btn btn-primary" id="pv-btn" style="pointer-events:none">Primary button</button>
@@ -79,7 +79,7 @@
         <div class="panel">
             <div class="panel-head"><div class="panel-title"><i class="fa-solid fa-arrow-rotate-left"></i> Reset</div></div>
             <div class="panel-body">
-                <p class="muted" style="font-size:14px;line-height:1.6;margin-bottom:16px">Restore the default Roxy IPAM identity and remove uploaded images.</p>
+                <p class="muted" style="font-size:14px;line-height:1.6;margin-bottom:16px">Restore the default ROXIPAM identity and remove uploaded images.</p>
                 <button class="btn btn-danger" id="brand-reset"><i class="fa-solid fa-trash-can-arrow-up"></i> Reset to Defaults</button>
             </div>
         </div>
