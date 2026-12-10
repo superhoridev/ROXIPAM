@@ -25,6 +25,10 @@ For more detail in error responses while debugging, set `APP_DEBUG=true` in `.en
 
 ## Installing and signing in
 
+**The installer says "An earlier apt or dpkg run was interrupted".** A previous `apt` run (often an unattended upgrade cut off by a reboot) left packages unpacked or half-configured; `dpkg -l | grep -v '^ii'` shows them as `iU`, `iF` or `it`. apt cannot install anything until that is finished, so the installer stops before apt with nothing changed. Run `sudo DEBIAN_FRONTEND=noninteractive dpkg --configure -a --force-confold`, then the installer again. It keeps your config files and restarts the PHP-FPM services it configures, so the sites they serve pause for a moment.
+
+**The installer picked the wrong PHP version.** On an existing install it uses the PHP that serves the app: the `fastcgi_pass` socket of its nginx site, then the running PHP-FPM whose pool serves it, then the newest installed `phpX.Y-fpm`. The pre-flight list and `--dry-run` show the version and its source. To switch on purpose, pass `--php-version X.Y`. See [Which PHP](../reference/installer.md#which-php).
+
 **Every page shows a setup page with SQL on it.** The app could not create its database (the database user lacks the right). Run the SQL it shows as the MySQL root user (`sudo mysql`), then reload. The password is never shown on that page.
 
 **"The database is being upgraded; retry in a few seconds" / 503.** Another process is migrating the schema after an update. Wait; it normally takes seconds. If it lasts, look at `storage/logs/schema.log` and run `sudo -u www-data php database/migrate.php` to see the error.

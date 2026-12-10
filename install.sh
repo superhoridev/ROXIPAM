@@ -154,8 +154,10 @@ Answers and planning
 
 General
   --install-dir DIR              Install path (default /var/www/ipam).
-  --php-version X.Y              PHP version (default: the one already installed,
-                                 else the distro's: 8.1 on 22.04, 8.3 on 24.04, 8.2 on Debian 12).
+  --php-version X.Y              PHP version. Default: the PHP serving an existing install
+                                 (its nginx fastcgi_pass, else its running php-fpm), else the
+                                 newest installed phpX.Y-fpm, else the distro's: 8.1 on 22.04,
+                                 8.3 on 24.04, 8.2 on Debian 12. Upgrades never switch on their own.
   --no-backup                    Skip the database dump taken before an upgrade/uninstall.
   --backup-dir DIR               Parent of the per-run backup dir (default /root).
   -h, --help                     Show this help.
@@ -235,6 +237,10 @@ on_error() {
 
 # Plain-language advice for the step that failed.
 fail_hint() {
+    if [ "${DPKG_STOP:-0}" = "1" ]; then
+        echo "Nothing was changed yet: the installer stopped before apt. Run the dpkg command above, then run the installer again."
+        return 0
+    fi
     case "$CURRENT_STEP" in
         *packages*) echo "apt could not install what ROXIPAM needs. Check that 'apt-get update' works on this server (network, DNS, a broken third-party apt source), then run the installer again." ;;
         *"Fetching the code"*) echo "The code could not be downloaded. Check the repository URL and branch/tag, and the network. For a private repository pass --git-token or --deploy-key." ;;
@@ -1088,6 +1094,27 @@ run_checks() {
         check_add FAIL "systemd" "not running; the installer needs systemd to manage nginx, PHP-FPM, MariaDB and the workers"
     fi
 
+    if [ -n "$DISTRO_PHP" ] || [ -n "$OPT_PHP" ]; then
+        php_resolve
+        check_add INFO "PHP" "$PHP_VERSION, $PHP_SOURCE_DETAIL"
+        if [ -n "$PHP_NOTE" ]; then check_add WARN "PHP version" "$PHP_NOTE"; fi
+        needed_packages
+        dpkg_health
+        if dpkg_needs_fix; then
+            if [ "${#MISSING_PKGS[@]}" -gt 0 ]; then
+                check_add "$soft" "dpkg/apt" "$(dpkg_fix_text) The installer stops before apt until then."
+            else
+                check_add WARN "dpkg/apt" "$(dpkg_fix_text) Every package ROXIPAM needs is already installed, so this run does not call apt."
+            fi
+        elif [ -n "$DPKG_LOCK" ]; then
+            check_add WARN "dpkg lock" "held by $DPKG_LOCK (apt or unattended-upgrades is running); the installer waits up to 5 minutes for it before using apt"
+        elif [ "${#MISSING_PKGS[@]}" -eq 0 ]; then
+            check_add PASS "dpkg/apt" "healthy; every needed package is installed, apt not needed"
+        else
+            check_add PASS "dpkg/apt" "healthy; ${#MISSING_PKGS[@]} package(s) to install"
+        fi
+    fi
+
     local mem swap
     mem=$(awk '/^MemTotal:/ {print int($2 / 1024)}' /proc/meminfo)
     swap=$(awk '/^SwapTotal:/ {print int($2 / 1024)}' /proc/meminfo)
@@ -1285,7 +1312,9 @@ load_settings() {
     TARBALL_URL=${OPT_TARBALL:-${S_TARBALL_URL:-}}
     DEPLOY_KEY=${OPT_DEPLOY_KEY:-${S_DEPLOY_KEY:-}}
     SOURCE_CHOICE=${OPT_SOURCE:-${S_SOURCE:-}}
-    PHP_CHOICE=${OPT_PHP:-${S_PHP_VERSION:-}}
+    PHP_CHOICE=$OPT_PHP
+    PHP_CHOICE_SRC="--php-version"
+    PHP_SAVED=${S_PHP_VERSION:-}
 
     # Existing installs: read what we need from the live .env.
     if [ "$HAVE_ENV" = "1" ]; then
@@ -1438,20 +1467,270 @@ resolve_source() {
     fi
 }
 
-pick_php() {
-    local installed=""
+# ---------------------------------------------------------------- PHP version
+#
+# On an existing install the PHP that serves the app wins; an upgrade or repair
+# never switches versions unless asked (--php-version, or the summary screen).
+# Order: --php-version / the menu, the saved answer (when it agrees with what
+# serves the app), the nginx vhost's fastcgi_pass, the running php*-fpm whose
+# pool serves the install, the highest installed phpX.Y-fpm, the distro default.
+
+# X.Y of every phpX.Y-fpm dpkg has unpacked (configured or not) whose binary exists.
+php_fpm_installed() {
+    local st pkg v
+    (dpkg-query -W -f='${db:Status-Abbrev} ${Package}\n' 'php*-fpm' 2>/dev/null || true) | while read -r st pkg; do
+        case "$st" in [ih][iUtFW]*) ;; *) continue ;; esac
+        v=$(printf '%s' "$pkg" | sed -n 's/^php\([0-9][0-9]*\.[0-9][0-9]*\)-fpm$/\1/p')
+        if [ -n "$v" ] && [ -x "/usr/sbin/php-fpm$v" ]; then printf '%s\n' "$v"; fi
+    done | sort -uV
+}
+
+# The PHP version behind a fastcgi_pass target (unix:/path or host:port).
+php_of_listen() {
+    local t=${1#unix:} v f
+    v=$(printf '%s' "$t" | sed -n 's#^.*/php\([0-9][0-9]*\.[0-9][0-9]*\)-fpm\.sock$#\1#p')
+    if [ -n "$v" ]; then printf '%s' "$v"; return 0; fi
+    for f in /etc/php/*/fpm/pool.d/*.conf; do
+        [ -f "$f" ] || continue
+        if awk -F= -v t="$t" '$1 ~ /^[ \t]*listen[ \t]*$/ { v = $2; gsub(/^[ \t"]+|[ \t"]+$/, "", v); if (v == t) found = 1 } END { exit !found }' "$f"; then
+            printf '%s' "$f" | sed -n 's#^/etc/php/\([0-9][0-9]*\.[0-9][0-9]*\)/fpm/.*#\1#p'
+            return 0
+        fi
+    done
+    return 0
+}
+
+# The fastcgi_pass targets of the nginx server blocks in FILE whose root is the
+# install dir (or its public/), in order; other server blocks are ignored.
+nginx_fastcgi_targets() {
+    awk -v d="$INSTALL_DIR" '
+        function flush(  i) { if (hit) for (i = 1; i <= n; i++) print pass[i]; n = 0; hit = 0 }
+        {
+            line = $0
+            sub(/#.*/, "", line)
+            if (depth == 0 && line ~ /^[ \t]*server[ \t]*(\{|$)/) inserver = 1
+            if (inserver) {
+                if (match(line, /(^|[ \t;{])root[ \t]+[^;]+;/)) {
+                    r = substr(line, RSTART, RLENGTH); sub(/^.*root[ \t]+/, "", r); sub(/;$/, "", r)
+                    gsub(/"/, "", r); sub(/\/$/, "", r)
+                    if (r == d || r == d "/public") hit = 1
+                }
+                if (match(line, /fastcgi_pass[ \t]+[^;]+;/)) {
+                    v = substr(line, RSTART, RLENGTH); sub(/^fastcgi_pass[ \t]+/, "", v); sub(/;$/, "", v)
+                    pass[++n] = v
+                }
+            }
+            t = line
+            depth += gsub(/\{/, "{", t) - gsub(/\}/, "}", t)
+            if (inserver && depth <= 0 && line ~ /\}/) { flush(); inserver = 0; depth = 0 }
+        }' "$1"
+}
+
+# Enabled nginx config files, ROXIPAM's own sites first.
+php_nginx_sites() {
+    local f
+    for f in "/etc/nginx/sites-enabled/$NGINX_SITE" "/etc/nginx/sites-enabled/$NGINX_TAILNET_SITE" \
+             /etc/nginx/sites-enabled/* /etc/nginx/conf.d/*.conf; do
+        if [ -f "$f" ]; then printf '%s\n' "$f"; fi
+    done | awk '!seen[$0]++'
+}
+
+# PHP_SERVING (X.Y), PHP_SERVING_SRC / _DETAIL and PHP_SERVING_SOCK: the PHP that
+# serves an existing install, from its nginx vhost or else the running php-fpm.
+php_serving() {
+    PHP_SERVING="" PHP_SERVING_SRC="" PHP_SERVING_DETAIL="" PHP_SERVING_SOCK=""
+    [ "$FRESH" = "0" ] || return 0
+    local f pass v
+    while IFS= read -r f; do
+        while IFS= read -r pass; do
+            v=$(php_of_listen "$pass")
+            [ -n "$v" ] || continue
+            PHP_SERVING=$v
+            PHP_SERVING_SRC="nginx $f"
+            PHP_SERVING_DETAIL="from the nginx site $f (fastcgi_pass $pass)"
+            case "$pass" in unix:/*) PHP_SERVING_SOCK=${pass#unix:} ;; esac
+            return 0
+        done < <(nginx_fastcgi_targets "$f")
+    done < <(php_nginx_sites)
+
+    local units www="" wcount=0 pool
+    units=$( (systemctl list-units --type=service --state=running --no-legend --plain 'php*-fpm.service' 2>/dev/null || true) \
+        | awk '{print $1}' | sed -n 's/^php\([0-9][0-9]*\.[0-9][0-9]*\)-fpm\.service$/\1/p' | sort -V)
+    for v in $units; do
+        pool=$(grep -lsF "$INSTALL_DIR" /etc/php/"$v"/fpm/pool.d/*.conf | head -n 1 || true)
+        if [ -n "$pool" ]; then
+            PHP_SERVING=$v
+            PHP_SERVING_SRC="running php$v-fpm"
+            PHP_SERVING_DETAIL="from the running php$v-fpm, whose pool $pool serves $INSTALL_DIR"
+            return 0
+        fi
+        if grep -Eqs "^[[:space:]]*user[[:space:]]*=[[:space:]]*${APP_USER}[[:space:]]*$" /etc/php/"$v"/fpm/pool.d/*.conf; then
+            www=$v
+            wcount=$((wcount + 1))
+        fi
+    done
+    if [ -n "$www" ]; then
+        PHP_SERVING=$www
+        PHP_SERVING_SRC="running php$www-fpm"
+        PHP_SERVING_DETAIL="from the running php$www-fpm (pool user $APP_USER$(if [ "$wcount" -gt 1 ]; then echo "; the newest of $wcount running"; fi))"
+    fi
+}
+
+# PHP_VERSION, PHP_SOURCE (short) and PHP_SOURCE_DETAIL; PHP_NOTE when the
+# result deserves a warning (a version switch, a stale saved answer). No side effects.
+php_resolve() {
+    local installed
+    php_serving
+    PHP_NOTE=""
     if [ -n "$PHP_CHOICE" ]; then
         PHP_VERSION=$PHP_CHOICE
+        PHP_SOURCE=$PHP_CHOICE_SRC
+        PHP_SOURCE_DETAIL="asked for ($PHP_CHOICE_SRC)"
+    elif [ -n "$PHP_SAVED" ] && { [ -z "$PHP_SERVING" ] || [ "$PHP_SERVING" = "$PHP_SAVED" ]; }; then
+        PHP_VERSION=$PHP_SAVED
+        PHP_SOURCE="saved answer${PHP_SERVING:+, matches $PHP_SERVING_SRC}"
+        PHP_SOURCE_DETAIL="from the saved answers${PHP_SERVING:+; matches the PHP serving the app}"
+    elif [ -n "$PHP_SERVING" ]; then
+        PHP_VERSION=$PHP_SERVING
+        PHP_SOURCE=$PHP_SERVING_SRC
+        PHP_SOURCE_DETAIL=$PHP_SERVING_DETAIL
+        if [ -n "$PHP_SAVED" ]; then
+            PHP_NOTE="the saved answers say PHP $PHP_SAVED, but the app is served by PHP $PHP_SERVING: keeping $PHP_SERVING (pass --php-version to switch)"
+        fi
     else
-        installed=$( (dpkg-query -W -f='${db:Status-Abbrev} ${Package}\n' 'php*-fpm' 2>/dev/null || true) \
-            | awk '$1 == "ii" {print $2}' | sed -n 's/^php\([0-9][0-9]*\.[0-9][0-9]*\)-fpm$/\1/p' | sort -V | tail -n 1)
-        PHP_VERSION=${installed:-$DISTRO_PHP}
+        installed=$(php_fpm_installed | tail -n 1)
+        if [ -n "$installed" ]; then
+            PHP_VERSION=$installed
+            PHP_SOURCE="installed php$installed-fpm"
+            PHP_SOURCE_DETAIL="the newest installed php-fpm package (php$installed-fpm)"
+        else
+            PHP_VERSION=$DISTRO_PHP
+            PHP_SOURCE="$OS_LABEL default"
+            PHP_SOURCE_DETAIL="the $OS_LABEL default"
+            if [ "$FRESH" = "0" ]; then
+                PHP_SOURCE_DETAIL+="; nothing on this server shows which PHP serves the app"
+            fi
+        fi
     fi
+    if [ "$FRESH" = "0" ] && [ -n "$PHP_SERVING" ] && [ "$PHP_VERSION" != "$PHP_SERVING" ]; then
+        PHP_NOTE="switches the app from PHP $PHP_SERVING ($PHP_SERVING_SRC) to PHP $PHP_VERSION"
+    fi
+}
+
+# The PHP line of the summary screens and the dry-run plan.
+php_row() {
+    php_resolve
+    printf '%s (source: %s)%s' "$PHP_VERSION" "$PHP_SOURCE" "${PHP_NOTE:+; NOTE: $PHP_NOTE}"
+}
+
+pick_php() {
+    php_resolve
     printf '%s' "$PHP_VERSION" | grep -Eq '^[0-9]+\.[0-9]+$' || die "invalid PHP version: $PHP_VERSION"
     version_ge "$PHP_VERSION" 8.1 || die "PHP $PHP_VERSION is too old; ROXIPAM needs 8.1 or newer"
     PHP_BIN="/usr/bin/php$PHP_VERSION"
     PHP_FPM_UNIT="php$PHP_VERSION-fpm"
     PHP_FPM_SOCK="/run/php/php$PHP_VERSION-fpm.sock"
+    if [ -n "$PHP_SERVING_SOCK" ] && [ "$PHP_SERVING" = "$PHP_VERSION" ]; then
+        PHP_FPM_SOCK=$PHP_SERVING_SOCK
+    fi
+}
+
+# ---------------------------------------------------------------- packages and dpkg health
+
+# NEED_PKGS: what ROXIPAM needs from apt; MISSING_PKGS: those not installed and
+# configured (a package dpkg left unpacked or half-configured counts as missing).
+needed_packages() {
+    NEED_PKGS=(nginx "php$PHP_VERSION-fpm" "php$PHP_VERSION-cli" "php$PHP_VERSION-mysql" "php$PHP_VERSION-curl"
+               "php$PHP_VERSION-mbstring" "php$PHP_VERSION-xml"
+               nmap mtr-tiny iputils-ping git unzip curl ca-certificates rsync openssl libcap2-bin sudo certbot)
+    if command -v mysqld >/dev/null 2>&1 || command -v mariadbd >/dev/null 2>&1; then
+        :
+    elif [ "$DB_MODE" = "local" ]; then
+        NEED_PKGS+=(mariadb-server mariadb-client)
+    fi
+    if ! command -v mysqldump >/dev/null 2>&1 && ! command -v mariadb-dump >/dev/null 2>&1; then
+        NEED_PKGS+=(mariadb-client)
+    fi
+    case "$REPO" in
+        git@*|ssh://*) NEED_PKGS+=(openssh-client) ;;
+    esac
+    local ok_list p
+    ok_list=" $( (dpkg-query -W -f='${db:Status-Abbrev} ${Package}\n' "${NEED_PKGS[@]}" 2>/dev/null || true) \
+        | awk '$1 == "ii" || $1 == "hi" {print $2}' | paste -sd' ' -) "
+    MISSING_PKGS=()
+    for p in "${NEED_PKGS[@]}"; do
+        [[ "$ok_list" == *" $p "* ]] && continue
+        case "$p" in nginx|certbot) command -v "$p" >/dev/null 2>&1 && continue ;; esac
+        [[ " ${MISSING_PKGS[*]} " == *" $p "* ]] || MISSING_PKGS+=("$p")
+    done
+}
+
+# DPKG_BROKEN ("package (state)"), DPKG_BROKEN_FPM, DPKG_INTERRUPTED and
+# DPKG_LOCK (who holds the dpkg lock, empty if nobody). Read-only.
+dpkg_health() {
+    DPKG_BROKEN=() DPKG_BROKEN_FPM=() DPKG_INTERRUPTED=0 DPKG_LOCK=""
+    command -v dpkg-query >/dev/null 2>&1 || return 0
+    local st pkg why f pid out
+    if ! out=$(dpkg-query -W -f='${db:Status-Abbrev} ${Package}\n' 2>&1); then
+        DPKG_BROKEN+=("its package database ($(printf '%s' "$out" | grep -m 1 'error' | sed 's/^dpkg-query: //'))")
+        DPKG_INTERRUPTED=1
+        out=""
+    fi
+    while read -r st pkg; do
+        case "${st:1:1}" in
+            U) why="unpacked, not configured" ;;
+            F) why="half-configured" ;;
+            H) why="half-installed" ;;
+            W) why="awaiting triggers" ;;
+            t) why="triggers pending" ;;
+            *) why="needs reinstalling" ;;
+        esac
+        DPKG_BROKEN+=("$pkg ($why)")
+        case "$pkg" in php*-fpm) DPKG_BROKEN_FPM+=("$pkg") ;; esac
+    done < <(printf '%s\n' "$out" | awk 'substr($1, 2, 1) ~ /[UFHWt]/ || substr($1, 3, 1) == "R" {print $1, $2}')
+    if [ -n "$(ls -A /var/lib/dpkg/updates 2>/dev/null)" ]; then DPKG_INTERRUPTED=1; fi
+    if command -v lslocks >/dev/null 2>&1; then
+        for f in /var/lib/dpkg/lock-frontend /var/lib/dpkg/lock; do
+            pid=$( (lslocks -n -r -o PID,PATH 2>/dev/null || true) | awk -v f="$f" '$2 == f {print $1; exit}')
+            if [ -n "$pid" ]; then
+                DPKG_LOCK="$(ps -o comm= -p "$pid" 2>/dev/null || echo process) (PID $pid)"
+                break
+            fi
+        done
+    fi
+}
+
+dpkg_needs_fix() { [ "${#DPKG_BROKEN[@]}" -gt 0 ] || [ "$DPKG_INTERRUPTED" = "1" ]; }
+
+# Plain-language explanation and the fix, for the pre-flight line and the stop before apt.
+dpkg_fix_text() {
+    local list="" n=${#DPKG_BROKEN[@]}
+    if [ "$n" -gt 0 ]; then
+        list=$(printf '%s, ' "${DPKG_BROKEN[@]:0:6}")
+        list=${list%, }
+        [ "$n" -le 6 ] || list+=" and $((n - 6)) more"
+    fi
+    local fpm
+    fpm=$(printf '%s, ' "${DPKG_BROKEN_FPM[@]}")
+    fpm=${fpm%, }
+    printf 'An earlier apt or dpkg run was interrupted%s. apt cannot install anything until that is finished. Fix: sudo DEBIAN_FRONTEND=noninteractive dpkg --configure -a --force-confold (it completes the setup of those packages and keeps your config files%s), then run the installer again.' \
+        "${list:+; not finished: $list}" \
+        "${fpm:+; it also restarts $fpm, so the sites they serve pause for a moment}"
+}
+
+# The title of the packages step: what apt will do, or why it will not run.
+packages_title() {
+    needed_packages
+    dpkg_health
+    if [ "${#MISSING_PKGS[@]}" -eq 0 ]; then
+        printf 'System packages (PHP %s): all present, apt not needed' "$PHP_VERSION"
+    elif dpkg_needs_fix; then
+        printf 'Installing system packages (PHP %s): stops here until dpkg is repaired (see the dpkg/apt check)' "$PHP_VERSION"
+    elif [ "${#MISSING_PKGS[@]}" -le 4 ]; then
+        printf 'Installing system packages (PHP %s): %s' "$PHP_VERSION" "${MISSING_PKGS[*]}"
+    else
+        printf 'Installing system packages (PHP %s): %d to install' "$PHP_VERSION" "${#MISSING_PKGS[@]}"
+    fi
 }
 
 # ---------------------------------------------------------------- choosing the mode
@@ -1689,15 +1968,11 @@ ask_install_dir() {
 }
 
 ask_php() {
-    ui_input "PHP version" "Leave empty for the default ($(PHP_CHOICE='' pick_php_label)). Another version must be available from your apt sources (e.g. the ondrej/php PPA)." "$PHP_CHOICE" v_php || return 1
+    local auto
+    auto=$(PHP_CHOICE='' php_resolve; printf '%s, %s' "$PHP_VERSION" "$PHP_SOURCE_DETAIL")
+    ui_input "PHP version" "Leave empty for automatic ($auto). Another version must be available from your apt sources (e.g. the ondrej/php PPA)." "$PHP_CHOICE" v_php || return 1
     PHP_CHOICE=$UI_REPLY
-}
-
-pick_php_label() {
-    local installed
-    installed=$( (dpkg-query -W -f='${db:Status-Abbrev} ${Package}\n' 'php*-fpm' 2>/dev/null || true) \
-        | awk '$1 == "ii" {print $2}' | sed -n 's/^php\([0-9][0-9]*\.[0-9][0-9]*\)-fpm$/\1/p' | sort -V | tail -n 1)
-    printf '%s' "${installed:-$DISTRO_PHP}"
+    PHP_CHOICE_SRC="your choice"
 }
 
 ask_source() {
@@ -1850,7 +2125,7 @@ install_rows() {
     row priv "Privileged scans" "$PRIV_MODE"
     row extras "Optional parts" "provisioning: $PROVISIONING, tailnet listener: $TAILNET"
     row install_dir "Install directory" "$INSTALL_DIR"
-    row php "PHP" "${PHP_CHOICE:-$(pick_php_label) (default)}"
+    row php "PHP" "$(php_row)"
     row source "Code source" "$(source_label)"
 }
 
@@ -1871,13 +2146,24 @@ edit_install_dir() {
         INSTALL_DIR=$before
     fi
 }
-edit_php() { ask_php; }
+edit_php() {
+    if [ "$FRESH" = "0" ]; then
+        php_resolve
+        ui_yesno "Switch PHP?" "ROXIPAM runs on PHP ${PHP_SERVING:-$PHP_VERSION} (${PHP_SERVING_DETAIL:-$PHP_SOURCE_DETAIL}). An upgrade or repair keeps it.
+
+Switching installs the new PHP if needed, points the systemd units (and the nginx site, when the installer manages it) at it, and restarts the services. A site set up by hand keeps its nginx config: change its fastcgi_pass yourself. The old PHP keeps running for anything else that uses it.
+
+Only switch on purpose." n "Switch" "Keep" || return 0
+    fi
+    ask_php
+}
 edit_source() { ask_source; }
 
 upgrade_rows() {
     row from "Installed" "${DETECT_COMMIT:-unknown version}${DETECT_SCHEMA_DB:+, schema v$DETECT_SCHEMA_DB}"
     row target "Upgrade to" "$(case "$RUN_SOURCE" in git) printf 'git %s @ %s' "$REPO" "$REF" ;; local) printf 'checkout %s' "$LOCAL_DIR" ;; tarball) printf '%s' "$TARBALL_URL" ;; *) printf 'the code already in place (no download)' ;; esac)"
     row backup "Database backup" "$([ "$OPT_NO_BACKUP" = 1 ] && echo "off (not recommended)" || echo "yes, to $OPT_BACKUP_DIR/ipam-backup-<time>/")"
+    row php "PHP" "$(php_row)"
     row force "Edited config files" "$([ "$OPT_FORCE_CONFIG" = 1 ] && echo "replace (old copies saved)" || echo "keep (a proposed copy is saved)")"
     [ "$ADOPTED" = "1" ] && row adopted "Note" "set up by hand: only code, deps and schema change"
     return 0
@@ -1908,6 +2194,7 @@ No keeps your edits and saves the installer's version under $PROPOSED_DIR/ for y
 repair_rows() {
     row priv "Privileged scans" "$PRIV_MODE"
     row extras "Optional parts" "provisioning: $PROVISIONING, tailnet listener: $TAILNET"
+    row php "PHP" "$(php_row)"
     row force "Edited config files" "$([ "$OPT_FORCE_CONFIG" = 1 ] && echo "replace (old copies saved)" || echo "keep (a proposed copy is saved)")"
     [ "$ADOPTED" = "1" ] && row adopted "Note" "set up by hand: its nginx site and units are only checked"
     return 0
@@ -1971,31 +2258,30 @@ Type $word to confirm." "" || cancelled
 
 install_packages() {
     export DEBIAN_FRONTEND=noninteractive NEEDRESTART_MODE=l NEEDRESTART_SUSPEND=1
-    apt-get update -qq
-    if ! apt-cache show "php$PHP_VERSION-fpm" >/dev/null 2>&1; then
-        die "php$PHP_VERSION-fpm is not available from your apt sources (choose another --php-version)"
+    needed_packages
+    if [ "${#MISSING_PKGS[@]}" -eq 0 ]; then
+        ok "all needed packages are installed; apt not needed"
+    else
+        info "to install: ${MISSING_PKGS[*]}"
+        dpkg_health
+        if dpkg_needs_fix; then
+            DPKG_STOP=1
+            die "$(dpkg_fix_text)"
+        fi
+        local apt_opts=(-o DPkg::Lock::Timeout=300)
+        [ -z "$DPKG_LOCK" ] || info "waiting up to 5 minutes for $DPKG_LOCK to release the dpkg lock"
+        apt-get "${apt_opts[@]}" update -qq
+        if ! apt-cache show "php$PHP_VERSION-fpm" >/dev/null 2>&1; then
+            die "php$PHP_VERSION-fpm is not available from your apt sources (choose another --php-version)"
+        fi
+        # --no-upgrade: never bump packages that are already installed (upgrades of
+        # nginx, MariaDB or PHP stay the admin's call).
+        apt-get "${apt_opts[@]}" install -y -q --no-upgrade --no-install-recommends "${MISSING_PKGS[@]}" >"$TMPD/apt.log" 2>&1 || {
+            tail -n 30 "$TMPD/apt.log" >&2
+            die "apt-get install failed"
+        }
+        ok "packages present"
     fi
-    local pkgs=(nginx "php$PHP_VERSION-fpm" "php$PHP_VERSION-cli" "php$PHP_VERSION-mysql" "php$PHP_VERSION-curl"
-                "php$PHP_VERSION-mbstring" "php$PHP_VERSION-xml"
-                nmap mtr-tiny iputils-ping git unzip curl ca-certificates rsync openssl libcap2-bin sudo certbot)
-    if command -v mysqld >/dev/null 2>&1 || command -v mariadbd >/dev/null 2>&1; then
-        info "MySQL/MariaDB server present"
-    elif [ "$DB_MODE" = "local" ]; then
-        pkgs+=(mariadb-server mariadb-client)
-    fi
-    if ! command -v mysqldump >/dev/null 2>&1 && ! command -v mariadb-dump >/dev/null 2>&1; then
-        pkgs+=(mariadb-client)
-    fi
-    case "$REPO" in
-        git@*|ssh://*) pkgs+=(openssh-client) ;;
-    esac
-    # --no-upgrade: never bump packages that are already installed (upgrades of
-    # nginx, MariaDB or PHP stay the admin's call).
-    apt-get install -y -q --no-upgrade --no-install-recommends "${pkgs[@]}" >"$TMPD/apt.log" 2>&1 || {
-        tail -n 30 "$TMPD/apt.log" >&2
-        die "apt-get install failed"
-    }
-    ok "packages present"
 
     local ext missing=()
     for ext in pdo_mysql mysqli sockets curl mbstring json pcntl posix sodium simplexml ctype; do
@@ -3002,12 +3288,14 @@ upgrade_banner() {
         tarball) info "Code: $TARBALL_URL" ;;
         inplace) info "Code: already in place (running from the install dir; no download)" ;;
     esac
+    info "PHP: $PHP_VERSION, $PHP_SOURCE_DETAIL"
+    if [ -n "$PHP_NOTE" ]; then info "PHP: NOTE: $PHP_NOTE"; fi
 }
 
 # Fresh install, or upgrade of an existing one (the historical behaviour of a re-run).
 run_install() {
     MANAGED_UNIT_NEW=0
-    phase "Installing system packages (PHP $PHP_VERSION)" install_packages
+    phase "$(packages_title)" install_packages
 
     if [ "$FRESH" = "0" ]; then
         if [ "$DB_MODE" = "local" ] && [ "$MANAGED" = "1" ] && [ "$DB_READY" != "1" ]; then
@@ -3087,7 +3375,7 @@ run_repair() {
     MANAGED_UNIT_NEW=0
     SITE_MODE=app
     PRIV_EXPLICIT=1
-    phase "Checking system packages (PHP $PHP_VERSION)" install_packages
+    phase "$(packages_title)" install_packages
     phase "Reinstalling PHP dependencies" composer_install
     phase "Checking .env" check_env_and_url
     phase "Setting file permissions" fix_permissions

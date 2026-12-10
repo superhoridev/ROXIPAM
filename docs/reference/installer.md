@@ -85,6 +85,8 @@ type the domain.
 | Disk space (install dir's filesystem) | ≥ 3 GB free | < 3 GB | < 1 GB (soft, fresh installs only) |
 | Port 80 | free, or nginx | `ss` missing | another program (soft, fresh installs only) |
 | Port 443 | free, or nginx | another program | |
+| PHP | info: the version this run uses and where it came from (see [Which PHP](#which-php)) | a saved answer that disagrees with the PHP serving the app, or `--php-version` switching an existing install | |
+| dpkg/apt | no half-configured packages, dpkg lock free | half-configured packages when no package is missing (apt is not called), or the dpkg lock is held | half-configured packages or an interrupted dpkg run when packages are missing (soft on fresh installs; on existing installs it warns and the run stops before apt) |
 | Domain DNS | A/AAAA points at a local address, or at this server's public address (NAT) | does not resolve, or points elsewhere | never |
 | Existing install | info: commit, schema version, how it was set up | schema in the DB differs from the code's | |
 
@@ -98,6 +100,40 @@ for this server's public address, which covers 1:1 NAT (Oracle Cloud, AWS
 Elastic IPs) and home routers. Set `ROXIPAM_PUBLIC_IP=203.0.113.10` to skip
 that lookup. A mismatch is only a warning. On a Quick install it leaves HTTPS
 off, and you can turn it on from the summary screen.
+
+The **dpkg/apt check** looks for packages an interrupted `apt` or `dpkg` run
+left unpacked, half-configured or with triggers pending (`iU`, `iF`, `it` …
+in `dpkg -l`), for an interrupted dpkg journal, and for another program
+holding the dpkg lock. apt cannot install anything until the first two are
+finished, so the installer never starts apt then: the packages step stops
+before it, with nothing changed, and tells you to run
+
+```bash
+sudo DEBIAN_FRONTEND=noninteractive dpkg --configure -a --force-confold
+```
+
+That finishes the interrupted setup, keeps your config files and restarts
+the PHP-FPM services it configures (a short pause for the sites they serve).
+The installer never runs it for you. A held lock only warns: apt waits up
+to 5 minutes for it. On an upgrade or repair where every package ROXIPAM
+needs is already installed and configured, apt is not called at all.
+
+### Which PHP
+
+| Order | Source | Used for |
+|-------|--------|----------|
+| 1 | `--php-version`, or a version picked on the summary screen | any run |
+| 2 | the saved answer (`PHP_VERSION` in `install.conf` or `--answers`) | any run; on an existing install only when it matches the PHP serving the app |
+| 3 | the `fastcgi_pass` socket in the nginx site(s) whose `root` is the install dir (`unix:/run/php/phpX.Y-fpm.sock`, or a custom socket matched to its pool in `/etc/php/X.Y/fpm/pool.d/`) | existing installs |
+| 4 | the running `phpX.Y-fpm` whose pool mentions the install dir, else the newest running one with a `www-data` pool | existing installs |
+| 5 | the newest `phpX.Y-fpm` package dpkg has unpacked (`ii`, `iU`, `it`, `iF`, `hi` …) whose `/usr/sbin/php-fpmX.Y` exists | any run |
+| 6 | the distribution's PHP: 8.1 (Ubuntu 22.04), 8.3 (Ubuntu 24.04), 8.2 (Debian 12) | fresh installs (an existing install falls back to it only when nothing above finds one) |
+
+An upgrade or repair never switches PHP on its own: other PHP versions on the
+box (say one serving another site) are left alone. Switching needs
+`--php-version` or the PHP line of the summary screen, which warns first.
+The pre-flight list, the summary screen and `--dry-run` show the version and
+its source, e.g. `8.3 (source: nginx /etc/nginx/sites-enabled/ipam)`.
 
 ## Options
 
@@ -128,7 +164,7 @@ Run `bash install.sh --help` for the same list.
 | Option | Default | Meaning |
 |--------|---------|---------|
 | `--install-dir DIR` | `/var/www/ipam` | Where the app lives. |
-| `--php-version X.Y` | installed `phpX.Y-fpm`, else 8.1 (22.04), 8.3 (24.04), 8.2 (Debian 12) | PHP to use; must be ≥ 8.1 and available from apt. |
+| `--php-version X.Y` | the PHP serving an existing install, else an installed `phpX.Y-fpm`, else 8.1 (22.04), 8.3 (24.04), 8.2 (Debian 12); see [Which PHP](#which-php) | PHP to use; must be ≥ 8.1 and available from apt. On an existing install it switches the app to that version. |
 | `--no-backup` | off | Skip the database dump before an upgrade or uninstall. |
 | `--backup-dir DIR` | `/root` | Parent of `ipam-backup-<UTC time>/`. |
 
@@ -265,7 +301,7 @@ Other non-zero codes are the exit status of a command that failed unexpectedly.
 
 ## What the installer changes on the system
 
-### Packages (apt, `--no-upgrade`: installed packages are never upgraded)
+### Packages (apt, `--no-upgrade`: installed packages are never upgraded; only missing ones are installed, and apt is skipped when none is)
 
 `nginx`, `phpX.Y-fpm`, `phpX.Y-cli`, `phpX.Y-mysql`, `phpX.Y-curl`,
 `phpX.Y-mbstring`, `phpX.Y-xml`, `nmap`, `mtr-tiny`, `iputils-ping`, `git`,
