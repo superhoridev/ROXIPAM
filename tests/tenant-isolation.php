@@ -28,6 +28,11 @@ declare(strict_types=1);
  * unmaps domains, promotes and demotes (never the last), edits system settings apart from tenant
  * settings, and moves a subnet A -> B: conflicts are listed, the dry run changes nothing, the
  * commit matches the preview, and every row either tenant keeps is unchanged.
+ * Hardening: X-Forwarded-For counts only from TRUSTED_PROXIES; sign-in failures lock per
+ * username+address and per address, never per username alone (a soft, audited signal instead),
+ * for passwords, TOTP codes and passkeys; every state-changing route refuses cross-site requests
+ * and cookie API writes without X-Requested-With, and the forms refuse posts without the token;
+ * /api/auth/me answers API keys; the removed /admin pages redirect and sign nobody in.
  *
  * Every route needs an entry in the case table below, so a new route without an isolation case
  * fails the run. It refuses to touch a database that already has tables.
@@ -349,6 +354,7 @@ $serverEnv = [
     'DEPLOY_SECRET_KEY' => base64_encode(random_bytes(32)),
     'APP_KEY' => $appKey,
     'VIRTUALIZOR_VERIFY_TLS' => 'false',
+    'TRUSTED_PROXIES' => '127.0.0.3',
 ];
 $envPrefix = '';
 foreach ($serverEnv as $k => $v) {
@@ -371,8 +377,10 @@ for ($i = 0; $i < 50 && !@fsockopen('127.0.0.1', $port); $i++) {
 }
 
 /**
- * One HTTP request. $who: null (anonymous), ['session' => cookie] or ['key' => raw key].
- * A body is sent as JSON, or form-encoded when it is ['__form' => [...]].
+ * One HTTP request. $who: null (anonymous), ['session' => cookie] or ['key' => raw key], plus
+ * optionally 'host', 'from' (a 127.0.0.0/8 source address, so the app sees another REMOTE_ADDR),
+ * 'headers' (extra header lines), 'xhr' => false (a session request without X-Requested-With)
+ * and 'base' (another server). A body is sent as JSON, or form-encoded when it is ['__form' => [...]].
  *
  * @return array{status: int, body: string, headers: array<string>}
  */
@@ -393,7 +401,12 @@ $http = static function (string $method, string $path, ?array $body = null, ?arr
     }
     if (isset($who['session'])) {
         $headers[] = 'Cookie: ' . $who['session'];
-        $headers[] = 'X-Requested-With: XMLHttpRequest';
+        if (($who['xhr'] ?? true) !== false) {
+            $headers[] = 'X-Requested-With: XMLHttpRequest';
+        }
+    }
+    foreach ($who['headers'] ?? [] as $line) {
+        $headers[] = $line;
     }
     if (isset($who['key'])) {
         $headers[] = 'X-Api-Key: ' . $who['key'];
@@ -404,8 +417,8 @@ $http = static function (string $method, string $path, ?array $body = null, ?arr
     $ctx = stream_context_create(['http' => [
         'method' => $method, 'header' => implode("\r\n", $headers), 'content' => $content,
         'ignore_errors' => true, 'timeout' => $timeout, 'follow_location' => 0,
-    ]]);
-    $resp = @file_get_contents($base . $path, false, $ctx);
+    ]] + (isset($who['from']) ? ['socket' => ['bindto' => $who['from'] . ':0']] : []));
+    $resp = @file_get_contents(($who['base'] ?? $base) . $path, false, $ctx);
     $h = $http_response_header ?? [];
     $status = 0;
     foreach ($h as $line) {
@@ -733,11 +746,7 @@ $cases = [
 
     'GET /admin' => [['GET', '/admin', null, 'any']],
     'GET /admin/login' => [['GET', '/admin/login', null, 'any']],
-    'POST /admin/login' => [['POST', '/admin/login', ['__form' => ['username' => $b['usernames']['operator'], 'password' => 'wrong-password']], 'any']],
-    'POST /admin/logout' => 'anon',
     'GET /admin/branding' => [['GET', '/admin/branding', null, 'any']],
-    'POST /admin/branding/reset' => 'anon',
-    'POST /admin/branding' => 'anon',
 
     'GET /logo.png' => [['GET', '/logo.png', null, 'any']],
     'GET /favicon.ico' => [['GET', '/favicon.ico', null, 'any']],
@@ -782,7 +791,7 @@ foreach ($order as $route) {
     $before = $write ? $checksum($tidB) : null;
     foreach ($list as [$method, $path, $body, $expect]) {
         foreach ($identities as $label => $who) {
-            if (in_array($route, ['POST /api/auth/login', 'POST /admin/login', 'POST /login'], true)) {
+            if (in_array($route, ['POST /api/auth/login', 'POST /login'], true)) {
                 $q('DELETE FROM auth_throttle');
             }
             $stream = str_ends_with(parse_url($path, PHP_URL_PATH) ?: '', '/stream');
@@ -806,12 +815,8 @@ foreach ($order as $route) {
 fwrite(STDOUT, "   {$requests} requests\n");
 $q('DELETE FROM auth_throttle');
 
-// Anonymous-only routes, run last because they end sessions or reset branding.
+// Logout, run last because it ends the session.
 $before = $checksum($tidB);
-foreach ([['POST', '/admin/logout', null], ['POST', '/admin/branding/reset', ['__form' => []]], ['POST', '/admin/branding', ['__form' => ['site_name' => 'x']]]] as [$m, $p, $bd]) {
-    $r = $http($m, $p, $bd, null);
-    $ok($r['status'] > 0 && $r['status'] < 500 && $leak($r['body']) === null, "anonymous {$m} {$p}: status {$r['status']}");
-}
 $throwaway = ['session' => (string) $login($A['usernames']['viewer'])];
 $r = $http('POST', '/api/auth/logout', null, $throwaway);
 $ok($r['status'] === 200, "POST /api/auth/logout: status {$r['status']}");
@@ -847,8 +852,6 @@ foreach ([[$A['usernames']['viewer'], $bHost], [$B['usernames']['viewer'], $aHos
 }
 $ok((int) $q("SELECT COUNT(*) FROM audit_log WHERE tenant_id IS NULL AND action = 'auth.login_wrong_domain'")->fetchColumn() === 4, 'each wrong-domain login is a platform audit event');
 $ok((int) $q("SELECT COUNT(*) FROM audit_log WHERE tenant_id = ? AND action = 'auth.login_failed' AND details LIKE 'Wrong domain%'", [$tidB])->fetchColumn() === 2, "and a failed login in the user's own tenant");
-$r = $http('POST', '/admin/login', ['__form' => ['username' => $A['usernames']['admin'], 'password' => PASSWORD]], ['host' => $bHost]);
-$ok($r['status'] === 200 && str_contains($r['body'], 'Invalid credentials or not an admin.'), "the legacy /admin/login refuses A's admin at {$bHost} with its generic error");
 $q('DELETE FROM auth_throttle');
 
 $viewerA = $identities['viewer/session'];
@@ -1682,7 +1685,7 @@ for ($i = 0; $i < 5; $i++) {
     $r = $http('POST', '/api/auth/login', ['username' => $B['usernames']['operator'], 'password' => 'not-the-password']);
 }
 $r = $http('POST', '/api/auth/login', ['username' => $B['usernames']['operator'], 'password' => PASSWORD], ['host' => $bHost]);
-$ok($r['status'] === 429, "five wrong passwords lock the username, also at its own host ({$r['status']})");
+$ok($r['status'] === 429, "five wrong passwords lock the username at that address, also at its own host ({$r['status']})");
 $ok((int) $q("SELECT COUNT(*) FROM audit_log WHERE tenant_id = ? AND action = 'auth.login_locked'", [$tidB])->fetchColumn() === $before + 1, "the lock is audited once, in the user's own tenant");
 $q('DELETE FROM auth_throttle');
 $r = $http('POST', '/login', ['__form' => ['csrf' => 'x', 'username' => $B['usernames']['viewer'], 'password' => PASSWORD]], null);
@@ -1699,6 +1702,179 @@ $r = $http('POST', '/login', ['__form' => ['csrf' => $m[1] ?? '', 'username' => 
 $ok($r['status'] === 303 && in_array('Location: /', $r['headers'], true), "a form sign-in redirects with 303 ({$r['status']})");
 $r = $http('POST', '/login', ['__form' => ['csrf' => 'forged', 'username' => $A['usernames']['viewer'], 'password' => PASSWORD]], null);
 $ok($r['status'] === 400, "a form sign-in without the CSRF token is refused ({$r['status']})");
+$q('DELETE FROM auth_throttle');
+
+// ---------------------------------------------------------------------------------------------
+$step('Hardening: client address, sign-in throttling, CSRF on every state-changing route, /api/auth/me with a key, /admin redirects');
+$q('DELETE FROM auth_throttle');
+$viewerName = $A['usernames']['viewer'];
+$loginIp = static function (?string $from, ?string $xff, array $extra = []) use ($http, $q, $viewerName, $tidA): array {
+    $who = $extra + ($from !== null ? ['from' => $from] : []) + ($xff !== null ? ['headers' => ['X-Forwarded-For: ' . $xff]] : []);
+    $r = $http('POST', '/api/auth/login', ['username' => $viewerName, 'password' => PASSWORD], $who ?: null);
+    $ip = $q("SELECT JSON_VALUE(details, '$.ip') FROM audit_log WHERE tenant_id = ? AND action = 'auth.login' AND target = ? ORDER BY id DESC LIMIT 1", [$tidA, $viewerName])->fetchColumn();
+    return [$r['status'], (string) $ip];
+};
+
+// X-Forwarded-For: ignored unless the connection comes from TRUSTED_PROXIES (127.0.0.3 here).
+[$st, $ip] = $loginIp(null, '203.0.113.9');
+$ok($st === 200 && $ip === '127.0.0.1', "X-Forwarded-For from an untrusted peer does not change the recorded address ({$st} {$ip})");
+[$st, $ip] = $loginIp('127.0.0.3', '198.51.100.7, 203.0.113.9');
+$ok($st === 200 && $ip === '203.0.113.9', "from a trusted proxy the right-most untrusted X-Forwarded-For entry is the client ({$st} {$ip})");
+[$st, $ip] = $loginIp('127.0.0.3', '198.51.100.7, 127.0.0.3');
+$ok($st === 200 && $ip === '198.51.100.7', "trusted hops in X-Forwarded-For are skipped ({$st} {$ip})");
+[$st, $ip] = $loginIp('127.0.0.3', 'not-an-address');
+$ok($st === 200 && $ip === '127.0.0.3', "a garbage X-Forwarded-For from a trusted proxy falls back to the proxy ({$st} {$ip})");
+
+$plainPort = $port + 1;
+$plainEnv = $envPrefix . 'TRUSTED_PROXIES= ';
+$plainLog = sys_get_temp_dir() . '/roxipam-isolation-plain-' . getmypid() . '.log';
+$plain = proc_open(
+    'exec env ' . $plainEnv . escapeshellarg(PHP_BINARY) . ' -S 127.0.0.1:' . $plainPort . ' -t public public/index.php',
+    [0 => ['file', '/dev/null', 'r'], 1 => ['file', $plainLog, 'a'], 2 => ['file', $plainLog, 'a']],
+    $plainPipes,
+    $root
+);
+for ($i = 0; $i < 50 && !@fsockopen('127.0.0.1', $plainPort); $i++) {
+    usleep(100_000);
+}
+[$st, $ip] = $loginIp('127.0.0.3', '203.0.113.9', ['base' => "http://127.0.0.1:{$plainPort}"]);
+$ok($st === 200 && $ip === '127.0.0.3', "without TRUSTED_PROXIES even that peer's X-Forwarded-For is ignored ({$st} {$ip})");
+proc_terminate($plain);
+@unlink($plainLog);
+$q('DELETE FROM auth_throttle');
+
+// Password step: an attacker address cannot lock the user out of another address.
+$opName = $A['usernames']['operator'];
+$try = static fn (string $from, string $password, string $user = '') => $http('POST', '/api/auth/login', ['username' => $user !== '' ? $user : $opName, 'password' => $password], ['from' => $from]);
+$lockedBefore = (int) $q("SELECT COUNT(*) FROM audit_log WHERE tenant_id = ? AND action = 'auth.login_locked'", [$tidA])->fetchColumn();
+for ($i = 0; $i < 5; $i++) {
+    $try('127.0.0.2', 'not-the-password');
+}
+$ok($try('127.0.0.2', PASSWORD)['status'] === 429, 'five failures lock the username at the attacker address, even with the right password');
+$ok($try('127.0.0.1', PASSWORD)['status'] === 200, 'the same user still signs in from another address');
+$ok((int) $q("SELECT COUNT(*) FROM audit_log WHERE tenant_id = ? AND action = 'auth.login_locked' AND JSON_VALUE(details, '$.by') = 'username+address' AND JSON_VALUE(details, '$.ip') = '127.0.0.2'", [$tidA])->fetchColumn() === 1
+    && (int) $q("SELECT COUNT(*) FROM audit_log WHERE tenant_id = ? AND action = 'auth.login_locked'", [$tidA])->fetchColumn() === $lockedBefore + 1, 'the username+address lock is audited once with the attacker address');
+for ($i = 0; $i < 4; $i++) {
+    $try('127.0.0.4', 'not-the-password');
+}
+$ok((int) $q("SELECT COUNT(*) FROM audit_log WHERE tenant_id = ? AND action = 'auth.login_suspicious' AND target = ?", [$tidA, $opName])->fetchColumn() === 0, 'nine failures across addresses raise no signal yet');
+$t0 = microtime(true);
+$r = $try('127.0.0.5', 'not-the-password');
+$ok($r['status'] === 401 && (int) $q("SELECT COUNT(*) FROM audit_log WHERE tenant_id = ? AND action = 'auth.login_suspicious' AND target = ?", [$tidA, $opName])->fetchColumn() === 1, "the tenth failure from any address is audited as auth.login_suspicious ({$r['status']})");
+$ok(microtime(true) - $t0 >= 0.9, 'and failures for that username are then answered after a delay');
+$ok($try('127.0.0.1', PASSWORD)['status'] === 200, 'the soft signal never locks the user out of a clean address');
+$ok($try('127.0.0.5', PASSWORD)['status'] === 200, 'nor out of an address below its own limit');
+$q('DELETE FROM auth_throttle');
+
+// Password step: the looser per-address limit across usernames.
+for ($i = 0; $i < 30; $i++) {
+    $try('127.0.0.6', 'not-the-password', "nobody-{$i}");
+}
+$ok($try('127.0.0.6', PASSWORD)['status'] === 429, '30 failures across usernames lock the address, even for a real user with the right password');
+$ok($try('127.0.0.1', PASSWORD)['status'] === 200, 'other addresses are not affected');
+$ok((int) $q("SELECT COUNT(*) FROM audit_log WHERE tenant_id IS NULL AND action = 'auth.login_locked' AND JSON_VALUE(details, '$.by') = 'address'")->fetchColumn() >= 1, 'the address lock is audited');
+$q('DELETE FROM auth_throttle');
+
+// TOTP step: the same per user+address lock, and a clean address still completes it.
+$totpSecret = Totp::generateSecret();
+$q('DELETE FROM user_totp WHERE user_id = ?', [$A['mfa_user']]);
+$q('INSERT INTO user_totp (tenant_id, user_id, secret_enc, enabled_at) VALUES (?, ?, ?, UTC_TIMESTAMP())', [$tidA, $A['mfa_user'], AppKey::seal($totpSecret, 'totp:' . $A['mfa_user'])]);
+$r = $http('POST', '/api/auth/login', ['username' => $mfaName, 'password' => PASSWORD]);
+$pending = ['session' => (string) $cookieOf($r)];
+$ok((json_decode($r['body'], true)['two_factor_required'] ?? false) === true, 'the re-seeded TOTP user gets the second step');
+for ($i = 0; $i < 5; $i++) {
+    $r = $http('POST', '/api/auth/2fa', ['code' => '000000'], $pending + ['from' => '127.0.0.2']);
+}
+$ok($r['status'] === 429 && $http('POST', '/api/auth/2fa', ['code' => Totp::code($totpSecret, Totp::step())], $pending + ['from' => '127.0.0.2'])['status'] === 429, 'five wrong codes lock the code step at that address, right code included');
+$r = $http('POST', '/api/auth/2fa', ['code' => Totp::code($totpSecret, Totp::step())], $pending + ['from' => '127.0.0.1']);
+$ok($r['status'] === 200, "another address completes the same sign-in ({$r['status']} " . trim($r['body']) . ')');
+$ok((int) $q("SELECT COUNT(*) FROM audit_log WHERE tenant_id = ? AND action = 'auth.2fa_locked' AND JSON_VALUE(details, '$.by') = 'user+address' AND JSON_VALUE(details, '$.ip') = '127.0.0.2'", [$tidA])->fetchColumn() === 1, 'the code-step lock is audited with by=user+address');
+$q('DELETE FROM user_totp WHERE user_id = ?', [$A['mfa_user']]);
+$q('DELETE FROM auth_throttle');
+
+// Passkeys: failures with a known passkey lock per user+address only.
+$pkCred = rtrim(strtr(base64_encode(random_bytes(32)), '+/', '-_'), '=');
+$q('INSERT INTO webauthn_credentials (tenant_id, user_id, credential_id, user_handle, rp_id, name, public_key, sign_count, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, 0, UTC_TIMESTAMP())',
+    [$tidA, $A['mfa_user'], $pkCred, 'handle-hardening', 'localhost', 'hardening passkey', "-----BEGIN PUBLIC KEY-----\nAAAA\n-----END PUBLIC KEY-----"]);
+$passkeyTry = static function (string $from) use ($http, $port, $cookieOf, $pkCred): int {
+    $who = ['host' => 'localhost:' . $port, 'from' => $from, 'session' => 'roxy_ipam_sid=pk' . bin2hex(random_bytes(8))];
+    $r = $http('POST', '/api/auth/passkey/options', null, $who);
+    $who['session'] = (string) ($cookieOf($r) ?? $who['session']);
+    $challenge = json_decode($r['body'], true)['publicKey']['challenge'] ?? '';
+    $cd = rtrim(strtr(base64_encode(json_encode(['type' => 'webauthn.get', 'challenge' => $challenge, 'origin' => 'http://localhost:' . $port])), '+/', '-_'), '=');
+    return $http('POST', '/api/auth/passkey/login', ['id' => $pkCred, 'clientDataJSON' => $cd, 'authenticatorData' => 'AAAA', 'signature' => 'AAAA'], $who)['status'];
+};
+for ($i = 0; $i < 5; $i++) {
+    $passkeyTry('127.0.0.2');
+}
+$ok($passkeyTry('127.0.0.2') === 429, 'five failed assertions for one passkey lock it at that address');
+$ok($passkeyTry('127.0.0.1') === 401, 'the same passkey is not locked at another address (a bad signature is still refused)');
+$ok((int) $q("SELECT COUNT(*) FROM audit_log WHERE tenant_id = ? AND action = 'auth.passkey_failed' AND JSON_VALUE(details, '$.by') = 'user+address'", [$tidA])->fetchColumn() === 1, 'the passkey lock is audited in the owner tenant');
+$q('DELETE FROM webauthn_credentials WHERE credential_id = ?', [$pkCred]);
+$q('DELETE FROM auth_throttle');
+
+// CSRF: every state-changing route refuses a cross-site request, and every cookie-authenticated
+// API write without X-Requested-With; the server-rendered forms refuse a post without the token.
+$adminCookie = ['session' => (string) $login($A['usernames']['admin'])];
+$beforeA = $checksum($tidA);
+$beforeB = $checksum($tidB);
+$concrete = static fn (string $pattern): string => (string) preg_replace(['/\(\\\\d\+\)/', '/\([^)]*\)/'], ['987654', 'x'], $pattern);
+$writes = array_values(array_filter(array_keys($routes), static fn (string $r): bool => !str_starts_with($r, 'GET ')));
+$ok(count($writes) > 90, 'the route table lists the state-changing routes (' . count($writes) . ')');
+foreach ($writes as $route) {
+    [$method, $pattern] = explode(' ', $route, 2);
+    $path = $concrete($pattern);
+    $form = !str_starts_with($pattern, '/api/');
+    $body = $form ? ['__form' => ['x' => '1']] : ['x' => 1];
+    $r = $http($method, $path, $body, $adminCookie + ['headers' => ['Origin: https://evil.example']]);
+    $ok($r['status'] === 403 && str_contains($r['body'], 'Cross-site request refused'), "{$route}: a foreign Origin is refused ({$r['status']})");
+    $r = $http($method, $path, $body, $adminCookie + ['headers' => ['Origin: null']]);
+    $ok($r['status'] === 403, "{$route}: Origin null is refused ({$r['status']})");
+    $r = $http($method, $path, $body, $adminCookie + ['headers' => ['Sec-Fetch-Site: cross-site']]);
+    $ok($r['status'] === 403, "{$route}: Sec-Fetch-Site cross-site is refused ({$r['status']})");
+    if (str_starts_with($pattern, '/api/agent/')) {
+        $r = $http($method, $path, ['x' => 1], $adminCookie);
+        $ok($r['status'] === 401, "{$route}: a session cookie does not authenticate an agent route ({$r['status']})");
+    } elseif (!$form) {
+        $r = $http($method, $path, $body, $adminCookie + ['xhr' => false]);
+        $ok($r['status'] === 403 && str_contains($r['body'], 'Direct API access is not allowed'), "{$route}: a cookie request without X-Requested-With is refused ({$r['status']})");
+    } else {
+        $page = $http('GET', $pattern === '/setup' ? '/login' : $pattern, null, null);
+        $formCookie = ['session' => (string) ($cookieOf($page) ?? '')];
+        $r = $http($method, $path, ['__form' => ['username' => $A['usernames']['admin'], 'password' => PASSWORD, 'code' => '000000']], $formCookie + ['xhr' => false]);
+        $ok(in_array($r['status'], [302, 303, 400, 403], true) && $cookieOf($r) === null, "{$route}: a form post without the CSRF token is refused ({$r['status']})");
+        if ($formCookie['session'] !== '') {
+            $ok($http('GET', '/api/auth/me', null, $formCookie)['status'] === 401, "{$route}: and signs nobody in");
+        }
+    }
+}
+$ok($beforeA === $checksum($tidA) && $beforeB === $checksum($tidB), 'the refused requests changed no row of either tenant: ' . $diff($beforeA, $checksum($tidA)) . ' ' . $diff($beforeB, $checksum($tidB)));
+$r = $http('PUT', '/api/settings', ['alert_subnet_threshold' => '82'], $adminCookie + ['headers' => ['Origin: ' . $base, 'Sec-Fetch-Site: same-origin']]);
+$ok($r['status'] === 200, "a same-origin write with X-Requested-With passes ({$r['status']} " . substr(trim($r['body']), 0, 120) . ')');
+$r = $http('PUT', '/api/settings', ['alert_subnet_threshold' => '83'], ['key' => $A['keys']['admin']]);
+$ok($r['status'] === 200, "an API-key write needs no browser headers ({$r['status']})");
+
+// /api/auth/me answers for an API key: the key's user and tenant.
+$aSlug = (string) $q('SELECT slug FROM tenants WHERE id = ?', [$tidA])->fetchColumn();
+$r = $http('GET', '/api/auth/me', null, ['key' => $A['keys']['operator']]);
+$me = json_decode($r['body'], true) ?: [];
+$ok($r['status'] === 200 && ($me['username'] ?? null) === $A['usernames']['operator'] && ($me['role'] ?? null) === 'operator' && ($me['tenant']['slug'] ?? null) === $aSlug && ($me['home_tenant_id'] ?? null) === $tidA && ($me['auth'] ?? null) === 'api_key', '/api/auth/me with an API key returns the key user and tenant: ' . trim($r['body']));
+$ok($http('GET', '/api/auth/me', null, ['key' => 'rxk_not-a-key'])['status'] === 401, '/api/auth/me with an unknown key is 401');
+$ok($http('GET', '/api/auth/me', null, ['key' => $A['keys']['viewer'], 'host' => $bHost])['status'] === 403, "/api/auth/me with A's key at B's host is 403");
+$ok((json_decode($http('GET', '/api/auth/me', null, $adminCookie)['body'], true)['auth'] ?? null) === 'session', '/api/auth/me with a session says so');
+
+// The legacy /admin panel is gone: its pages redirect, and nothing there signs anyone in.
+foreach (['/admin' => '/branding', '/admin/login' => '/login', '/admin/branding' => '/branding'] as $from => $to) {
+    $r = $http('GET', $from, null, null);
+    $ok($r['status'] === 301 && in_array('Location: ' . $to, $r['headers'], true), "GET {$from} is a 301 to {$to} ({$r['status']})");
+}
+$loginsBefore = (int) $q("SELECT COUNT(*) FROM audit_log WHERE action = 'auth.login'")->fetchColumn();
+$r = $http('POST', '/admin/login', ['__form' => ['username' => $A['usernames']['admin'], 'password' => PASSWORD]], null);
+$ok($r['status'] === 404 && $cookieOf($r) === null || ($cookieOf($r) !== null && $http('GET', '/api/auth/me', null, ['session' => (string) $cookieOf($r)])['status'] === 401), "POST /admin/login with the right password does not authenticate ({$r['status']})");
+$ok((int) $q("SELECT COUNT(*) FROM audit_log WHERE action = 'auth.login'")->fetchColumn() === $loginsBefore, 'and records no sign-in');
+foreach (['/admin/logout', '/admin/branding', '/admin/branding/reset'] as $gone) {
+    $ok($http('POST', $gone, ['__form' => ['site_name' => 'x']], $adminCookie)['status'] === 404, "POST {$gone} no longer exists");
+}
 $q('DELETE FROM auth_throttle');
 
 // ---------------------------------------------------------------------------------------------

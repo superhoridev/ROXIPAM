@@ -153,8 +153,26 @@ final class ScanProfile
         $args[] = $p['host_timeout'] . 'm';
         $args[] = '--max-retries';
         $args[] = (string) $p['max_retries'];
+        if (isset($p['max_rate'])) {
+            $args[] = '--max-rate';
+            $args[] = (string) $p['max_rate'];
+        }
 
         return array_merge($args, $targets);
+    }
+
+    /**
+     * The profile slowed down for a retry after the target blocked or rate-limited the first run,
+     * like the built-in scan types' stealth retry: at most -T2, 10 packets a second, one retry and
+     * version intensity 1. Ports, technique and detection options stay as the user chose them.
+     */
+    public static function stealthy(array $p): array
+    {
+        $p['timing'] = (string) min((int) $p['timing'], 2);
+        $p['max_retries'] = min((int) $p['max_retries'], 1);
+        $p['version_intensity'] = min((int) $p['version_intensity'], 1);
+        $p['max_rate'] = 10;
+        return $p;
     }
 
     public static function describe(array $p): string

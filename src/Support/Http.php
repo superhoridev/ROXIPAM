@@ -36,22 +36,84 @@ final class Http
         return $_SERVER[$key] ?? null;
     }
 
+    /**
+     * The client address: REMOTE_ADDR, unless the connection comes from a proxy listed in
+     * TRUSTED_PROXIES (comma-separated addresses or CIDRs, IPv4 or IPv6; empty by default). Then
+     * X-Forwarded-For is read from the right, skipping trusted proxies, and the first other valid
+     * address is the client. Any client can send X-Forwarded-For, so it is never read otherwise.
+     */
     public static function ip(): string
     {
-        $fwd = self::header('X-Forwarded-For');
-        if ($fwd) {
-            return trim(explode(',', $fwd)[0]);
+        $remote = self::remoteIp();
+        if (!self::fromTrustedProxy()) {
+            return $remote;
         }
-        return $_SERVER['REMOTE_ADDR'] ?? '0.0.0.0';
+        $proxies = self::trustedProxies();
+        $fwd = (string) self::header('X-Forwarded-For');
+        $hops = array_reverse(array_map('trim', explode(',', $fwd)));
+        $client = $remote;
+        foreach ($hops as $hop) {
+            if (filter_var($hop, FILTER_VALIDATE_IP) === false) {
+                break;
+            }
+            $client = $hop;
+            if (!self::inList($hop, $proxies)) {
+                break;
+            }
+        }
+        return $client;
     }
 
-    /**
-     * The peer address of the connection. Unlike ip() it ignores X-Forwarded-For, which any client
-     * can set, so it is what sign-in throttling counts by.
-     */
+    /** The peer address of the connection, ignoring X-Forwarded-For. */
     public static function remoteIp(): string
     {
         return (string) ($_SERVER['REMOTE_ADDR'] ?? '0.0.0.0');
+    }
+
+    /** Whether the connection comes from an address in TRUSTED_PROXIES. */
+    public static function fromTrustedProxy(): bool
+    {
+        $proxies = self::trustedProxies();
+        return $proxies !== [] && self::inList(self::remoteIp(), $proxies);
+    }
+
+    /** @return list<string> TRUSTED_PROXIES entries (addresses or CIDRs) */
+    public static function trustedProxies(): array
+    {
+        return array_values(array_filter(array_map('trim', explode(',', (string) env('TRUSTED_PROXIES', ''))), static fn (string $s): bool => $s !== ''));
+    }
+
+    /** @param list<string> $list addresses or CIDRs */
+    private static function inList(string $ip, array $list): bool
+    {
+        $bin = @inet_pton($ip);
+        if ($bin === false) {
+            return false;
+        }
+        foreach ($list as $entry) {
+            [$net, $len] = array_pad(explode('/', $entry, 2), 2, null);
+            $netBin = @inet_pton($net);
+            if ($netBin === false || strlen($netBin) !== strlen($bin)) {
+                continue;
+            }
+            $bits = $len === null ? strlen($bin) * 8 : (int) $len;
+            if ($len !== null && (!ctype_digit($len) || $bits > strlen($bin) * 8)) {
+                continue;
+            }
+            $bytes = intdiv($bits, 8);
+            $rest = $bits % 8;
+            if (substr($bin, 0, $bytes) !== substr($netBin, 0, $bytes)) {
+                continue;
+            }
+            if ($rest === 0) {
+                return true;
+            }
+            $mask = (0xFF << (8 - $rest)) & 0xFF;
+            if ((ord($bin[$bytes]) & $mask) === (ord($netBin[$bytes]) & $mask)) {
+                return true;
+            }
+        }
+        return false;
     }
 
     public static function json(mixed $data, int $status = 200): never

@@ -214,7 +214,7 @@ final class Scanner
         $normalFile = $xmlFile . '.txt';
 
         if ($scanType === 'custom' && $customParams !== null) {
-            $args = ScanProfile::buildArgs($customParams, $xmlFile, $targets);
+            $args = ScanProfile::buildArgs($retryStealth ? ScanProfile::stealthy($customParams) : $customParams, $xmlFile, $targets);
             array_splice($args, 2, 0, ['-oN', $normalFile]);
             return ['args' => $args, 'xmlFile' => $xmlFile, 'normalFile' => $normalFile];
         }

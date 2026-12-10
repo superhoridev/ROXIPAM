@@ -10,8 +10,12 @@ namespace App\Support;
  */
 final class Scope
 {
-    /** Resources whose controllers apply the client narrowing; the ACL refuses client grants on any other. */
-    public const CLIENT_RESOURCES = ['ips', 'dashboard', 'notifications'];
+    /**
+     * The ACL resources (Acl::RESOURCES) a client may be granted: those whose controllers apply the
+     * client narrowing. The ACL refuses client grants on any other. The dashboard and notifications
+     * narrow client results too, but they are not ACL resources, so they are not listed here.
+     */
+    public const CLIENT_RESOURCES = ['ips'];
 
     public static function isClient(): bool
     {

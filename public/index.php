@@ -5,6 +5,7 @@ declare(strict_types=1);
 require dirname(__DIR__) . '/bootstrap.php';
 
 use App\Support\Auth;
+use App\Support\Csrf;
 use App\Support\Setup;
 use Bramus\Router\Router;
 
@@ -63,6 +64,8 @@ if ($requestPath !== '/' && !str_contains($requestPath, '..') && !str_starts_wit
         exit;
     }
 }
+
+Csrf::guard((string) ($_SERVER['REQUEST_METHOD'] ?? 'GET'), $requestPath);
 
 Setup::web($requestPath);
 

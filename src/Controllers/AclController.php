@@ -47,7 +47,7 @@ final class AclController
                 }
             }
             if ($refused) {
-                Http::error('The client role is limited to its IP group, which only applies to: '
+                Http::error('The client role is limited to its IP group and can only be granted: '
                     . implode(', ', Scope::CLIENT_RESOURCES) . '. It cannot be granted: ' . implode(', ', $refused) . '.', 400);
             }
         }

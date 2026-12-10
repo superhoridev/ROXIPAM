@@ -133,6 +133,14 @@ final class FrontendController
         };
     }
 
+    /** The old /admin branding panel is gone; its bookmarks land on the sign-in or Branding page. */
+    public function legacyAdmin(): void
+    {
+        $path = parse_url($_SERVER['REQUEST_URI'] ?? '/', PHP_URL_PATH) ?: '/';
+        header('Location: ' . ($path === '/admin/login' ? '/login' : '/branding'), true, 301);
+        exit;
+    }
+
     public function security(): void { $this->shell('security', 'Security', 'security', 'security'); }
 
     /** https://w3c.github.io/webappsec-change-password-url/ - password managers link here. */

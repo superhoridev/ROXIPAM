@@ -41,7 +41,7 @@ final class SecurityController
     /** Re-authentication for sensitive changes: the current password, throttled like a sign-in. */
     private function reauth(int $uid, int $tid, string $username): void
     {
-        $retry = Throttle::blocked([['login-user', $username], ['login-ip', Http::remoteIp()]]);
+        $retry = Login::passwordLockedFor($username);
         if ($retry > 0) {
             Http::error('Too many attempts. Try again in ' . Throttle::minutes($retry) . ' minute(s).', 429);
         }
@@ -198,23 +198,42 @@ final class SecurityController
     public function passkeyLogin(): void
     {
         $this->requireXhr();
-        $ip = Http::remoteIp();
+        $ip = Http::ip();
         $retry = Throttle::blocked([['passkey-ip', $ip]]);
         if ($retry > 0) {
             Http::error('Too many attempts. Try again in ' . Throttle::minutes($retry) . ' minute(s).', 429);
         }
         [$cred, $reason] = Passkeys::verifyAssertion(Http::body());
+        $owner = $cred !== null ? (string) $cred['user_id'] : null;
+        if ($owner !== null) {
+            $retry = Throttle::blocked([['passkey-user-ip', Throttle::pair($owner, $ip)]]);
+            if ($retry > 0) {
+                Http::error('Too many attempts. Try again in ' . Throttle::minutes($retry) . ' minute(s).', 429);
+            }
+        }
         $user = null;
         if ($reason === null) {
             $user = Tenant::system(static fn () => Database::get('SELECT * FROM users WHERE id = ?', [$cred['user_id']]));
             $reason = $user === null || (int) $user['tenant_id'] !== (int) $cred['tenant_id'] ? 'unknown' : Auth::gate($user, 'passkey');
         }
         if ($reason !== null) {
-            $locked = Throttle::fail('passkey-ip', $ip);
-            $details = ['ip' => Http::ip(), 'host' => Branding::currentDomain(), 'reason' => $reason] + ($locked ? ['locked' => true] : []);
+            $ipLocked = Throttle::fail('passkey-ip', $ip);
+            $pairLocked = $owner !== null && Throttle::fail('passkey-user-ip', Throttle::pair($owner, $ip));
+            $signal = $owner !== null && Throttle::fail('passkey-user', $owner);
+            $details = ['ip' => $ip, 'host' => Branding::currentDomain(), 'reason' => $reason] + ($ipLocked || $pairLocked ? ['locked' => true, 'by' => $pairLocked ? 'user+address' : 'address'] : []);
             if ($cred !== null) {
-                $owner = $user['username'] ?? Tenant::system(static fn () => Database::scalar('SELECT username FROM users WHERE id = ?', [$cred['user_id']]));
-                Tenant::run((int) $cred['tenant_id'], static fn () => Audit::log((int) $cred['user_id'], is_string($owner) ? $owner : null, $reason === 'counter' ? 'auth.passkey_clone_warning' : 'auth.passkey_failed', (string) $cred['name'], $details + ['passkey' => (int) $cred['id'], 'domain' => $cred['rp_id']]));
+                $name = $user['username'] ?? Tenant::system(static fn () => Database::scalar('SELECT username FROM users WHERE id = ?', [$cred['user_id']]));
+                Tenant::run((int) $cred['tenant_id'], static function () use ($cred, $name, $reason, $details, $signal): void {
+                    $username = is_string($name) ? $name : null;
+                    Audit::log((int) $cred['user_id'], $username, $reason === 'counter' ? 'auth.passkey_clone_warning' : 'auth.passkey_failed', (string) $cred['name'], $details + ['passkey' => (int) $cred['id'], 'domain' => $cred['rp_id']]);
+                    if ($signal) {
+                        Audit::log((int) $cred['user_id'], $username, 'auth.passkey_suspicious', (string) $cred['name'], $details + ['failures' => Throttle::LIMITS['passkey-user'][0], 'window' => Throttle::LIMITS['passkey-user'][1]]);
+                    }
+                });
+                if ($signal) {
+                    error_log("roxipam: passkey user {$owner} reached " . Throttle::LIMITS['passkey-user'][0] . " failed passkey sign-ins in 15 minutes (latest from {$ip})");
+                }
+                Throttle::softDelay('passkey-user', $owner);
             } else {
                 Tenant::system(static fn () => Audit::log(null, null, 'auth.passkey_failed', '', $details));
             }
@@ -223,6 +242,7 @@ final class SecurityController
             }
             Http::error('Invalid credentials', 401);
         }
+        Throttle::clear('passkey-user-ip', Throttle::pair($owner, $ip));
         Login::complete($user, 'passkey', 'passkey');
         Audit::log((int) $user['id'], (string) $user['username'], 'auth.passkey_used', (string) $cred['name'], ['passkey' => (int) $cred['id'], 'domain' => $cred['rp_id']]);
         Http::json(['ok' => true, 'next' => '/']);

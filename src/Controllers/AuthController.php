@@ -68,7 +68,7 @@ final class AuthController
         }
 
         $username = (string) Auth::username();
-        $retry = Throttle::blocked([['login-user', $username], ['login-ip', Http::remoteIp()]]);
+        $retry = Login::passwordLockedFor($username);
         if ($retry > 0) {
             Http::error('Too many attempts. Try again in ' . Throttle::minutes($retry) . ' minute(s).', 429);
         }
@@ -100,8 +100,10 @@ final class AuthController
         Http::json(['ok' => true]);
     }
 
+    /** Who the request is: the session user, or with X-Api-Key the key's user and the tenant it acts in. */
     public function me(): void
     {
+        Auth::tryApiKey();
         if (!Auth::check()) {
             Http::error('Not authenticated', 401);
         }
@@ -115,6 +117,7 @@ final class AuthController
             'is_super_admin' => Auth::isSuperAdmin(),
             'tenant'         => $tenant !== null ? ['id' => $tenant['id'], 'slug' => $tenant['slug'], 'name' => $tenant['name']] : null,
             'home_tenant_id' => Auth::homeTenantId(),
+            'auth'           => Auth::viaApiKey() ? 'api_key' : 'session',
         ]);
     }
 }

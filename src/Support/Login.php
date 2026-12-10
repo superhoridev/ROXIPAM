@@ -5,9 +5,12 @@ declare(strict_types=1);
 namespace App\Support;
 
 /**
- * The sign-in sequence shared by /login, /admin/login, /api/auth/login and passkeys:
+ * The sign-in sequence shared by /login, /api/auth/login and passkeys:
  *
- *   password    throttled per username and per client address, then Auth::attempt();
+ *   password    throttled per username and client address (locks), per client address across
+ *               usernames (locks, looser) and per username alone (a soft signal that is audited
+ *               and slows failures, but never locks, so nobody can lock a user out of another
+ *               address), then Auth::attempt();
  *   second step when the user has TOTP on, a correct password only opens a pending sign-in
  *               ($_SESSION['mfa']: user, domain, where to go next) that lasts PENDING_TTL seconds
  *               on the same domain; a TOTP code or a recovery code completes it;
@@ -27,8 +30,7 @@ final class Login
      */
     public static function password(string $username, string $password, string $via): array
     {
-        $ip = Http::remoteIp();
-        $retry = Throttle::blocked([['login-user', $username], ['login-ip', $ip]]);
+        $retry = self::passwordLockedFor($username);
         if ($retry > 0) {
             return ['status' => 'locked', 'retry' => $retry];
         }
@@ -40,15 +42,28 @@ final class Login
         return ['status' => 'ok', 'user' => $user];
     }
 
-    /** Counts a failed password step (also used when /admin/login refuses a non-admin). */
+    /** Seconds the password step stays locked for $username at this client address, 0 when open. */
+    public static function passwordLockedFor(string $username): int
+    {
+        $ip = Http::ip();
+        return Throttle::blocked([['login-user-ip', Throttle::pair($username, $ip)], ['login-ip', $ip]]);
+    }
+
+    /** Counts a failed password step (sign-in, re-authentication, password change). */
     public static function recordPasswordFailure(string $username): void
     {
-        $ip = Http::remoteIp();
-        $userLocked = Throttle::fail('login-user', $username);
+        $ip = Http::ip();
+        $pairLocked = Throttle::fail('login-user-ip', Throttle::pair($username, $ip));
         $ipLocked = Throttle::fail('login-ip', $ip);
-        if ($userLocked || $ipLocked) {
-            self::auditByUsername($username, 'auth.login_locked', ['ip' => Http::ip(), 'by' => $userLocked ? 'username' : 'address']);
+        $signal = Throttle::fail('login-user', $username);
+        if ($pairLocked || $ipLocked) {
+            self::auditByUsername($username, 'auth.login_locked', ['ip' => $ip, 'by' => $pairLocked ? 'username+address' : 'address']);
         }
+        if ($signal) {
+            self::auditByUsername($username, 'auth.login_suspicious', ['ip' => $ip, 'failures' => Throttle::LIMITS['login-user'][0], 'window' => Throttle::LIMITS['login-user'][1]]);
+            error_log("roxipam: {$username} reached " . Throttle::LIMITS['login-user'][0] . " failed sign-ins in 15 minutes (latest from {$ip})");
+        }
+        Throttle::softDelay('login-user', $username);
     }
 
     /**
@@ -57,7 +72,7 @@ final class Login
      */
     public static function afterPassword(array $user, string $via, string $next = '/'): string
     {
-        Throttle::clear('login-user', (string) $user['username']);
+        Throttle::clear('login-user-ip', Throttle::pair((string) $user['username'], Http::ip()));
         $uid = (int) $user['id'];
         $tid = (int) $user['tenant_id'];
         if (!TwoFactor::totpEnabled($uid, $tid)) {
@@ -115,8 +130,9 @@ final class Login
         }
         $uid = (int) $p['user_id'];
         $tid = (int) $p['tenant_id'];
-        $ip = Http::remoteIp();
-        $retry = Throttle::blocked([['2fa-user', (string) $uid], ['2fa-ip', $ip]]);
+        $ip = Http::ip();
+        $pair = Throttle::pair((string) $uid, $ip);
+        $retry = Throttle::blocked([['2fa-user-ip', $pair], ['2fa-ip', $ip], ['2fa-user-ceiling', (string) $uid]]);
         if ($retry > 0) {
             return ['status' => 'locked', 'retry' => $retry];
         }
@@ -125,17 +141,27 @@ final class Login
             ? (TwoFactor::useRecoveryCode($uid, $tid, $code) ? 'ok' : 'wrong')
             : TwoFactor::verifyTotp($uid, $tid, $code);
         if ($result !== 'ok') {
-            $userLocked = Throttle::fail('2fa-user', (string) $uid);
+            $pairLocked = Throttle::fail('2fa-user-ip', $pair);
             $ipLocked = Throttle::fail('2fa-ip', $ip);
-            Tenant::run($tid, static function () use ($uid, $p, $kind, $result, $userLocked, $ipLocked): void {
-                $details = ['ip' => Http::ip(), 'method' => $kind, 'host' => Branding::currentDomain()];
+            $ceilingLocked = Throttle::fail('2fa-user-ceiling', (string) $uid);
+            $signal = Throttle::fail('2fa-user', (string) $uid);
+            $by = $pairLocked ? 'user+address' : ($ipLocked ? 'address' : ($ceilingLocked ? 'user' : null));
+            Tenant::run($tid, static function () use ($uid, $p, $kind, $result, $by, $signal, $ip): void {
+                $details = ['ip' => $ip, 'method' => $kind, 'host' => Branding::currentDomain()];
                 Audit::log($uid, $p['username'], 'auth.2fa_failed', $p['username'], $result === 'unreadable' ? $details + ['reason' => 'TOTP secret cannot be decrypted (APP_KEY missing or changed)'] : $details);
-                if ($userLocked || $ipLocked) {
-                    Audit::log($uid, $p['username'], 'auth.2fa_locked', $p['username'], $details + ['by' => $userLocked ? 'user' : 'address']);
+                if ($by !== null) {
+                    Audit::log($uid, $p['username'], 'auth.2fa_locked', $p['username'], $details + ['by' => $by]);
+                }
+                if ($signal) {
+                    Audit::log($uid, $p['username'], 'auth.2fa_suspicious', $p['username'], $details + ['failures' => Throttle::LIMITS['2fa-user'][0], 'window' => Throttle::LIMITS['2fa-user'][1]]);
                 }
             });
-            if ($userLocked || $ipLocked) {
-                return ['status' => 'locked', 'retry' => Throttle::LIMITS['2fa-user'][1]];
+            if ($signal) {
+                error_log("roxipam: {$p['username']} reached " . Throttle::LIMITS['2fa-user'][0] . " failed second-step codes in 15 minutes (latest from {$ip})");
+            }
+            Throttle::softDelay('2fa-user', (string) $uid);
+            if ($by !== null) {
+                return ['status' => 'locked', 'retry' => Throttle::LIMITS['2fa-user-ip'][1]];
             }
             return ['status' => $result];
         }
@@ -150,7 +176,7 @@ final class Login
             self::cancelPending();
             return ['status' => $refused];
         }
-        Throttle::clear('2fa-user', (string) $uid);
+        Throttle::clear('2fa-user-ip', $pair);
         self::complete($user, $kind === 'recovery' ? 'password+recovery' : 'password+totp', (string) $p['via']);
         if ($kind === 'recovery') {
             $left = TwoFactor::status($uid, $tid)['recovery_left'];

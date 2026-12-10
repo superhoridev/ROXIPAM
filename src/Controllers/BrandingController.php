@@ -9,8 +9,6 @@ use App\Support\Branding;
 use App\Support\Database;
 use App\Support\Http;
 use App\Support\Provisioner;
-use App\Support\Login;
-use App\Support\Throttle;
 use App\Support\Tenant;
 
 final class BrandingController
@@ -368,112 +366,6 @@ final class BrandingController
         exit;
     }
 
-    public function adminHome(): void
-    {
-        header('Location: /admin/branding');
-        exit;
-    }
-
-    public function loginForm(): void
-    {
-        if ($this->isAdmin()) {
-            header('Location: /admin/branding');
-            exit;
-        }
-        echo render('admin/login', ['error' => null, 'branding' => Branding::all()]);
-    }
-
-    public function login(): void
-    {
-        $username = (string) ($_POST['username'] ?? '');
-        $password = (string) ($_POST['password'] ?? '');
-
-        $r = Login::password($username, $password, 'admin-panel');
-        if ($r['status'] === 'locked') {
-            echo render('admin/login', ['error' => 'Locked. Try again in ' . Throttle::minutes((int) $r['retry']) . ' min.', 'branding' => Branding::all()]);
-            return;
-        }
-        $user = $r['user'] ?? null;
-        $admin = $user !== null && ($user['role'] === 'admin' || (int) $user['is_super_admin'] === 1);
-        if (!$admin) {
-            if ($user !== null) {
-                Login::recordPasswordFailure($username);
-            }
-            Audit::log(null, $username, 'branding.login_failed', $username, 'Admin panel');
-            $error = $r['status'] === 'suspended' ? 'This organisation is suspended.' : 'Invalid credentials or not an admin.';
-            echo render('admin/login', ['error' => $error, 'branding' => Branding::all()]);
-            return;
-        }
-
-        $done = Login::afterPassword($user, 'admin-panel', '/admin/branding');
-        header('Location: ' . ($done === 'pending' ? '/login/2fa' : '/admin/branding'), true, 303);
-        exit;
-    }
-
-    public function logout(): void
-    {
-        Auth::logout();
-        header('Location: /admin/login');
-        exit;
-    }
-
-    public function brandingForm(): void
-    {
-        $this->requireAdminHtml();
-        echo render('admin/branding', [
-            'branding' => Branding::all(),
-            'payload'  => Branding::publicPayload(),
-            'user'     => Auth::user(),
-            'saved'    => isset($_GET['saved']),
-            'error'    => $_GET['error'] ?? null,
-        ]);
-    }
-
-    public function saveBranding(): void
-    {
-        $this->requireAdminHtml();
-
-        $fields = [
-            'site_name'      => trim((string) ($_POST['site_name'] ?? '')),
-            'tagline'        => trim((string) ($_POST['tagline'] ?? '')),
-            'primary_color'  => trim((string) ($_POST['primary_color'] ?? '')),
-            'accent_color'   => trim((string) ($_POST['accent_color'] ?? '')),
-            'login_subtitle' => trim((string) ($_POST['login_subtitle'] ?? '')),
-            'footer_text'    => trim((string) ($_POST['footer_text'] ?? '')),
-        ];
-        if ($fields['site_name'] === '') {
-            header('Location: /admin/branding?error=' . rawurlencode('Site name cannot be empty'));
-            exit;
-        }
-        Branding::save($fields);
-
-        try {
-            if ($logo = $this->handleUpload('logo', self::uploadPrefix() . 'logo')) {
-                Branding::save(['logo_file' => $logo]);
-            }
-            if ($favicon = $this->handleUpload('favicon', self::uploadPrefix() . 'favicon')) {
-                Branding::save(['favicon_file' => $favicon]);
-            }
-        } catch (\RuntimeException $e) {
-            header('Location: /admin/branding?error=' . rawurlencode($e->getMessage()));
-            exit;
-        }
-
-        Audit::log(Auth::id(), Auth::username(), 'branding.update', $fields['site_name']);
-        header('Location: /admin/branding?saved=1');
-        exit;
-    }
-
-    public function resetBranding(): void
-    {
-        $this->requireAdminHtml();
-        Branding::forget(array_keys(Branding::DEFAULTS));
-        self::removeUploads(null);
-        Audit::log(Auth::id(), Auth::username(), 'branding.reset', 'defaults');
-        header('Location: /admin/branding?saved=1');
-        exit;
-    }
-
     /** A domain-scoped branding write must name one of the current tenant's own domains. */
     private static function assertOwnDomain(?string $domain): void
     {
@@ -520,19 +412,6 @@ final class BrandingController
             if (is_file($file) && basename($file) !== '.gitkeep') {
                 @unlink($file);
             }
-        }
-    }
-
-    private function isAdmin(): bool
-    {
-        return Auth::check() && Auth::role() === 'admin';
-    }
-
-    private function requireAdminHtml(): void
-    {
-        if (!$this->isAdmin()) {
-            header('Location: /admin/login');
-            exit;
         }
     }
 

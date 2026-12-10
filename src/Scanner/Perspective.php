@@ -100,7 +100,7 @@ final class Perspective
         }
         $net = json_decode((string) ($node['network'] ?? ''), true);
         if (!is_array($net) || !isset($net['addresses'])) {
-            return self::fallback($node, 'Node has not reported its network (agent older than 1.3.0)', $scope);
+            return self::fallback($node, self::unreportedReason($node), $scope);
         }
         $addresses = array_values(array_filter((array) $net['addresses'], 'is_string'));
         $routes = array_values(array_filter((array) ($net['routes'] ?? []), 'is_string'));
@@ -146,6 +146,22 @@ final class Perspective
     private static function internal(string $rule, string $scope, string $why): array
     {
         return ['perspective' => 'internal', 'source' => 'derived', 'rule' => $rule, 'scope' => $scope, 'why' => $why];
+    }
+
+    /** Why a node has no reported network: never connected, an agent too old to report it, or not yet. */
+    public static function unreportedReason(array $node): string
+    {
+        $version = trim((string) ($node['version'] ?? ''));
+        if ((int) ($node['is_local'] ?? 0)) {
+            return 'The local scanner has not reported its network yet (the worker reports it when it runs)';
+        }
+        if ($version === '' && empty($node['last_heartbeat_at'])) {
+            return 'Node has not connected yet, so it has not reported its network';
+        }
+        if ($version !== '' && preg_match('/^\d+(\.\d+)*/', $version, $m) && version_compare($m[0], '1.3.0', '<')) {
+            return "Node runs agent {$version}, older than 1.3.0, which does not report its network; update the agent";
+        }
+        return 'Node has not reported its network yet' . ($version !== '' ? " (agent {$version})" : '') . '; it does on its next heartbeat';
     }
 
     private static function fallback(array $node, string $reason, string $scope): array

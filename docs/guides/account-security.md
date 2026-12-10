@@ -57,7 +57,7 @@ Things to know:
 
 - **Each code works once.** If you just used a code, wait for the next one.
 - **The code step times out after 5 minutes.** If it does, enter your password again.
-- **Too many wrong codes lock your account for 15 minutes.** After 5 wrong codes in a row, even the right code is refused until the lock ends. Your administrators can see these attempts in the audit log.
+- **Too many wrong codes pause the code step for 15 minutes.** After 5 wrong codes from the same address, even the right code is refused there until the lock ends. Other addresses are not locked by it, but 50 wrong codes for one account from anywhere lock its code step everywhere for 15 minutes (only someone who knows the password can get this far). Your administrators can see these attempts in the audit log. See [Failed sign-ins](#failed-sign-ins).
 
 ### Turn it off
 
@@ -157,11 +157,25 @@ php bin/tenant.php user reset-2fa sam             # remove TOTP, recovery codes 
 
 This works for any account, super-admins included. Use it when nobody can sign in to the web interface. It is recorded in the user's organisation's audit log and as a platform event.
 
+### Failed sign-ins
+
+Failed attempts are counted in three ways, each over 15 minutes:
+
+| Count | Limit | What happens |
+|---|---|---|
+| One username from one address | 5 | That username is locked **at that address** for 15 minutes. |
+| One address, any usernames | 30 | That address is locked for 15 minutes. |
+| One username, any addresses | 10 | Nothing is locked. It is recorded (`auth.login_suspicious` in the audit log and a line in the PHP error log) and further failures for that username are answered a second later. |
+
+So someone who knows a username can never lock its owner out from another address. The code step and passkey sign-ins work the same way (5 per account and address, 20 per address, a signal at 10 per account), with one extra limit on the code step described above. A successful sign-in clears its username-and-address count.
+
+The address is the connection's own address. If ROXIPAM runs behind another reverse proxy or load balancer, list it in `TRUSTED_PROXIES` in `.env` (addresses or CIDRs, comma-separated) so the real client address is read from `X-Forwarded-For`; otherwise every visitor would share the proxy's address. Never list addresses you do not control: `X-Forwarded-For` is only believed from them.
+
 ### What gets logged
 
 The audit log records every sign-in with its method (`password`, `password+totp`, `password+recovery`, `passkey`), along with:
 
-- wrong codes (`auth.2fa_failed`) and lockouts (`auth.2fa_locked`, `auth.login_locked`);
+- wrong codes (`auth.2fa_failed`), lockouts (`auth.2fa_locked`, `auth.login_locked`) and repeated failures for one account from any address (`auth.login_suspicious`, `auth.2fa_suspicious`, `auth.passkey_suspicious`);
 - recovery codes used (`auth.recovery_code_used`);
 - authenticator apps turned on and off (`auth.totp_enabled`, `auth.totp_disabled`);
 - passkeys added, used, renamed, deleted or refused (`auth.passkey_*`).

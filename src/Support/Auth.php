@@ -71,8 +71,8 @@ final class Auth
     }
 
     /**
-     * Checks a username and password for a login at the current host (both the app and the legacy
-     * /admin panel use it). Returns [user row, null] on success, else [null, reason]:
+     * Checks a username and password for a login at the current host. Returns [user row, null] on
+     * success, else [null, reason]:
      *   'invalid'    wrong username or password, or (D6) a non-super-admin whose tenant is not the
      *                host tenant; both get the same generic answer, so the reply never shows that
      *                the account exists elsewhere. The wrong-domain case is audited as a platform
@@ -256,7 +256,7 @@ final class Auth
      * never written into the session, so a key used next to a browser cookie cannot change that
      * session. A key used at another tenant's domain gets 403; unmapped hosts are accepted.
      */
-    private static function tryApiKey(): bool
+    public static function tryApiKey(): bool
     {
         if (self::$apiUser !== null) {
             return true;
@@ -310,8 +310,9 @@ final class Auth
         }
 
         $isXhr = Http::header('X-Requested-With') === 'XMLHttpRequest';
-        $uri = $_SERVER['REQUEST_URI'] ?? '';
-        $isExport = str_contains($uri, '/export') || str_contains($uri, '/nginx-config');
+        $path = (string) parse_url($_SERVER['REQUEST_URI'] ?? '', PHP_URL_PATH);
+        $isExport = ($_SERVER['REQUEST_METHOD'] ?? 'GET') === 'GET'
+            && (str_contains($path, '/export') || $path === '/api/nginx-config');
         if (!$isXhr && !$isExport) {
             Http::error('Direct API access is not allowed', 403);
         }

@@ -203,13 +203,9 @@ $router->post('/api/virtualizor/servers', 'VirtualizorController@createServer');
 $router->put('/api/virtualizor/servers/(\d+)', 'VirtualizorController@updateServer');
 $router->delete('/api/virtualizor/servers/(\d+)', 'VirtualizorController@deleteServer');
 
-$router->get('/admin', 'BrandingController@adminHome');
-$router->get('/admin/login', 'BrandingController@loginForm');
-$router->post('/admin/login', 'BrandingController@login');
-$router->post('/admin/logout', 'BrandingController@logout');
-$router->get('/admin/branding', 'BrandingController@brandingForm');
-$router->post('/admin/branding/reset', 'BrandingController@resetBranding');
-$router->post('/admin/branding', 'BrandingController@saveBranding');
+$router->get('/admin', 'FrontendController@legacyAdmin');
+$router->get('/admin/login', 'FrontendController@legacyAdmin');
+$router->get('/admin/branding', 'FrontendController@legacyAdmin');
 
 $router->get('/logo.png', 'BrandingController@serveLogo');
 $router->get('/favicon.ico', 'BrandingController@serveFavicon');
