@@ -1,23 +1,29 @@
 #!/usr/bin/env bash
 #
-# ROXIPAM installer and upgrader.
+# ROXIPAM installer, upgrader, repair and uninstall tool.
 #
-#   sudo bash install.sh                      # interactive
+#   sudo bash install.sh                      # interactive menus (whiptail, or plain prompts)
 #   sudo bash install.sh --yes --domain ipam.example.com --admin-email you@example.com
 #   sudo bash install.sh --yes                # re-run on an installed box = upgrade
+#   curl -fsSL <raw url>/install.sh | sudo bash   # also interactive: answers come from /dev/tty
 #
-# Run `bash install.sh --help` for every option. Supported: Ubuntu 22.04/24.04
-# and Debian 12 on x86_64 or aarch64, with systemd.
+# Run `bash install.sh --help` for every option, and see docs/reference/installer.md.
+# Supported: Ubuntu 22.04/24.04 and Debian 12 on x86_64 or aarch64, with systemd.
+#
+# This is deliberately one self-contained file: the curl one-liner fetches only
+# this file, so nothing here may source a sibling script.
 
 set -Eeuo pipefail
 umask 022
 
 readonly ROXIPAM_DEFAULT_REPO="https://github.com/superhoridev/roxipam.git"
 readonly ROXIPAM_DEFAULT_REF="main"
+readonly ROXIPAM_DOCS_URL="https://github.com/superhoridev/roxipam/tree/main/docs"
 readonly STATE_DIR="/etc/roxipam"
 readonly STATE_FILE="$STATE_DIR/install.conf"
 readonly MANAGED_DB="$STATE_DIR/managed.sha256"
 readonly PROPOSED_DIR="$STATE_DIR/proposed"
+readonly LOG_DIR="/var/log"
 readonly APP_USER="www-data"
 readonly APP_GROUP="www-data"
 readonly ACME_ROOT="/var/www/certbot"
@@ -26,11 +32,24 @@ readonly NGINX_TAILNET_SITE="ipam-agent-tailnet"
 readonly WORKER_UNIT="ipam-worker"
 readonly PING_UNIT="ipam-ping-monitor"
 
+# Exit codes (documented in docs/reference/installer.md).
+readonly EXIT_OK=0 EXIT_FAIL=1 EXIT_PREFLIGHT=2 EXIT_CANCELLED=3
+
+# Answers: the non-secret settings saved in install.conf and accepted by --answers.
+readonly ANSWER_KEYS=(INSTALL_DIR DOMAIN TLS TLS_EMAIL ADMIN_USER ADMIN_EMAIL ORG_NAME DB_MODE DB_HOST DB_PORT
+                      DB_NAME DB_USER PRIV_MODE PROVISIONING TAILNET PHP_VERSION SOURCE REPO REF TARBALL_URL DEPLOY_KEY)
+# Bookkeeping kept in install.conf next to the answers.
+readonly STATUS_KEYS=(LOCAL_DIR ORIGIN DB_READY ADMIN_READY INSTALLED_AT UPDATED_AT UNINSTALLED_AT)
+
 if [ -t 1 ]; then
     C_BOLD=$'\e[1m'; C_GREEN=$'\e[32m'; C_YELLOW=$'\e[33m'; C_RED=$'\e[31m'; C_DIM=$'\e[2m'; C_OFF=$'\e[0m'
 else
     C_BOLD=''; C_GREEN=''; C_YELLOW=''; C_RED=''; C_DIM=''; C_OFF=''
 fi
+case "${LC_ALL:-${LC_CTYPE:-${LANG:-}}}" in
+    *[Uu][Tt][Ff]-8*|*[Uu][Tt][Ff]8*) MARK_OK="✓"; MARK_FAIL="✗"; MARK_NOW="➜" ;;
+    *) MARK_OK="+"; MARK_FAIL="x"; MARK_NOW=">" ;;
+esac
 
 NOTICES=()
 TMPD=""
@@ -38,30 +57,106 @@ OWND=""
 STOPPED_UNITS=()
 BACKUP_PATH=""
 CURRENT_STEP=""
+FAIL_CMD=""
+LOG_FILE=""
+TEE_PIDS=()
+UI="none"            # none (--yes / no terminal), plain (prompts), whiptail (menus)
+UI_REPLY=""
+INTERACTIVE=0
+STEP_NO=0
+STEP_TOTAL=0
+PLAN_ONLY=0
+PLAN=()
+DONE_STEPS=()
+GAUGE_ON=0
+GAUGE_PID=""
+RUNNING=0
+ADMIN_PASSWORD_SHOWN=""
+ADMIN_PASSWORD_GENERATED=0
+RUN_TS=$(date -u +%Y%m%d-%H%M%S)
 
-step() { CURRENT_STEP="$*"; printf '\n%s==> %s%s\n' "$C_BOLD" "$*" "$C_OFF"; }
+# step: a numbered top-level step of the run (see phase()).
+step() {
+    CURRENT_STEP="$*"
+    STEP_NO=$((STEP_NO + 1))
+    [ "$STEP_NO" -le "$STEP_TOTAL" ] || STEP_TOTAL=$STEP_NO
+    printf '\n%s==> [%d/%d] %s%s\n' "$C_BOLD" "$STEP_NO" "$STEP_TOTAL" "$*" "$C_OFF"
+    gauge_update
+}
+# section: an unnumbered heading outside the run (checks, plans).
+section() { printf '\n%s==> %s%s\n' "$C_BOLD" "$*" "$C_OFF"; }
 info() { printf '    %s\n' "$*"; }
-ok()   { printf '    %s✓%s %s\n' "$C_GREEN" "$C_OFF" "$*"; }
+ok()   { printf '    %s%s%s %s\n' "$C_GREEN" "$MARK_OK" "$C_OFF" "$*"; }
 warn() { printf '    %s! %s%s\n' "$C_YELLOW" "$*" "$C_OFF" >&2; NOTICES+=("$*"); }
-die()  { printf '\n%sERROR: %s%s\n' "$C_RED" "$*" "$C_OFF" >&2; restore_on_failure; exit 1; }
+die()  { fatal "$*" "$FAIL_CMD" "$EXIT_FAIL"; }
+
+# phase TITLE FUNCTION [ARGS...]: one numbered step of a run. The run functions
+# are executed twice: first with PLAN_ONLY=1, which only records the titles
+# (for the step count, the progress gauge and --dry-run), then for real.
+# Anything with a side effect must therefore sit inside a phase (or quiet).
+phase() {
+    local title=$1
+    shift
+    if [ "$PLAN_ONLY" = "1" ]; then
+        PLAN+=("$title")
+        return 0
+    fi
+    step "$title"
+    FAIL_CMD=""
+    "$@"
+    DONE_STEPS+=("$(printf '[%d/%d] %s' "$STEP_NO" "$STEP_TOTAL" "$title")")
+}
+
+# quiet FUNCTION [ARGS...]: a side effect without its own step (skipped while planning).
+quiet() {
+    [ "$PLAN_ONLY" = "1" ] || "$@"
+}
 
 usage() {
     cat <<'USAGE'
-ROXIPAM installer / upgrader
+ROXIPAM installer: install, upgrade, repair or uninstall
 
 Usage: sudo bash install.sh [options]
+       curl -fsSL https://raw.githubusercontent.com/superhoridev/roxipam/main/install.sh | sudo bash
 
-Without --yes the installer asks for anything it needs (it reads answers from
-the terminal, so it also works as `curl ... | sudo bash`). With --yes it never
-prompts. On a box that already has ROXIPAM it upgrades in place: secrets, the
-database, .env and hand-edited config files are kept.
+On a terminal the installer runs a menu-driven wizard (whiptail; plain prompts
+when whiptail is missing, the terminal is smaller than 70x20, or with --plain).
+It first checks the server, then offers only the modes that fit: a fresh
+install (Quick or Custom) on a new box; Upgrade, Repair or Uninstall on one
+that already runs ROXIPAM. Every choice is shown on a summary screen before
+anything changes. With --yes it never prompts: a new box gets a fresh install,
+an installed one is upgraded in place (secrets, the database, .env and
+hand-edited config files are kept).
+
+Modes
+  -y, --yes, --non-interactive   Never prompt; take defaults for anything not given.
+  --plain                        Plain text prompts instead of whiptail menus.
+  --upgrade | --repair | --uninstall | --mode MODE
+                                 Pick the mode (install, upgrade, repair, uninstall)
+                                 instead of the menu / the default (install on a new
+                                 box, upgrade on an installed one).
+  --purge                        With --uninstall: also drop the local database and
+                                 delete the install dir and /etc/roxipam. Without it,
+                                 uninstall keeps the data so a later run can restore it.
+  --quick | --custom             Skip the Quick/Custom question of an interactive install.
+  --force-config                 Upgrade/repair: replace installer-written config files
+                                 that were edited by hand (the old copies are saved).
+  --ignore-preflight             Continue past soft pre-flight failures (RAM, disk,
+                                 ports 80/443 in use).
+
+Answers and planning
+  --answers FILE                 Use the answers saved by another run (a copy of
+                                 /etc/roxipam/install.conf, or --save-answers output).
+  --save-answers FILE            Ask/resolve everything, write the answers to FILE,
+                                 print the plan and stop. Changes nothing.
+  --dry-run                      Print the checks, the settings and the steps that
+                                 would run, then stop. Changes nothing.
 
 General
-  -y, --yes, --non-interactive   Never prompt; take defaults for anything not given.
   --install-dir DIR              Install path (default /var/www/ipam).
   --php-version X.Y              PHP version (default: the one already installed,
                                  else the distro's: 8.1 on 22.04, 8.3 on 24.04, 8.2 on Debian 12).
-  --no-backup                    Skip the database dump taken before an upgrade.
+  --no-backup                    Skip the database dump taken before an upgrade/uninstall.
   --backup-dir DIR               Parent of the per-run backup dir (default /root).
   -h, --help                     Show this help.
 
@@ -71,8 +166,9 @@ Site and admin (first install)
   --admin-email EMAIL            Used for Let's Encrypt and PROVISION_LE_EMAIL.
   --admin-password PASS          Admin password (min 8 chars). Prefer the
                                  ROXIPAM_ADMIN_PASSWORD env var; default: generated
-                                 and printed once.
-  --no-tls                       HTTP only, no certbot.
+                                 and shown once at the end.
+  --org-name NAME                Name of the first organisation (default "Default").
+  --tls | --no-tls               HTTPS via Let's Encrypt (default) or HTTP only.
   --tls-email EMAIL              Let's Encrypt account email (default: --admin-email).
 
 Database (first install)
@@ -106,74 +202,340 @@ Source of the code
                                  bearer token if given.
 
 Environment variables: ROXIPAM_DOMAIN, ROXIPAM_ADMIN_USER, ROXIPAM_ADMIN_EMAIL,
-ROXIPAM_ADMIN_PASSWORD, ROXIPAM_DB_PASSWORD, ROXIPAM_GIT_TOKEN, ROXIPAM_REPO,
-ROXIPAM_REF, ROXIPAM_INSTALL_DIR. Flags win over environment variables.
+ROXIPAM_ADMIN_PASSWORD, ROXIPAM_ORG_NAME, ROXIPAM_DB_PASSWORD, ROXIPAM_GIT_TOKEN,
+ROXIPAM_REPO, ROXIPAM_REF, ROXIPAM_INSTALL_DIR, ROXIPAM_PUBLIC_IP (skips the
+public-IP lookup of the DNS check). Flags win over environment variables, which
+win over --answers, which win over the answers saved by the last run.
+
+Files: answers in /etc/roxipam/install.conf (0600, no secrets); a full log of
+every run in /var/log/roxipam-install-<timestamp>.log (0600; the generated admin
+password is never logged). Exit codes: 0 done, 1 failed, 2 pre-flight check
+failed, 3 cancelled (nothing changed).
 USAGE
 }
 
 cleanup() {
+    gauge_stop
     local d
     for d in "$TMPD" "$OWND"; do
         if [ -n "$d" ] && [ -d "$d" ]; then
             rm -rf "$d"
         fi
     done
+    if [ "${#TEE_PIDS[@]}" -gt 0 ]; then
+        exec 1>&3 2>&4
+        wait "${TEE_PIDS[@]}" 2>/dev/null || true
+    fi
 }
 
 on_error() {
-    local code=$?
+    local code=$1 cmd=$2
+    fatal "a command failed unexpectedly (exit $code)" "$cmd" "$code"
+}
+
+# Plain-language advice for the step that failed.
+fail_hint() {
+    case "$CURRENT_STEP" in
+        *packages*) echo "apt could not install what ROXIPAM needs. Check that 'apt-get update' works on this server (network, DNS, a broken third-party apt source), then run the installer again." ;;
+        *"Fetching the code"*) echo "The code could not be downloaded. Check the repository URL and branch/tag, and the network. For a private repository pass --git-token or --deploy-key." ;;
+        *"PHP dependencies"*) echo "Composer could not install the PHP libraries; it needs to reach getcomposer.org, packagist.org and github.com. Run the installer again once they are reachable." ;;
+        *database*|*schema*) echo "Check that the database server is running (systemctl status mariadb) and that the DB_* values in the app's .env are right, then run the installer again." ;;
+        *nginx*) echo "Run 'nginx -t' to see what nginx dislikes. The installer rolled its own nginx changes back, so the previous config is still in place." ;;
+        *"systemd"*|*services*) echo "See why with: journalctl -u $WORKER_UNIT -n 50. After fixing it, run the installer again and choose Repair." ;;
+        *admin*) echo "See the log for the PHP error. Running the installer again resumes from here." ;;
+        *) echo "Running the installer again is safe: it resumes where it stopped. If services were left half-configured, run it again and choose Repair." ;;
+    esac
+}
+
+# fatal MESSAGE COMMAND EXIT_CODE: stop, explain, point at the log and exit.
+fatal() {
+    local msg=$1 cmd=${2:-} code=${3:-$EXIT_FAIL} notes=() n
     trap - ERR
-    printf '\n%sERROR: the installer failed during: %s (exit %s)%s\n' "$C_RED" "${CURRENT_STEP:-startup}" "$code" "$C_OFF" >&2
-    restore_on_failure
+    if [ "${#STOPPED_UNITS[@]}" -gt 0 ]; then
+        systemctl start "${STOPPED_UNITS[@]}" >/dev/null 2>&1 || true
+        notes+=("The services it had stopped were started again: ${STOPPED_UNITS[*]}")
+        STOPPED_UNITS=()
+    fi
+    if [ -n "$BACKUP_PATH" ]; then
+        notes+=("The database backup taken before this run is in $BACKUP_PATH")
+    fi
+    gauge_stop
+    local report=""
+    if [ "$RUNNING" = "1" ] && [ -n "$CURRENT_STEP" ]; then
+        report+="$MARK_FAIL [$STEP_NO/$STEP_TOTAL] $CURRENT_STEP failed"$'\n\n'
+    fi
+    report+="$msg"$'\n'
+    if [ -n "$cmd" ]; then report+=$'\n'"Command:  $cmd"$'\n'; fi
+    if [ -n "$LOG_FILE" ]; then report+="Full log: $LOG_FILE"$'\n'; fi
+    if [ "$RUNNING" = "1" ]; then
+        report+=$'\n'"What now: $(fail_hint)"$'\n'
+        for n in "${notes[@]}"; do report+="  - $n"$'\n'; done
+    fi
+    local pwline=""
+    if [ "$ADMIN_PASSWORD_GENERATED" = "1" ] && [ -n "$ADMIN_PASSWORD_SHOWN" ]; then
+        pwline="The admin account was already created. Its generated password (shown only now, never logged): $ADMIN_PASSWORD_SHOWN"
+    fi
+    # stderr is the log (whiptail) or the terminal plus the log (text): the
+    # generated password goes only to the real terminal (fd 4), never the log.
+    printf '\n%sERROR:%s %s' "$C_RED" "$C_OFF" "$report" >&2
+    if [ "$UI" = "whiptail" ] && [ -n "$LOG_FILE" ]; then
+        exec 1>&3 2>&4
+        printf '\n%sERROR:%s %s' "$C_RED" "$C_OFF" "$report" >&2
+    fi
+    if [ -n "$pwline" ]; then printf '  - %s\n' "$pwline" >&4; fi
+    if [ "$UI" = "whiptail" ]; then
+        ui_msg "Something went wrong" "$report${pwline:+$'\n'$pwline}" || true
+    fi
     exit "$code"
 }
 
-restore_on_failure() {
-    trap - ERR
-    if [ "${#STOPPED_UNITS[@]}" -gt 0 ]; then
-        printf 'Starting the services it had stopped again: %s\n' "${STOPPED_UNITS[*]}" >&2
-        systemctl start "${STOPPED_UNITS[@]}" >/dev/null 2>&1 || true
-    fi
-    if [ -n "$BACKUP_PATH" ]; then
-        printf 'The database backup taken before this run is in %s\n' "$BACKUP_PATH" >&2
-    fi
-    printf 'Fix the cause and re-run the installer; it resumes safely.\n' >&2
-}
+# ---------------------------------------------------------------- logging
 
-# ---------------------------------------------------------------- helpers
-
-ask() {
-    local prompt=$1 default=${2:-} reply
-    if [ -n "$default" ]; then
-        printf '%s [%s]: ' "$prompt" "$default" >/dev/tty
+# Everything the run prints goes to the terminal and to a 0600 log file. In
+# whiptail mode the terminal belongs to the dialogs, so output goes only to the
+# log. fd 3 / fd 4 keep the real stdout / stderr: secrets go there only.
+log_start() {
+    LOG_FILE="$LOG_DIR/roxipam-install-$RUN_TS.log"
+    install -m 600 /dev/null "$LOG_FILE"
+    if [ "$UI" = "whiptail" ]; then
+        exec >>"$LOG_FILE" 2>&1
     else
-        printf '%s: ' "$prompt" >/dev/tty
+        exec 1> >(tee >(sed -u $'s/\e\\[[0-9;]*m//g' >>"$LOG_FILE"))
+        TEE_PIDS+=("$!")
+        exec 2> >(tee >(sed -u $'s/\e\\[[0-9;]*m//g' >>"$LOG_FILE") >&4)
+        TEE_PIDS+=("$!")
     fi
-    IFS= read -r reply </dev/tty || reply=""
-    printf '%s' "${reply:-$default}"
+    printf 'ROXIPAM installer run %s, args:%s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$(printf ' %q' "${REDACTED_ARGS[@]}")" >>"$LOG_FILE"
 }
 
-ask_secret() {
-    local prompt=$1 reply
-    printf '%s: ' "$prompt" >/dev/tty
-    IFS= read -rs reply </dev/tty || reply=""
-    printf '\n' >/dev/tty
-    printf '%s' "$reply"
+# ---------------------------------------------------------------- user interface
+#
+# ui_* functions put their answer in UI_REPLY (never in a subshell, so secrets
+# stay in this process). They return 1 when the person picks Cancel/Back.
+
+ui_init() {
+    UI=none
+    [ "$INTERACTIVE" = "1" ] || return 0
+    UI=plain
+    UI_WHY=""
+    if [ "$OPT_PLAIN" = "1" ]; then UI_WHY="--plain"; return 0; fi
+    if ! command -v whiptail >/dev/null 2>&1; then UI_WHY="whiptail is not installed"; return 0; fi
+    case "${TERM:-dumb}" in dumb|unknown) UI_WHY="TERM=${TERM:-unset}"; return 0 ;; esac
+    local size rows cols
+    size=$(stty size </dev/tty 2>/dev/null || true)
+    rows=${size% *}
+    cols=${size#* }
+    if ! [[ "$rows" =~ ^[0-9]+$ && "$cols" =~ ^[0-9]+$ ]] || [ "$rows" -lt 20 ] || [ "$cols" -lt 70 ]; then
+        UI_WHY="the terminal is smaller than 70x20"
+        return 0
+    fi
+    TTY_ROWS=$rows
+    WT_W=$(( cols - 4 < 78 ? cols - 4 : 78 ))
+    UI=whiptail
 }
 
-ask_yn() {
-    local prompt=$1 default=$2 reply hint="y/N"
-    [ "$default" = "y" ] && hint="Y/n"
+wt() {
+    local rc=0
+    whiptail --backtitle "ROXIPAM installer" "$@" </dev/tty >/dev/tty 2>"$TMPD/wt.out" || rc=$?
+    UI_REPLY=$(cat "$TMPD/wt.out")
+    : >"$TMPD/wt.out"
+    return "$rc"
+}
+
+# Height for a box showing TEXT plus EXTRA lines of chrome.
+wt_h() {
+    local n
+    n=$(printf '%s\n' "$1" | fold -s -w $((WT_W - 4)) | wc -l)
+    n=$((n + $2))
+    [ "$n" -le $((TTY_ROWS - 2)) ] || n=$((TTY_ROWS - 2))
+    echo "$n"
+}
+
+# shellcheck disable=SC2059 # callers pass the format string
+tty_out() { printf "$@" >/dev/tty; }
+
+ui_msg() {
+    local title=$1 text=$2
+    case "$UI" in
+        whiptail)
+            # A textbox reads a 0600 file: the text (which may hold the generated
+            # password) never appears in the process list, and Enter closes it
+            # even when it scrolls.
+            local f="$TMPD/msg.txt" h
+            (umask 077 && printf '%s\n' "$text" | fold -s -w $((WT_W - 5)) >"$f")
+            h=$(( $(wc -l <"$f") + 7 ))
+            [ "$h" -le $((TTY_ROWS - 2)) ] || h=$((TTY_ROWS - 2))
+            wt --title "$title" --textbox "$f" "$h" "$WT_W" || true
+            rm -f "$f" ;;
+        plain)
+            tty_out '\n%s== %s ==%s\n%s\n' "$C_BOLD" "$title" "$C_OFF" "$text"
+            tty_out '[press Enter to continue] '
+            IFS= read -r _ </dev/tty || true ;;
+        *) printf '\n%s\n%s\n' "$title" "$text" ;;
+    esac
+}
+
+# ui_yesno TITLE TEXT DEFAULT(y|n) [YES_LABEL NO_LABEL]
+ui_yesno() {
+    local title=$1 text=$2 def=$3 yes=${4:-Yes} no=${5:-No} reply hint
+    if [ "$UI" = "whiptail" ]; then
+        local extra=()
+        [ "$def" = "n" ] && extra=(--defaultno)
+        wt --title "$title" --yes-button "$yes" --no-button "$no" "${extra[@]}" --yesno "$text" "$(wt_h "$text" 7)" "$WT_W"
+        return $?
+    fi
+    hint="y/N"
+    [ "$def" = "y" ] && hint="Y/n"
+    local q="$title?"
+    [ "$yes" = "Yes" ] || q="$yes (y) or $no (n)?"
+    tty_out '\n%s%s%s\n%s\n' "$C_BOLD" "$title" "$C_OFF" "$text"
     while true; do
-        printf '%s [%s]: ' "$prompt" "$hint" >/dev/tty
+        tty_out '%s [%s]: ' "$q" "$hint"
         IFS= read -r reply </dev/tty || reply=""
-        reply=${reply:-$default}
+        reply=${reply:-$def}
         case "$reply" in
             [Yy]|[Yy][Ee][Ss]) return 0 ;;
             [Nn]|[Nn][Oo]) return 1 ;;
         esac
+        tty_out 'Please answer y or n.\n'
     done
 }
+
+# ui_input TITLE TEXT DEFAULT [VALIDATOR]: VALIDATOR is a function that prints
+# why a value is wrong and returns 1, or returns 0.
+ui_input() {
+    local title=$1 text=$2 def=$3 check=${4:-} val why
+    while true; do
+        if [ "$UI" = "whiptail" ]; then
+            wt --title "$title" --inputbox "$text" "$(wt_h "$text" 9)" "$WT_W" "$def" || return 1
+            val=$UI_REPLY
+        else
+            tty_out '\n%s%s%s\n' "$C_BOLD" "$title" "$C_OFF"
+            tty_out '%s\n' "$text"
+            if [ -n "$def" ]; then tty_out '[%s] (Enter keeps it, - clears it): ' "$def"; else tty_out '> '; fi
+            IFS= read -r val </dev/tty || val=""
+            if [ -z "$val" ]; then val=$def; elif [ "$val" = "-" ]; then val=""; fi
+        fi
+        val=$(printf '%s' "$val" | sed 's/^[[:space:]]*//; s/[[:space:]]*$//')
+        if [ -n "$check" ] && ! why=$("$check" "$val"); then
+            if [ "$UI" = "whiptail" ]; then ui_msg "Please check that" "$why"; else tty_out '  %s\n' "$why"; fi
+            def=$val
+            continue
+        fi
+        UI_REPLY=$val
+        return 0
+    done
+}
+
+ui_password() {
+    local title=$1 text=$2 val
+    if [ "$UI" = "whiptail" ]; then
+        wt --title "$title" --passwordbox "$text" "$(wt_h "$text" 9)" "$WT_W" || return 1
+        return 0
+    fi
+    tty_out '\n%s%s%s\n%s\n> ' "$C_BOLD" "$title" "$C_OFF" "$text"
+    IFS= read -rs val </dev/tty || val=""
+    tty_out '\n'
+    UI_REPLY=$val
+}
+
+# ui_menu TITLE TEXT DEFAULT_TAG TAG DESC [TAG DESC...]
+ui_menu() {
+    local title=$1 text=$2 def=$3 i n reply
+    shift 3
+    local tags=() descs=()
+    while [ $# -gt 0 ]; do tags+=("$1"); descs+=("$2"); shift 2; done
+    n=${#tags[@]}
+    if [ "$UI" = "whiptail" ]; then
+        local args=() list=$n h
+        for ((i = 0; i < n; i++)); do args+=("${tags[$i]}" "${descs[$i]}"); done
+        h=$(wt_h "$text" $((n + 8)))
+        [ "$list" -le $((h - 7)) ] || list=$((h - 7))
+        wt --title "$title" --ok-button "${UI_OK:-Select}" --cancel-button "${UI_CANCEL:-Back}" \
+            --default-item "$def" --menu "$text" "$h" "$WT_W" "$list" "${args[@]}" || return 1
+        return 0
+    fi
+    tty_out '\n%s%s%s\n%s\n' "$C_BOLD" "$title" "$C_OFF" "$text"
+    local defn=1
+    for ((i = 0; i < n; i++)); do
+        [ "${tags[$i]}" = "$def" ] && defn=$((i + 1))
+        tty_out '  %2d) %-16s %s\n' $((i + 1)) "${tags[$i]}" "${descs[$i]}"
+    done
+    while true; do
+        tty_out 'Choice [%s] (b = back): ' "$defn"
+        IFS= read -r reply </dev/tty || reply=""
+        reply=${reply:-$defn}
+        case "$reply" in [Bb]|[Bb]ack|[Qq]) return 1 ;; esac
+        if [[ "$reply" =~ ^[0-9]+$ ]] && [ "$reply" -ge 1 ] && [ "$reply" -le "$n" ]; then
+            UI_REPLY=${tags[$((reply - 1))]}
+            return 0
+        fi
+        for ((i = 0; i < n; i++)); do
+            if [ "${tags[$i]}" = "$reply" ]; then UI_REPLY=$reply; return 0; fi
+        done
+        tty_out 'Type a number from 1 to %s.\n' "$n"
+    done
+}
+
+# ui_checklist TITLE TEXT TAG DESC on|off [...]: UI_REPLY = chosen tags, space separated.
+ui_checklist() {
+    local title=$1 text=$2 n=0
+    shift 2
+    if [ "$UI" = "whiptail" ]; then
+        local args=("$@")
+        n=$(( ${#args[@]} / 3 ))
+        wt --title "$title" --separate-output --checklist "$text" "$(wt_h "$text" $((n + 8)))" "$WT_W" "$n" "${args[@]}" || return 1
+        UI_REPLY=$(printf '%s' "$UI_REPLY" | tr '\n' ' ')
+        return 0
+    fi
+    local out="" tag desc state
+    tty_out '\n%s%s%s\n%s\n' "$C_BOLD" "$title" "$C_OFF" "$text"
+    while [ $# -gt 0 ]; do
+        tag=$1 desc=$2 state=$3
+        shift 3
+        if ui_yesno "  $tag" "  $desc" "$([ "$state" = on ] && echo y || echo n)"; then out+="$tag "; fi
+    done
+    UI_REPLY=$out
+}
+
+gauge_start() {
+    [ "$UI" = "whiptail" ] || return 0
+    mkfifo "$TMPD/gauge.fifo"
+    whiptail --backtitle "ROXIPAM installer" --title "$1" --gauge "Starting...\n\n\n\n\n\n\n\n\n" 17 "$WT_W" 0 \
+        <"$TMPD/gauge.fifo" >/dev/tty 2>/dev/null &
+    GAUGE_PID=$!
+    exec 5>"$TMPD/gauge.fifo"
+    GAUGE_ON=1
+}
+
+gauge_update() {
+    [ "$GAUGE_ON" = "1" ] || return 0
+    local pct=$(( (STEP_NO - 1) * 100 / (STEP_TOTAL > 0 ? STEP_TOTAL : 1) )) text="" i start
+    start=$(( ${#DONE_STEPS[@]} > 6 ? ${#DONE_STEPS[@]} - 6 : 0 ))
+    for ((i = start; i < ${#DONE_STEPS[@]}; i++)); do text+="$MARK_OK ${DONE_STEPS[$i]}\n"; done
+    text+="$MARK_NOW [$STEP_NO/$STEP_TOTAL] $CURRENT_STEP ...\n\nFull log: $LOG_FILE"
+    printf 'XXX\n%d\n%s\nXXX\n' "$pct" "$text" >&5 2>/dev/null || true
+}
+
+gauge_stop() {
+    [ "$GAUGE_ON" = "1" ] || return 0
+    GAUGE_ON=0
+    printf 'XXX\n100\nDone\nXXX\n' >&5 2>/dev/null || true
+    exec 5>&-
+    wait "$GAUGE_PID" 2>/dev/null || true
+    clear >/dev/tty 2>/dev/null || true
+}
+
+# Leave the wizard without having changed anything.
+cancelled() {
+    if [ "$UI" = "plain" ]; then tty_out '\nCancelled. Nothing was changed.\n'; fi
+    printf 'Cancelled by the user before any change.\n' >>"${LOG_FILE:-/dev/null}"
+    [ "$UI" = "whiptail" ] && clear >/dev/tty 2>/dev/null
+    printf 'Cancelled. Nothing was changed.\n' >&4
+    exit "$EXIT_CANCELLED"
+}
+
+# ---------------------------------------------------------------- helpers
 
 rand_hex() { openssl rand -hex "$1"; }
 
@@ -186,6 +548,7 @@ rand_password() {
 }
 
 valid_domain() {
+    ! valid_ipv4 "$1" || return 1
     printf '%s' "$1" | grep -Eq '^[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)+$'
 }
 
@@ -291,6 +654,17 @@ install_managed() {
         ok "updated $path (it had not been edited since the last install)"
         return 0
     fi
+    if [ "$OPT_FORCE_CONFIG" = "1" ]; then
+        local saved
+        saved="$STATE_DIR/replaced/$RUN_TS/$(printf '%s' "${path#/}" | tr '/' '_')"
+        install -D -m 600 "$path" "$saved"
+        cp -p "$path" "$TMPD/rollback.$(printf '%s' "$path" | tr '/' '_')"
+        install -m "$mode" -o "${owner%%:*}" -g "${owner##*:}" "$src" "$path"
+        managed_record "$path" "$new"
+        MANAGED_CHANGED+=("$path|$TMPD/rollback.$(printf '%s' "$path" | tr '/' '_')")
+        warn "replaced $path, which had been edited by hand (--force-config); the edited copy is in $saved"
+        return 0
+    fi
     mkdir -p "$PROPOSED_DIR"
     chmod 700 "$PROPOSED_DIR"
     local proposed
@@ -317,36 +691,6 @@ rollback_managed() {
     MANAGED_CHANGED=()
 }
 
-state_save() {
-    local tmp
-    mkdir -p "$STATE_DIR"
-    chmod 700 "$STATE_DIR"
-    tmp=$(mktemp "$STATE_DIR/.install.XXXXXX")
-    {
-        echo "# Written by the ROXIPAM installer. No secrets live here; they are in the app's .env."
-        local k
-        for k in INSTALL_DIR DOMAIN TLS PHP_VERSION DB_MODE SOURCE LOCAL_DIR REPO REF TARBALL_URL DEPLOY_KEY \
-                 PRIV_MODE PROVISIONING TAILNET ADMIN_USER ADMIN_EMAIL TLS_EMAIL \
-                 ORIGIN DB_READY ADMIN_READY INSTALLED_AT UPDATED_AT; do
-            printf 'S_%s=%q\n' "$k" "${!k-}"
-        done
-    } >"$tmp"
-    chmod 600 "$tmp"
-    mv -f "$tmp" "$STATE_FILE"
-}
-
-state_load() {
-    [ -f "$STATE_FILE" ] || return 0
-    [ "$(stat -c %u "$STATE_FILE")" = "0" ] || die "$STATE_FILE is not owned by root; refusing to read it"
-    local line key val
-    while IFS= read -r line; do
-        case "$line" in
-            S_*=*) key=${line%%=*}; val=${line#*=} ;;
-            *) continue ;;
-        esac
-        printf -v "$key" '%s' "$(eval "printf '%s' $val")"
-    done <"$STATE_FILE"
-}
 
 # Run a command as the owner of the code checkout (root on installer-made trees).
 as_owner() {
@@ -383,6 +727,104 @@ mysql_defaults_file() {
     printf '%s' "$f"
 }
 
+
+# ---------------------------------------------------------------- saved answers (install.conf)
+#
+# One line per setting: S_NAME=value, value shell-quoted the way `printf %q`
+# writes it. Read back by a parser (never eval), so an answers file from
+# somewhere else cannot run code. Passwords and tokens are never written here.
+
+conf_decode() {
+    local v=$1
+    case "$v" in
+        \$\'*) return 1 ;;
+        \'*\')
+            v=${v:1:${#v}-2}
+            [[ "$v" != *"'"* ]] || return 1 ;;
+        \"*\")
+            v=${v:1:${#v}-2}
+            v=$(printf '%s' "$v" | sed 's/\\\(.\)/\1/g') ;;
+        *) v=$(printf '%s' "$v" | sed 's/\\\(.\)/\1/g') ;;
+    esac
+    printf '%s' "$v"
+}
+
+# conf_read FILE KEY... : set S_<KEY> for every allowed KEY found in FILE.
+conf_read() {
+    local file=$1 line key val k allowed
+    shift
+    while IFS= read -r line || [ -n "$line" ]; do
+        line=${line%$'\r'}
+        case "$line" in ''|'#'*|[[:space:]]'#'*) continue ;; esac
+        if ! [[ "$line" =~ ^[[:space:]]*(S_)?([A-Z_]+)=(.*)$ ]]; then
+            warn "$file: ignored a line that is not NAME=value: ${line:0:60}"
+            continue
+        fi
+        key=${BASH_REMATCH[2]}
+        val=${BASH_REMATCH[3]}
+        allowed=0
+        for k in "$@"; do [ "$k" = "$key" ] && allowed=1; done
+        [ "$allowed" = "1" ] || continue
+        if ! val=$(conf_decode "$val"); then
+            warn "$file: could not read the value of $key; ignored"
+            continue
+        fi
+        printf -v "S_$key" '%s' "$val"
+    done <"$file"
+}
+
+state_save() {
+    local tmp k
+    mkdir -p "$STATE_DIR"
+    chmod 700 "$STATE_DIR"
+    tmp=$(mktemp "$STATE_DIR/.install.XXXXXX")
+    {
+        echo "# Written by the ROXIPAM installer. No secrets live here; they are in the app's .env."
+        echo "# Upgrades and repairs reuse these answers. Copy this file and pass it to"
+        echo "# install.sh --answers FILE to install another server the same way."
+        for k in "${ANSWER_KEYS[@]}" "${STATUS_KEYS[@]}"; do
+            printf 'S_%s=%q\n' "$k" "${!k-}"
+        done
+    } >"$tmp"
+    chmod 600 "$tmp"
+    mv -f "$tmp" "$STATE_FILE"
+}
+
+state_load() {
+    [ -f "$STATE_FILE" ] || return 0
+    [ "$(stat -c %u "$STATE_FILE")" = "0" ] || die "$STATE_FILE is not owned by root; refusing to read it"
+    conf_read "$STATE_FILE" "${ANSWER_KEYS[@]}" "${STATUS_KEYS[@]}"
+}
+
+answers_load() {
+    [ -n "$OPT_ANSWERS" ] || return 0
+    [ -r "$OPT_ANSWERS" ] || die "cannot read the answers file $OPT_ANSWERS"
+    # Only answers: the bookkeeping of the server the file came from is ignored.
+    conf_read "$OPT_ANSWERS" "${ANSWER_KEYS[@]}"
+    # A PHP version from another server (say 8.1 from Ubuntu 22.04) may not
+    # exist here: keep it only when apt knows the package.
+    if [ -n "${S_PHP_VERSION:-}" ] && [ -z "$(apt-cache policy "php$S_PHP_VERSION-fpm" 2>/dev/null | sed -n 's/^ *Candidate: *//p' | grep -v '(none)' || true)" ]; then
+        NOTICES+=("$OPT_ANSWERS asks for PHP $S_PHP_VERSION, which apt does not offer here; using this system's default PHP instead")
+        S_PHP_VERSION=""
+    fi
+}
+
+answers_write() {
+    local file=$1 k tmp
+    tmp=$(mktemp "$TMPD/answers.XXXXXX")
+    {
+        echo "# ROXIPAM installer answers, saved $(date -u +%Y-%m-%dT%H:%M:%SZ) on $(hostname)."
+        echo "# Replay on another server: sudo bash install.sh --answers $(basename "$file") [--yes]"
+        echo "# No passwords or tokens: pass them as ROXIPAM_ADMIN_PASSWORD / ROXIPAM_DB_PASSWORD /"
+        echo "# ROXIPAM_GIT_TOKEN, or the installer generates or asks for them."
+        for k in "${ANSWER_KEYS[@]}"; do
+            printf 'S_%s=%q\n' "$k" "${!k-}"
+        done
+    } >"$tmp"
+    install -m 600 "$tmp" "$file"
+    rm -f "$tmp"
+}
+
 # ---------------------------------------------------------------- arguments
 
 parse_args() {
@@ -392,6 +834,7 @@ parse_args() {
     OPT_ADMIN_USER=${ROXIPAM_ADMIN_USER:-}
     OPT_ADMIN_EMAIL=${ROXIPAM_ADMIN_EMAIL:-}
     OPT_ADMIN_PASSWORD=${ROXIPAM_ADMIN_PASSWORD:-}
+    OPT_ORG_NAME=${ROXIPAM_ORG_NAME:-}
     OPT_TLS=""
     OPT_TLS_EMAIL=""
     OPT_DB=""
@@ -409,6 +852,26 @@ parse_args() {
     OPT_PHP=""
     OPT_NO_BACKUP=0
     OPT_BACKUP_DIR="/root"
+    OPT_PLAIN=0
+    OPT_MODE=""
+    OPT_PURGE=0
+    OPT_FLAVOR=""
+    OPT_FORCE_CONFIG=0
+    OPT_IGNORE_PREFLIGHT=0
+    OPT_ANSWERS=""
+    OPT_SAVE_ANSWERS=""
+    OPT_DRY_RUN=0
+    PUBLIC_IP_OVERRIDE=${ROXIPAM_PUBLIC_IP:-}
+    REDACTED_ARGS=()
+    local a hide=0
+    for a in "$@"; do
+        if [ "$hide" = "1" ]; then REDACTED_ARGS+=("***"); hide=0; continue; fi
+        case "$a" in
+            --admin-password=*|--db-password=*|--git-token=*) REDACTED_ARGS+=("${a%%=*}=***") ;;
+            --admin-password|--db-password|--git-token) REDACTED_ARGS+=("$a"); hide=1 ;;
+            *) REDACTED_ARGS+=("$a") ;;
+        esac
+    done
 
     while [ $# -gt 0 ]; do
         case "$1" in
@@ -417,6 +880,19 @@ parse_args() {
         case "$1" in
             -y|--yes|--non-interactive) ASSUME_YES=1; shift ;;
             -h|--help) usage; exit 0 ;;
+            --plain) OPT_PLAIN=1; shift ;;
+            --mode) need "$@"; OPT_MODE=$2; shift 2 ;;
+            --upgrade) OPT_MODE=upgrade; shift ;;
+            --repair) OPT_MODE=repair; shift ;;
+            --uninstall) OPT_MODE=uninstall; shift ;;
+            --purge) OPT_PURGE=1; shift ;;
+            --quick) OPT_FLAVOR=quick; shift ;;
+            --custom) OPT_FLAVOR=custom; shift ;;
+            --force-config) OPT_FORCE_CONFIG=1; shift ;;
+            --ignore-preflight) OPT_IGNORE_PREFLIGHT=1; shift ;;
+            --answers) need "$@"; OPT_ANSWERS=$2; shift 2 ;;
+            --save-answers) need "$@"; OPT_SAVE_ANSWERS=$2; shift 2 ;;
+            --dry-run) OPT_DRY_RUN=1; shift ;;
             --install-dir) need "$@"; OPT_INSTALL_DIR=$2; shift 2 ;;
             --php-version) need "$@"; OPT_PHP=$2; shift 2 ;;
             --no-backup) OPT_NO_BACKUP=1; shift ;;
@@ -425,6 +901,7 @@ parse_args() {
             --admin-user) need "$@"; OPT_ADMIN_USER=$2; shift 2 ;;
             --admin-email) need "$@"; OPT_ADMIN_EMAIL=$2; shift 2 ;;
             --admin-password) need "$@"; OPT_ADMIN_PASSWORD=$2; shift 2 ;;
+            --org-name) need "$@"; OPT_ORG_NAME=$2; shift 2 ;;
             --no-tls) OPT_TLS=no; shift ;;
             --tls) OPT_TLS=yes; shift ;;
             --tls-email) need "$@"; OPT_TLS_EMAIL=$2; shift 2 ;;
@@ -456,42 +933,24 @@ parse_args() {
     case "$OPT_PRIV" in ""|caps|sudo|off) ;; *) die "--privileged-scans must be caps, sudo or off" ;; esac
     case "$OPT_DB" in ""|local|external) ;; *) die "--db must be local or external" ;; esac
     case "$OPT_SOURCE" in ""|git|local|tarball) ;; *) die "--source must be git, local or tarball" ;; esac
+    case "$OPT_MODE" in ""|install|upgrade|repair|uninstall) ;; *) die "--mode must be install, upgrade, repair or uninstall" ;; esac
+    if [ "$OPT_PURGE" = "1" ] && [ "$OPT_MODE" != "uninstall" ]; then die "--purge only goes with --uninstall"; fi
     if [ -n "$OPT_TARBALL" ] && [ -z "$OPT_SOURCE" ]; then OPT_SOURCE=tarball; fi
+    if [ -n "$OPT_SAVE_ANSWERS" ]; then
+        OPT_DRY_RUN=1
+        case "$OPT_SAVE_ANSWERS" in /*) ;; *) OPT_SAVE_ANSWERS="$PWD/$OPT_SAVE_ANSWERS" ;; esac
+    fi
+    return 0
 }
 
 need() {
     if [ $# -lt 2 ] || [ -z "$2" ]; then die "$1 needs a value"; fi
 }
 
-# ---------------------------------------------------------------- preflight
+# ---------------------------------------------------------------- setup of the run itself
 
-preflight() {
-    step "Checking the system"
+prepare_run() {
     [ "$(id -u)" = "0" ] || die "run as root (sudo bash install.sh ...)"
-    [ -r /etc/os-release ] || die "cannot read /etc/os-release; unsupported OS"
-
-    local os_id os_ver os_name
-    os_id=$(sed -n 's/^ID=//p' /etc/os-release | tr -d '"')
-    os_ver=$(sed -n 's/^VERSION_ID=//p' /etc/os-release | tr -d '"')
-    os_name=$(sed -n 's/^PRETTY_NAME=//p' /etc/os-release | tr -d '"')
-    case "$os_id:$os_ver" in
-        ubuntu:22.04) DISTRO_PHP=8.1 ;;
-        ubuntu:24.04) DISTRO_PHP=8.3 ;;
-        debian:12) DISTRO_PHP=8.2 ;;
-        *) die "unsupported OS: ${os_name:-$os_id $os_ver}. This installer supports Ubuntu 22.04, Ubuntu 24.04 and Debian 12. Follow the manual bare-metal steps in the README on other systems." ;;
-    esac
-    OS_LABEL="${os_name:-$os_id $os_ver}"
-
-    ARCH=$(uname -m)
-    case "$ARCH" in
-        x86_64|aarch64) ;;
-        *) die "unsupported CPU architecture: $ARCH (supported: x86_64, aarch64)" ;;
-    esac
-
-    if [ ! -d /run/systemd/system ] || ! command -v systemctl >/dev/null 2>&1; then
-        die "systemd is not running; the installer needs systemd to manage nginx, PHP-FPM, MariaDB and the workers"
-    fi
-    ok "$OS_LABEL ($ARCH)"
 
     INTERACTIVE=0
     if [ "$ASSUME_YES" = "0" ] && (: </dev/tty) 2>/dev/null; then
@@ -514,17 +973,279 @@ preflight() {
     # holds git's askpass helper and Composer's home when the checkout is not root's.
     TMPD=$(mktemp -d /tmp/roxipam-install.XXXXXX)
     chmod 700 "$TMPD"
+    ui_init
+}
+
+# ---------------------------------------------------------------- pre-flight checks
+
+CHECKS=()
+HARD_FAIL=0
+SOFT_FAIL=0
+check_add() {
+    CHECKS+=("$1|$2|$3")
+    case "$1" in
+        FAIL) HARD_FAIL=$((HARD_FAIL + 1)) ;;
+        FAIL*) SOFT_FAIL=$((SOFT_FAIL + 1)) ;;
+    esac
+}
+
+system_facts() {
+    local os_id="" os_ver="" os_name=""
+    if [ -r /etc/os-release ]; then
+        os_id=$(sed -n 's/^ID=//p' /etc/os-release | tr -d '"')
+        os_ver=$(sed -n 's/^VERSION_ID=//p' /etc/os-release | tr -d '"')
+        os_name=$(sed -n 's/^PRETTY_NAME=//p' /etc/os-release | tr -d '"')
+    fi
+    OS_LABEL="${os_name:-${os_id:-unknown} $os_ver}"
+    DISTRO_PHP=""
+    case "$os_id:$os_ver" in
+        ubuntu:22.04) DISTRO_PHP=8.1 ;;
+        ubuntu:24.04) DISTRO_PHP=8.3 ;;
+        debian:12) DISTRO_PHP=8.2 ;;
+    esac
+    ARCH=$(uname -m)
+}
+
+# Who listens on TCP port $1 (process names, comma separated; empty if nobody).
+port_owner() {
+    command -v ss >/dev/null 2>&1 || { echo "?"; return 0; }
+    ss -Hltnp "sport = :$1" 2>/dev/null | grep -o 'users:(("[^"]*"' | sed 's/users:(("//; s/"$//' | sort -u | paste -sd, - || true
+}
+
+local_ips() {
+    ip -o addr show 2>/dev/null | awk '{print $4}' | cut -d/ -f1 || hostname -I 2>/dev/null | tr ' ' '\n'
+}
+
+public_ip() {
+    if [ -n "$PUBLIC_IP_OVERRIDE" ]; then printf '%s' "$PUBLIC_IP_OVERRIDE"; return 0; fi
+    if [ -z "${PUBLIC_IP_CACHE+x}" ]; then
+        PUBLIC_IP_CACHE=$( { curl -4 -fsS --max-time 5 https://api.ipify.org 2>/dev/null || true; echo; \
+                             curl -6 -fsS --max-time 3 https://api64.ipify.org 2>/dev/null || true; } | grep -v '^$' | sort -u | paste -sd' ' - || true)
+    fi
+    printf '%s' "$PUBLIC_IP_CACHE"
+}
+
+# dns_check NAME: DNS_STATUS (PASS/WARN/SKIP) and DNS_DETAIL. Never fails the
+# install: NAT'd servers (an Oracle/AWS 1:1 NAT, a home router forwarding
+# 80/443) legitimately resolve to an address no interface carries.
+dns_check() {
+    local d=$1 ips="" ip locals pub
+    DNS_STATUS=SKIP
+    DNS_DETAIL="no domain yet"
+    DNS_FOR=$d
+    [ -n "$d" ] || return 0
+    if [ "$d" = "localhost" ]; then DNS_DETAIL="localhost: reachable from this server only"; return 0; fi
+    if valid_ipv4 "$d"; then
+        ips=$d
+    else
+        ips=$(getent ahosts "$d" 2>/dev/null | awk '{print $1}' | sort -u | paste -sd' ' - || true)
+    fi
+    if [ -z "$ips" ]; then
+        DNS_STATUS=WARN
+        DNS_DETAIL="$d does not resolve yet. Add an A (and/or AAAA) record pointing at this server; until it resolves, Let's Encrypt cannot issue a certificate (the panel still works over HTTP)."
+        return 0
+    fi
+    locals=$(local_ips)
+    for ip in $ips; do
+        if printf '%s\n' "$locals" | grep -qxF "$ip"; then
+            DNS_STATUS=PASS
+            DNS_DETAIL="$d -> $ip (this server)"
+            return 0
+        fi
+    done
+    pub=$(public_ip)
+    for ip in $ips; do
+        if [ -n "$pub" ] && tr ' ' '\n' <<<"$pub" | grep -qxF "$ip"; then
+            DNS_STATUS=PASS
+            DNS_DETAIL="$d -> $ip, this server's public address (behind NAT: the local interface address differs, which is fine)"
+            return 0
+        fi
+    done
+    DNS_STATUS=WARN
+    DNS_DETAIL="$d -> $ips, but this server is ${pub:-(public address unknown)} / $(printf '%s' "$locals" | grep -v -e '^127\.' -e '^::1$' -e '^fe80' | paste -sd' ' -). Fine if a NAT or proxy forwards ports 80/443 here; otherwise fix the DNS record before asking for a certificate."
+}
+
+run_checks() {
+    CHECKS=()
+    HARD_FAIL=0
+    SOFT_FAIL=0
+    local soft="FAIL-soft"
+    # Upgrades, repairs and uninstalls run on a box that already works: never block them on resources.
+    [ "$FRESH" = "1" ] || soft="WARN"
+
+    if [ -n "$DISTRO_PHP" ]; then
+        check_add PASS "Operating system" "$OS_LABEL"
+    else
+        check_add FAIL "Operating system" "$OS_LABEL is not supported. Supported: Ubuntu 22.04, Ubuntu 24.04, Debian 12. Follow docs/operations/manual-install.md on other systems."
+    fi
+    case "$ARCH" in
+        x86_64|aarch64) check_add PASS "CPU architecture" "$ARCH" ;;
+        *) check_add FAIL "CPU architecture" "$ARCH is not supported (x86_64 or aarch64)" ;;
+    esac
+    if [ -d /run/systemd/system ] && command -v systemctl >/dev/null 2>&1; then
+        check_add PASS "systemd" "running"
+    else
+        check_add FAIL "systemd" "not running; the installer needs systemd to manage nginx, PHP-FPM, MariaDB and the workers"
+    fi
+
+    local mem swap
+    mem=$(awk '/^MemTotal:/ {print int($2 / 1024)}' /proc/meminfo)
+    swap=$(awk '/^SwapTotal:/ {print int($2 / 1024)}' /proc/meminfo)
+    if [ "$((mem + swap))" -lt 512 ]; then
+        check_add "$soft" "Memory" "${mem} MB RAM + ${swap} MB swap; at least 1 GB is recommended (MariaDB, PHP-FPM and nmap). Add swap or a bigger plan."
+    elif [ "$mem" -lt 900 ]; then
+        check_add WARN "Memory" "${mem} MB RAM + ${swap} MB swap; works, but 1 GB+ is recommended$([ "$swap" -gt 0 ] || echo "; consider adding swap")"
+    else
+        check_add PASS "Memory" "${mem} MB RAM, ${swap} MB swap"
+    fi
+
+    local p=$INSTALL_DIR free
+    while [ ! -d "$p" ]; do p=$(dirname "$p"); done
+    free=$(df -Pm "$p" | awk 'NR == 2 {print $4}')
+    if [ "$free" -lt 1024 ]; then
+        check_add "$soft" "Disk space" "${free} MB free on $(df -P "$p" | awk 'NR == 2 {print $6}'); at least 1 GB is needed (3 GB+ recommended)"
+    elif [ "$free" -lt 3072 ]; then
+        check_add WARN "Disk space" "${free} MB free; 3 GB+ is recommended for logs, backups and scan history"
+    else
+        check_add PASS "Disk space" "$((free / 1024)) GB free"
+    fi
+
+    local port owner
+    for port in 80 443; do
+        owner=$(port_owner "$port")
+        if [ "$owner" = "?" ]; then
+            check_add WARN "Port $port" "could not check ('ss' is missing)"
+        elif [ -z "$owner" ]; then
+            check_add PASS "Port $port" "free"
+        elif [ "$owner" = "nginx" ]; then
+            if [ -e "/etc/nginx/sites-available/$NGINX_SITE" ]; then
+                check_add PASS "Port $port" "nginx (already serving ROXIPAM)"
+            else
+                check_add PASS "Port $port" "nginx (ROXIPAM adds its own site next to the existing ones)"
+            fi
+        elif [ "$port" = "80" ]; then
+            check_add "$soft" "Port $port" "in use by $owner. ROXIPAM's nginx needs port 80: stop or reconfigure $owner first (e.g. systemctl disable --now $owner)"
+        else
+            check_add WARN "Port $port" "in use by $owner; HTTPS will not work until it is free"
+        fi
+    done
+
+    if [ -n "$DOMAIN" ]; then
+        dns_check "$DOMAIN"
+        case "$DNS_STATUS" in
+            PASS) check_add PASS "Domain DNS" "$DNS_DETAIL" ;;
+            WARN) check_add WARN "Domain DNS" "$DNS_DETAIL" ;;
+            *) check_add INFO "Domain DNS" "$DNS_DETAIL" ;;
+        esac
+    elif [ "$FRESH" = "1" ]; then
+        check_add INFO "Domain DNS" "checked once you have entered the domain"
+    fi
+
+    check_add INFO "Existing install" "$DETECT_LABEL"
+    if [ -n "$DETECT_SCHEMA_DB" ] && [ -n "$DETECT_SCHEMA_CODE" ] && [ "$DETECT_SCHEMA_DB" != "$DETECT_SCHEMA_CODE" ]; then
+        check_add WARN "Database schema" "v$DETECT_SCHEMA_DB in the database, v$DETECT_SCHEMA_CODE expected by the code: run Upgrade to migrate"
+    fi
+}
+
+checks_text() {
+    local c st label detail mark
+    for c in "${CHECKS[@]}"; do
+        st=${c%%|*}
+        c=${c#*|}
+        label=${c%%|*}
+        detail=${c#*|}
+        case "$st" in
+            PASS) mark="[ OK ]" ;;
+            WARN) mark="[WARN]" ;;
+            INFO) mark="[INFO]" ;;
+            *) mark="[FAIL]" ;;
+        esac
+        printf '%s %-17s %s\n' "$mark" "$label" "$detail"
+    done
+}
+
+show_checks() {
+    local text
+    text=$(checks_text)
+    section "Pre-flight checks"
+    printf '%s\n' "$text" | sed 's/^/    /'
+    if [ "$HARD_FAIL" -gt 0 ]; then
+        [ "$UI" = "none" ] || ui_msg "Pre-flight checks: cannot continue" "$text"$'\n\n'"Fix the [FAIL] items above, then run the installer again. Nothing was changed."
+        fatal "pre-flight checks failed (see [FAIL] above); nothing was changed" "" "$EXIT_PREFLIGHT"
+    fi
+    if [ "$SOFT_FAIL" -gt 0 ]; then
+        if [ "$OPT_IGNORE_PREFLIGHT" = "1" ]; then
+            warn "continuing past failed pre-flight checks (--ignore-preflight)"
+        elif [ "$UI" = "none" ]; then
+            fatal "pre-flight checks failed (see [FAIL] above). Fix them, or pass --ignore-preflight to continue anyway. Nothing was changed." "" "$EXIT_PREFLIGHT"
+        elif ui_yesno "Pre-flight checks" "$text"$'\n\n'"Some checks failed. The install will probably not work until they are fixed. Continue anyway?" n "Continue" "Quit"; then
+            warn "continuing past failed pre-flight checks (confirmed on screen)"
+        else
+            fatal "stopped at the pre-flight checks; nothing was changed" "" "$EXIT_PREFLIGHT"
+        fi
+        return 0
+    fi
+    if [ "$UI" != "none" ]; then
+        local summary="All checks passed."
+        printf '%s\n' "$text" | grep -q '^\[WARN\]' && summary="Warnings are fine to continue with; read them first."
+        ui_yesno "Pre-flight checks" "$text"$'\n\n'"$summary" y "Continue" "Quit" || cancelled
+    fi
+}
+
+# ---------------------------------------------------------------- what is installed
+
+detect_install() {
+    DETECT_STATE=fresh
+    DETECT_COMMIT=""
+    DETECT_SCHEMA_DB=""
+    DETECT_SCHEMA_CODE=""
+    if [ "$HAVE_ENV" = "1" ]; then
+        DETECT_STATE=installed
+        [ -n "${S_UNINSTALLED_AT:-}" ] && DETECT_STATE=uninstalled
+    elif [ -f "$STATE_FILE" ]; then
+        DETECT_STATE=leftovers
+    fi
+    if [ -d "$INSTALL_DIR/.git" ]; then
+        DETECT_COMMIT=$(git -c safe.directory="$INSTALL_DIR" -C "$INSTALL_DIR" describe --tags --always 2>/dev/null || true)
+        local br
+        br=$(git -c safe.directory="$INSTALL_DIR" -C "$INSTALL_DIR" symbolic-ref --quiet --short HEAD 2>/dev/null || true)
+        [ -n "$br" ] && DETECT_COMMIT="$DETECT_COMMIT on $br"
+    fi
+    if [ -f "$INSTALL_DIR/src/Support/Migrator.php" ]; then
+        DETECT_SCHEMA_CODE=$(sed -n 's/.*public const VERSION = \([0-9][0-9]*\);.*/\1/p' "$INSTALL_DIR/src/Support/Migrator.php" | head -n 1)
+    fi
+    if [ "$HAVE_ENV" = "1" ] && command -v mysql >/dev/null 2>&1; then
+        local f
+        f=$(mysql_defaults_file)
+        DETECT_SCHEMA_DB=$(mysql --defaults-extra-file="$f" --connect-timeout=5 -N -e "SELECT value FROM schema_meta WHERE name = 'version'" "$DB_NAME" 2>/dev/null || true)
+        rm -f "$f"
+    fi
+    case "$DETECT_STATE" in
+        fresh) DETECT_LABEL="none at $INSTALL_DIR (fresh install)" ;;
+        leftovers) DETECT_LABEL="an unfinished install at $INSTALL_DIR (no .env yet): Install resumes it" ;;
+        *)
+            DETECT_LABEL="$INSTALL_DIR"
+            [ -n "$DETECT_COMMIT" ] && DETECT_LABEL+=", code $DETECT_COMMIT"
+            [ -n "$DETECT_SCHEMA_DB" ] && DETECT_LABEL+=", schema v$DETECT_SCHEMA_DB"
+            [ "$ORIGIN" = "adopted" ] && DETECT_LABEL+=" (set up by hand)"
+            if [ "$DETECT_STATE" = "uninstalled" ]; then DETECT_LABEL+=" (uninstalled, data kept: Repair or Upgrade restores it)"; fi
+            ;;
+    esac
 }
 
 # ---------------------------------------------------------------- settings
 
-resolve_settings() {
+# Gather what is known before any question: flags and environment, then
+# --answers, then the answers saved by the last run, then the live .env of an
+# existing install, then defaults. Prompts and validation come later.
+load_settings() {
     state_load
+    answers_load
 
     INSTALL_DIR=${OPT_INSTALL_DIR:-${S_INSTALL_DIR:-/var/www/ipam}}
     INSTALL_DIR=${INSTALL_DIR%/}
     case "$INSTALL_DIR" in
-        /*) ;;
+        /?*) ;;
         *) die "--install-dir must be an absolute path" ;;
     esac
 
@@ -543,6 +1264,7 @@ resolve_settings() {
     DB_READY=${S_DB_READY:-}
     ADMIN_READY=${S_ADMIN_READY:-}
     INSTALLED_AT=${S_INSTALLED_AT:-}
+    UNINSTALLED_AT=${S_UNINSTALLED_AT:-}
 
     MANAGED=0
     ADOPTED=0
@@ -551,6 +1273,7 @@ resolve_settings() {
     DOMAIN=${OPT_DOMAIN:-${S_DOMAIN:-}}
     ADMIN_USER=${OPT_ADMIN_USER:-${S_ADMIN_USER:-admin}}
     ADMIN_EMAIL=${OPT_ADMIN_EMAIL:-${S_ADMIN_EMAIL:-}}
+    ORG_NAME=${OPT_ORG_NAME:-${S_ORG_NAME:-}}
     TLS=${OPT_TLS:-${S_TLS:-}}
     TLS_EMAIL=${OPT_TLS_EMAIL:-${S_TLS_EMAIL:-}}
     DB_MODE=${OPT_DB:-${S_DB_MODE:-}}
@@ -561,6 +1284,8 @@ resolve_settings() {
     REF=${OPT_REF:-${S_REF:-}}
     TARBALL_URL=${OPT_TARBALL:-${S_TARBALL_URL:-}}
     DEPLOY_KEY=${OPT_DEPLOY_KEY:-${S_DEPLOY_KEY:-}}
+    SOURCE_CHOICE=${OPT_SOURCE:-${S_SOURCE:-}}
+    PHP_CHOICE=${OPT_PHP:-${S_PHP_VERSION:-}}
 
     # Existing installs: read what we need from the live .env.
     if [ "$HAVE_ENV" = "1" ]; then
@@ -595,34 +1320,83 @@ resolve_settings() {
                 PRIV_MODE=off
             fi
         fi
-    fi
-    PRIV_EXPLICIT=0
-    if [ -n "$OPT_PRIV" ] || [ "$FRESH" = "1" ]; then PRIV_EXPLICIT=1; fi
-
-    if [ "$FRESH" = "1" ]; then
+    else
         DB_MODE=${DB_MODE:-local}
-        DB_HOST=${OPT_DB_HOST:-127.0.0.1}
-        DB_PORT=${OPT_DB_PORT:-3306}
-        DB_NAME=${OPT_DB_NAME:-roxy_ipam}
-        DB_USER=${OPT_DB_USER:-roxy_ipam}
+        DB_HOST=${OPT_DB_HOST:-${S_DB_HOST:-127.0.0.1}}
+        DB_PORT=${OPT_DB_PORT:-${S_DB_PORT:-3306}}
+        DB_NAME=${OPT_DB_NAME:-${S_DB_NAME:-roxy_ipam}}
+        DB_USER=${OPT_DB_USER:-${S_DB_USER:-roxy_ipam}}
         DB_PASS=""
         PRIV_MODE=${PRIV_MODE:-caps}
         TLS=${TLS:-yes}
-        if [ "$INTERACTIVE" = "1" ]; then
-            prompt_fresh
-        fi
-        if [ "$DB_MODE" = "external" ]; then
-            DB_PASS=${OPT_DB_PASSWORD:-$DB_PASS}
+    fi
+    PRIV_EXPLICIT=0
+    if [ -n "$OPT_PRIV" ] || [ "$FRESH" = "1" ]; then PRIV_EXPLICIT=1; fi
+}
+
+# Decide where the code comes from, validate everything, pick PHP. Safe to
+# call more than once (the summary screen calls it after edits).
+finalize_settings() {
+    if [ "$FRESH" = "1" ] && [ "$DB_MODE" = "external" ]; then
+        DB_PASS=$OPT_DB_PASSWORD
+    fi
+
+    LOCAL_DIR=${S_LOCAL_DIR:-}
+    SOURCE=$SOURCE_CHOICE
+    RUN_SOURCE=inplace
+    # Repair and uninstall fetch no code: keep the saved source as it is and do
+    # not insist on its credentials (a moved deploy key must not block them).
+    if [ "$MODE" = "install" ] || [ "$MODE" = "upgrade" ]; then
+        resolve_source
+    fi
+
+    # Validate.
+    case "$PRIV_MODE" in caps|sudo|off) ;; *) die "privileged scans must be caps, sudo or off (got '$PRIV_MODE')" ;; esac
+    case "$DB_MODE" in local|external) ;; *) die "the database must be local or external (got '$DB_MODE')" ;; esac
+    case "$TLS" in yes|no) ;; *) die "TLS must be yes or no (got '$TLS')" ;; esac
+    case "$PROVISIONING" in yes|no) ;; *) die "provisioning must be yes or no (got '$PROVISIONING')" ;; esac
+    case "$TAILNET" in yes|no) ;; *) die "the tailnet listener must be yes or no (got '$TAILNET')" ;; esac
+    if [ "$FRESH" = "1" ] && [ "$MODE" = "install" ]; then
+        [ -n "$DOMAIN" ] || die "--domain is required for a first install (a hostname, or an IP address together with --no-tls)"
+    fi
+    if [ -n "$DOMAIN" ]; then
+        DOMAIN=$(printf '%s' "$DOMAIN" | tr '[:upper:]' '[:lower:]')
+        if ! valid_domain "$DOMAIN" && ! valid_ipv4 "$DOMAIN" && [ "$DOMAIN" != "localhost" ]; then
+            die "invalid domain: $DOMAIN"
         fi
     fi
-    TLS_EMAIL=${TLS_EMAIL:-$ADMIN_EMAIL}
+    if [ "$TLS" = "yes" ] && [ -z "$OPT_TLS" ] && [ "${S_TLS:-}" != "yes" ] && { valid_ipv4 "$DOMAIN" || [ "$DOMAIN" = "localhost" ]; }; then
+        # HTTPS is only the default here: an IP address simply gets HTTP.
+        TLS=no
+        if [ "${TLS_IP_NOTED:-}" != "1" ]; then
+            TLS_IP_NOTED=1
+            NOTICES+=("$DOMAIN is an address, not a domain name, so the panel is served over HTTP (Let's Encrypt needs a name)")
+        fi
+    fi
+    if [ "$TLS" = "yes" ] && [ "$FRESH" = "1" ] && [ "$MODE" = "install" ] && ! valid_domain "$DOMAIN"; then
+        die "Let's Encrypt needs a real domain name; use --no-tls for an IP address or localhost"
+    fi
+    valid_ident "$DB_NAME" || die "invalid database name: $DB_NAME (letters, digits, underscore; max 32)"
+    valid_ident "$DB_USER" || die "invalid database user: $DB_USER (letters, digits, underscore; max 32)"
+    printf '%s' "$ADMIN_USER" | grep -Eq '^[A-Za-z0-9_.@-]{1,64}$' || die "invalid admin username: $ADMIN_USER"
+    if [ -n "$OPT_ADMIN_PASSWORD" ] && [ "${#OPT_ADMIN_PASSWORD}" -lt 8 ]; then
+        die "the admin password must be at least 8 characters"
+    fi
+    case "$DB_PASS$OPT_ADMIN_PASSWORD" in
+        *$'\n'*|*$'\r'*) die "passwords cannot contain line breaks" ;;
+    esac
+    if [ "$FRESH" = "1" ] && [ "$MODE" = "install" ] && [ "$DB_MODE" = "external" ] && [ -z "$DB_PASS" ]; then
+        die "--db external needs --db-password (or ROXIPAM_DB_PASSWORD)"
+    fi
 
+    pick_php
+}
+
+resolve_source() {
     # Pick the code source. SOURCE (and LOCAL_DIR) are remembered for later
     # runs; RUN_SOURCE is what this run does, "inplace" meaning "no new code".
     local here
     here=$(readlink -f "$INSTALL_DIR" 2>/dev/null || echo "$INSTALL_DIR")
-    LOCAL_DIR=${S_LOCAL_DIR:-}
-    SOURCE=${OPT_SOURCE:-${S_SOURCE:-}}
     if [ -z "$SOURCE" ]; then
         if [ -d "$INSTALL_DIR/.git" ]; then
             SOURCE=git
@@ -640,7 +1414,10 @@ resolve_settings() {
             || [ ! -f "$LOCAL_DIR/composer.json" ] || [ ! -f "$LOCAL_DIR/bin/worker.php" ]; then
             [ "$FRESH" = "0" ] || die "--source local needs the installer to be run from inside a ROXIPAM checkout"
             RUN_SOURCE=inplace
-            warn "the checkout this install was copied from (${LOCAL_DIR:-unknown}) is gone; using the code already in $INSTALL_DIR"
+            if [ "${LOCAL_WARNED:-}" != "1" ]; then
+                LOCAL_WARNED=1
+                warn "the checkout this install was copied from (${LOCAL_DIR:-unknown}) is gone; using the code already in $INSTALL_DIR"
+            fi
         fi
     fi
     if [ "$RUN_SOURCE" = "tarball" ] && [ -z "$TARBALL_URL" ]; then
@@ -656,103 +1433,15 @@ resolve_settings() {
         fi
         REF=${REF:-$ROXIPAM_DEFAULT_REF}
     fi
-
-    # Validate.
-    if [ "$FRESH" = "1" ]; then
-        [ -n "$DOMAIN" ] || die "--domain is required for a first install (a hostname, or an IP address together with --no-tls)"
-    fi
-    if [ -n "$DOMAIN" ]; then
-        DOMAIN=$(printf '%s' "$DOMAIN" | tr '[:upper:]' '[:lower:]')
-        if ! valid_domain "$DOMAIN" && ! valid_ipv4 "$DOMAIN" && [ "$DOMAIN" != "localhost" ]; then
-            die "invalid domain: $DOMAIN"
-        fi
-    fi
-    if [ "$TLS" = "yes" ] && [ "$FRESH" = "1" ] && ! valid_domain "$DOMAIN"; then
-        die "Let's Encrypt needs a real domain name; use --no-tls for an IP address or localhost"
-    fi
-    valid_ident "$DB_NAME" || die "invalid database name: $DB_NAME (letters, digits, underscore; max 32)"
-    valid_ident "$DB_USER" || die "invalid database user: $DB_USER (letters, digits, underscore; max 32)"
-    printf '%s' "$ADMIN_USER" | grep -Eq '^[A-Za-z0-9_.@-]{1,64}$' || die "invalid admin username: $ADMIN_USER"
-    if [ -n "$OPT_ADMIN_PASSWORD" ] && [ "${#OPT_ADMIN_PASSWORD}" -lt 8 ]; then
-        die "the admin password must be at least 8 characters"
-    fi
-    case "$DB_PASS$OPT_ADMIN_PASSWORD" in
-        *$'\n'*|*$'\r'*) die "passwords cannot contain line breaks" ;;
-    esac
-    if [ "$FRESH" = "1" ] && [ "$DB_MODE" = "external" ] && [ -z "$DB_PASS" ]; then
-        die "--db external needs --db-password (or ROXIPAM_DB_PASSWORD)"
-    fi
     if [ -n "$DEPLOY_KEY" ] && [ ! -r "$DEPLOY_KEY" ]; then
         die "deploy key not readable: $DEPLOY_KEY"
     fi
-
-    pick_php
-}
-
-prompt_fresh() {
-    printf '\n%sNew ROXIPAM install%s (press Enter to accept the value in brackets)\n\n' "$C_BOLD" "$C_OFF" >/dev/tty
-    local d
-    d=$(hostname -f 2>/dev/null || hostname)
-    DOMAIN=$(ask "Domain the panel is served on (or the server IP)" "${DOMAIN:-$d}")
-    if valid_domain "$DOMAIN" && [ "$TLS" != "no" ]; then
-        if ask_yn "Get a Let's Encrypt certificate for $DOMAIN (DNS must already point here)" y; then TLS=yes; else TLS=no; fi
-    else
-        TLS=no
-    fi
-    ADMIN_USER=$(ask "Admin username" "$ADMIN_USER")
-    ADMIN_EMAIL=$(ask "Admin email (Let's Encrypt notices; optional)" "$ADMIN_EMAIL")
-    if [ -z "$OPT_ADMIN_PASSWORD" ]; then
-        local p1 p2
-        while true; do
-            p1=$(ask_secret "Admin password (empty = generate one)")
-            [ -z "$p1" ] && break
-            if [ "${#p1}" -lt 8 ]; then printf 'At least 8 characters, please.\n' >/dev/tty; continue; fi
-            p2=$(ask_secret "Repeat the password")
-            [ "$p1" = "$p2" ] && { OPT_ADMIN_PASSWORD=$p1; break; }
-            printf 'The passwords do not match.\n' >/dev/tty
-        done
-    fi
-    printf '\nDatabase:\n  1) install MariaDB on this server (recommended)\n  2) use an existing MySQL/MariaDB server\n' >/dev/tty
-    local c
-    c=$(ask "Choice" "$([ "$DB_MODE" = external ] && echo 2 || echo 1)")
-    if [ "$c" = "2" ]; then
-        DB_MODE=external
-        DB_HOST=$(ask "  Host" "$DB_HOST")
-        DB_PORT=$(ask "  Port" "$DB_PORT")
-        DB_NAME=$(ask "  Database (must exist)" "$DB_NAME")
-        DB_USER=$(ask "  User" "$DB_USER")
-        if [ -z "$OPT_DB_PASSWORD" ]; then
-            OPT_DB_PASSWORD=$(ask_secret "  Password")
-        fi
-    else
-        DB_MODE=local
-    fi
-    printf '\nPrivileged scans (SYN, OS detection) for the local worker:\n  caps = file capabilities on nmap (recommended)\n  sudo = passwordless sudo for nmap only\n  off  = preset scans only\n' >/dev/tty
-    while true; do
-        PRIV_MODE=$(ask "Mode" "$PRIV_MODE")
-        case "$PRIV_MODE" in caps|sudo|off) break ;; esac
-    done
-    if [ -z "$OPT_PROVISIONING" ]; then
-        if ask_yn "Enable one-click domain provisioning from the panel (runs a root helper via sudo)" n; then PROVISIONING=yes; else PROVISIONING=no; fi
-    fi
-    if [ -z "$OPT_TAILNET" ] && command -v tailscale >/dev/null 2>&1; then
-        if ask_yn "Tailscale is installed. Add an agent-only nginx listener on the tailnet IP" n; then TAILNET=yes; else TAILNET=no; fi
-    fi
-    printf '\n' >/dev/tty
-    printf '  Domain:            %s (%s)\n' "$DOMAIN" "$([ "$TLS" = yes ] && echo "HTTPS via Let's Encrypt" || echo "HTTP only")" >/dev/tty
-    printf '  Admin:             %s\n' "$ADMIN_USER" >/dev/tty
-    printf '  Database:          %s\n' "$([ "$DB_MODE" = local ] && echo "local MariaDB" || echo "$DB_USER@$DB_HOST:$DB_PORT/$DB_NAME")" >/dev/tty
-    printf '  Privileged scans:  %s\n' "$PRIV_MODE" >/dev/tty
-    printf '  Provisioning:      %s\n  Tailnet listener:  %s\n  Install dir:       %s\n\n' "$PROVISIONING" "$TAILNET" "$INSTALL_DIR" >/dev/tty
-    ask_yn "Install now" y || die "aborted"
 }
 
 pick_php() {
     local installed=""
-    if [ -n "$OPT_PHP" ]; then
-        PHP_VERSION=$OPT_PHP
-    elif [ -n "${S_PHP_VERSION:-}" ]; then
-        PHP_VERSION=$S_PHP_VERSION
+    if [ -n "$PHP_CHOICE" ]; then
+        PHP_VERSION=$PHP_CHOICE
     else
         installed=$( (dpkg-query -W -f='${db:Status-Abbrev} ${Package}\n' 'php*-fpm' 2>/dev/null || true) \
             | awk '$1 == "ii" {print $2}' | sed -n 's/^php\([0-9][0-9]*\.[0-9][0-9]*\)-fpm$/\1/p' | sort -V | tail -n 1)
@@ -765,31 +1454,522 @@ pick_php() {
     PHP_FPM_SOCK="/run/php/php$PHP_VERSION-fpm.sock"
 }
 
-confirm_upgrade() {
-    local cur=""
-    if [ -d "$INSTALL_DIR/.git" ]; then
-        cur=$(git -c safe.directory="$INSTALL_DIR" -C "$INSTALL_DIR" rev-parse --short HEAD 2>/dev/null || true)
+# ---------------------------------------------------------------- choosing the mode
+
+choose_mode() {
+    local can_uninstall=0
+    if [ "$MANAGED" = "1" ] && { [ "$FRESH" = "0" ] || [ -f "$STATE_FILE" ]; }; then can_uninstall=1; fi
+    MODE=$OPT_MODE
+    if [ -n "$MODE" ]; then
+        case "$MODE" in
+            install)
+                [ "$FRESH" = "1" ] || die "ROXIPAM is already installed in $INSTALL_DIR; use --upgrade or --repair (or --install-dir for a second copy)" ;;
+            upgrade|repair)
+                [ "$FRESH" = "0" ] || die "there is no ROXIPAM install in $INSTALL_DIR to $MODE (no .env). Run without --$MODE to install" ;;
+            uninstall)
+                if [ "$can_uninstall" = "0" ]; then
+                    if [ "$ADOPTED" = "1" ]; then
+                        die "this install was not set up by the installer, so it cannot tell what to remove safely. See docs/operations/upgrading-with-installer.md for removing it by hand"
+                    fi
+                    die "there is nothing to uninstall in $INSTALL_DIR"
+                fi
+                if [ "$UI" = "none" ] && [ "$ASSUME_YES" != "1" ] && [ "$OPT_DRY_RUN" != "1" ]; then
+                    die "uninstalling without a terminal needs --yes"
+                fi ;;
+        esac
+    elif [ "$UI" = "none" ]; then
+        if [ "$FRESH" = "1" ]; then MODE=install; else MODE=upgrade; fi
+    else
+        local items=()
+        if [ "$FRESH" = "1" ]; then
+            local resume=""
+            [ "$DETECT_STATE" = leftovers ] && resume=" (resumes the unfinished install)"
+            items+=(Install "Install ROXIPAM on this server$resume")
+            [ "$can_uninstall" = "1" ] && items+=(Uninstall "Remove what the unfinished install left behind")
+        else
+            items+=(Upgrade "Back up the database, fetch the new code, migrate, restart")
+            items+=(Repair "Re-apply nginx, systemd, permissions and scan privileges; data untouched")
+            [ "$can_uninstall" = "1" ] && items+=(Uninstall "Remove ROXIPAM (keep the data, or remove everything)")
+        fi
+        local def=${items[0]}
+        UI_OK=Select UI_CANCEL=Quit
+        ui_menu "What would you like to do?" "Found: $DETECT_LABEL" "$def" "${items[@]}" || cancelled
+        UI_OK="" UI_CANCEL=""
+        MODE=$(printf '%s' "$UI_REPLY" | tr '[:upper:]' '[:lower:]')
     fi
-    step "Existing install found at $INSTALL_DIR${cur:+ (commit $cur)}"
-    if [ "$ADOPTED" = "1" ]; then
-        info "It was not set up by this installer. Its .env, nginx site and systemd units are left as they are;"
-        info "the installer only updates the code, dependencies and schema, then restarts the services."
+}
+
+# ---------------------------------------------------------------- questions (install wizard)
+
+v_domain() {
+    local d
+    d=$(printf '%s' "$1" | tr '[:upper:]' '[:lower:]')
+    if [ -z "$d" ]; then echo "The domain cannot be empty."; return 1; fi
+    if valid_domain "$d" || valid_ipv4 "$d" || [ "$d" = "localhost" ]; then return 0; fi
+    echo "'$1' is not a hostname (like ipam.example.com) or an IPv4 address."
+    return 1
+}
+v_email() {
+    [ -z "$1" ] && return 0
+    printf '%s' "$1" | grep -Eq '^[^@[:space:]]+@[^@[:space:]]+\.[^@[:space:]]+$' && return 0
+    echo "'$1' does not look like an email address (leave it empty to skip)."
+    return 1
+}
+v_user() {
+    printf '%s' "$1" | grep -Eq '^[A-Za-z0-9_.@-]{1,64}$' && return 0
+    echo "Use 1-64 letters, digits or _ . @ -"
+    return 1
+}
+v_org() {
+    if [ -n "$1" ] && [ "${#1}" -le 191 ]; then return 0; fi
+    echo "Use 1-191 characters."
+    return 1
+}
+v_ident() {
+    valid_ident "$1" && return 0
+    echo "Use 1-32 letters, digits or underscores."
+    return 1
+}
+v_host() {
+    printf '%s' "$1" | grep -Eq '^[A-Za-z0-9.:_-]+$' && return 0
+    echo "Enter a hostname or IP address."
+    return 1
+}
+v_port() {
+    if [[ "$1" =~ ^[0-9]+$ ]] && [ "$1" -ge 1 ] && [ "$1" -le 65535 ]; then return 0; fi
+    echo "A port is a number from 1 to 65535."
+    return 1
+}
+v_abs_path() {
+    case "$1" in /?*) [[ "$1" != *" "* ]] && return 0 ;; esac
+    echo "Use an absolute path without spaces, like /var/www/ipam."
+    return 1
+}
+v_php() {
+    if printf '%s' "$1" | grep -Eq '^[0-9]+\.[0-9]+$' && version_ge "$1" 8.1; then return 0; fi
+    [ -z "$1" ] && return 0
+    echo "Use a version like 8.3 (8.1 or newer), or leave it empty for the default."
+    return 1
+}
+v_required() {
+    [ -n "$1" ] && return 0
+    echo "This cannot be empty."
+    return 1
+}
+
+ask_domain() {
+    local def=${DOMAIN:-$(hostname -f 2>/dev/null || hostname)}
+    ui_input "Domain" "The address you will open the panel on.
+
+A hostname like ipam.example.com is best: point its DNS A (and AAAA) record at this server and the installer can get a free HTTPS certificate. The server's IP address also works, over plain HTTP." "$def" v_domain || return 1
+    DOMAIN=$(printf '%s' "$UI_REPLY" | tr '[:upper:]' '[:lower:]')
+    dns_check "$DOMAIN"
+    if ! valid_domain "$DOMAIN"; then TLS=no; fi
+}
+
+ask_tls() {
+    if ! valid_domain "$DOMAIN"; then
+        ui_msg "HTTPS" "Let's Encrypt only issues certificates for domain names, so $DOMAIN is served over plain HTTP. Use a domain name to get HTTPS."
+        TLS=no
+        return 0
     fi
-    case "$RUN_SOURCE" in
-        git) info "Code: git $REPO @ $REF" ;;
-        local) info "Code: local checkout $LOCAL_DIR" ;;
-        tarball) info "Code: $TARBALL_URL" ;;
-        inplace) info "Code: already in place (running from the install dir; no download)" ;;
+    [ "${DNS_FOR:-}" = "$DOMAIN" ] || dns_check "$DOMAIN"
+    if ui_yesno "HTTPS" "Get a free HTTPS certificate from Let's Encrypt for $DOMAIN?
+
+DNS check: $DNS_DETAIL
+
+Port 80 must be reachable from the internet. If it fails, the install still finishes on HTTP and you can re-run the installer later to retry." \
+        "$([ "$DNS_STATUS" = PASS ] && echo y || echo n)" "HTTPS" "HTTP only"; then
+        TLS=yes
+        ui_input "Let's Encrypt email" "Let's Encrypt sends certificate expiry notices here. Leave empty to use the admin email${ADMIN_EMAIL:+ ($ADMIN_EMAIL)}." "$TLS_EMAIL" v_email || return 1
+        TLS_EMAIL=$UI_REPLY
+    else
+        TLS=no
+    fi
+}
+
+# Quick install: HTTPS whenever the domain is a name that resolves here.
+auto_tls() {
+    if [ -n "$OPT_TLS" ]; then TLS=$OPT_TLS; return 0; fi
+    if valid_domain "$DOMAIN" && [ "$DNS_STATUS" = "PASS" ]; then
+        TLS=yes
+    else
+        TLS=no
+    fi
+}
+
+ask_admin_user() {
+    ui_input "Admin username" "The first administrator account. It can manage everything, including other organisations (super-admin)." "$ADMIN_USER" v_user || return 1
+    ADMIN_USER=$UI_REPLY
+}
+
+ask_admin_email() {
+    ui_input "Admin email" "Optional. Used for the admin account and for Let's Encrypt expiry notices." "$ADMIN_EMAIL" v_email || return 1
+    ADMIN_EMAIL=$UI_REPLY
+}
+
+ask_admin_password() {
+    local p1 p2
+    while true; do
+        ui_password "Admin password" "Choose the admin password (8+ characters), or leave it empty and the installer generates a strong one and shows it once at the end." || return 1
+        p1=$UI_REPLY
+        if [ -z "$p1" ]; then OPT_ADMIN_PASSWORD=""; return 0; fi
+        case "$p1" in *$'\n'*|*$'\r'*) ui_msg "Admin password" "Line breaks are not allowed."; continue ;; esac
+        if [ "${#p1}" -lt 8 ]; then ui_msg "Admin password" "At least 8 characters, please."; continue; fi
+        ui_password "Admin password" "Type the same password again." || return 1
+        p2=$UI_REPLY
+        if [ "$p1" = "$p2" ]; then OPT_ADMIN_PASSWORD=$p1; return 0; fi
+        ui_msg "Admin password" "The two passwords do not match. Try again."
+    done
+}
+
+ask_org() {
+    ui_input "Organisation name" "ROXIPAM can host several organisations (tenants). This names the first one, which the admin belongs to. You can rename it later in the panel." "${ORG_NAME:-Default}" v_org || return 1
+    ORG_NAME=$UI_REPLY
+}
+
+ask_db() {
+    ui_menu "Database" "Where should ROXIPAM keep its data?" "$DB_MODE" \
+        local "Install MariaDB on this server (recommended)" \
+        external "Use an existing MySQL 8+ / MariaDB 10.5+ server" || return 1
+    DB_MODE=$UI_REPLY
+    if [ "$DB_MODE" = "local" ]; then
+        DB_HOST=127.0.0.1
+        DB_PORT=3306
+        OPT_DB_PASSWORD=""
+        return 0
+    fi
+    [ "$DB_HOST" != "127.0.0.1" ] || DB_HOST=""
+    ui_input "Database host" "Hostname or IP of the database server." "$DB_HOST" v_host || return 1
+    DB_HOST=$UI_REPLY
+    ui_input "Database port" "Usually 3306." "$DB_PORT" v_port || return 1
+    DB_PORT=$UI_REPLY
+    ui_input "Database name" "The database must already exist and be empty (ROXIPAM creates its tables)." "$DB_NAME" v_ident || return 1
+    DB_NAME=$UI_REPLY
+    ui_input "Database user" "A user with all privileges on that database." "$DB_USER" v_ident || return 1
+    DB_USER=$UI_REPLY
+    while true; do
+        ui_password "Database password" "Password of $DB_USER. It is written only to the app's .env (mode 640)." || return 1
+        if [ -n "$UI_REPLY" ]; then OPT_DB_PASSWORD=$UI_REPLY; return 0; fi
+        ui_msg "Database password" "The password cannot be empty."
+    done
+}
+
+ask_priv() {
+    ui_menu "Privileged scans" "SYN scans and OS detection need raw sockets. How should the local scan worker get them?" "$PRIV_MODE" \
+        caps "File capabilities on nmap (recommended)" \
+        sudo "Passwordless sudo for nmap only" \
+        off "No raw sockets: preset scans only" || return 1
+    PRIV_MODE=$UI_REPLY
+    PRIV_EXPLICIT=1
+}
+
+ask_extras() {
+    local items=(provisioning "One-click domain provisioning (root helper via sudo)" "$([ "$PROVISIONING" = yes ] && echo on || echo off)")
+    if command -v tailscale >/dev/null 2>&1; then
+        items+=(tailnet "Agent-only listener on this server's Tailscale IP" "$([ "$TAILNET" = yes ] && echo on || echo off)")
+    fi
+    local note="Space toggles, Enter confirms. You can change these later by running the installer again."
+    command -v tailscale >/dev/null 2>&1 || note+=$'\n\n'"(The Tailscale agent listener is offered once Tailscale is installed on this server.)"
+    ui_checklist "Optional parts" "$note" "${items[@]}" || return 1
+    # The OPT_ values mark an explicit choice: turning a part off removes what it installed.
+    PROVISIONING=no
+    case " $UI_REPLY " in *" provisioning "*) PROVISIONING=yes ;; esac
+    OPT_PROVISIONING=$PROVISIONING
+    if command -v tailscale >/dev/null 2>&1; then
+        TAILNET=no
+        case " $UI_REPLY " in *" tailnet "*) TAILNET=yes ;; esac
+        OPT_TAILNET=$TAILNET
+    fi
+}
+
+ask_install_dir() {
+    ui_input "Install directory" "Where the application code lives. nginx serves its public/ folder." "$INSTALL_DIR" v_abs_path || return 1
+    INSTALL_DIR=${UI_REPLY%/}
+}
+
+ask_php() {
+    ui_input "PHP version" "Leave empty for the default ($(PHP_CHOICE='' pick_php_label)). Another version must be available from your apt sources (e.g. the ondrej/php PPA)." "$PHP_CHOICE" v_php || return 1
+    PHP_CHOICE=$UI_REPLY
+}
+
+pick_php_label() {
+    local installed
+    installed=$( (dpkg-query -W -f='${db:Status-Abbrev} ${Package}\n' 'php*-fpm' 2>/dev/null || true) \
+        | awk '$1 == "ii" {print $2}' | sed -n 's/^php\([0-9][0-9]*\.[0-9][0-9]*\)-fpm$/\1/p' | sort -V | tail -n 1)
+    printf '%s' "${installed:-$DISTRO_PHP}"
+}
+
+ask_source() {
+    local items=(git "Git repository (default; upgrades pull from it)" tarball "A release tarball (.tar.gz URL)")
+    [ -n "$SCRIPT_DIR" ] && items+=(local "This checkout: $SCRIPT_DIR")
+    ui_menu "Code source" "Where should the installer get ROXIPAM from?" "${SOURCE_CHOICE:-git}" "${items[@]}" || return 1
+    SOURCE_CHOICE=$UI_REPLY
+    case "$SOURCE_CHOICE" in
+        git)
+            ui_input "Git repository" "HTTPS or git@ URL." "${REPO:-$ROXIPAM_DEFAULT_REPO}" v_required || return 1
+            REPO=$UI_REPLY
+            ui_input "Branch, tag or commit" "What to install. Upgrades follow a branch." "${REF:-$ROXIPAM_DEFAULT_REF}" v_required || return 1
+            REF=$UI_REPLY
+            case "$REPO" in
+                https://*)
+                    ui_password "Access token" "Only for a private repository: an HTTPS token used for this run only (never saved). Leave empty for a public repository." || return 1
+                    OPT_GIT_TOKEN=$UI_REPLY ;;
+            esac ;;
+        tarball)
+            ui_input "Tarball URL" "URL of a .tar.gz with the ROXIPAM tree." "$TARBALL_URL" v_required || return 1
+            TARBALL_URL=$UI_REPLY ;;
     esac
-    if [ "$INTERACTIVE" = "1" ]; then
-        ask_yn "Upgrade it now (the database is backed up first)" y || die "aborted"
+}
+
+source_label() {
+    case "${SOURCE_CHOICE:-${SOURCE:-}}" in
+        tarball) printf 'tarball %s' "$TARBALL_URL" ;;
+        local) printf 'this checkout (%s)' "${SCRIPT_DIR:-$LOCAL_DIR}" ;;
+        git|"")
+            if [ -z "${SOURCE_CHOICE:-}" ] && [ -n "$SCRIPT_DIR" ] && [ "$FRESH" = "1" ]; then
+                printf 'this checkout (%s)' "$SCRIPT_DIR"
+            else
+                printf 'git %s @ %s' "${REPO:-$ROXIPAM_DEFAULT_REPO}" "${REF:-$ROXIPAM_DEFAULT_REF}"
+            fi ;;
+    esac
+}
+
+tls_label() {
+    if [ "$TLS" = "yes" ]; then
+        printf "HTTPS via Let's Encrypt"
+        [ "${DNS_FOR:-}" = "$DOMAIN" ] && [ "$DNS_STATUS" != "PASS" ] && printf ' (DNS not confirmed)'
+    else
+        printf 'HTTP only'
+    fi
+    return 0
+}
+
+confirm_quit() {
+    ui_yesno "Quit" "Quit the installer? Nothing has been changed." n "Quit" "Back" && cancelled
+    return 0
+}
+
+# ask_or_quit ASK_FUNCTION: Cancel/Back on a question offers to quit, else asks again.
+ask_or_quit() {
+    until "$1"; do confirm_quit; done
+}
+
+wizard_install() {
+    local flavor=$OPT_FLAVOR
+    while [ -z "$flavor" ]; do
+        ui_menu "Install type" "Quick asks only for the domain, an email and the admin account, and uses sensible defaults for the rest (you still see everything before it starts). Custom asks about every option." quick \
+            quick "Quick install (recommended)" \
+            custom "Custom install: database, scans, extras, source" || { confirm_quit; continue; }
+        flavor=$UI_REPLY
+    done
+    FLAVOR=$flavor
+    ask_or_quit ask_domain
+    if [ "$flavor" = "custom" ]; then
+        ask_or_quit ask_tls
+    else
+        auto_tls
+        if valid_domain "$DOMAIN" && [ "$TLS" = "no" ] && [ -z "$OPT_TLS" ]; then
+            ui_msg "HTTPS is off for now" "DNS check: $DNS_DETAIL
+
+The panel will use plain HTTP. If you know ports 80/443 reach this server (for example through NAT), turn HTTPS on in the summary screen."
+        fi
+    fi
+    ask_or_quit ask_admin_email
+    ask_or_quit ask_admin_user
+    if [ -z "$OPT_ADMIN_PASSWORD" ]; then ask_or_quit ask_admin_password; fi
+    if [ "$flavor" = "custom" ]; then
+        ask_or_quit ask_org
+        ask_or_quit ask_db
+        ask_or_quit ask_priv
+        ask_or_quit ask_extras
+        ask_or_quit edit_install_dir
+        ask_or_quit ask_php
+        ask_or_quit ask_source
+    fi
+}
+
+# ---------------------------------------------------------------- summary screens (review before anything runs)
+
+# review TITLE INTRO GO_LABEL: KEYS/LABELS/VALUES arrays are filled by the
+# caller's summary_rows function; picking a row runs edit_<key>.
+review() {
+    local title=$1 intro=$2 go=$3 rows_fn=$4 i n reply
+    while true; do
+        KEYS=() LABELS=() VALUES=()
+        "$rows_fn"
+        n=${#KEYS[@]}
+        if [ "$UI" = "whiptail" ]; then
+            local items=("$go" "Start now (nothing has been changed yet)")
+            for ((i = 0; i < n; i++)); do items+=("${LABELS[$i]}" "${VALUES[$i]}"); done
+            UI_OK=Select UI_CANCEL=Quit
+            if ! ui_menu "$title" "$intro"$'\n'"Pick a line to change it." "$go" "${items[@]}"; then
+                UI_OK="" UI_CANCEL=""
+                ui_yesno "Quit" "Quit without changing anything?" n "Quit" "Back" && cancelled
+                continue
+            fi
+            UI_OK="" UI_CANCEL=""
+            [ "$UI_REPLY" = "$go" ] && return 0
+            for ((i = 0; i < n; i++)); do
+                if [ "${LABELS[$i]}" = "$UI_REPLY" ]; then "edit_${KEYS[$i]}" || true; fi
+            done
+        else
+            tty_out '\n%s%s%s\n%s\n\n' "$C_BOLD" "$title" "$C_OFF" "$intro"
+            for ((i = 0; i < n; i++)); do
+                tty_out '  %2d) %-20s %s\n' $((i + 1)) "${LABELS[$i]}" "${VALUES[$i]}"
+            done
+            tty_out '\nPress Enter to %s, type a number to change that line, or q to quit: ' "$(printf '%s' "$go" | tr '[:upper:]' '[:lower:]')"
+            IFS= read -r reply </dev/tty || reply=""
+            case "$reply" in
+                "") return 0 ;;
+                [Qq]|[Qq]uit) cancelled ;;
+            esac
+            if [[ "$reply" =~ ^[0-9]+$ ]] && [ "$reply" -ge 1 ] && [ "$reply" -le "$n" ]; then
+                "edit_${KEYS[$((reply - 1))]}" || true
+            else
+                tty_out 'Type a number from 1 to %s.\n' "$n"
+            fi
+        fi
+    done
+}
+
+row() { KEYS+=("$1"); LABELS+=("$2"); VALUES+=("$3"); }
+
+install_rows() {
+    row domain "Domain" "$DOMAIN"
+    row tls "HTTPS" "$(tls_label)"
+    row admin_user "Admin username" "$ADMIN_USER"
+    row admin_email "Admin email" "${ADMIN_EMAIL:-(none)}"
+    row admin_password "Admin password" "$([ -n "$OPT_ADMIN_PASSWORD" ] && echo "set by you" || echo "generated, shown once at the end")"
+    row org "Organisation" "${ORG_NAME:-Default}"
+    if [ "$DB_MODE" = "local" ]; then
+        row db "Database" "MariaDB on this server (random password)"
+    else
+        row db "Database" "$DB_USER@$DB_HOST:$DB_PORT/$DB_NAME"
+    fi
+    row priv "Privileged scans" "$PRIV_MODE"
+    row extras "Optional parts" "provisioning: $PROVISIONING, tailnet listener: $TAILNET"
+    row install_dir "Install directory" "$INSTALL_DIR"
+    row php "PHP" "${PHP_CHOICE:-$(pick_php_label) (default)}"
+    row source "Code source" "$(source_label)"
+}
+
+edit_domain() { ask_domain && { [ "${FLAVOR:-quick}" = "custom" ] || auto_tls; }; }
+edit_tls() { ask_tls; }
+edit_admin_user() { ask_admin_user; }
+edit_admin_email() { ask_admin_email; }
+edit_admin_password() { ask_admin_password; }
+edit_org() { ask_org; }
+edit_db() { ask_db; }
+edit_priv() { ask_priv; }
+edit_extras() { ask_extras; }
+edit_install_dir() {
+    local before=$INSTALL_DIR
+    ask_install_dir || return 1
+    if [ -f "$INSTALL_DIR/.env" ]; then
+        ui_msg "Install directory" "$INSTALL_DIR already holds a ROXIPAM install. Run the installer with --install-dir $INSTALL_DIR to upgrade or repair it."
+        INSTALL_DIR=$before
+    fi
+}
+edit_php() { ask_php; }
+edit_source() { ask_source; }
+
+upgrade_rows() {
+    row from "Installed" "${DETECT_COMMIT:-unknown version}${DETECT_SCHEMA_DB:+, schema v$DETECT_SCHEMA_DB}"
+    row target "Upgrade to" "$(case "$RUN_SOURCE" in git) printf 'git %s @ %s' "$REPO" "$REF" ;; local) printf 'checkout %s' "$LOCAL_DIR" ;; tarball) printf '%s' "$TARBALL_URL" ;; *) printf 'the code already in place (no download)' ;; esac)"
+    row backup "Database backup" "$([ "$OPT_NO_BACKUP" = 1 ] && echo "off (not recommended)" || echo "yes, to $OPT_BACKUP_DIR/ipam-backup-<time>/")"
+    row force "Edited config files" "$([ "$OPT_FORCE_CONFIG" = 1 ] && echo "replace (old copies saved)" || echo "keep (a proposed copy is saved)")"
+    [ "$ADOPTED" = "1" ] && row adopted "Note" "set up by hand: only code, deps and schema change"
+    return 0
+}
+edit_from() { ui_msg "Installed" "$DETECT_LABEL"; }
+edit_adopted() {
+    ui_msg "Set up by hand" "This install was not created by the installer. Its .env, nginx site and systemd units are left as they are; the upgrade only updates the code, dependencies and schema, then restarts the services."
+}
+edit_backup() {
+    if ui_yesno "Database backup" "Dump the database to $OPT_BACKUP_DIR/ipam-backup-<time>/ before changing anything? Strongly recommended: it is the way back if something goes wrong." y "Back up" "Skip"; then
+        OPT_NO_BACKUP=0
+        ui_input "Backup location" "Parent directory of the per-run backup folder." "$OPT_BACKUP_DIR" v_abs_path && OPT_BACKUP_DIR=$UI_REPLY
+    else
+        OPT_NO_BACKUP=1
+    fi
+    return 0
+}
+edit_force() {
+    if ui_yesno "Edited config files" "When an installer-written file (nginx site, systemd unit, sudoers rule) was edited by hand, should the installer replace it with its own version? The edited copy is saved under $STATE_DIR/replaced/ first.
+
+No keeps your edits and saves the installer's version under $PROPOSED_DIR/ for you to compare." n "Replace" "Keep"; then
+        OPT_FORCE_CONFIG=1
+    else
+        OPT_FORCE_CONFIG=0
+    fi
+}
+
+repair_rows() {
+    row priv "Privileged scans" "$PRIV_MODE"
+    row extras "Optional parts" "provisioning: $PROVISIONING, tailnet listener: $TAILNET"
+    row force "Edited config files" "$([ "$OPT_FORCE_CONFIG" = 1 ] && echo "replace (old copies saved)" || echo "keep (a proposed copy is saved)")"
+    [ "$ADOPTED" = "1" ] && row adopted "Note" "set up by hand: its nginx site and units are only checked"
+    return 0
+}
+
+uninstall_rows() {
+    row what "Remove" "$([ "$OPT_PURGE" = 1 ] && echo "EVERYTHING: services, config, code, database, certificate" || echo "services and config; keep code, .env and database")"
+    row backup "Final backup" "$([ "$OPT_NO_BACKUP" = 1 ] && echo "none" || echo "database + .env to $OPT_BACKUP_DIR/ipam-backup-<time>/")"
+    return 0
+}
+edit_what() {
+    ui_menu "Uninstall" "How much should go?" "$([ "$OPT_PURGE" = 1 ] && echo remove-all || echo keep-data)" \
+        keep-data "Remove services, nginx site, sudoers and caps; keep code, .env and database" \
+        remove-all "Remove everything, including the database and $INSTALL_DIR" || return 1
+    if [ "$UI_REPLY" = "remove-all" ]; then OPT_PURGE=1; else OPT_PURGE=0; fi
+}
+
+# The upgrade summary's "Upgrade to" line: pick another branch/tag.
+edit_target() {
+    if [ "$RUN_SOURCE" = "git" ]; then
+        ui_input "Upgrade to" "Branch, tag or commit of $REPO." "$REF" v_required || return 1
+        REF=$UI_REPLY
+    elif [ "$RUN_SOURCE" = "tarball" ]; then
+        ui_input "Upgrade to" "URL of the new release tarball (.tar.gz)." "$TARBALL_URL" v_required || return 1
+        TARBALL_URL=$UI_REPLY
+    else
+        ui_msg "Upgrade to" "This install takes its code from $(source_label). Update that first, then run the installer from it."
+    fi
+}
+
+wizard_mode() {
+    case "$MODE" in
+        install)
+            wizard_install
+            review "Review your choices" "Nothing has been changed yet." "Install" install_rows ;;
+        upgrade)
+            finalize_settings
+            review "Upgrade ROXIPAM" "Found: $DETECT_LABEL"$'\n'"The upgrade backs up the database, stops the workers, updates the code, runs the migrations and restarts everything." "Upgrade" upgrade_rows ;;
+        repair)
+            review "Repair ROXIPAM" "Re-applies the nginx site, systemd units, file permissions and scan privileges, reinstalls PHP dependencies and restarts the services. Code, .env and data are not touched." "Repair" repair_rows ;;
+        uninstall)
+            until edit_what; do confirm_quit; done
+            review "Uninstall ROXIPAM" "Packages (nginx, PHP, MariaDB, nmap) stay installed; earlier backups in $OPT_BACKUP_DIR are kept." "Uninstall" uninstall_rows
+            confirm_uninstall ;;
+    esac
+}
+
+confirm_uninstall() {
+    local word=${DOMAIN:-remove}
+    if [ "$OPT_PURGE" = "1" ]; then
+        ui_input "Confirm: remove everything" "This deletes the database $DB_NAME$([ "$DB_MODE" = external ] && echo " (no: it is external and is left alone)"), $INSTALL_DIR and $STATE_DIR. It cannot be undone$([ "$OPT_NO_BACKUP" = 1 ] && echo ", and no backup is taken").
+
+Type $word to confirm." "" || cancelled
+        [ "$UI_REPLY" = "$word" ] || { ui_msg "Uninstall" "That did not match '$word'. Nothing was changed."; cancelled; }
+    else
+        ui_yesno "Confirm uninstall" "Stop ROXIPAM and remove its services and web config? The code, .env and database stay, so Repair or Upgrade can bring it back." n "Uninstall" "Cancel" || cancelled
     fi
 }
 
 # ---------------------------------------------------------------- packages
 
 install_packages() {
-    step "Installing system packages (PHP $PHP_VERSION)"
     export DEBIAN_FRONTEND=noninteractive NEEDRESTART_MODE=l NEEDRESTART_SUSPEND=1
     apt-get update -qq
     if ! apt-cache show "php$PHP_VERSION-fpm" >/dev/null 2>&1; then
@@ -859,7 +2039,6 @@ db_check() {
 }
 
 db_provision_local() {
-    step "Creating the database"
     local sql="$TMPD/create.sql"
     secret_file "$sql"
     {
@@ -894,7 +2073,6 @@ db_backup() {
         info "database is empty; nothing to back up"
         return 0
     fi
-    step "Backing up the database"
     dump=$(command -v mariadb-dump || command -v mysqldump)
     BACKUP_PATH="$OPT_BACKUP_DIR/ipam-backup-$(date -u +%Y%m%d-%H%M%S)"
     (umask 077 && mkdir -p "$BACKUP_PATH")
@@ -909,7 +2087,6 @@ db_backup() {
 # ---------------------------------------------------------------- code
 
 fetch_code() {
-    step "Fetching the code ($RUN_SOURCE)"
     mkdir -p "$(dirname "$INSTALL_DIR")"
     case "$RUN_SOURCE" in
         git) fetch_git ;;
@@ -1049,7 +2226,6 @@ sync_tree() {
 }
 
 composer_install() {
-    step "Installing PHP dependencies"
     local home="$OWND/composer-home"
     as_owner mkdir -p "$home"
     as_owner env COMPOSER_HOME="$home" COMPOSER_ALLOW_SUPERUSER=1 COMPOSER_NO_INTERACTION=1 \
@@ -1072,27 +2248,46 @@ fix_permissions() {
         chmod 755 "$INSTALL_DIR/bin/provision-domain.sh"
     fi
     if [ -f "$INSTALL_DIR/.env" ]; then
-        local mode
-        mode=$(stat -c %a "$INSTALL_DIR/.env")
-        if [ $(( 8#$mode & 8#007 )) -ne 0 ]; then
-            if [ "$(stat -c %U "$INSTALL_DIR/.env")" != "$APP_USER" ] && [ "$(stat -c %G "$INSTALL_DIR/.env")" != "$APP_GROUP" ]; then
-                chgrp "$APP_GROUP" "$INSTALL_DIR/.env"
-            fi
-            chmod g+r,o-rwx "$INSTALL_DIR/.env"
-            warn ".env was readable by every user on the box (mode $mode); it is now $(stat -c '%a %U:%G' "$INSTALL_DIR/.env")"
-        fi
-        if ! runuser -u "$APP_USER" -- test -r "$INSTALL_DIR/.env"; then
-            die "$APP_USER cannot read $INSTALL_DIR/.env; make it readable by the $APP_GROUP group (chgrp $APP_GROUP .env; chmod 640 .env)"
-        fi
+        secure_env "$INSTALL_DIR/.env"
     fi
 }
 
 # ---------------------------------------------------------------- .env
 
+# .env holds the secrets: it must end up 640 root:www-data (or tighter), on
+# fresh installs, upgrades and repairs alike. Bits are only ever removed, never
+# added beyond what PHP-FPM and the workers need to read it (g+r for www-data).
+# The contents are never touched.
+secure_env() {
+    local env=$1 before after owner group
+    before=$(stat -c '%a %U:%G' "$env")
+    owner=$(stat -c %U "$env")
+    group=$(stat -c %G "$env")
+    if [ "$owner" = "$APP_USER" ]; then
+        # The web server owns it (some hand-made installs): it reads it as the owner.
+        chmod g-wx,o-rwx "$env"
+    else
+        # root (or a deploy user, kept as owner): the web server reads it through its
+        # group, which is set before the other read paths are removed.
+        [ "$group" = "$APP_GROUP" ] || chgrp "$APP_GROUP" "$env"
+        chmod u-x,g-wx,o-rwx,g+r "$env"
+    fi
+    after=$(stat -c '%a %U:%G' "$env")
+    if [ "$before" != "$after" ]; then
+        warn ".env was $before; it is now $after (secrets readable by root and the web server only)"
+    else
+        ok ".env is $after"
+    fi
+    if ! runuser -u "$APP_USER" -- test -r "$env"; then
+        die "$APP_USER cannot read $env; make it readable by the $APP_GROUP group (chgrp $APP_GROUP .env; chmod 640 .env)"
+    fi
+}
+
 write_env() {
-    step "Writing $INSTALL_DIR/.env"
     local example="$INSTALL_DIR/.env.example" out="$TMPD/env.new" ov="$TMPD/env.overrides"
     [ -f "$example" ] || die "missing $example"
+    # Only ever for a first install: never replace the secrets of an existing one.
+    [ ! -e "$INSTALL_DIR/.env" ] || die "$INSTALL_DIR/.env already exists; refusing to overwrite it (run the installer again to upgrade or repair that install)"
     local scheme=http
     [ "$TLS" = "yes" ] && [ -f "/etc/letsencrypt/live/$DOMAIN/fullchain.pem" ] && scheme=https
     if [ "$DB_MODE" = "local" ]; then
@@ -1207,6 +2402,9 @@ check_env_keys() {
         info "DEPLOY_SECRET_KEY is empty in .env (remembered deploy credentials and UI-managed Virtualizor servers are off)."
         info "To turn them on: php -r 'echo base64_encode(random_bytes(32)), PHP_EOL;' and set it in .env."
     fi
+    if [ "$PROVISIONING" = "no" ] && [ "${OPT_PROVISIONING:-}" = "no" ] && [ "$(env_get PROVISION_ENABLED "$env" || true)" = "true" ]; then
+        warn "provisioning is off (its sudoers rule is removed) but .env has PROVISION_ENABLED=true; set it to false in .env to hide the panel controls"
+    fi
     if [ "$PROVISIONING" = "yes" ] && [ "$(env_get PROVISION_ENABLED "$env" || true)" != "true" ]; then
         warn "provisioning is enabled in sudoers but .env has PROVISION_ENABLED != true; set it in .env to show the panel controls"
     fi
@@ -1237,14 +2435,10 @@ maybe_upgrade_app_url() {
 
 # ---------------------------------------------------------------- schema + admin
 
+# shellcheck disable=SC2120 # phase passes --schema-only
 migrate() {
     # The app migrates itself on first use too; running it here first shows the
     # output and stops the install on an error.
-    if [ "${1:-}" = "--schema-only" ]; then
-        step "Creating the database schema"
-    else
-        step "Migrating the database schema"
-    fi
     as_app "$PHP_BIN" "$INSTALL_DIR/database/migrate.php" "$@" >"$TMPD/migrate.log" 2>&1 || {
         cat "$TMPD/migrate.log" >&2
         die "database/migrate.php failed"
@@ -1252,9 +2446,7 @@ migrate() {
     sed 's/^/    /' "$TMPD/migrate.log"
 }
 
-ADMIN_PASSWORD_SHOWN=""
 setup_admin() {
-    step "Creating the admin account"
     local pw generated=0
     pw=$OPT_ADMIN_PASSWORD
     if [ -z "$pw" ]; then
@@ -1265,7 +2457,12 @@ setup_admin() {
         || die "this release has no bin/create-admin.php; install it with the install.sh from the same release"
     # The first admin goes through Setup::createFirstAdmin(), which also creates the
     # default tenant; an existing account gets the new password and the admin role.
-    printf '%s\n' "$pw" | as_app "$PHP_BIN" "$INSTALL_DIR/bin/create-admin.php" "$ADMIN_USER" "$ADMIN_EMAIL" >"$TMPD/admin.log" 2>&1 || {
+    local org_args=()
+    if [ -n "$ORG_NAME" ] && grep -q -- '--org=' "$INSTALL_DIR/bin/create-admin.php"; then
+        org_args=("--org=$ORG_NAME")
+    fi
+    FAIL_CMD="php bin/create-admin.php $ADMIN_USER ${ADMIN_EMAIL:-''} ${org_args[*]}"
+    printf '%s\n' "$pw" | as_app "$PHP_BIN" "$INSTALL_DIR/bin/create-admin.php" "$ADMIN_USER" "$ADMIN_EMAIL" "${org_args[@]}" >"$TMPD/admin.log" 2>&1 || {
         cat "$TMPD/admin.log" >&2
         die "could not create the admin account"
     }
@@ -1276,9 +2473,15 @@ setup_admin() {
     state_save
     if [ "$generated" = "1" ]; then
         ADMIN_PASSWORD_SHOWN=$pw
-        # Printed now as well as in the summary, so a later failure cannot lose it.
-        printf '    %sadmin password for %s: %s%s  (not stored anywhere; repeated in the summary)\n' \
-            "$C_BOLD" "$ADMIN_USER" "$pw" "$C_OFF"
+        ADMIN_PASSWORD_GENERATED=1
+        # Shown now as well as at the end, so a later failure cannot lose it
+        # (fd 3 is the terminal and never the log; the whiptail run shows it at the end,
+        # or on the failure screen).
+        if [ "$UI" != "whiptail" ]; then
+            printf '    %sadmin password for %s: %s%s  (not stored anywhere; repeated in the summary)\n' \
+                "$C_BOLD" "$ADMIN_USER" "$pw" "$C_OFF" >&3
+        fi
+        info "admin password generated (shown on screen, never written to the log)"
     else
         ADMIN_PASSWORD_SHOWN="(the password you supplied)"
     fi
@@ -1301,7 +2504,6 @@ check_default_admin() {
 # ---------------------------------------------------------------- privileges
 
 setup_privileges() {
-    step "Privileged scans: $PRIV_MODE"
     local nmap_real sudoers=/etc/sudoers.d/ipam-nmap hook=/etc/apt/apt.conf.d/99roxipam-nmap-caps
     nmap_real=$(readlink -f "$(command -v nmap)")
     if [ "$PRIV_EXPLICIT" = "0" ]; then
@@ -1354,7 +2556,6 @@ setup_provisioning() {
         fi
         return 0
     fi
-    step "Domain auto-provisioning"
     # www-data may run the helper as root, so nobody but root may be able to change it.
     local p=$helper
     while [ "$p" != "/" ]; do
@@ -1376,7 +2577,6 @@ setup_provisioning() {
 # ---------------------------------------------------------------- systemd
 
 render_units() {
-    step "systemd units"
     local after="network-online.target"
     if [ "$DB_MODE" = "local" ]; then after="$after mariadb.service"; fi
     local caps_worker="" caps_ping
@@ -1447,19 +2647,19 @@ stop_workers() {
         fi
     done
     if [ "${#STOPPED_UNITS[@]}" -gt 0 ]; then
-        step "Stopping ${STOPPED_UNITS[*]} for the upgrade"
         systemctl stop "${STOPPED_UNITS[@]}"
-        ok "stopped (in-flight scans were given up to 30 s to finish)"
+        ok "stopped ${STOPPED_UNITS[*]} (in-flight scans were given up to 30 s to finish)"
+    else
+        info "no workers were running"
     fi
 }
 
 start_services() {
-    step "Starting services (after the migration)"
     systemctl restart "$PHP_FPM_UNIT"
     ok "$PHP_FPM_UNIT restarted"
     local u
     for u in "$WORKER_UNIT" "$PING_UNIT"; do
-        if [ "$FRESH" = "1" ] || [ "$MANAGED_UNIT_NEW" = "1" ]; then
+        if [ "$FRESH" = "1" ] || [ "$MANAGED_UNIT_NEW" = "1" ] || [ "$MODE" = "repair" ]; then
             systemctl enable "$u" >/dev/null 2>&1
         fi
         if [ "$FRESH" = "1" ] || systemctl is-enabled --quiet "$u" 2>/dev/null || [[ " ${STOPPED_UNITS[*]} " == *" $u "* ]]; then
@@ -1650,11 +2850,6 @@ nginx_test_or_rollback() {
 }
 
 configure_nginx() {
-    if [ "$SITE_MODE" = "setup" ]; then
-        step "nginx (setup mode: only the ACME challenge is served until the admin exists)"
-    else
-        step "nginx"
-    fi
     mkdir -p "$ACME_ROOT"
     if [ "$FRESH" = "1" ] && [ -L /etc/nginx/sites-enabled/default ] \
         && [ "$(readlink -f /etc/nginx/sites-enabled/default)" = "/etc/nginx/sites-available/default" ]; then
@@ -1707,7 +2902,6 @@ obtain_certificate() {
         info "certificate for $DOMAIN already present (certbot's timer renews it)"
         return 0
     fi
-    step "Let's Encrypt certificate for $DOMAIN"
     # nginx reloads asynchronously: wait until this vhost answers the HTTP-01
     # path locally before asking Let's Encrypt to fetch it.
     local probe served=""
@@ -1742,7 +2936,6 @@ obtain_certificate() {
 # ---------------------------------------------------------------- verify + summary
 
 health_check() {
-    step "Health check"
     local code="" url resolve=()
     if [ -n "$DOMAIN" ] && [ "$TLS" = "yes" ] && [ -f "/etc/letsencrypt/live/$DOMAIN/fullchain.pem" ]; then
         url="https://$DOMAIN/login"
@@ -1763,52 +2956,503 @@ health_check() {
     done
 }
 
-summary() {
-    local scheme=http
-    [ "$TLS" = "yes" ] && [ -f "/etc/letsencrypt/live/$DOMAIN/fullchain.pem" ] && scheme=https
-    printf '\n%s==================== ROXIPAM is ready ====================%s\n' "$C_GREEN" "$C_OFF"
-    printf '  URL:          %s://%s/\n' "$scheme" "${DOMAIN:-<this server>}"
-    if [ -n "$ADMIN_PASSWORD_SHOWN" ]; then
-        printf '  Admin user:   %s\n' "$ADMIN_USER"
-        printf '  Password:     %s\n' "$ADMIN_PASSWORD_SHOWN"
-        if [[ "$ADMIN_PASSWORD_SHOWN" != "(the password you supplied)" ]]; then
-            printf '                %sshown only this once; it is not stored anywhere%s\n' "$C_YELLOW" "$C_OFF"
+# ---------------------------------------------------------------- the runs
+
+finalize_state() {
+    # shellcheck disable=SC2034 # saved by state_save through ${!k}
+    UPDATED_AT=$(date -u +%Y-%m-%dT%H:%M:%SZ)
+    UNINSTALLED_AT=""
+    state_save
+}
+
+db_check_external() {
+    db_check || die "cannot connect to $DB_USER@$DB_HOST:$DB_PORT/$DB_NAME (with --db external it must exist already). Fix the DB_* values in $INSTALL_DIR/.env, then re-run"
+    DB_READY=1
+    ok "connected to $DB_USER@$DB_HOST:$DB_PORT/$DB_NAME"
+}
+
+check_env_and_url() {
+    if [ "$MODE" = "upgrade" ]; then
+        ensure_app_key
+    fi
+    check_env_keys
+    maybe_upgrade_app_url
+    ok "$INSTALL_DIR/.env checked (its existing values are never changed)"
+}
+
+migrate_and_check() {
+    # shellcheck disable=SC2119 # no arguments: the full migration
+    migrate
+    check_default_admin
+}
+
+needs_certificate() {
+    [ "$TLS" = "yes" ] && [ -n "$DOMAIN" ] && valid_domain "$DOMAIN" && [ ! -f "/etc/letsencrypt/live/$DOMAIN/fullchain.pem" ]
+}
+
+upgrade_banner() {
+    section "Existing install found at $INSTALL_DIR${DETECT_COMMIT:+ ($DETECT_COMMIT)}"
+    if [ "$ADOPTED" = "1" ]; then
+        info "It was not set up by this installer. Its .env, nginx site and systemd units are left as they are;"
+        info "the installer only updates the code, dependencies and schema, then restarts the services."
+    fi
+    case "$RUN_SOURCE" in
+        git) info "Code: git $REPO @ $REF" ;;
+        local) info "Code: local checkout $LOCAL_DIR" ;;
+        tarball) info "Code: $TARBALL_URL" ;;
+        inplace) info "Code: already in place (running from the install dir; no download)" ;;
+    esac
+}
+
+# Fresh install, or upgrade of an existing one (the historical behaviour of a re-run).
+run_install() {
+    MANAGED_UNIT_NEW=0
+    phase "Installing system packages (PHP $PHP_VERSION)" install_packages
+
+    if [ "$FRESH" = "0" ]; then
+        if [ "$DB_MODE" = "local" ] && [ "$MANAGED" = "1" ] && [ "$DB_READY" != "1" ]; then
+            phase "Creating the database" db_provision_local
+        fi
+        phase "Backing up the database" db_backup
+        phase "Stopping the workers" stop_workers
+    fi
+
+    phase "Fetching the code ($RUN_SOURCE)" fetch_code
+    phase "Installing PHP dependencies" composer_install
+
+    SITE_MODE=app
+    if [ "$FRESH" = "1" ] || { [ "$MANAGED" = "1" ] && [ "$ADMIN_READY" != "1" ]; }; then
+        SITE_MODE=setup
+    fi
+    if [ "$FRESH" = "1" ] || [ "$MANAGED" = "1" ]; then
+        # nginx first so certbot's HTTP-01 challenge can be answered and APP_URL
+        # in .env matches the outcome.
+        if [ "$SITE_MODE" = "setup" ]; then
+            phase "nginx (setup mode: only the ACME challenge is served until the admin exists)" configure_nginx
+        else
+            phase "nginx" configure_nginx
+        fi
+        if needs_certificate; then
+            phase "Let's Encrypt certificate for $DOMAIN" obtain_certificate
         fi
     fi
-    printf '  Config:       %s/.env (secrets; mode 640, root:%s)\n' "$INSTALL_DIR" "$APP_GROUP"
-    printf '  Installer:    %s (no secrets)\n' "$STATE_FILE"
-    [ -n "$BACKUP_PATH" ] && printf '  DB backup:    %s/db.sql\n' "$BACKUP_PATH"
-    [ -n "${TAILNET_IP:-}" ] && printf '  Agent API:    http://%s/api/agent/ (tailnet only)\n' "$TAILNET_IP"
-    printf '  Services:     %s, %s, %s, nginx\n' "$WORKER_UNIT" "$PING_UNIT" "$PHP_FPM_UNIT"
-    local runner="sudo bash $INSTALL_DIR/install.sh"
-    [ -f "$INSTALL_DIR/install.sh" ] || runner="sudo bash install.sh"
-    case "$SOURCE" in
-        local)
-            if [ -d "$LOCAL_DIR/.git" ]; then
-                printf '  Update:       cd %s && git pull && sudo ./install.sh --yes\n' "$LOCAL_DIR"
-            else
-                printf '  Update:       refresh %s, then: sudo bash %s/install.sh --yes\n' "$LOCAL_DIR" "$LOCAL_DIR"
-            fi ;;
-        tarball) printf '  Update:       %s --yes --tarball-url <new release .tar.gz>\n' "$runner" ;;
-        *) printf '  Update:       %s --yes   (same source and ref as this run)\n' "$runner" ;;
-    esac
-    printf '                re-running is the upgrade: it backs up the DB, migrates, then restarts\n'
-    if [ "${#NOTICES[@]}" -gt 0 ]; then
-        printf '\n  %sNotices:%s\n' "$C_YELLOW" "$C_OFF"
-        local n
-        for n in "${NOTICES[@]}"; do printf '   - %s\n' "$n"; done
+
+    if [ "$FRESH" = "1" ]; then
+        phase "Writing $INSTALL_DIR/.env" write_env
+        if [ "$DB_MODE" = "local" ]; then
+            phase "Creating the database" db_provision_local
+        else
+            phase "Checking the database connection" db_check_external
+        fi
+    else
+        phase "Checking .env" check_env_and_url
     fi
-    printf '\n'
+    phase "Setting file permissions" fix_permissions
+
+    if [ "$FRESH" = "1" ] || { [ "$MANAGED" = "1" ] && [ "$ADMIN_READY" != "1" ]; } || [ -n "$OPT_ADMIN_PASSWORD" ]; then
+        # Migrations never create a user, so the admin made here is the only
+        # one; nginx serves nothing but the ACME challenge until it exists.
+        # Schema, admin, then the seeding run: releases before auto-setup seed
+        # admin/admin when no admin row exists. An explicit password on a re-run
+        # (re)sets that account: the way back in when it was lost.
+        phase "Creating the database schema" migrate --schema-only
+        phase "Creating the admin account" setup_admin
+        phase "Migrating the database schema" migrate
+    else
+        phase "Migrating the database schema" migrate_and_check
+    fi
+    if [ "$SITE_MODE" = "setup" ]; then
+        SITE_MODE=app
+        phase "nginx (serving the app)" configure_nginx
+    fi
+
+    phase "Privileged scans: $PRIV_MODE" setup_privileges
+    if [ "$PROVISIONING" = "yes" ]; then
+        phase "Domain auto-provisioning" setup_provisioning
+    else
+        quiet setup_provisioning
+    fi
+    [ -e "/etc/systemd/system/$WORKER_UNIT.service" ] || MANAGED_UNIT_NEW=1
+    phase "systemd units" render_units
+    if [ "$FRESH" = "0" ] && [ "$MANAGED" != "1" ]; then
+        phase "nginx" configure_nginx
+    fi
+    phase "Starting services" start_services
+    quiet finalize_state
+    phase "Health check" health_check
+}
+
+# Re-apply what the installer manages; never touches the code, .env or data.
+run_repair() {
+    MANAGED_UNIT_NEW=0
+    SITE_MODE=app
+    PRIV_EXPLICIT=1
+    phase "Checking system packages (PHP $PHP_VERSION)" install_packages
+    phase "Reinstalling PHP dependencies" composer_install
+    phase "Checking .env" check_env_and_url
+    phase "Setting file permissions" fix_permissions
+    phase "Privileged scans: $PRIV_MODE" setup_privileges
+    if [ "$PROVISIONING" = "yes" ]; then
+        phase "Domain auto-provisioning" setup_provisioning
+    else
+        quiet setup_provisioning
+    fi
+    [ -e "/etc/systemd/system/$WORKER_UNIT.service" ] || MANAGED_UNIT_NEW=1
+    phase "systemd units" render_units
+    phase "nginx" configure_nginx
+    if [ "$MANAGED" = "1" ] && needs_certificate; then
+        phase "Let's Encrypt certificate for $DOMAIN" obtain_certificate
+    fi
+    phase "Starting services" start_services
+    quiet finalize_state
+    phase "Health check" health_check
+}
+
+run_uninstall() {
+    phase "Backing up the database and .env" uninstall_backup
+    phase "Stopping and removing the services" uninstall_services
+    phase "Removing the nginx sites" uninstall_nginx
+    phase "Removing sudoers rules and nmap capabilities" uninstall_privileges
+    if [ "$OPT_PURGE" = "1" ]; then
+        phase "Dropping the database" uninstall_database
+        phase "Deleting $INSTALL_DIR, the certificate and $STATE_DIR" uninstall_files
+    else
+        phase "Recording the uninstall" uninstall_mark
+    fi
+}
+
+run_mode() {
+    STEP_NO=0
+    case "$MODE" in
+        install|upgrade) run_install ;;
+        repair) run_repair ;;
+        uninstall) run_uninstall ;;
+    esac
+}
+
+# ---------------------------------------------------------------- uninstall
+
+# Remove PATH if the installer wrote it (it is in the managed list).
+remove_managed() {
+    local path=$1
+    if [ -e "$path" ] || [ -L "$path" ]; then
+        if [ -n "$(managed_sha "$path")" ] || [ "$MANAGED" = "1" ]; then
+            rm -f "$path"
+            ok "removed $path"
+        else
+            warn "kept $path: the installer did not write it"
+            return 0
+        fi
+    fi
+    managed_record "$path" ""
+}
+
+uninstall_backup() {
+    if [ "$OPT_NO_BACKUP" = "1" ]; then
+        warn "no backup taken (--no-backup)"
+        return 0
+    fi
+    if [ "$HAVE_ENV" != "1" ]; then
+        info "no .env, so no database to back up"
+        return 0
+    fi
+    if db_check; then
+        db_backup
+    elif [ "$OPT_PURGE" = "1" ] && [ "$DB_MODE" = "local" ]; then
+        die "cannot connect to the database with the credentials in $INSTALL_DIR/.env, so no final dump can be taken; nothing was removed. Fix the DB_* values in .env, or pass --no-backup to drop it without a dump"
+    else
+        warn "could not connect to the database; no dump taken"
+    fi
+    if [ -z "$BACKUP_PATH" ]; then
+        BACKUP_PATH="$OPT_BACKUP_DIR/ipam-backup-$(date -u +%Y%m%d-%H%M%S)"
+        (umask 077 && mkdir -p "$BACKUP_PATH")
+    fi
+    install -m 600 "$INSTALL_DIR/.env" "$BACKUP_PATH/env"
+    ok "$BACKUP_PATH/env (copy of .env, with its secrets)"
+}
+
+uninstall_services() {
+    local u
+    for u in "$WORKER_UNIT" "$PING_UNIT"; do
+        if systemctl cat "$u.service" >/dev/null 2>&1; then
+            systemctl disable --now "$u" >/dev/null 2>&1 || true
+            ok "stopped and disabled $u"
+        fi
+        remove_managed "/etc/systemd/system/$u.service"
+    done
+    remove_managed /etc/systemd/system/nginx.service.d/roxipam-tailnet.conf
+    rmdir /etc/systemd/system/nginx.service.d 2>/dev/null || true
+    systemctl daemon-reload
+    systemctl reset-failed "$WORKER_UNIT" "$PING_UNIT" >/dev/null 2>&1 || true
+}
+
+uninstall_nginx() {
+    local name
+    for name in "$NGINX_SITE" "$NGINX_TAILNET_SITE"; do
+        if [ -L "/etc/nginx/sites-enabled/$name" ]; then
+            rm -f "/etc/nginx/sites-enabled/$name"
+        fi
+        remove_managed "/etc/nginx/sites-available/$name"
+    done
+    if [ -d /etc/nginx/sites-enabled ] && [ -z "$(ls -A /etc/nginx/sites-enabled 2>/dev/null)" ] && [ -f /etc/nginx/sites-available/default ]; then
+        ln -s /etc/nginx/sites-available/default /etc/nginx/sites-enabled/default
+        info "re-enabled the stock nginx 'default' site (no other site was left)"
+    fi
+    if command -v nginx >/dev/null 2>&1; then
+        if nginx -t >/dev/null 2>&1; then
+            systemctl reload nginx >/dev/null 2>&1 || true
+            ok "nginx reloaded"
+        else
+            warn "nginx -t fails after removing the ROXIPAM sites; check the remaining config"
+        fi
+    fi
+}
+
+uninstall_privileges() {
+    remove_managed /etc/sudoers.d/ipam-nmap
+    remove_managed /etc/sudoers.d/ipam-provision
+    remove_managed /etc/apt/apt.conf.d/99roxipam-nmap-caps
+    local nmap_real
+    if command -v nmap >/dev/null 2>&1 && command -v getcap >/dev/null 2>&1; then
+        nmap_real=$(readlink -f "$(command -v nmap)")
+        if getcap "$nmap_real" 2>/dev/null | grep -q cap_net_raw; then
+            setcap -r "$nmap_real" || true
+            ok "removed the file capabilities from $nmap_real"
+        fi
+    fi
+}
+
+uninstall_database() {
+    if [ "$DB_MODE" != "local" ]; then
+        info "the database is external ($DB_USER@$DB_HOST:$DB_PORT/$DB_NAME) and was left as it is; drop it there if you want"
+        return 0
+    fi
+    if ! command -v mysql >/dev/null 2>&1; then
+        warn "no mysql client; database $DB_NAME not dropped"
+        return 0
+    fi
+    FAIL_CMD="mysql --protocol=socket -uroot -e 'DROP DATABASE $DB_NAME; DROP USER $DB_USER'"
+    mysql --protocol=socket -uroot -e "DROP DATABASE IF EXISTS \`$DB_NAME\`; DROP USER IF EXISTS '$DB_USER'@'localhost'; DROP USER IF EXISTS '$DB_USER'@'127.0.0.1'; FLUSH PRIVILEGES;" \
+        || die "could not drop the database as MariaDB root (unix socket)"
+    ok "dropped database $DB_NAME and user $DB_USER (MariaDB itself stays installed)"
+}
+
+uninstall_files() {
+    if [ -n "$DOMAIN" ] && [ -d "/etc/letsencrypt/live/$DOMAIN" ] && command -v certbot >/dev/null 2>&1; then
+        if certbot delete --cert-name "$DOMAIN" --non-interactive >/dev/null 2>&1; then
+            ok "deleted the Let's Encrypt certificate for $DOMAIN"
+        else
+            warn "certbot could not delete the certificate for $DOMAIN (certbot delete --cert-name $DOMAIN)"
+        fi
+    fi
+    if [ -d "$INSTALL_DIR" ]; then
+        if [ "${#INSTALL_DIR}" -lt 5 ] || { [ ! -f "$INSTALL_DIR/composer.json" ] && [ -n "$(ls -A "$INSTALL_DIR")" ]; }; then
+            warn "kept $INSTALL_DIR: it does not look like a ROXIPAM tree"
+        else
+            rm -rf --one-file-system -- "$INSTALL_DIR"
+            ok "deleted $INSTALL_DIR"
+        fi
+    fi
+    rm -f /var/log/nginx/ipam.app-access.log* /var/log/nginx/ipam.app-error.log* \
+        /var/log/nginx/ipam.agent-tailnet-access.log* /var/log/nginx/ipam.agent-tailnet-error.log*
+    rm -rf --one-file-system -- "$STATE_DIR"
+    ok "deleted $STATE_DIR"
+}
+
+uninstall_mark() {
+    # shellcheck disable=SC2034 # saved by state_save through ${!k}
+    UNINSTALLED_AT=$(date -u +%Y-%m-%dT%H:%M:%SZ)
+    state_save
+    ok "kept $INSTALL_DIR (code, .env, uploads) and the database; run the installer and choose Repair to bring it back"
+}
+
+# ---------------------------------------------------------------- plan and finish screens
+
+settings_text() {
+    local k
+    KEYS=() LABELS=() VALUES=()
+    case "$MODE" in
+        install) install_rows ;;
+        upgrade) upgrade_rows ;;
+        repair) repair_rows ;;
+        uninstall) uninstall_rows ;;
+    esac
+    for k in "${!KEYS[@]}"; do
+        printf '  %-20s %s\n' "${LABELS[$k]}" "${VALUES[$k]}"
+    done
+}
+
+print_plan() {
+    local i text
+    text="Mode: $MODE"
+    if [ "$MODE" = uninstall ] && [ "$OPT_PURGE" = 1 ]; then text+=" (remove everything)"; fi
+    text+=$'\n\n'
+    text+="Settings:"$'\n'"$(settings_text)"$'\n\n'"Steps that would run:"$'\n'
+    for i in "${!PLAN[@]}"; do
+        text+="$(printf '  %2d. %s' $((i + 1)) "${PLAN[$i]}")"$'\n'
+    done
+    if [ -n "$OPT_SAVE_ANSWERS" ]; then
+        text+=$'\n'"Answers saved to $OPT_SAVE_ANSWERS (no passwords or tokens)."$'\n'
+    fi
+    text+=$'\n'"Dry run: nothing was changed."
+    if [ "$UI" = "whiptail" ]; then ui_msg "Plan" "$text"; fi
+    section "Plan"
+    printf '%s\n' "$text" | sed 's/^/    /' >&3
+}
+
+site_url() {
+    local scheme=http
+    [ "$TLS" = "yes" ] && [ -f "/etc/letsencrypt/live/$DOMAIN/fullchain.pem" ] && scheme=https
+    printf '%s://%s/' "$scheme" "${DOMAIN:-<this server>}"
+}
+
+# finish_text 1|0: the closing screen, with or without the generated password.
+finish_text() {
+    local with_pw=$1 runner n i
+    runner="sudo bash $INSTALL_DIR/install.sh"
+    [ -f "$INSTALL_DIR/install.sh" ] || runner="sudo bash install.sh"
+    case "$MODE" in
+        install)
+            printf 'ROXIPAM is installed and running.\n\n'
+            printf '  URL:          %s\n' "$(site_url)"
+            [ -n "${TAILNET_IP:-}" ] && printf '  Agent API:    http://%s/api/agent/ (tailnet only)\n' "$TAILNET_IP"
+            if [ -n "$ADMIN_PASSWORD_SHOWN" ]; then
+                printf '  Admin user:   %s\n' "$ADMIN_USER"
+                if [ "$ADMIN_PASSWORD_GENERATED" = "1" ]; then
+                    if [ "$with_pw" = "1" ]; then
+                        printf '  Password:     %s\n' "$ADMIN_PASSWORD_SHOWN"
+                        printf '                (shown only now and stored nowhere: copy it)\n'
+                    else
+                        printf '  Password:     (generated; shown on screen only, never logged)\n'
+                    fi
+                else
+                    printf '  Password:     %s\n' "$ADMIN_PASSWORD_SHOWN"
+                fi
+            fi
+            printf '\nNext steps\n'
+            printf '  1. Log in at %s as %s.\n' "$(site_url)" "$ADMIN_USER"
+            printf '  2. Add your first subnet (Subnets > Add Subnet) and scan it.\n'
+            printf '  3. Optional: add scanner nodes on other servers (Scanners > Add Node).\n'
+            printf '  4. Protect the admin account: turn on a passkey or two-factor sign-in.\n'
+            printf '\nDocs: Help (/help) in the panel, and %s\n' "$ROXIPAM_DOCS_URL"
+            ;;
+        upgrade)
+            printf 'ROXIPAM was upgraded.\n\n'
+            printf '  URL:          %s\n' "$(site_url)"
+            printf '  Before:       %s\n' "${DETECT_COMMIT:-unknown}${DETECT_SCHEMA_DB:+, schema v$DETECT_SCHEMA_DB}"
+            printf '  Now:          %s\n' "$(after_version)"
+            [ -n "$BACKUP_PATH" ] && printf '  DB backup:    %s/db.sql\n' "$BACKUP_PATH"
+            [ -n "$ADMIN_PASSWORD_SHOWN" ] && [ "$with_pw" = "1" ] && printf '  Admin %s password: %s\n' "$ADMIN_USER" "$ADMIN_PASSWORD_SHOWN"
+            ;;
+        repair)
+            printf 'Repair finished: nginx, systemd units, permissions and scan privileges were re-applied.\n\n'
+            printf '  URL:          %s\n' "$(site_url)"
+            ;;
+        uninstall)
+            if [ "$OPT_PURGE" = "1" ]; then
+                printf 'ROXIPAM was removed: services, nginx sites, sudoers rules, %s, %s%s.\n\n' "$INSTALL_DIR" "$STATE_DIR" "$([ "$DB_MODE" = local ] && echo " and database $DB_NAME")"
+            else
+                printf 'ROXIPAM was uninstalled; the data was kept.\n\n'
+                printf '  Kept:         %s (code, .env, uploads) and database %s\n' "$INSTALL_DIR" "$DB_NAME"
+                printf '  Bring back:   %s  (choose Repair)\n' "$runner"
+            fi
+            [ -n "$BACKUP_PATH" ] && printf '  Backup:       %s\n' "$BACKUP_PATH"
+            printf '  Left alone:   nginx, PHP, MariaDB, nmap and certbot stay installed\n'
+            printf '                (apt purge them if nothing else on this server uses them)\n'
+            ;;
+    esac
+    if [ "$MODE" != "uninstall" ]; then
+        printf '\n  Config:       %s/.env (secrets; mode 640, root:%s)\n' "$INSTALL_DIR" "$APP_GROUP"
+        printf '  Answers:      %s (no secrets; reused by upgrades)\n' "$STATE_FILE"
+        printf '  Services:     %s, %s, %s, nginx\n' "$WORKER_UNIT" "$PING_UNIT" "$PHP_FPM_UNIT"
+        case "$SOURCE" in
+            local)
+                if [ -d "$LOCAL_DIR/.git" ]; then
+                    printf '  Update:       cd %s && git pull && sudo ./install.sh --yes\n' "$LOCAL_DIR"
+                else
+                    printf '  Update:       refresh %s, then: sudo bash %s/install.sh --yes\n' "$LOCAL_DIR" "$LOCAL_DIR"
+                fi ;;
+            tarball) printf '  Update:       %s --yes --tarball-url <new release .tar.gz>\n' "$runner" ;;
+            *) printf '  Update:       %s --yes   (same source and ref as this run)\n' "$runner" ;;
+        esac
+        printf '                re-running is the upgrade: it backs up the DB, migrates, then restarts\n'
+    fi
+    printf '  Log:          %s\n' "$LOG_FILE"
+    n=${#NOTICES[@]}
+    if [ "$n" -gt 0 ]; then
+        printf '\nNotices:\n'
+        for ((i = 0; i < n; i++)); do printf '  - %s\n' "${NOTICES[$i]}"; done
+    fi
+}
+
+after_version() {
+    local v="" s=""
+    if [ -d "$INSTALL_DIR/.git" ]; then
+        v=$(git -c safe.directory="$INSTALL_DIR" -C "$INSTALL_DIR" describe --tags --always 2>/dev/null || true)
+    fi
+    if [ -f "$INSTALL_DIR/src/Support/Migrator.php" ]; then
+        s=$(sed -n 's/.*public const VERSION = \([0-9][0-9]*\);.*/\1/p' "$INSTALL_DIR/src/Support/Migrator.php" | head -n 1)
+    fi
+    printf '%s%s' "${v:-new code}" "${s:+, schema v$s}"
+}
+
+# Stop copying output into the log and wait until the copies are written, so
+# nothing printed afterwards can overtake them.
+flush_logs() {
+    exec 1>&3 2>&4
+    if [ "${#TEE_PIDS[@]}" -gt 0 ]; then
+        wait "${TEE_PIDS[@]}" 2>/dev/null || true
+        TEE_PIDS=()
+    fi
+}
+
+finish() {
+    local title steps="" s
+    for s in "${DONE_STEPS[@]}"; do steps+="$MARK_OK $s"$'\n'; done
+    case "$MODE" in
+        install) title="ROXIPAM is ready" ;;
+        upgrade) title="Upgrade complete" ;;
+        repair) title="Repair complete" ;;
+        uninstall) title="Uninstall complete" ;;
+    esac
+    # The log gets the redacted text; the terminal gets the real one (fd 3 is
+    # the terminal and never the log).
+    flush_logs
+    printf '\n==================== %s ====================\n%s\n%s\n' "$title" "$steps" "$(finish_text 0)" >>"$LOG_FILE"
+    if [ "$UI" = "whiptail" ]; then
+        ui_msg "$title" "$(finish_text 1)"
+    fi
+    printf '\n%s==================== %s ====================%s\n' "$C_GREEN" "$title" "$C_OFF" >&3
+    finish_text 1 >&3
+    printf '\n' >&3
 }
 
 # ---------------------------------------------------------------- main
 
 main() {
+    exec 3>&1 4>&2
     parse_args "$@"
     trap cleanup EXIT
-    trap on_error ERR
-    preflight
-    resolve_settings
+    trap 'on_error $? "$BASH_COMMAND"' ERR
+    prepare_run
+    [ "$OPT_DRY_RUN" = "1" ] || log_start
+    if [ "$UI" = "plain" ] && [ -n "$UI_WHY" ]; then
+        info "plain prompts: $UI_WHY"
+    fi
+    system_facts
+    load_settings
+    detect_install
+    run_checks
+    show_checks
+    choose_mode
+    if [ "$UI" != "none" ]; then
+        wizard_mode
+    fi
+    finalize_settings
+    TLS_EMAIL=${TLS_EMAIL:-$ADMIN_EMAIL}
+    if [ "$MODE" = "upgrade" ] && [ "$UI" = "none" ]; then
+        upgrade_banner
+    fi
 
     # Code is fetched as the user that owns the existing tree (root for trees this
     # installer creates), so a hand-made checkout keeps its ownership.
@@ -1817,89 +3461,38 @@ main() {
         CODE_OWNER=$(stat -c %U "$INSTALL_DIR/composer.json")
         id -u "$CODE_OWNER" >/dev/null 2>&1 || CODE_OWNER=root
     fi
+
+    PLAN=()
+    PLAN_ONLY=1
+    run_mode
+    PLAN_ONLY=0
+    STEP_TOTAL=${#PLAN[@]}
+
+    if [ "$OPT_DRY_RUN" = "1" ]; then
+        if [ -n "$OPT_SAVE_ANSWERS" ]; then answers_write "$OPT_SAVE_ANSWERS"; fi
+        print_plan
+        exit "$EXIT_OK"
+    fi
+
     OWND=$(mktemp -d /tmp/roxipam-owner.XXXXXX)
     chmod 700 "$OWND"
     chown "$CODE_OWNER" "$OWND"
 
-    if [ "$FRESH" = "1" ]; then
-        step "Installing ROXIPAM into $INSTALL_DIR"
+    if [ "$MODE" = "install" ]; then
+        section "Installing ROXIPAM into $INSTALL_DIR"
         info "domain $DOMAIN, TLS $TLS, database $DB_MODE, privileged scans $PRIV_MODE, provisioning $PROVISIONING, tailnet listener $TAILNET"
-    else
-        confirm_upgrade
     fi
-
-    install_packages
-
-    if [ "$FRESH" = "0" ]; then
-        if [ "$DB_MODE" = "local" ] && [ "$MANAGED" = "1" ] && [ "$DB_READY" != "1" ]; then
-            db_provision_local
-        fi
-        db_backup
-        stop_workers
-    fi
-
-    fetch_code
-    composer_install
-
-    MANAGED_UNIT_NEW=0
-    SITE_MODE=app
-    if [ "$FRESH" = "1" ] || { [ "$MANAGED" = "1" ] && [ "$ADMIN_READY" != "1" ]; }; then
-        SITE_MODE=setup
-    fi
-    if [ "$FRESH" = "1" ] || [ "$MANAGED" = "1" ]; then
-        # nginx first so certbot's HTTP-01 challenge can be answered and APP_URL
-        # in .env matches the outcome.
-        configure_nginx
-        obtain_certificate
-    fi
-
-    if [ "$FRESH" = "1" ]; then
-        write_env
-        if [ "$DB_MODE" = "local" ]; then
-            db_provision_local
-        else
-            db_check || die "cannot connect to $DB_USER@$DB_HOST:$DB_PORT/$DB_NAME (with --db external it must exist already). Fix the DB_* values in $INSTALL_DIR/.env, then re-run"
-            DB_READY=1
-        fi
-    else
-        ensure_app_key
-        check_env_keys
-        maybe_upgrade_app_url
-    fi
-    fix_permissions
-
-    if [ "$FRESH" = "1" ] || { [ "$MANAGED" = "1" ] && [ "$ADMIN_READY" != "1" ]; } || [ -n "$OPT_ADMIN_PASSWORD" ]; then
-        # Migrations never create a user, so the admin made here is the only
-        # one; nginx serves nothing but the ACME challenge until it exists.
-        # Schema, admin, then the seeding run: releases before auto-setup seed
-        # admin/admin when no admin row exists. An explicit password on a re-run
-        # (re)sets that account: the way back in when it was lost.
-        migrate --schema-only
-        setup_admin
-        migrate
-    else
-        migrate
-        check_default_admin
-    fi
-    if [ "$SITE_MODE" = "setup" ]; then
-        SITE_MODE=app
-        configure_nginx
-    fi
-
-    setup_privileges
-    setup_provisioning
-    [ -e "/etc/systemd/system/$WORKER_UNIT.service" ] || MANAGED_UNIT_NEW=1
-    render_units
-    if [ "$FRESH" = "0" ] && [ "$MANAGED" != "1" ]; then
-        configure_nginx
-    fi
-    start_services
-
-    # shellcheck disable=SC2034 # saved by state_save through ${!k}
-    UPDATED_AT=$(date -u +%Y-%m-%dT%H:%M:%SZ)
-    state_save
-    health_check
-    summary
+    RUNNING=1
+    case "$MODE" in
+        install) gauge_start "Installing ROXIPAM" ;;
+        upgrade) gauge_start "Upgrading ROXIPAM" ;;
+        repair) gauge_start "Repairing ROXIPAM" ;;
+        uninstall) gauge_start "Uninstalling ROXIPAM" ;;
+    esac
+    run_mode
+    gauge_stop
+    RUNNING=0
+    finish
 }
 
 main "$@"
