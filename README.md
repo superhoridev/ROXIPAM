@@ -731,6 +731,8 @@ migration step.
 Developers: bump `Migrator::VERSION` with every change to `database/schema.sql` or
 `src/Support/Migrator.php`, so existing installs pick the change up.
 
+**Fresh installs start empty.** `scripts/check-fresh-install.sh` runs the setup above against a throwaway MariaDB in Docker (or point `php tests/fresh-install-check.php` at an empty database through `DB_*`) and fails unless every table except the default settings, tags, sensitive-port rules, the `local` scanner node and `schema_meta` holds zero rows.
+
 **Coming from the Node.js version?** Its SQLite database cannot be loaded by this
 release. The SQLite importer (`database/import_sqlite.php`) was removed after
 commit `6c07d1f`: check out that commit (or any earlier one), import with it as
@@ -1375,7 +1377,7 @@ defaults" restores the original identity and removes uploaded images.
 ### Multi-domain white-labeling (one install, many brands)
 
 The **Branding** page has a **Domains** section. Add every domain this single
-install answers on (for example `ipam.example.com` and `ipam.example.com`). The
+install answers on (for example `ipam.example.com` and `ipam.example.net`). The
 same database, the same IPs, the same everything - only the branding and the URL
 differ per domain.
 
@@ -1384,7 +1386,7 @@ the page: **Default** applies to every domain, and each domain can override any
 field. Fields left blank on a domain profile fall back to Default. Branding is
 resolved per request from the incoming `Host` header, so a visitor on
 `ipam.example.com` sees that domain's name, colours, logo and favicon, while
-`ipam.example.com` sees its own. Per-domain logos and favicons are stored separately.
+`ipam.example.net` sees its own. Per-domain logos and favicons are stored separately.
 
 For this to work behind nginx, the real `Host` header must reach PHP. The
 generated config (below) already includes `fastcgi_param HTTP_HOST $host;` - keep
@@ -1804,6 +1806,10 @@ ipam/
 ├── database/
 │   ├── schema.sql          MySQL schema
 │   └── migrate.php         optional CLI for the auto-setup (App\Support\Migrator)
+├── scripts/
+│   └── check-fresh-install.sh  fresh-install check in a throwaway MariaDB (Docker)
+├── tests/
+│   └── fresh-install-check.php asserts a new install holds no data
 ├── deploy/
 │   ├── ipam-provision.sudoers  sudoers rule for one-click domain provisioning
 │   └── roxipam-agent.service   systemd unit for a scanner node agent

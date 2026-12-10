@@ -169,7 +169,7 @@
     const learned = (n.learned_addresses || []).length ? `<br>Learned from APP_URL: <span class="mono">${n.learned_addresses.map(esc).join(', ')}</span> (always counted).` : '';
     return `
       ${n.is_local ? '' : `<div class="field"><label>Name <span class="req">*</span></label><input class="input" id="sn-name" value="${esc(n.name)}" placeholder="edge-1"></div>`}
-      <div class="field"><label>Public addresses</label><input class="input mono" id="sn-public" value="${esc((n.public_addresses || []).join(', '))}" placeholder="203.0.113.147">
+      <div class="field"><label>Public addresses</label><input class="input mono" id="sn-public" value="${esc((n.public_addresses || []).join(', '))}" placeholder="203.0.113.10">
         <small>Addresses that belong to this node but are not on its interfaces, such as a 1:1 NAT or floating IP. The node counts as inside them.${learned}</small></div>
       <div class="field"><label>Fallback perspective</label><select class="select" id="sn-kind">
         <option value="auto" ${n.kind === 'auto' ? 'selected' : ''}>Auto: derive; count for neither side until the node reports its network</option>
