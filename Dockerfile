@@ -6,12 +6,11 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
         iputils-ping \
         libzip-dev \
         libonig-dev \
-        libsqlite3-dev \
         unzip \
         git \
     && rm -rf /var/lib/apt/lists/*
 
-RUN docker-php-ext-install pdo pdo_mysql pdo_sqlite mysqli sockets \
+RUN docker-php-ext-install pdo pdo_mysql mysqli sockets \
     && docker-php-ext-enable sockets
 
 RUN a2enmod rewrite headers

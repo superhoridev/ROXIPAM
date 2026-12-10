@@ -6,10 +6,14 @@ require dirname(__DIR__) . '/bootstrap.php';
 
 use App\Support\Audit;
 use App\Support\Database;
+use App\Support\Migrator;
 use App\Support\Settings;
+use App\Support\Setup;
 
 $ping = (string) env('PING_PATH', '/bin/ping');
 echo "[PingMonitor] Started (binary: {$ping})\n";
+
+Setup::cli('ping-monitor');
 
 $running = true;
 if (function_exists('pcntl_signal')) {
@@ -22,6 +26,10 @@ if (function_exists('pcntl_signal')) {
 }
 
 while ($running) {
+    if (Setup::codeChanged()) {
+        echo '[PingMonitor] Deployed code is at schema v' . Migrator::diskVersion() . ' (this process runs v' . Migrator::VERSION . "); exiting for a restart\n";
+        break;
+    }
     try {
         if (Settings::get('ping_monitor_enabled') === 'true') {
             $targets = Database::all(

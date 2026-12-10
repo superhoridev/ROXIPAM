@@ -94,11 +94,10 @@ password is printed only during that run, right after it is created and again in
 the summary, and stored nowhere), where `.env` is, and how to
 update. Without `--admin-password` the password is generated; to set your own
 non-interactively, export `ROXIPAM_ADMIN_PASSWORD` rather than passing the flag,
-so it does not show up in the process list. The installer creates the schema
-without seed data, sets up that admin, and only then runs the seeding migration,
-so the `admin`/`admin` account `migrate.php` would otherwise seed never exists.
-Until the admin is set, nginx also serves only the ACME challenge (everything
-else answers 503).
+so it does not show up in the process list. Migrations never create a user, so
+the admin the installer sets up is the only account; until it exists, nginx
+serves only the ACME challenge (everything else answers 503), so nobody else can
+reach the [first-run page](#automatic-setup-and-first-run).
 
 | Path | What |
 |------|------|
@@ -156,8 +155,8 @@ nmap's capabilities.
 |--------|---------|---------|
 | `-y`, `--yes`, `--non-interactive` | ask | Never prompt; use flags, environment and defaults. |
 | `--domain NAME` | (required on first install) | Domain the panel is served on. An IP address or `localhost` works with `--no-tls`. |
-| `--admin-user NAME` | `admin` | First admin. With another name, an `admin` account still exists with a random unknown password (viewer role when the installer creates it), because migrations would seed `admin`/`admin` if it were missing. |
-| `--admin-email EMAIL` | none | Used for Let's Encrypt and `PROVISION_LE_EMAIL`. |
+| `--admin-user NAME` | `admin` | First admin. No other account is created. |
+| `--admin-email EMAIL` | none | Stored on the admin account; also used for Let's Encrypt and `PROVISION_LE_EMAIL`. |
 | `--admin-password PASS` | generated | At least 8 characters. Prefer `ROXIPAM_ADMIN_PASSWORD`. Given on a re-run, it sets that account's password (the way back in if it was lost). |
 | `--no-tls` | TLS on | HTTP only; no certbot. |
 | `--tls-email EMAIL` | `--admin-email` | Let's Encrypt account email. |
@@ -217,10 +216,10 @@ to delete.
 - [Requirements](#requirements)
 - [Installation - bare metal (nginx + PHP-FPM + systemd)](#installation--bare-metal-nginx--php-fpm--systemd)
 - [Installation - Docker Compose](#installation--docker-compose)
+- [Automatic setup and first run](#automatic-setup-and-first-run)
 - [Scan types and custom scans](#scan-types-and-custom-scans)
 - [Distributed scanner nodes](#distributed-scanner-nodes)
 - [Exposure analysis (inside vs outside)](#exposure-analysis-inside-vs-outside)
-- [Importing existing data (SQLite to MySQL)](#importing-existing-data-sqlite-to-mysql)
 - [Rebranding (white-label)](#rebranding-white-label)
 - [Virtualizor integration (optional)](#virtualizor-integration-optional)
 - [Role permissions (ACL)](#role-permissions-acl)
@@ -258,7 +257,6 @@ Fixes and hardening carried over during the rewrite:
 
 - PHP **8.1 or newer** with these extensions: `pdo_mysql`, `mysqli`, `sockets`
   (UDP game-server probe), `curl` (RIPE Atlas / Virtualizor), `mbstring`.
-  `pdo_sqlite` is required **only** to import the old SQLite database.
 - MySQL **8+** or MariaDB **10.5+**
 - Composer
 - nginx (or Apache) and PHP-FPM
@@ -278,12 +276,11 @@ and that the app runs as the `www-data` user. Adjust to taste.
 sudo apt update
 sudo apt install -y nginx mariadb-server \
   php8.3-fpm php8.3-cli php8.3-mysql php8.3-curl php8.3-mbstring \
-  php8.3-xml php8.3-sockets php8.3-sqlite3 \
+  php8.3-xml php8.3-sockets \
   nmap mtr-tiny iputils-ping unzip git curl
 ```
 
-The `php8.3-sockets` extension powers the UDP game-server probe; `php8.3-sqlite3`
-is only needed to import the old SQLite database and can be omitted otherwise.
+The `php8.3-sockets` extension powers the UDP game-server probe.
 `fileinfo` (used to validate uploaded logos) ships enabled in `php8.3-common`,
 which the packages above pull in.
 
@@ -350,7 +347,10 @@ on different hosts, bind MariaDB to the right address in
 `/etc/mysql/mariadb.conf.d/50-server.cnf` (`bind-address`) and grant the app user
 from the app host instead of `127.0.0.1`.
 
-Create the database and application user (use the password you put in `.env`):
+Create the application user (use the password you put in `.env`) and its
+database. If you skip the `CREATE DATABASE` line but keep the grant, the app
+creates the database itself on first use; if it cannot, its setup page prints
+the exact SQL to run.
 
 ```bash
 sudo mysql <<'SQL'
@@ -361,15 +361,16 @@ FLUSH PRIVILEGES;
 SQL
 ```
 
-### 6. Create the schema and seed defaults
+### 6. Create the schema (optional)
 
 ```bash
 php database/migrate.php
 ```
 
-This creates all tables and seeds the default admin (`admin` / `admin`), default
-settings and default tags. To migrate your existing SQLite data instead of
-starting empty, see [Importing existing data](#importing-existing-data-sqlite-to-mysql).
+This creates all tables and seeds the default settings, tags and sensitive-port
+rules. It is optional: the app does the same on its first request (or when the
+worker starts), see [Automatic setup](#automatic-setup-and-first-run). Running it
+by hand shows the output and stops on errors. It never creates a user.
 
 ### 7. Set permissions
 
@@ -632,8 +633,11 @@ Details worth knowing:
 
 ### 11. First login
 
-Browse to your domain and sign in with `admin` / `admin`. Change the password
-immediately from the user menu.
+Browse to your domain. Until an admin account exists, every page redirects to
+the first-run page (`/setup`), which asks for the admin's username, email
+(optional) and password, signs you in, and then locks itself for good. There is
+no default account. On a server reachable from the internet, do this right away,
+or set `SETUP_TOKEN` in `.env` first (see [Automatic setup](#automatic-setup-and-first-run)).
 
 ---
 
@@ -657,9 +661,9 @@ Set `SESSION_SECRET`, `DB_PASSWORD`, and a `DB_ROOT_PASSWORD` in `.env`. Leave
 docker compose up -d --build
 ```
 
-The app comes up on `http://localhost:8080` (override with `APP_PORT`). The `app`
-service runs `database/migrate.php` on start, so the schema and default admin are
-created automatically. Sign in with `admin` / `admin` and change the password.
+The app comes up on `http://localhost:8080` (override with `APP_PORT`). The schema
+is created by the first request (or the worker, whichever comes first); open the
+app and create the admin on the first-run page.
 
 ### 3. Watch the workers
 
@@ -689,6 +693,49 @@ The container serves plain HTTP on `APP_PORT`. For public deployments, run nginx
 on the host (or another container) as an HTTPS reverse proxy to
 `http://127.0.0.1:8080` using the same certificate and security-header setup as
 the bare-metal nginx config above.
+
+---
+
+## Automatic setup and first run
+
+The app sets up and maintains its own database; there is no import or manual
+migration step.
+
+- **Database.** If the database named in `DB_DATABASE` does not exist and the DB
+  user may create it, it is created (`utf8mb4` / `utf8mb4_unicode_ci`). If it may
+  not, every page shows a setup page with the exact SQL to run as the MySQL root
+  user (API routes answer 503 JSON with the same SQL). The password is never shown.
+- **Schema.** The code carries a schema version (`App\Support\Migrator::VERSION`);
+  the database stores the version it was last migrated to in `schema_meta`. When
+  the stored version is missing or older, the first web request, `bin/worker.php`
+  or `bin/ping-monitor.php` runs the same idempotent steps as
+  `php database/migrate.php`: `database/schema.sql`, added columns and indexes,
+  data backfills, and the default settings, tags and sensitive-port rules. A MySQL
+  named lock (`GET_LOCK`) makes sure exactly one process migrates; others wait up
+  to 10 seconds (web) or 5 minutes (daemons), and a web request still waiting
+  after that gets a 503 "upgrading" page (JSON on `/api/*`) with `Retry-After`.
+  Each run is logged to `storage/logs/schema.log`. When the version is current
+  this costs one small query per request.
+- **First admin.** No user is ever created by migrations. Until an account with
+  the `admin` role exists, pages redirect to `/setup` and API calls answer 503;
+  `/setup` creates the admin (CSRF-protected, serialised by a named lock so two
+  submissions cannot both win) and is closed from then on. Set `SETUP_TOKEN` in
+  `.env` to require that value on the form, for servers that are public before
+  you get to them. `install.sh` creates the admin itself before the site is served.
+- **Daemons.** The worker and ping monitor check the deployed code's schema
+  version every loop. When a deploy brings a newer one, they stop taking new work,
+  let running scans finish, and exit cleanly; systemd (`Restart=always`) or Docker
+  (`restart: unless-stopped`) starts them again on the new code, which migrates
+  if nobody has yet.
+
+Developers: bump `Migrator::VERSION` with every change to `database/schema.sql` or
+`src/Support/Migrator.php`, so existing installs pick the change up.
+
+**Coming from the Node.js version?** Its SQLite database cannot be loaded by this
+release. The SQLite importer (`database/import_sqlite.php`) was removed after
+commit `6c07d1f`: check out that commit (or any earlier one), import with it as
+its README describes, then update to the current release, whose auto-setup
+upgrades the imported database.
 
 ---
 
@@ -1308,58 +1355,6 @@ viewer read, client none, admin everything.
 
 ---
 
-## Importing existing data (SQLite to MySQL)
-
-Migrate your production data from the old SQLite database into MySQL. The importer
-ensures the schema exists (without seeding), clears existing rows so the import
-replaces the target, then copies every table in FK-safe order, preserving primary
-keys and normalising timestamps. It is idempotent - re-running it re-imports
-cleanly. It needs the `pdo_sqlite` extension.
-
-**Your original SQLite database is bundled with this package in the `data/` directory.**
-Because the importer looks there by default, you can run it with no arguments.
-
-**Bare metal:**
-
-```bash
-php database/import_sqlite.php
-```
-
-To import a different file, pass its path:
-`php database/import_sqlite.php /path/to/legacy.db` (or set the `SQLITE_PATH` env var).
-
-Once you have imported successfully you can delete the bundled copy:
-`rm data/*.db`.
-
-**Docker:** the database ships inside the image, so import it directly:
-
-```bash
-docker compose exec app php database/import_sqlite.php
-```
-
-To import a file from elsewhere on the host instead:
-
-```bash
-docker compose cp /path/to/legacy.db app:/tmp/legacy.db
-docker compose exec app php database/import_sqlite.php /tmp/legacy.db
-```
-
-Example output:
-
-```
-  ip_addresses       80 rows
-  scan_jobs          991 rows
-  ip_history         1449 rows
-  ping_history       40320 rows
-  ...
-Import complete. 44052 rows across 15 tables.
-```
-
-After importing, the default `admin` / `admin` account is replaced by your real
-users - log in with your existing credentials.
-
----
-
 ## Rebranding (white-label)
 
 Open **Branding** in the sidebar (admin only). It is part of the main app and
@@ -1672,15 +1667,10 @@ users, API keys, scanner nodes, and exposure.
 
 ### Migration note
 
-The permissions system adds two tables (`roles` and `role_permissions`). After
-updating an existing install, run the migration to create them:
-
-```
-php database/migrate.php
-```
-
-The migration is idempotent and safe to run on a live database. Until it is run,
-the app falls back to the built-in default permissions, so nothing breaks.
+The permissions system adds two tables (`roles` and `role_permissions`). They are
+created by the [automatic setup](#automatic-setup-and-first-run) on the first
+request after updating (or by `php database/migrate.php`). Until they exist, the
+app falls back to the built-in default permissions, so nothing breaks.
 
 ---
 
@@ -1692,6 +1682,7 @@ All configuration is in `.env` (see `.env.example`). Key settings:
 - `APP_PORT` - port the built-in server / container listens on.
 - `SESSION_SECRET` - set to a long random string in production.
 - `SESSION_LIFETIME`, `SESSION_COOKIE` - session cookie tuning.
+- `SETUP_TOKEN` - optional; when set, the [first-run page](#automatic-setup-and-first-run) asks for this value before it creates the first admin.
 - `DB_HOST`, `DB_PORT`, `DB_DATABASE`, `DB_USERNAME`, `DB_PASSWORD`, `DB_CHARSET` - database connection.
 - `NMAP_PATH`, `MTR_PATH`, `PING_PATH` - tool locations for the worker.
 - `SCAN_CHUNK_SIZE` - IPs per nmap invocation.
@@ -1744,11 +1735,18 @@ database backup first.
 
 ```bash
 cd /var/www/ipam
-# replace the code, then:
+git pull                          # or replace the code
 composer install --no-dev --optimize-autoloader
-php database/migrate.php          # safe to re-run; only adds what is missing
-sudo systemctl restart ipam-worker ipam-ping-monitor php8.3-fpm
+sudo systemctl restart php8.3-fpm ipam-worker ipam-ping-monitor
 ```
+
+Migrations run themselves: the first request or daemon start on the new code
+brings the schema up to date (see [Automatic setup](#automatic-setup-and-first-run)),
+and the order of the restarts does not matter. The worker and ping monitor would
+also restart on their own once they notice the new version. To see the migration
+output, or to fail before restarting anything, run `php database/migrate.php`
+(as the app user) between `composer install` and the restart; it is safe to
+re-run.
 
 **Docker:**
 
@@ -1760,7 +1758,8 @@ docker compose up -d --build
 
 ## Security notes
 
-- Change the default `admin` password immediately after first login.
+- There is no default account: create the admin on the first-run page as soon as
+  the app is reachable, or set `SETUP_TOKEN` in `.env` beforehand.
 - Set a strong `SESSION_SECRET` and serve over HTTPS in production.
 - The scan worker needs `CAP_NET_RAW` (or root) for ICMP ping. Grant only that
   capability rather than running the web app as root.
@@ -1789,7 +1788,8 @@ ipam/
 │   │                       Credentials (sodium), Tailnet, ServerUrl, Launcher
 │   ├── Scanner/            Scanner (observe + persist), UdpScanner, ScanProfile, RipeAtlas,
 │   │                       FanOut (multi-node jobs + reconciliation), Consensus, NodeInfo
-│   ├── Support/            Database, Auth, Acl, Http, Settings, Branding, IpUtils, and so on
+│   ├── Support/            Database, Auth, Acl, Http, Settings, Branding, IpUtils, Setup
+│   │                       (auto-setup) and Migrator (schema version + migrations), ...
 │   ├── views/
 │   │   ├── app/            server-rendered frontend: layout, login, one view per page
 │   │   └── admin/          white-label admin panel: layout, login, branding
@@ -1802,15 +1802,13 @@ ipam/
 │   └── provision-domain.sh nginx + certbot helper called by auto-provisioning
 ├── database/
 │   ├── schema.sql          MySQL schema
-│   ├── migrate.php         creates/updates the schema and seeds defaults
-│   └── import_sqlite.php   SQLite to MySQL importer
+│   └── migrate.php         optional CLI for the auto-setup (App\Support\Migrator)
 ├── deploy/
 │   ├── ipam-provision.sudoers  sudoers rule for one-click domain provisioning
 │   └── roxipam-agent.service   systemd unit for a scanner node agent
 ├── storage/
 │   ├── cache/              generated files (writable)
 │   └── logs/               application logs (writable)
-├── data/                   optional SQLite file to import (not tracked)
 ├── bootstrap.php           composer autoload, .env loading, error settings, storage dirs
 ├── composer.json
 ├── Dockerfile

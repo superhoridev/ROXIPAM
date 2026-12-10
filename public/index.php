@@ -5,6 +5,7 @@ declare(strict_types=1);
 require dirname(__DIR__) . '/bootstrap.php';
 
 use App\Support\Auth;
+use App\Support\Setup;
 use Bramus\Router\Router;
 
 if (!str_starts_with((string) parse_url($_SERVER['REQUEST_URI'] ?? '/', PHP_URL_PATH), '/api/agent/')) {
@@ -62,6 +63,8 @@ if ($requestPath !== '/' && !str_contains($requestPath, '..') && !str_starts_wit
         exit;
     }
 }
+
+Setup::web($requestPath);
 
 $router = new Router();
 $router->setNamespace('App\\Controllers');

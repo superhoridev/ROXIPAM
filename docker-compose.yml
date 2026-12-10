@@ -30,8 +30,6 @@ services:
     volumes:
       - ./public/uploads:/var/www/html/public/uploads
       - ./storage:/var/www/html/storage
-    command: >
-      bash -c "php database/migrate.php && apache2-foreground"
 
   worker:
     build: .

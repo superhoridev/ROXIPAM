@@ -182,6 +182,8 @@ $router->post('/admin/branding', 'BrandingController@saveBranding');
 $router->get('/logo.png', 'BrandingController@serveLogo');
 $router->get('/favicon.ico', 'BrandingController@serveFavicon');
 
+$router->get('/setup', 'SetupController@show');
+$router->post('/setup', 'SetupController@store');
 $router->get('/login', 'FrontendController@login');
 $router->get('/', 'FrontendController@dashboard');
 $router->get('/subnets', 'FrontendController@subnets');

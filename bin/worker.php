@@ -11,7 +11,9 @@ use App\Scanner\NodeInfo;
 use App\Scanner\Scanner;
 use App\Support\Database;
 use App\Support\IpUtils;
+use App\Support\Migrator;
 use App\Support\Settings;
+use App\Support\Setup;
 
 $poll = max(2, (int) env('WORKER_POLL_SECONDS', 5));
 $stuckTimeoutMin = max(1, (int) env('STUCK_SCAN_TIMEOUT_MIN', 30));
@@ -23,6 +25,8 @@ echo "================================================\n";
 echo "  Roxy IPAM scan worker started\n";
 echo "  poll={$poll}s  stuck_timeout={$stuckTimeoutMin}m  fork=" . ($canFork ? 'yes' : 'no') . "\n";
 echo "================================================\n";
+
+Setup::cli('worker');
 
 Database::run(
     "UPDATE scan_jobs SET status = 'failed', error_message = 'Scan interrupted (worker restarted)', completed_at = UTC_TIMESTAMP() WHERE status = 'running' AND multi_node = 0"
@@ -43,6 +47,10 @@ if (function_exists('pcntl_signal')) {
 }
 
 while ($running) {
+    if (Setup::codeChanged()) {
+        echo '[Worker] Deployed code is at schema v' . Migrator::diskVersion() . ' (this process runs v' . Migrator::VERSION . "); finishing running scans, then exiting for a restart\n";
+        break;
+    }
     try {
         reapChildren($children, $canFork);
         heartbeatLocalNode($localCapabilities);

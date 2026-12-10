@@ -800,7 +800,7 @@ install_packages() {
         die "php$PHP_VERSION-fpm is not available from your apt sources (choose another --php-version)"
     fi
     local pkgs=(nginx "php$PHP_VERSION-fpm" "php$PHP_VERSION-cli" "php$PHP_VERSION-mysql" "php$PHP_VERSION-curl"
-                "php$PHP_VERSION-mbstring" "php$PHP_VERSION-xml" "php$PHP_VERSION-sqlite3"
+                "php$PHP_VERSION-mbstring" "php$PHP_VERSION-xml"
                 nmap mtr-tiny iputils-ping git unzip curl ca-certificates rsync openssl libcap2-bin sudo certbot)
     if command -v mysqld >/dev/null 2>&1 || command -v mariadbd >/dev/null 2>&1; then
         info "MySQL/MariaDB server present"
@@ -1216,8 +1216,10 @@ maybe_upgrade_app_url() {
 # ---------------------------------------------------------------- schema + admin
 
 migrate() {
+    # The app migrates itself on first use too; running it here first shows the
+    # output and stops the install on an error.
     if [ "${1:-}" = "--schema-only" ]; then
-        step "Creating the database schema (no seed data yet)"
+        step "Creating the database schema"
     else
         step "Migrating the database schema"
     fi
@@ -1246,33 +1248,43 @@ $user = $argv[2];
 $pw = rtrim((string) stream_get_contents(STDIN), "\r\n");
 if (strlen($pw) < 8) { fwrite(STDERR, "password too short\n"); exit(1); }
 $hash = password_hash($pw, PASSWORD_BCRYPT);
+$email = ($argv[3] ?? '') !== '' ? $argv[3] : null;
+$hasEmail = (bool) Database::get("SELECT 1 AS ok FROM INFORMATION_SCHEMA.COLUMNS WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'users' AND COLUMN_NAME = 'email'");
 $row = Database::get('SELECT id FROM users WHERE username = ?', [$user]);
 if ($row) {
     Database::run("UPDATE users SET password_hash = ?, role = 'admin' WHERE id = ?", [$hash, $row['id']]);
 } else {
     Database::run("INSERT INTO users (username, password_hash, role) VALUES (?, ?, 'admin')", [$user, $hash]);
 }
+if ($hasEmail && $email !== null) {
+    Database::run('UPDATE users SET email = ? WHERE username = ?', [$email, $user]);
+}
 if ($user !== 'admin') {
-    // migrate.php seeds admin/admin whenever no 'admin' row exists, so an
-    // 'admin' row must exist, with a random password nobody knows.
+    // A default admin/admin account left by an older release keeps its role but
+    // gets a password nobody knows. Releases before auto-setup (an older --ref)
+    // also seed admin/admin whenever no 'admin' row exists, so for those one
+    // must exist up front.
     $lock = password_hash(bin2hex(random_bytes(32)), PASSWORD_BCRYPT);
     $seed = Database::get("SELECT id, password_hash FROM users WHERE username = 'admin'");
-    if (!$seed) {
-        Database::run("INSERT INTO users (username, password_hash, role) VALUES ('admin', ?, 'viewer')", [$lock]);
-        echo "locked the default 'admin' account\n";
-    } elseif (password_verify('admin', $seed['password_hash'])) {
+    if ($seed && password_verify('admin', $seed['password_hash'])) {
         Database::run('UPDATE users SET password_hash = ? WHERE id = ?', [$lock, $seed['id']]);
+        echo "locked the default 'admin' account\n";
+    } elseif (!$seed && !class_exists('App\\Support\\Setup')) {
+        Database::run("INSERT INTO users (username, password_hash, role) VALUES ('admin', ?, 'viewer')", [$lock]);
         echo "locked the default 'admin' account\n";
     }
 }
 echo "ok\n";
 PHP
     chmod 644 "$helper"
-    printf '%s\n' "$pw" | as_app "$PHP_BIN" "$helper" "$INSTALL_DIR" "$ADMIN_USER" >"$TMPD/admin.log" 2>&1 || {
+    printf '%s\n' "$pw" | as_app "$PHP_BIN" "$helper" "$INSTALL_DIR" "$ADMIN_USER" "$ADMIN_EMAIL" >"$TMPD/admin.log" 2>&1 || {
         cat "$TMPD/admin.log" >&2
         die "could not create the admin account"
     }
     rm -f "$helper"
+    if grep -q "locked the default" "$TMPD/admin.log"; then
+        info "the 'admin' account had the default password or was missing on an older release; it now has a random password nobody knows"
+    fi
     ADMIN_READY=1
     state_save
     if [ "$generated" = "1" ]; then
@@ -1282,9 +1294,6 @@ PHP
             "$C_BOLD" "$ADMIN_USER" "$pw" "$C_OFF"
     else
         ADMIN_PASSWORD_SHOWN="(the password you supplied)"
-    fi
-    if grep -q "locked the default" "$TMPD/admin.log"; then
-        info "an 'admin' account also exists, with a random password nobody knows (viewer role if created here): migrate.php would otherwise seed admin/admin"
     fi
     ok "admin account '$ADMIN_USER' ready"
 }
@@ -1541,9 +1550,8 @@ render_site() {
     {
         echo "# Written by the ROXIPAM installer. Local edits are kept on re-runs."
         if [ "$SITE_MODE" = "setup" ]; then
-            # Until the real admin exists the app is not served at all: the
-            # schema seeds admin/admin, and a session opened with it would
-            # outlive the password change.
+            # Until the real admin exists the app is not served at all: its
+            # first-run page would let whoever reaches it first create the admin.
             cat <<EOF
 server {
     listen 80;
@@ -1873,10 +1881,11 @@ main() {
     fix_permissions
 
     if [ "$FRESH" = "1" ] || { [ "$MANAGED" = "1" ] && [ "$ADMIN_READY" != "1" ]; } || [ -n "$OPT_ADMIN_PASSWORD" ]; then
-        # Schema first, then the real admin, then the seeding run: migrate.php
-        # seeds admin/admin only when no 'admin' row exists, so that account
-        # never exists, whatever nginx serves meanwhile. An explicit password
-        # on a re-run (re)sets that account: the way back in when it was lost.
+        # Migrations never create a user, so the admin made here is the only
+        # one; nginx serves nothing but the ACME challenge until it exists.
+        # Schema, admin, then the seeding run: releases before auto-setup seed
+        # admin/admin when no admin row exists. An explicit password on a re-run
+        # (re)sets that account: the way back in when it was lost.
         migrate --schema-only
         setup_admin
         migrate

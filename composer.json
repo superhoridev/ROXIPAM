@@ -25,7 +25,6 @@
     },
     "scripts": {
         "worker": "php bin/worker.php",
-        "ping-monitor": "php bin/ping-monitor.php",
-        "import-sqlite": "php database/import_sqlite.php"
+        "ping-monitor": "php bin/ping-monitor.php"
     }
 }

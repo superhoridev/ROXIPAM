@@ -14,6 +14,7 @@ CREATE TABLE IF NOT EXISTS users (
     username      VARCHAR(191) NOT NULL UNIQUE,
     password_hash VARCHAR(255) NOT NULL,
     role          VARCHAR(32)  NOT NULL DEFAULT 'viewer',
+    email         VARCHAR(191) NULL,
     group_id      INT NULL,
     created_at    DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
     last_login_at DATETIME NULL,
@@ -529,4 +530,10 @@ CREATE TABLE IF NOT EXISTS exposure_hosts (
     covered          TEXT        NULL,
     last_external_at DATETIME    NULL,
     last_job_id      INT         NULL
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+CREATE TABLE IF NOT EXISTS schema_meta (
+    name       VARCHAR(64)  PRIMARY KEY,
+    value      VARCHAR(255) NOT NULL,
+    updated_at DATETIME     NOT NULL DEFAULT CURRENT_TIMESTAMP
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
