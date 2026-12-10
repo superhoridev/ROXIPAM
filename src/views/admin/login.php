@@ -17,14 +17,14 @@ ob_start(); ?>
         <?php endif; ?>
 
         <form method="post" action="/admin/login" class="form">
-            <label class="field">
-                <span>Username</span>
-                <input type="text" name="username" autocomplete="username" required autofocus>
-            </label>
-            <label class="field">
-                <span>Password</span>
-                <input type="password" name="password" autocomplete="current-password" required>
-            </label>
+            <div class="field">
+                <label for="admin-username">Username</label>
+                <input type="text" id="admin-username" name="username" autocomplete="username" autocapitalize="none" spellcheck="false" required autofocus>
+            </div>
+            <div class="field">
+                <label for="admin-password">Password</label>
+                <input type="password" id="admin-password" name="password" autocomplete="current-password" required>
+            </div>
             <button type="submit" class="btn btn-primary btn-block">Sign in</button>
         </form>
 

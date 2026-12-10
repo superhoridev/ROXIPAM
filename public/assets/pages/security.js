@@ -1,0 +1,201 @@
+'use strict';
+(function () {
+  const g = (id) => document.getElementById(id);
+  const me = g('pw-username').value;
+  let status = null;
+
+  /* ---------- password ---------- */
+  g('pw-form').addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const cur = g('pw-current').value, nw = g('pw-new').value, cf = g('pw-confirm').value;
+    if (nw !== cf) { toast('The new passwords do not match', 'warn'); g('pw-confirm').focus(); return; }
+    const btn = g('pw-save');
+    btn.disabled = true;
+    try {
+      await API.put('/api/auth/password', { currentPassword: cur, newPassword: nw });
+      g('pw-form').hidden = true;
+      g('pw-done').hidden = false;
+      g('pw-form').reset();
+      toast('Password changed', 'ok');
+    } catch (err) { toast(err.message, 'err'); }
+    btn.disabled = false;
+  });
+  g('pw-again').onclick = () => { g('pw-done').hidden = true; g('pw-form').hidden = false; g('pw-current').focus(); };
+
+  /* Asks for the current password (re-authentication) and resolves with it, or null. */
+  function askPassword(title, why, label, danger) {
+    return new Promise((resolve) => {
+      const m = Modal.open(title, `
+        <form id="ra-form" autocomplete="on">
+          <p class="muted" style="margin:0 0 14px;font-size:13px;line-height:1.6">${esc(why)}</p>
+          <input type="text" class="sr-only" name="username" value="${esc(me)}" autocomplete="username" readonly tabindex="-1" aria-hidden="true">
+          <div class="field"><label for="ra-pass">Current password</label><input class="input" type="password" id="ra-pass" name="password" autocomplete="current-password" required></div>
+        </form>`,
+        `<button class="btn btn-ghost" type="button" id="ra-no">Cancel</button><button class="btn ${danger ? 'btn-danger' : 'btn-primary'}" type="submit" form="ra-form" id="ra-yes">${esc(label)}</button>`);
+      setTimeout(() => g('ra-pass').focus(), 30);
+      m.querySelector('#ra-no').onclick = () => { Modal.close(); resolve(null); };
+      m.querySelector('#ra-form').onsubmit = (e) => { e.preventDefault(); const v = g('ra-pass').value; Modal.close(); resolve(v); };
+    });
+  }
+
+  function showCodes(codes, title) {
+    const text = `${document.title.split(' - ').pop()} recovery codes for ${me}\nEach code works once.\n\n${codes.join('\n')}\n`;
+    const m = Modal.open(title, `
+      <p style="margin:0 0 6px;font-size:13px;line-height:1.6">Save these somewhere safe, such as your password manager. Each code signs you in once if you lose your phone. <b>They are shown only now.</b></p>
+      <div class="codes-grid" id="codes">${codes.map(c => `<span>${esc(c)}</span>`).join('')}</div>`,
+      `<button class="btn btn-ghost" type="button" id="cd-copy"><i class="fa-solid fa-copy"></i> Copy</button><button class="btn btn-ghost" type="button" id="cd-dl"><i class="fa-solid fa-download"></i> Download</button><button class="btn btn-primary" type="button" id="cd-ok">I saved them</button>`);
+    m.querySelector('#cd-copy').onclick = async () => { try { await navigator.clipboard.writeText(text); toast('Copied', 'ok'); } catch (e) { toast('Copy failed: select the codes instead', 'warn'); } };
+    m.querySelector('#cd-dl').onclick = () => {
+      const a = document.createElement('a');
+      a.href = URL.createObjectURL(new Blob([text], { type: 'text/plain' }));
+      a.download = `recovery-codes-${me}.txt`;
+      a.click();
+      setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+    };
+    m.querySelector('#cd-ok').onclick = () => Modal.close();
+  }
+
+  /* ---------- authenticator app ---------- */
+  async function loadStatus() {
+    try { status = await API.get('/api/auth/2fa'); } catch (e) { toast(e.message, 'err'); return; }
+    renderTotp();
+  }
+
+  function renderTotp() {
+    const body = g('totp-body');
+    g('totp-badge').innerHTML = status.totp ? '<span class="badge badge-green">On</span>' : '<span class="badge badge-gray">Off</span>';
+    if (status.totp) {
+      const low = status.recovery_left <= 3;
+      body.innerHTML = `
+        <div class="sec-state"><i class="fa-solid fa-shield-halved" style="color:var(--green)"></i><div>
+          After your password, sign-in asks for the 6-digit code from your app. On since ${esc(fmtDate(status.totp_enabled_at))}.<br>
+          <span class="${low ? '' : 'muted'}" style="${low ? 'color:var(--amber)' : ''}"><b>${status.recovery_left}</b> of 10 recovery codes left${low ? ': make new ones soon' : ''}.</span>
+          ${status.key ? '' : '<br><span style="color:var(--red)">The server cannot read authenticator secrets right now (APP_KEY missing). Sign in with a recovery code or a passkey until an administrator fixes it.</span>'}
+        </div></div>
+        <div class="sec-actions">
+          <button class="btn btn-ghost" type="button" id="rc-new"><i class="fa-solid fa-rotate"></i> New recovery codes</button>
+          <button class="btn btn-danger" type="button" id="totp-off"><i class="fa-solid fa-power-off"></i> Turn off</button>
+        </div>`;
+      g('rc-new').onclick = async () => {
+        const pw = await askPassword('New recovery codes', 'Your old recovery codes stop working and you get 10 new ones. Confirm with your password.', 'Make new codes', false);
+        if (pw === null) return;
+        try { const r = await API.post('/api/auth/recovery-codes', { password: pw }); showCodes(r.recovery_codes, 'New recovery codes'); loadStatus(); } catch (e) { toast(e.message, 'err'); }
+      };
+      g('totp-off').onclick = async () => {
+        const pw = await askPassword('Turn off the authenticator app', 'Sign-in will no longer ask for a code, and your recovery codes are deleted. Confirm with your password.', 'Turn off', true);
+        if (pw === null) return;
+        try { await API.post('/api/auth/totp/disable', { password: pw }); toast('Authenticator app turned off', 'ok'); loadStatus(); } catch (e) { toast(e.message, 'err'); }
+      };
+      return;
+    }
+    if (!status.key) {
+      body.innerHTML = `<div class="sec-state"><i class="fa-solid fa-triangle-exclamation" style="color:var(--amber)"></i><div>Authenticator apps are not available yet: the server has no encryption key (APP_KEY). Ask the administrator to run <span class="mono">php database/migrate.php</span>.</div></div>`;
+      return;
+    }
+    body.innerHTML = `
+      <div class="sec-state"><i class="fa-solid fa-mobile-screen-button muted"></i><div>Add a second step to password sign-in: a 6-digit code from an app such as 1Password, Bitwarden, Google Authenticator, Microsoft Authenticator or Aegis.</div></div>
+      <button class="btn btn-primary" type="button" id="totp-setup"><i class="fa-solid fa-qrcode"></i> Set up</button>`;
+    g('totp-setup').onclick = startSetup;
+  }
+
+  async function startSetup() {
+    let s;
+    try { s = await API.post('/api/auth/totp/setup', {}); } catch (e) { toast(e.message, 'err'); return; }
+    const body = g('totp-body');
+    body.innerHTML = `
+      <div class="totp-enrol">
+        <div class="totp-qr"><img src="${esc(s.qr)}" alt="QR code to scan with your authenticator app"></div>
+        <div>
+          <ol class="totp-steps"><li>Scan the QR code with your app.</li><li>Or enter this key by hand (time-based, 6 digits):</li></ol>
+          <div class="totp-secret" id="totp-secret">${esc(s.secret)}</div>
+          <form id="totp-confirm" autocomplete="off">
+            <div class="field"><label for="totp-code">Code from the app</label><input class="input otp-field" type="text" id="totp-code" name="code" inputmode="numeric" pattern="[0-9 ]{6,7}" maxlength="7" autocomplete="one-time-code" required></div>
+            <div class="sec-actions"><button class="btn btn-primary" type="submit" id="totp-verify"><i class="fa-solid fa-check"></i> Verify and turn on</button><button class="btn btn-ghost" type="button" id="totp-cancel">Cancel</button></div>
+          </form>
+        </div>
+      </div>`;
+    g('totp-code').focus();
+    g('totp-cancel').onclick = renderTotp;
+    g('totp-confirm').onsubmit = async (e) => {
+      e.preventDefault();
+      g('totp-verify').disabled = true;
+      try {
+        const r = await API.post('/api/auth/totp/enable', { code: g('totp-code').value });
+        toast('Authenticator app turned on', 'ok');
+        await loadStatus();
+        showCodes(r.recovery_codes, 'Your recovery codes');
+      } catch (err) { toast(err.message, 'err'); g('totp-verify').disabled = false; g('totp-code').select(); }
+    };
+  }
+
+  /* ---------- passkeys ---------- */
+  function guessName() {
+    const ua = navigator.userAgent;
+    const browser = /Edg\//.test(ua) ? 'Edge' : /Firefox\//.test(ua) ? 'Firefox' : /Chrome\//.test(ua) ? 'Chrome' : /Safari\//.test(ua) ? 'Safari' : 'Browser';
+    const os = /iPhone|iPad/.test(ua) ? 'iOS' : /Android/.test(ua) ? 'Android' : /Mac OS X/.test(ua) ? 'macOS' : /Windows/.test(ua) ? 'Windows' : /Linux/.test(ua) ? 'Linux' : '';
+    return os ? `${browser} on ${os}` : browser;
+  }
+
+  function askName(title, value, label) {
+    return new Promise((resolve) => {
+      const m = Modal.open(title, `<form id="pn-form" autocomplete="off"><div class="field"><label for="pn-name">Name</label><input class="input" id="pn-name" maxlength="100" value="${esc(value)}" required><small>So you can tell your passkeys apart, e.g. "Work laptop" or "YubiKey".</small></div></form>`,
+        `<button class="btn btn-ghost" type="button" id="pn-no">Cancel</button><button class="btn btn-primary" type="submit" form="pn-form">${esc(label)}</button>`);
+      setTimeout(() => { g('pn-name').focus(); g('pn-name').select(); }, 30);
+      m.querySelector('#pn-no').onclick = () => { Modal.close(); resolve(null); };
+      m.querySelector('#pn-form').onsubmit = (e) => { e.preventDefault(); const v = g('pn-name').value.trim(); Modal.close(); resolve(v); };
+    });
+  }
+
+  async function loadPasskeys() {
+    let r;
+    try { r = await API.get('/api/auth/passkeys'); } catch (e) { toast(e.message, 'err'); return; }
+    g('pk-domain').textContent = r.domain;
+    const canAdd = r.supported && Passkeys.supported();
+    g('pk-add').hidden = !canAdd;
+    const box = g('pk-list');
+    const note = !r.supported ? '<p class="muted" style="font-size:12px">Passkeys need HTTPS; open this page over https:// to add one.</p>' : '';
+    if (!r.passkeys.length) {
+      box.innerHTML = note + `<div class="empty"><i class="fa-solid fa-fingerprint"></i>No passkeys yet.</div>`;
+      return;
+    }
+    box.innerHTML = note + `<div class="table-wrap"><table class="grid pk-table"><thead><tr><th>Name</th><th>Domain</th><th>Created</th><th>Last used</th><th style="text-align:right">Actions</th></tr></thead><tbody>${r.passkeys.map(p => `
+      <tr>
+        <td class="pk-c-name"><div class="pk-name">${esc(p.name)}</div><div class="pk-sub">${p.synced ? 'synced passkey' : 'device-bound'}${p.clone_warning_at ? ` · <span style="color:var(--red)" title="The signature counter went backwards on ${esc(fmtDate(p.clone_warning_at))}: the key may have been copied. Sign-in with it was refused.">possible clone, delete it</span>` : ''}</div></td>
+        <td class="pk-c-domain"><span class="domain-tag${p.this_domain ? ' here' : ''}" title="${p.this_domain ? 'This domain' : 'Works only on ' + esc(p.domain)}"><i class="fa-solid fa-globe"></i>${esc(p.domain)}</span></td>
+        <td class="pk-c-created muted mono" data-label="Created" style="font-size:12px">${esc(fmtDate(p.created_at))}</td>
+        <td class="pk-c-used muted mono" data-label="Last used" style="font-size:12px">${p.last_used_at ? fmtRel(p.last_used_at) : 'never'}</td>
+        <td class="pk-c-actions" style="text-align:right"><div class="cell-actions">
+          <button class="btn btn-sm btn-ghost btn-icon" type="button" title="Rename" aria-label="Rename ${esc(p.name)}" data-rename="${p.id}" data-name="${esc(p.name)}"><i class="fa-solid fa-pen"></i></button>
+          <button class="btn btn-sm btn-danger btn-icon" type="button" title="Delete" aria-label="Delete ${esc(p.name)}" data-del="${p.id}" data-name="${esc(p.name)}" data-domain="${esc(p.domain)}"><i class="fa-solid fa-trash"></i></button>
+        </div></td>
+      </tr>`).join('')}</tbody></table></div>`;
+    box.querySelectorAll('[data-rename]').forEach(b => { b.onclick = async () => {
+      const name = await askName('Rename passkey', b.dataset.name, 'Save');
+      if (!name) return;
+      try { await API.put('/api/auth/passkeys/' + b.dataset.rename, { name }); loadPasskeys(); } catch (e) { toast(e.message, 'err'); }
+    }; });
+    box.querySelectorAll('[data-del]').forEach(b => { b.onclick = async () => {
+      if (!await confirmAction('Delete passkey', `Delete "${b.dataset.name}" (${b.dataset.domain})? Also remove it from your device or password manager, it will no longer work here.`, 'Delete')) return;
+      try { await API.del('/api/auth/passkeys/' + b.dataset.del); toast('Passkey deleted', 'ok'); loadPasskeys(); loadStatus(); } catch (e) { toast(e.message, 'err'); }
+    }; });
+  }
+
+  g('pk-add').onclick = async () => {
+    const name = await askName('Add a passkey', guessName(), 'Continue');
+    if (!name) return;
+    try {
+      await Passkeys.register(name);
+      toast('Passkey added', 'ok');
+      loadPasskeys();
+      loadStatus();
+    } catch (e) {
+      if (e && e.name === 'InvalidStateError') toast('This device already has a passkey for your account on this domain', 'warn');
+      else if (e && e.name === 'NotAllowedError') toast('Passkey creation was cancelled', 'warn');
+      else toast(e.message || 'Could not add the passkey', 'err');
+    }
+  };
+
+  loadStatus();
+  loadPasskeys();
+  if (location.hash === '#password') setTimeout(() => g('pw-current').focus(), 100);
+})();

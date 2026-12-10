@@ -3,7 +3,7 @@
 declare(strict_types=1);
 
 /*
- * Tenancy migration check (schema version 1 -> 3 -> 2 -> 3 -> 1 -> 3) on the synthetic v1 fixture.
+ * Tenancy migration check (schema version 1 -> 4 -> 3 -> 4 -> 2 -> 4 -> 1 -> 4) on the synthetic v1 fixture.
  *
  * DB_DATABASE must already hold tests/fixtures/v1-sample.sql (scripts/check-tenancy-migration.sh
  * loads it into a throwaway MariaDB). The check snapshots every table (SHOW CREATE TABLE, row
@@ -12,6 +12,7 @@ declare(strict_types=1);
  *   up      row counts and every original column unchanged, every row in the one default
  *           tenant (Example Org), settings split into system keys and tenant_settings, nothing lost
  *   re-run  no change at all
+ *   down 3  (`--down 3`) drops the sign-in factor tables (version 4) only; up again equals the first up
  *   down 2  (`--down 2`) drops shared scanner nodes (version 3) only; up again equals the first up
  *   down    (`--down 1`) SHOW CREATE TABLE and checksums equal the original v1 database
  *   up      equal to the first up
@@ -335,6 +336,24 @@ echo "\n== 2. re-run: php database/migrate.php\n";
 $rc !== 0 ? $fail("re-run exited with {$rc}:\n{$out}") : null;
 $compare('re-run vs first up', $s1, $snapshot());
 
+echo "\n== 2a. down to version 3 (sign-in factors), then up\n";
+$tid = (int) $q('SELECT id FROM tenants ORDER BY id LIMIT 1')->fetchColumn();
+$uid = (int) $q('SELECT id FROM users WHERE tenant_id = ? ORDER BY id LIMIT 1', [$tid])->fetchColumn();
+$q('INSERT INTO user_totp (tenant_id, user_id, secret_enc, enabled_at) VALUES (?, ?, ?, UTC_TIMESTAMP())', [$tid, $uid, 'k1:fixture']);
+$q('INSERT INTO webauthn_credentials (tenant_id, user_id, credential_id, user_handle, rp_id, name, public_key) VALUES (?, ?, ?, ?, ?, ?, ?)', [$tid, $uid, 'fixture-cred', 'fixture-handle', 'ipam.example.test', 'fixture', 'pem']);
+[$rc, $out] = $migrate($db, '--down 3');
+$left = array_intersect(Migrator::V4_TABLES, $tables($db));
+if ($rc !== 0 || $left || (int) $q("SELECT value FROM schema_meta WHERE name = 'version'")->fetchColumn() !== 3 || !str_contains($out, 'dropped table webauthn_credentials (1 row(s))')) {
+    $fail("--down 3 (exit {$rc}) did not drop the sign-in factor tables at version 3 (left: " . implode(',', $left) . "):\n{$out}");
+} else {
+    echo "  ok   --down 3 dropped " . implode(', ', Migrator::V4_TABLES) . ", version 3, scanner_nodes.is_shared kept\n";
+}
+$hasShared = (int) $q("SELECT COUNT(*) FROM information_schema.COLUMNS WHERE TABLE_SCHEMA = ? AND TABLE_NAME = 'scanner_nodes' AND COLUMN_NAME = 'is_shared'", [$db])->fetchColumn();
+$hasShared !== 1 ? $fail('--down 3 dropped scanner_nodes.is_shared') : null;
+[$rc, $out] = $migrate($db);
+$rc !== 0 ? $fail("up after --down 3 exited with {$rc}:\n{$out}") : null;
+$compare('down 3 + up vs first up', $s1, $snapshot());
+
 echo "\n== 2b. down to version 2 (shared scanner nodes), then up\n";
 $q('UPDATE scanner_nodes SET is_shared = 1 WHERE is_local = 1');
 [$rc, $out] = $migrate($db, '--down 2');
@@ -382,4 +401,4 @@ if ($failures) {
     echo 'FAIL: ' . count($failures) . " check(s) failed\n";
     exit(1);
 }
-echo "PASS: v1 -> v3 -> re-run -> v2 -> v3 -> v1 -> v3 on MariaDB {$v1Version}" . ($scaleLive ? ' (live-size fixture)' : '') . "\n";
+echo "PASS: v1 -> v4 -> re-run -> v3 -> v4 -> v2 -> v4 -> v1 -> v4 on MariaDB {$v1Version}" . ($scaleLive ? ' (live-size fixture)' : '') . "\n";

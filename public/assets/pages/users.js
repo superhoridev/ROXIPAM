@@ -10,17 +10,19 @@
       await loadGroups();
       const users = await API.get('/api/users');
       const box = document.getElementById('users-table');
-      let html = '<div class="table-wrap"><table class="grid"><thead><tr><th>Username</th><th>Role</th><th>Group</th><th>Last Login</th><th>Created</th>' + (window.APP.isSuperAdmin ? '<th>Super-admin</th>' : '') + '<th style="text-align:right">Actions</th></tr></thead><tbody>';
+      let html = '<div class="table-wrap"><table class="grid"><thead><tr><th>Username</th><th>Role</th><th>Group</th><th>2FA</th><th>Last Login</th><th>Created</th>' + (window.APP.isSuperAdmin ? '<th>Super-admin</th>' : '') + '<th style="text-align:right">Actions</th></tr></thead><tbody>';
       users.forEach(u => {
         html += `<tr>
           <td style="font-weight:600"><i class="fa-solid fa-user muted" style="margin-right:8px"></i>${esc(u.username)}</td>
           <td><span class="badge ${ROLE_BADGE[u.role] || 'badge-gray'}">${esc(u.role)}</span></td>
           <td class="muted">${esc(u.group_name || '-')}</td>
+          <td class="nowrap">${twoFa(u)}</td>
           <td class="muted mono nowrap" style="font-size:12px">${u.last_login_at ? fmtRel(u.last_login_at) : 'never'}</td>
           <td class="muted mono nowrap" style="font-size:12px">${fmtDate(u.created_at)}</td>
           ${window.APP.isSuperAdmin ? `<td><label class="switch" title="Super-admins act as admin in every tenant"><input type="checkbox" data-super="${u.id}" data-name="${esc(u.username)}" ${u.is_super_admin ? 'checked' : ''}><span class="track"></span><span>${u.is_super_admin ? 'yes' : 'no'}</span></label></td>` : ''}
           <td style="text-align:right"><div class="cell-actions">
             <button class="btn btn-sm btn-ghost btn-icon" title="Edit" onclick='editUser(${JSON.stringify(u)})'><i class="fa-solid fa-pen"></i></button>
+            ${window.APP.isAdmin && (u.totp || u.passkeys) ? `<button class="btn btn-sm btn-ghost btn-icon" title="Reset 2FA" aria-label="Reset 2FA for ${esc(u.username)}" data-reset2fa="${u.id}" data-name="${esc(u.username)}"><i class="fa-solid fa-user-lock"></i></button>` : ''}
             <button class="btn btn-sm btn-danger btn-icon" title="Delete" onclick="delUser(${u.id},'${esc(u.username)}')"><i class="fa-solid fa-trash"></i></button>
           </div></td>
         </tr>`;
@@ -28,7 +30,18 @@
       html += '</tbody></table></div>';
       box.innerHTML = html;
       box.querySelectorAll('[data-super]').forEach(c => { c.onchange = () => toggleSuper(c); });
+      box.querySelectorAll('[data-reset2fa]').forEach(b => { b.onclick = () => reset2fa(b.dataset.reset2fa, b.dataset.name); });
     } catch (e) { toast(e.message, 'err'); }
+  }
+  function twoFa(u) {
+    const bits = [];
+    if (u.totp) bits.push('<span class="badge badge-green" title="Authenticator app on"><i class="fa-solid fa-mobile-screen-button"></i> TOTP</span>');
+    if (u.passkeys) bits.push(`<span class="badge badge-cyan" title="${u.passkeys} passkey(s)"><i class="fa-solid fa-fingerprint"></i> ${u.passkeys}</span>`);
+    return bits.length ? bits.join(' ') : '<span class="muted" style="font-size:12px">password only</span>';
+  }
+  async function reset2fa(id, name) {
+    if (!await confirmAction('Reset 2FA', `Remove ${name}'s authenticator app, recovery codes and every passkey? They can then sign in with their password alone and set 2FA up again. Use this when they lost their phone or security key.`, 'Reset 2FA')) return;
+    try { const r = await API.post(`/api/users/${id}/reset-2fa`, {}); toast(`2FA reset: ${r.removed.passkeys} passkey(s) removed${r.removed.totp ? ', authenticator app off' : ''}`, 'ok'); load(); } catch (e) { toast(e.message, 'err'); }
   }
   async function toggleSuper(c) {
     const on = c.checked;
@@ -46,8 +59,8 @@
   }
   window.newUser = function () {
     Modal.open('Add User', `
-      <div class="field"><label>Username <span class="req">*</span></label><input class="input" id="u-name"></div>
-      <div class="field"><label>Password <span class="req">*</span></label><input class="input" type="password" id="u-pass"><small>Minimum 6 characters.</small></div>
+      <div class="field"><label>Username <span class="req">*</span></label><input class="input" id="u-name" name="new-user-name" autocomplete="off" autocapitalize="none" spellcheck="false"></div>
+      <div class="field"><label>Password <span class="req">*</span></label><input class="input" type="password" id="u-pass" name="new-user-password" autocomplete="new-password"><small>Minimum 6 characters. Share it with them safely; they can change it on their Security page.</small></div>
       <div class="field"><label>Role</label><select class="select" id="u-role">${roleOpts('viewer')}</select></div>
       <div class="field"><label>Group</label><select class="select" id="u-group">${groupOpts('')}</select><small>Assigns which IP group this user can see (used for client accounts).</small></div>`,
       '<button class="btn btn-ghost" onclick="Modal.close()">Cancel</button><button class="btn btn-primary" id="u-save">Create</button>');
@@ -61,7 +74,7 @@
     Modal.open('Edit ' + u.username, `
       <div class="field"><label>Role</label><select class="select" id="u-role">${roleOpts(u.role)}</select></div>
       <div class="field"><label>Group</label><select class="select" id="u-group">${groupOpts(u.group_id)}</select><small>Assigns which IP group this user can see (used for client accounts).</small></div>
-      <div class="field"><label>New Password</label><input class="input" type="password" id="u-pass" placeholder="Leave blank to keep current"></div>`,
+      <div class="field"><label>New Password</label><input class="input" type="password" id="u-pass" name="new-user-password" autocomplete="new-password" placeholder="Leave blank to keep current"></div>`,
       '<button class="btn btn-ghost" onclick="Modal.close()">Cancel</button><button class="btn btn-primary" id="u-save">Save</button>');
     document.getElementById('u-save').onclick = async () => {
       const body = { role: document.getElementById('u-role').value, group_id: document.getElementById('u-group').value || null };

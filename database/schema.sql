@@ -666,6 +666,65 @@ CREATE TABLE IF NOT EXISTS exposure_hosts (
         REFERENCES tenants(id)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
+-- Sign-in factors (schema version 4). Each row belongs to a user and carries the user's tenant,
+-- tied to users(tenant_id, id) like api_keys, so moving a user moves its factors with it.
+CREATE TABLE IF NOT EXISTS user_totp (
+    user_id     INT NOT NULL PRIMARY KEY,
+    tenant_id   INT NOT NULL,
+    secret_enc  VARCHAR(255) NOT NULL,
+    enabled_at  DATETIME NULL,
+    last_step   BIGINT NULL,
+    created_at  DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    KEY idx_totp_t_user (tenant_id, user_id),
+    CONSTRAINT fk_totp_user_t FOREIGN KEY (tenant_id, user_id)
+        REFERENCES users(tenant_id, id) ON DELETE CASCADE ON UPDATE CASCADE
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+CREATE TABLE IF NOT EXISTS user_recovery_codes (
+    id          INT AUTO_INCREMENT PRIMARY KEY,
+    tenant_id   INT NOT NULL,
+    user_id     INT NOT NULL,
+    code_hash   CHAR(64) NOT NULL,
+    used_at     DATETIME NULL,
+    created_at  DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    KEY idx_recovery_t_user (tenant_id, user_id),
+    CONSTRAINT fk_recovery_user_t FOREIGN KEY (tenant_id, user_id)
+        REFERENCES users(tenant_id, id) ON DELETE CASCADE ON UPDATE CASCADE
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+CREATE TABLE IF NOT EXISTS webauthn_credentials (
+    id             INT AUTO_INCREMENT PRIMARY KEY,
+    tenant_id      INT NOT NULL,
+    user_id        INT NOT NULL,
+    credential_id  VARCHAR(255) NOT NULL,
+    user_handle    VARCHAR(64)  NOT NULL,
+    rp_id          VARCHAR(191) NOT NULL,
+    name           VARCHAR(100) NOT NULL,
+    public_key     TEXT NOT NULL,
+    sign_count     BIGINT UNSIGNED NOT NULL DEFAULT 0,
+    aaguid         VARCHAR(36) NULL,
+    backed_up      TINYINT(1) NOT NULL DEFAULT 0,
+    clone_warning_at DATETIME NULL,
+    created_at     DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    last_used_at   DATETIME NULL,
+    UNIQUE KEY uniq_webauthn_credential (credential_id),
+    KEY idx_webauthn_t_user (tenant_id, user_id),
+    CONSTRAINT fk_webauthn_user_t FOREIGN KEY (tenant_id, user_id)
+        REFERENCES users(tenant_id, id) ON DELETE CASCADE ON UPDATE CASCADE
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+-- Failed sign-in attempts per bucket (a username, a user's second factor, a client address).
+-- Global: it is consulted before anyone is signed in, and an address is not tied to a tenant.
+-- The bucket is a SHA-256 of "kind:value", so no username or address is stored in clear.
+CREATE TABLE IF NOT EXISTS auth_throttle (
+    bucket        CHAR(64)    NOT NULL PRIMARY KEY,
+    kind          VARCHAR(32) NOT NULL,
+    failures      INT NOT NULL DEFAULT 0,
+    window_start  DATETIME NOT NULL,
+    locked_until  DATETIME NULL,
+    KEY idx_throttle_window (window_start)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
 CREATE TABLE IF NOT EXISTS schema_meta (
     name       VARCHAR(64)  PRIMARY KEY,
     value      VARCHAR(255) NOT NULL,

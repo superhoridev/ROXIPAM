@@ -27,6 +27,7 @@ $root = dirname(__DIR__);
 require $root . '/bootstrap.php';
 
 use App\Support\Branding;
+use App\Support\Migrator;
 use App\Support\TenantGuard;
 
 const PASSWORD = 'fixture-password';
@@ -451,7 +452,7 @@ foreach (['admin', 'test', 'ops@example.test', 'ColoClient'] as $user) {
     $wrong = $login($user, ROXY_HOST);
     $bad = $login($user, ROXY_HOST, 'not-the-password');
     $ok($wrong['status'] === 401 && $wrong['body'] === $bad['body'] && str_contains($wrong['body'], 'Invalid credentials'), "{$user} at " . ROXY_HOST . " is refused with the generic Invalid credentials ({$wrong['status']} " . trim($wrong['body']) . ')');
-    App\Support\RateLimiter::clear($user);
+    $q('DELETE FROM auth_throttle');
 }
 
 $roxA = $login('alice', ROXY_HOST);
@@ -704,7 +705,7 @@ $ok(($a['status'] ?? '') === 'failed' && str_contains((string) ($a['error'] ?? '
 $ok((int) $q('SELECT COUNT(*) FROM scanner_perspectives p JOIN scanner_nodes n ON n.id = p.node_id WHERE n.tenant_id <> p.tenant_id')->fetchColumn() === 0, 'no cross-tenant perspective override is left for version 2');
 [$code, $out] = $sh('database/migrate.php', $toAcme);
 $cols = $q("SELECT COUNT(*) FROM information_schema.COLUMNS WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'scanner_nodes' AND COLUMN_NAME = 'is_shared'")->fetchColumn();
-$ok($code === 0 && (int) $cols === 1 && (int) $q("SELECT value FROM schema_meta WHERE name = 'version'")->fetchColumn() === 3 && (int) $q('SELECT COUNT(*) FROM scanner_nodes WHERE is_shared = 1')->fetchColumn() === 0, 'migrating up again restores version 3 with nothing shared: ' . substr(trim($out), -200));
+$ok($code === 0 && (int) $cols === 1 && (int) $q("SELECT value FROM schema_meta WHERE name = 'version'")->fetchColumn() === Migrator::VERSION && (int) $q('SELECT COUNT(*) FROM scanner_nodes WHERE is_shared = 1')->fetchColumn() === 0, 'migrating up again restores version ' . Migrator::VERSION . ' with nothing shared: ' . substr(trim($out), -200));
 
 $appended = is_file($guardLog) ? (string) file_get_contents($guardLog, false, null, $guardLogStart) : '';
 $ok(!str_contains($appended, 'TenantScopeError'), 'no TenantScopeError in storage/logs/tenant-guard.log');

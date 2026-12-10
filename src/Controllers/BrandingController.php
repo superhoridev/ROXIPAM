@@ -9,7 +9,8 @@ use App\Support\Branding;
 use App\Support\Database;
 use App\Support\Http;
 use App\Support\Provisioner;
-use App\Support\RateLimiter;
+use App\Support\Login;
+use App\Support\Throttle;
 use App\Support\Tenant;
 
 final class BrandingController
@@ -387,26 +388,25 @@ final class BrandingController
         $username = (string) ($_POST['username'] ?? '');
         $password = (string) ($_POST['password'] ?? '');
 
-        $rate = RateLimiter::check('admin:' . $username);
-        if (!$rate['allowed']) {
-            echo render('admin/login', ['error' => "Locked. Try again in {$rate['remaining_minutes']} min.", 'branding' => Branding::all()]);
+        $r = Login::password($username, $password, 'admin-panel');
+        if ($r['status'] === 'locked') {
+            echo render('admin/login', ['error' => 'Locked. Try again in ' . Throttle::minutes((int) $r['retry']) . ' min.', 'branding' => Branding::all()]);
             return;
         }
-
-        [$user, $refused] = Auth::attempt($username, $password, 'admin-panel');
+        $user = $r['user'] ?? null;
         $admin = $user !== null && ($user['role'] === 'admin' || (int) $user['is_super_admin'] === 1);
         if (!$admin) {
-            RateLimiter::recordFailure('admin:' . $username);
+            if ($user !== null) {
+                Login::recordPasswordFailure($username);
+            }
             Audit::log(null, $username, 'branding.login_failed', $username, 'Admin panel');
-            $error = $refused === 'suspended' ? 'This organisation is suspended.' : 'Invalid credentials or not an admin.';
+            $error = $r['status'] === 'suspended' ? 'This organisation is suspended.' : 'Invalid credentials or not an admin.';
             echo render('admin/login', ['error' => $error, 'branding' => Branding::all()]);
             return;
         }
 
-        RateLimiter::clear('admin:' . $username);
-        Auth::login($user);
-        Tenant::run((int) $user['tenant_id'], static fn () => Database::run('UPDATE users SET last_login_at = UTC_TIMESTAMP() WHERE id = ? AND tenant_id = @tenant', [$user['id']]));
-        header('Location: /admin/branding');
+        $done = Login::afterPassword($user, 'admin-panel', '/admin/branding');
+        header('Location: ' . ($done === 'pending' ? '/login/2fa' : '/admin/branding'), true, 303);
         exit;
     }
 

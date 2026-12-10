@@ -89,18 +89,31 @@ final class Auth
             Audit::log(null, $username, 'auth.login_failed', $username, 'Invalid credentials');
             return [null, 'invalid'];
         }
+        $refused = self::gate($user, $via);
+        return $refused === null ? [$user, null] : [null, $refused];
+    }
+
+    /**
+     * Whether $user (a users row whose credential was just proven: a password, a passkey, or the
+     * second factor of a pending sign-in) may sign in at the current host: null when yes, else
+     * 'invalid' (a non-super-admin at another tenant's domain, audited like attempt()) or
+     * 'suspended'.
+     */
+    public static function gate(array $user, string $via): ?string
+    {
+        $username = (string) $user['username'];
         $super = (int) ($user['is_super_admin'] ?? 0) === 1;
         $host = Tenant::hostId();
         if (!$super && $host !== null && (int) $user['tenant_id'] !== $host) {
             $details = ['host' => Branding::currentDomain(), 'via' => $via, 'ip' => Http::ip()];
             Tenant::system(static fn () => Audit::log(null, $username, 'auth.login_wrong_domain', $username, $details));
             Tenant::run((int) $user['tenant_id'], static fn () => Audit::log(null, $username, 'auth.login_failed', $username, 'Wrong domain: ' . $details['host']));
-            return [null, 'invalid'];
+            return 'invalid';
         }
         if (!$super && Tenant::isSuspended((int) $user['tenant_id'])) {
-            return [null, 'suspended'];
+            return 'suspended';
         }
-        return [$user, null];
+        return null;
     }
 
     /**

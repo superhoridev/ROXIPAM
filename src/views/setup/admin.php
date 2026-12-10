@@ -55,17 +55,17 @@ $logoUrl = $payload['logo_url'];
         <div class="login-title">Create the admin</div>
         <div class="setup-note">The database is ready. This account manages <?= e($branding['site_name']) ?>; this page locks once it exists.</div>
         <div class="login-err<?= $error !== '' ? ' show' : '' ?>"><?= e($error) ?></div>
-        <form method="post" action="/setup" autocomplete="off">
+        <form method="post" action="/setup">
             <input type="hidden" name="csrf" value="<?= e($csrf) ?>">
             <?php if ($needsToken): ?>
             <div class="field">
                 <label for="setup_token">Setup token <span class="opt">(SETUP_TOKEN in .env)</span></label>
-                <input class="input" type="password" id="setup_token" name="setup_token" required>
+                <input class="input" type="password" id="setup_token" name="setup_token" autocomplete="off" required>
             </div>
             <?php endif; ?>
             <div class="field">
                 <label for="org_name">Organisation name</label>
-                <input class="input" type="text" id="org_name" name="org_name" value="<?= e($orgName) ?>" maxlength="191" required>
+                <input class="input" type="text" id="org_name" name="org_name" value="<?= e($orgName) ?>" autocomplete="organization" maxlength="191" required>
             </div>
             <div class="field">
                 <label for="username">Username</label>

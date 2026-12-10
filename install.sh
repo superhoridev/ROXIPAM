@@ -1119,6 +1119,7 @@ write_env() {
         printf 'NMAP_SUDO\t%s\n' "$(dotenv_value "$([ "$PRIV_MODE" = sudo ] && echo true || echo false)")"
         printf 'SUDO_PATH\t%s\n' "$(dotenv_value "$(command -v sudo || echo /usr/bin/sudo)")"
         printf 'DEPLOY_SECRET_KEY\t%s\n' "$(dotenv_value "$(openssl rand -base64 32)")"
+        printf 'APP_KEY\t%s\n' "$(dotenv_value "$(openssl rand -base64 32)")"
         printf 'PHP_CLI_PATH\t%s\n' "$(dotenv_value "$PHP_BIN")"
         printf 'CORS_ORIGINS\t%s://%s\n' "$scheme" "$DOMAIN"
         printf 'PROVISION_ENABLED\t%s\n' "$(dotenv_value "$([ "$PROVISIONING" = yes ] && echo true || echo false)")"
@@ -1156,11 +1157,36 @@ write_env() {
     INSTALLED_AT=$(date -u +%Y-%m-%dT%H:%M:%SZ)
     state_save
     if [ "$DB_MODE" = "local" ]; then
-        ok "secrets generated (SESSION_SECRET, DEPLOY_SECRET_KEY, DB password); mode 640 root:$APP_GROUP"
+        ok "secrets generated (SESSION_SECRET, DEPLOY_SECRET_KEY, APP_KEY, DB password); mode 640 root:$APP_GROUP"
     else
-        ok "secrets generated (SESSION_SECRET, DEPLOY_SECRET_KEY), DB credentials as given; mode 640 root:$APP_GROUP"
+        ok "secrets generated (SESSION_SECRET, DEPLOY_SECRET_KEY, APP_KEY), DB credentials as given; mode 640 root:$APP_GROUP"
     fi
-    info "back up DEPLOY_SECRET_KEY separately from DB dumps: losing it makes stored deploy credentials unreadable"
+    info "back up .env with the DB dumps: DEPLOY_SECRET_KEY opens stored deploy credentials, APP_KEY the users' TOTP secrets"
+}
+
+# APP_KEY encrypts TOTP secrets. An upgrade from a release without it adds one to the existing
+# .env (the one key the installer adds by itself: without it nobody can turn on TOTP). The line
+# goes on a new line even when the file does not end with a newline. A key already set is never
+# touched, whatever its value: replacing it would lock out every TOTP user.
+ensure_app_key() {
+    local env="$INSTALL_DIR/.env" managed key
+    [ -f "$env" ] || return 0
+    if grep -Eq '^[[:space:]]*(export[[:space:]]+)?APP_KEY=' "$env"; then
+        [ -n "$(env_get APP_KEY "$env" || true)" ] && return 0
+    fi
+    managed=0
+    [ "$(managed_sha "$env")" = "$(sha_of "$env")" ] && managed=1
+    key=$(openssl rand -base64 32)
+    if grep -Eq '^[[:space:]]*(export[[:space:]]+)?APP_KEY=[[:space:]]*(""|'"''"')?[[:space:]]*$' "$env"; then
+        sed -i -E "s#^[[:space:]]*(export[[:space:]]+)?APP_KEY=.*\$#APP_KEY=$key#" "$env"
+    else
+        if [ -s "$env" ] && [ -n "$(tail -c 1 "$env")" ]; then
+            printf '\n' >>"$env"
+        fi
+        printf '# Encrypts TOTP secrets at rest. Back it up with the database; never change it.\nAPP_KEY=%s\n' "$key" >>"$env"
+    fi
+    [ "$managed" = "1" ] && managed_record "$env" "$(sha_of "$env")"
+    ok "added APP_KEY to .env (it encrypts TOTP secrets: back .env up with the database)"
 }
 
 check_env_keys() {
@@ -1836,6 +1862,7 @@ main() {
             DB_READY=1
         fi
     else
+        ensure_app_key
         check_env_keys
         maybe_upgrade_app_url
     fi

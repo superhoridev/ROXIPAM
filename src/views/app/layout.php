@@ -120,6 +120,7 @@ foreach ($adminNav as $navItem) {
                 <div class="user-name"><?= e($user['username'] ?? 'user') ?></div>
                 <div class="user-role"><?= e($role) ?><?php if ($actingTenant !== null): ?> &middot; <span class="user-tenant"><?= e($actingTenant['name']) ?></span><?php endif; ?><?php if ($userGroupName): ?> &middot; <?= e($userGroupName) ?><?php endif; ?></div>
             </div>
+            <a href="/security" class="user-logout<?= $activeNav === 'security' ? ' active' : '' ?>" title="Security: password, 2FA, passkeys" aria-label="Security settings"><i class="fa-solid fa-user-shield"></i></a>
             <a href="#" class="user-logout" onclick="logout();return false" title="Log out"><i class="fa-solid fa-right-from-bracket"></i></a>
         </div>
     </aside>
@@ -162,6 +163,7 @@ foreach ($adminNav as $navItem) {
 </div>
 <script>window.APP = { isAdmin: <?= $isAdmin ? 'true' : 'false' ?>, isClient: <?= $isClient ? 'true' : 'false' ?>, isViewer: <?= $isViewer ? 'true' : 'false' ?>, canManage: <?= $canManage ? 'true' : 'false' ?>, role: <?= json_encode($role) ?>, isSuperAdmin: <?= $isSuperAdmin ? 'true' : 'false' ?>, tenant: <?= json_encode($actingTenant !== null ? ['id' => $actingTenant['id'], 'slug' => $actingTenant['slug'], 'name' => $actingTenant['name']] : null, JSON_HEX_TAG | JSON_HEX_AMP) ?>, homeTenantId: <?= json_encode($homeTenantId) ?> };</script>
 <script src="/assets/app.js?v=<?= (int) @filemtime(__DIR__ . '/../../../public/assets/app.js') ?>"></script>
+<?php if (($pageScript ?? '') === 'security'): ?><script src="/assets/passkeys.js?v=<?= (int) @filemtime(__DIR__ . '/../../../public/assets/passkeys.js') ?>"></script><?php endif; ?>
 <?php if (!empty($pageScript)): ?><script src="/assets/pages/<?= e($pageScript) ?>.js?v=<?= (int) @filemtime(__DIR__ . '/../../../public/assets/pages/' . basename((string) $pageScript) . '.js') ?>"></script><?php endif; ?>
 </body>
 </html>

@@ -72,6 +72,11 @@ if (!str_starts_with($requestPath, '/api/agent/')) {
 
 $router = new Router();
 $router->setNamespace('App\\Controllers');
+if (PHP_SAPI === 'cli-server') {
+    // php -S sets SCRIPT_NAME to the request path when it contains a dot (/.well-known/...),
+    // which would make the router strip it as a base path. The dev server always serves /.
+    $router->setBasePath('/');
+}
 
 require base_path('src/routes.php');
 

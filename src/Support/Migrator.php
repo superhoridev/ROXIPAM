@@ -15,7 +15,10 @@ use RuntimeException;
  */
 final class Migrator
 {
-    public const VERSION = 3;
+    public const VERSION = 4;
+
+    /** Tables added by schema version 4 (sign-in factors), dropped by --down 3. */
+    public const V4_TABLES = ['webauthn_credentials', 'user_recovery_codes', 'user_totp', 'auth_throttle'];
 
     private const COLUMNS = [
         ['scan_jobs', 'scan_params', 'TEXT NULL'],
@@ -159,26 +162,42 @@ final class Migrator
             $say('  no tenant yet: the first admin (/setup or bin/create-admin.php) creates the default tenant and its defaults');
         }
 
+        if (PHP_SAPI === 'cli') {
+            AppKey::ensure($say);
+        }
+
         self::stamp(self::VERSION);
         $say('✓ Migration complete (schema version ' . self::VERSION . ').');
     }
 
     /**
-     * Reverses the schema to $target: 3 -> 2 drops shared scanner nodes (every shared node is
+     * Reverses the schema to $target: 4 -> 3 drops the sign-in factor tables (TOTP, recovery codes,
+     * passkeys and the sign-in throttle), 3 -> 2 drops shared scanner nodes (every shared node is
      * unshared first, which fails other tenants' queued work on it), 2 -> 1 drops tenancy. The code
      * on disk must be put back to a release of that version right after, or the next request
      * migrates up again.
      */
     public static function down(callable $say, int $target): void
     {
-        if ($target !== 1 && $target !== 2) {
-            throw new RuntimeException("Only --down 2 or --down 1 is supported (schema version {$target} requested)");
+        if (!in_array($target, [1, 2, 3], true)) {
+            throw new RuntimeException("Only --down 3, --down 2 or --down 1 is supported (schema version {$target} requested)");
         }
         Tenant::system(static function () use ($say, $target): void {
             if ($target === 1 && Database::tableExists('tenants')) {
                 TenancyMigration::assertReversible($say);
             }
-            if (self::columnExists('scanner_nodes', 'is_shared')) {
+            $v4 = array_values(array_filter(self::V4_TABLES, static fn (string $t): bool => Database::tableExists($t)));
+            if ($v4) {
+                $say('→ Reversing schema version 4 (sign-in factors)...');
+                foreach ($v4 as $table) {
+                    $rows = (int) Database::scalar("SELECT COUNT(*) FROM `{$table}`");
+                    Database::exec("DROP TABLE `{$table}`");
+                    $say("  dropped table {$table} ({$rows} row(s))");
+                }
+                self::stamp(3);
+                $say('✓ Schema is at version 3.');
+            }
+            if ($target <= 2 && self::columnExists('scanner_nodes', 'is_shared')) {
                 $say('→ Reversing schema version 3 (shared scanner nodes)...');
                 foreach (Database::all('SELECT id, name FROM scanner_nodes WHERE is_shared = 1 AND deleted_at IS NULL ORDER BY id') as $node) {
                     $result = Database::transaction(static fn (): array => Nodes::setShared((int) $node['id'], false, Nodes::NOT_SHARED . ' (schema downgrade)'));

@@ -22,6 +22,7 @@ declare(strict_types=1);
  *   php bin/tenant.php move-group <name> --to <slug> [--from <slug>]
  *   php bin/tenant.php move-subnet <name|id> --to <slug> [--from <slug>]
  *   php bin/tenant.php apply-plan <plan.json> [--reverse]
+ *   php bin/tenant.php user reset-2fa <username>
  *
  * Every command that changes data runs in one transaction, takes --dry-run (do everything, print
  * the per-table counts, roll back), writes a platform audit entry (and one in each tenant it
@@ -33,11 +34,13 @@ declare(strict_types=1);
 
 require dirname(__DIR__) . '/bootstrap.php';
 
+use App\Support\Audit;
 use App\Support\Database;
 use App\Support\Migrator;
 use App\Support\Setup;
 use App\Support\Tenant;
 use App\Support\TenantMover;
+use App\Support\TwoFactor;
 
 $usage = <<<TXT
 Usage:
@@ -53,6 +56,7 @@ Usage:
   php bin/tenant.php copy-settings --from <slug> --to <slug> <key>...
   php bin/tenant.php move-user|move-node|move-virtualizor|move-group|move-subnet <item> --to <slug> [--from <slug>]
   php bin/tenant.php apply-plan <plan.json> [--reverse]
+  php bin/tenant.php user reset-2fa <username>     (removes TOTP, recovery codes and passkeys)
 Options for every change: --dry-run
 Conflict resolutions for moves: --drop-cross-group-members --clear-user-groups --unlink-vps
 
@@ -154,6 +158,43 @@ if ($command === 'list' || ($command === 'super-admin' && ($args[1] ?? '') === '
             $r['scan_any_target'] ? 'yes' : '', $r['users'], $r['subnets'], $r['ips'], $r['nodes'], (string) ($r['domains'] ?? '')
         );
     }
+    exit(0);
+}
+
+if ($command === 'user') {
+    if (($args[1] ?? '') !== 'reset-2fa') {
+        $need(null, 'reset-2fa');
+    }
+    if (Migrator::storedVersion() < 4) {
+        fwrite(STDERR, "sign-in factors need schema version 4; run php database/migrate.php first\n");
+        exit(1);
+    }
+    $username = $need($args[2] ?? null, 'username');
+    $user = Tenant::system(static fn () => Database::get('SELECT id, tenant_id, username, is_super_admin FROM users WHERE username = ?', [$username]));
+    if ($user === null) {
+        fwrite(STDERR, "no user named '{$username}'\n");
+        exit(1);
+    }
+    $dryRun = isset($opts['dry-run']);
+    if ($dryRun) {
+        $removed = Tenant::run((int) $user['tenant_id'], static fn (): array => [
+            'totp' => (int) Database::scalar('SELECT COUNT(*) FROM user_totp WHERE user_id = ? AND tenant_id = @tenant', [$user['id']]),
+            'recovery_codes' => (int) Database::scalar('SELECT COUNT(*) FROM user_recovery_codes WHERE user_id = ? AND tenant_id = @tenant', [$user['id']]),
+            'passkeys' => (int) Database::scalar('SELECT COUNT(*) FROM webauthn_credentials WHERE user_id = ? AND tenant_id = @tenant', [$user['id']]),
+        ]);
+    } else {
+        $removed = Database::transaction(static fn (): array => Tenant::run((int) $user['tenant_id'], static function () use ($user): array {
+            $removed = TwoFactor::reset((int) $user['id']);
+            if (array_sum($removed) > 0) {
+                $details = $removed + ['via' => 'bin/tenant.php'];
+                Audit::log(null, 'cli', 'auth.2fa_reset', $user['username'], $details);
+                Tenant::system(static fn () => Audit::log(null, 'cli', 'auth.2fa_reset', $user['username'], $details + ['tenant_id' => (int) $user['tenant_id']]));
+            }
+            return $removed;
+        }));
+    }
+    printf("%s%s: removed TOTP %d, recovery codes %d, passkeys %d%s\n", $dryRun ? 'DRY RUN ' : '', $user['username'], $removed['totp'], $removed['recovery_codes'], $removed['passkeys'], (int) $user['is_super_admin'] === 1 ? ' (super-admin)' : '');
+    echo array_sum($removed) === 0 ? "no changes (no second factor set up)\n" : ($dryRun ? "dry run: rolled back, nothing changed\n" : "done: they sign in with their password and can set up 2FA again\n");
     exit(0);
 }
 

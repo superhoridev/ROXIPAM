@@ -44,7 +44,9 @@ require $root . '/bootstrap.php';
 use App\Support\Audit;
 use App\Support\Database;
 use App\Support\Notifications;
-use App\Support\RateLimiter;
+use App\Support\AppKey;
+use App\Support\Totp;
+use App\Support\TwoFactor;
 use App\Support\Tenant;
 use App\Support\TenantGuard;
 use App\Support\TenantScopeError;
@@ -60,6 +62,10 @@ if (env('TENANT_GUARD', 'enforce') === 'log') {
     fwrite(STDERR, "TENANT_GUARD=log is set: the suite must run with the guard enforcing\n");
     exit(1);
 }
+
+$appKey = base64_encode(random_bytes(32));
+$_ENV['APP_KEY'] = $_SERVER['APP_KEY'] = $appKey;
+putenv('APP_KEY=' . $appKey);
 
 $failures = [];
 $checks = 0;
@@ -174,6 +180,19 @@ $seed = static function (int $tid, string $mark, string $side) use ($ins, $q): a
         ]);
     }
 
+    // A user with every sign-in factor: TOTP on, recovery codes and a passkey on the tenant's host.
+    $t['mfa_secret'] = Totp::generateSecret();
+    $t['mfa_user'] = $ins('users', ['tenant_id' => $tid, 'username' => "{$low}-mfa", 'password_hash' => $hash, 'role' => 'viewer']);
+    $ins('user_totp', ['tenant_id' => $tid, 'user_id' => $t['mfa_user'], 'secret_enc' => AppKey::seal($t['mfa_secret'], 'totp:' . $t['mfa_user']), 'enabled_at' => gmdate('Y-m-d H:i:s')]);
+    foreach (range(1, 3) as $n) {
+        $ins('user_recovery_codes', ['tenant_id' => $tid, 'user_id' => $t['mfa_user'], 'code_hash' => hash('sha256', "{$low}recovery{$n}")]);
+    }
+    $t['passkey_cred'] = rtrim(strtr(base64_encode(random_bytes(32)), '+/', '-_'), '=');
+    $t['passkey'] = $ins('webauthn_credentials', [
+        'tenant_id' => $tid, 'user_id' => $t['mfa_user'], 'credential_id' => $t['passkey_cred'], 'user_handle' => 'handle' . $low,
+        'rp_id' => "ipam.{$low}.example.test", 'name' => "passkey {$mark}", 'public_key' => "-----BEGIN PUBLIC KEY-----\n{$mark}\n-----END PUBLIC KEY-----",
+    ]);
+
     $t['subnet'] = $ins('subnets', ['tenant_id' => $tid, 'name' => "LAN {$mark}", 'cidr' => CIDR, 'description' => "shared cidr {$mark}"]);
     $t['pool'] = $ins('subnets', ['tenant_id' => $tid, 'name' => "Pool {$mark}", 'cidr' => POOL, 'description' => "pool {$mark}"]);
     $t['only_cidr'] = $tid === 1 ? '10.98.0.0/24' : '10.99.0.0/24';
@@ -284,10 +303,7 @@ $ok($code === 0, 'super-admin remove demotes the first admin: ' . trim($out));
 $supers = $q('SELECT username FROM users WHERE is_super_admin = 1')->fetchAll(PDO::FETCH_COLUMN);
 $ok($supers === [$rootName], 'the only super-admin is ' . $rootName . ' (got ' . implode(',', $supers) . ')');
 $ok((int) $q("SELECT COUNT(*) FROM audit_log WHERE tenant_id IS NULL AND action IN ('super_admin.add', 'super_admin.remove')")->fetchColumn() === 2, 'promotion and demotion are platform audit events');
-RateLimiter::clear($rootName);
-foreach ([...array_values($A['usernames']), ...array_values($B['usernames'])] as $username) {
-    RateLimiter::clear($username);
-}
+$q('DELETE FROM auth_throttle');
 $ok($A['notification'] > 0 && $B['notification'] > 0 && $A['occurrence'] > 0 && $B['occurrence'] > 0, 'notifications seeded in both tenants');
 $groupsForKey = (int) $q("SELECT COUNT(DISTINCT tenant_id) FROM notification_groups WHERE group_key = 'ping:10.20.30.1'")->fetchColumn();
 $ok($groupsForKey === 2, "the same group key in two tenants makes two notification groups (got {$groupsForKey})");
@@ -331,6 +347,7 @@ $serverEnv = [
     'APP_URL' => $base,
     'TENANT_GUARD' => 'enforce',
     'DEPLOY_SECRET_KEY' => base64_encode(random_bytes(32)),
+    'APP_KEY' => $appKey,
     'VIRTUALIZOR_VERIFY_TLS' => 'false',
 ];
 $envPrefix = '';
@@ -486,6 +503,20 @@ $cases = [
     'PUT /api/auth/password' => [['PUT', '/api/auth/password', ['currentPassword' => 'not-the-password', 'newPassword' => 'whatever-123'], 'any']],
     'PUT /api/auth/reset-password/(\d+)' => [['PUT', "/api/auth/reset-password/{$b['users']['viewer']}", ['newPassword' => 'changed-12345'], 'deny']],
     'GET /api/auth/me' => [['GET', '/api/auth/me', null, 'any']],
+    'POST /api/auth/2fa' => [['POST', '/api/auth/2fa', ['code' => '123456'], 'any'], ['POST', '/api/auth/2fa', ['recovery_code' => 'tenantbrecovery1'], 'any']],
+    'GET /api/auth/2fa' => [['GET', '/api/auth/2fa', null, 'any']],
+    'POST /api/auth/totp/setup' => [['POST', '/api/auth/totp/setup', null, 'any']],
+    'POST /api/auth/totp/enable' => [['POST', '/api/auth/totp/enable', ['code' => '123456'], 'any']],
+    'POST /api/auth/totp/disable' => [['POST', '/api/auth/totp/disable', ['password' => 'not-the-password'], 'any']],
+    'POST /api/auth/recovery-codes' => [['POST', '/api/auth/recovery-codes', ['password' => 'not-the-password'], 'any']],
+    'POST /api/auth/passkey/options' => [['POST', '/api/auth/passkey/options', null, 'any']],
+    'POST /api/auth/passkey/login' => [['POST', '/api/auth/passkey/login', ['id' => $b['passkey_cred'], 'clientDataJSON' => 'e30', 'authenticatorData' => 'AA', 'signature' => 'AA'], 'any']],
+    'GET /api/auth/passkeys' => [['GET', '/api/auth/passkeys', null, 'any']],
+    'POST /api/auth/passkeys/options' => [['POST', '/api/auth/passkeys/options', null, 'any']],
+    'POST /api/auth/passkeys' => [['POST', '/api/auth/passkeys', ['name' => 'hijack', 'clientDataJSON' => 'e30', 'attestationObject' => 'AA'], 'any']],
+    'PUT /api/auth/passkeys/(\d+)' => [['PUT', "/api/auth/passkeys/{$b['passkey']}", ['name' => 'hijack'], 'deny']],
+    'DELETE /api/auth/passkeys/(\d+)' => [['DELETE', "/api/auth/passkeys/{$b['passkey']}", null, 'deny']],
+    'POST /api/users/(\d+)/reset-2fa' => [['POST', "/api/users/{$b['mfa_user']}/reset-2fa", null, 'deny']],
     'GET /api/tenants' => [['GET', '/api/tenants', null, 'deny']],
     'POST /api/tenants/switch' => [['POST', '/api/tenants/switch', ['tenant_id' => $b['tenant']], 'deny']],
     'POST /api/tenants' => [['POST', '/api/tenants', ['name' => 'Hijack', 'slug' => 'hijack'], 'deny']],
@@ -711,10 +742,15 @@ $cases = [
     'GET /logo.png' => [['GET', '/logo.png', null, 'any']],
     'GET /favicon.ico' => [['GET', '/favicon.ico', null, 'any']],
 
+    'POST /login' => [['POST', '/login', ['__form' => ['username' => 'no-such-user', 'password' => 'wrong-password']], 'any']],
+    'GET /login/2fa' => [['GET', '/login/2fa', null, 'any']],
+    'POST /login/2fa' => [['POST', '/login/2fa', ['__form' => ['code' => '123456']], 'any']],
+    'GET /.well-known/change-password' => [['GET', '/.well-known/change-password', null, 'any']],
+
     'GET /setup' => [['GET', '/setup', null, 'any']],
     'POST /setup' => [['POST', '/setup', ['__form' => ['username' => 'intruder', 'password' => 'long-enough-1', 'password_confirm' => 'long-enough-1']], 'any']],
 ];
-foreach (['/login', '/', '/subnets', '/scan', '/groups', '/history', '/alerts', '/settings', '/users', '/permissions', '/tags', '/audit', '/virtualizor', '/branding', '/scanners', '/exposure', '/tenants', '/domains', '/super-admins', '/system'] as $page) {
+foreach (['/login', '/', '/subnets', '/scan', '/groups', '/history', '/alerts', '/settings', '/users', '/permissions', '/tags', '/audit', '/virtualizor', '/branding', '/scanners', '/exposure', '/tenants', '/domains', '/super-admins', '/system', '/security'] as $page) {
     $cases["GET {$page}"] = [['GET', $page, null, 'any']];
 }
 $cases['GET /subnets/detail'] = [['GET', "/subnets/detail?id={$b['subnet']}", null, 'any']];
@@ -746,6 +782,9 @@ foreach ($order as $route) {
     $before = $write ? $checksum($tidB) : null;
     foreach ($list as [$method, $path, $body, $expect]) {
         foreach ($identities as $label => $who) {
+            if (in_array($route, ['POST /api/auth/login', 'POST /admin/login', 'POST /login'], true)) {
+                $q('DELETE FROM auth_throttle');
+            }
             $stream = str_ends_with(parse_url($path, PHP_URL_PATH) ?: '', '/stream');
             $r = $http($method, $path, $body, $who, $stream ? 8 : 30);
             $requests++;
@@ -765,6 +804,7 @@ foreach ($order as $route) {
     }
 }
 fwrite(STDOUT, "   {$requests} requests\n");
+$q('DELETE FROM auth_throttle');
 
 // Anonymous-only routes, run last because they end sessions or reset branding.
 $before = $checksum($tidB);
@@ -797,19 +837,19 @@ $attempt = static function (string $username, string $password, ?string $host) u
     return [$r['status'], $r['body'], $cookie];
 };
 foreach ([[$A['usernames']['viewer'], $bHost], [$B['usernames']['viewer'], $aHost], [$B['usernames']['viewer'], null], [$A['usernames']['admin'], $bHost]] as [$user, $host]) {
-    RateLimiter::clear($user);
+    $q('DELETE FROM auth_throttle');
     $wrongDomain = $attempt($user, PASSWORD, $host);
     $wrongPassword = $attempt($user, 'not-the-password', $host);
     $at = $host ?? '127.0.0.1';
     $ok($wrongDomain[0] === 401 && $wrongDomain[1] === $wrongPassword[1] && $wrongDomain[0] === $wrongPassword[0], "{$user} at {$at}: the right password gets exactly the wrong-password answer ({$wrongDomain[0]} " . trim($wrongDomain[1]) . ')');
     $ok($wrongDomain[2] === null || $http('GET', '/api/auth/me', null, ['session' => $wrongDomain[2], 'host' => $host])['status'] === 401, "{$user} at {$at}: no session");
-    RateLimiter::clear($user);
+    $q('DELETE FROM auth_throttle');
 }
 $ok((int) $q("SELECT COUNT(*) FROM audit_log WHERE tenant_id IS NULL AND action = 'auth.login_wrong_domain'")->fetchColumn() === 4, 'each wrong-domain login is a platform audit event');
 $ok((int) $q("SELECT COUNT(*) FROM audit_log WHERE tenant_id = ? AND action = 'auth.login_failed' AND details LIKE 'Wrong domain%'", [$tidB])->fetchColumn() === 2, "and a failed login in the user's own tenant");
 $r = $http('POST', '/admin/login', ['__form' => ['username' => $A['usernames']['admin'], 'password' => PASSWORD]], ['host' => $bHost]);
 $ok($r['status'] === 200 && str_contains($r['body'], 'Invalid credentials or not an admin.'), "the legacy /admin/login refuses A's admin at {$bHost} with its generic error");
-RateLimiter::clear('admin:' . $A['usernames']['admin']);
+$q('DELETE FROM auth_throttle');
 
 $viewerA = $identities['viewer/session'];
 $ok($http('GET', '/api/auth/me', null, $viewerA)['status'] === 200, 'A viewer session works at the unmapped host');
@@ -937,7 +977,7 @@ $ok($r['status'] === 403 && str_contains($r['body'], 'suspended'), "a suspended 
 $ok($st === 403 && str_contains($body, 'suspended'), "a suspended tenant's user cannot log in ({$st})");
 [$st, $body] = $attempt($B['usernames']['admin'], 'not-the-password', $bHost);
 $ok($st === 401, 'a wrong password at a suspended tenant is still the generic 401');
-RateLimiter::clear($B['usernames']['admin']);
+$q('DELETE FROM auth_throttle');
 $ok($http('GET', '/api/subnets', null, ['key' => $keyB, 'host' => $bHost])['status'] === 403, "a suspended tenant's API key gets 403");
 $r = $http('GET', '/api/subnets', null, $rootB);
 $ok($r['status'] === 200 && str_contains($r['body'], MARK_B), 'a super-admin still reaches a suspended tenant');
@@ -1525,6 +1565,141 @@ $q('DELETE FROM exposure_rules WHERE tenant_id = ?', [$tidC]);
 $q('DELETE FROM audit_log WHERE tenant_id = ?', [$tidC]);
 $q('DELETE FROM domains WHERE tenant_id = ?', [$tidC]);
 $q('DELETE FROM tenants WHERE id = ?', [$tidC]);
+
+// ---------------------------------------------------------------------------------------------
+$step('Sign-in factors: TOTP, recovery codes, passkeys and 2FA resets stay in their tenant');
+$q('DELETE FROM auth_throttle');
+$factorRows = static function (int $tid, ?int $user = null) use ($q): string {
+    $n = [];
+    foreach (['user_totp', 'user_recovery_codes', 'webauthn_credentials'] as $t) {
+        $n[] = $t . '=' . $q("SELECT COUNT(*) FROM `{$t}` WHERE tenant_id = ?" . ($user !== null ? ' AND user_id = ' . $user : ''), [$tid])->fetchColumn();
+    }
+    return implode(' ', $n);
+};
+$cookieOf = static function (array $r): ?string {
+    $c = null;
+    foreach ($r['headers'] as $line) {
+        if (preg_match('/^Set-Cookie:\s*(roxy_ipam_sid=[^;]+)/i', $line, $m)) {
+            $c = $m[1];
+        }
+    }
+    return $c;
+};
+$bFactors = $factorRows($tidB);
+$ok($bFactors === 'user_totp=1 user_recovery_codes=3 webauthn_credentials=1', "B's seeded factors: {$bFactors}");
+
+// The A user with TOTP: password -> pending -> code.
+$mfaName = strtolower(MARK_A) . '-mfa';
+$r = $http('POST', '/api/auth/login', ['username' => $mfaName, 'password' => PASSWORD]);
+$pending = ['session' => (string) $cookieOf($r)];
+$ok($r['status'] === 200 && (json_decode($r['body'], true)['two_factor_required'] ?? false) === true, "a TOTP user's password answers two_factor_required ({$r['status']} " . trim($r['body']) . ')');
+$ok($http('GET', '/api/auth/me', null, $pending)['status'] === 401, 'the pending sign-in is not a session');
+$ok($http('GET', '/api/auth/me', null, $pending + ['host' => $bHost])['status'] === 401, "and it does not work at {$bHost}");
+$r = $http('POST', '/api/auth/2fa', ['code' => Totp::code($B['mfa_secret'], Totp::step())], $pending);
+$ok($r['status'] === 401, "tenant B's TOTP code does not complete A's sign-in ({$r['status']})");
+$r = $http('POST', '/api/auth/2fa', ['recovery_code' => strtolower(MARK_B) . 'recovery1'], $pending);
+$ok($r['status'] === 401, "tenant B's recovery code does not complete it ({$r['status']})");
+for ($i = 0; $i < 3; $i++) {
+    $r = $http('POST', '/api/auth/2fa', ['code' => '000000'], $pending);
+}
+$ok($r['status'] === 429, "five wrong codes lock the second step ({$r['status']} " . trim($r['body']) . ')');
+$r = $http('POST', '/api/auth/2fa', ['code' => Totp::code($A['mfa_secret'], Totp::step())], $pending);
+$ok($r['status'] === 429, 'while locked, the right code is refused too');
+$ok((int) $q("SELECT COUNT(*) FROM audit_log WHERE tenant_id = ? AND action = 'auth.2fa_failed' AND target = ?", [$tidA, $mfaName])->fetchColumn() === 5
+    && (int) $q("SELECT COUNT(*) FROM audit_log WHERE tenant_id = ? AND action = 'auth.2fa_locked'", [$tidA])->fetchColumn() === 1
+    && (int) $q("SELECT COUNT(*) FROM audit_log WHERE tenant_id = ? AND action LIKE 'auth.2fa%'", [$tidB])->fetchColumn() === 0, "failures and the lock are audited in A only");
+$q('DELETE FROM auth_throttle');
+$code = Totp::code($A['mfa_secret'], Totp::step());
+$r = $http('POST', '/api/auth/2fa', ['code' => $code], $pending);
+$mfaA = ['session' => (string) ($cookieOf($r) ?? $pending['session'])];
+$ok($r['status'] === 200 && $http('GET', '/api/auth/me', null, $mfaA)['status'] === 200, "the right code completes the sign-in ({$r['status']} " . trim($r['body']) . ')');
+$r = $http('POST', '/api/auth/login', ['username' => $mfaName, 'password' => PASSWORD]);
+$again = ['session' => (string) $cookieOf($r)];
+$ok($http('POST', '/api/auth/2fa', ['code' => $code], $again)['status'] === 401, 'the same code cannot be used twice');
+$q('DELETE FROM auth_throttle');
+
+// Own factors only.
+$r = $http('GET', '/api/auth/passkeys', null, $mfaA);
+$ok($r['status'] === 200 && str_contains($r['body'], 'passkey ' . MARK_A) && $leak($r['body']) === null, 'the A user lists its own passkey and nothing of B');
+$r = $http('GET', '/api/auth/2fa', null, $mfaA);
+$st = json_decode($r['body'], true) ?: [];
+$ok(($st['totp'] ?? null) === true && ($st['recovery_left'] ?? null) === 3 && ($st['passkeys'] ?? null) === 1, 'GET /api/auth/2fa reports the A user\'s own factors: ' . trim($r['body']));
+$ok($http('DELETE', "/api/auth/passkeys/{$B['passkey']}", null, $mfaA)['status'] === 404 && $http('PUT', "/api/auth/passkeys/{$B['passkey']}", ['name' => 'x'], $mfaA)['status'] === 404, "B's passkey cannot be renamed or deleted from A");
+$ok($http('DELETE', "/api/auth/passkeys/{$A['passkey']}", null, $identities['admin/session'])['status'] === 404, "A's admin cannot delete another A user's passkey through the self-service route");
+$ok($http('GET', '/api/auth/passkeys', null, $identities['admin/key'])['status'] === 403, 'API keys cannot manage sign-in factors');
+$r = $http('GET', '/api/users', null, $identities['admin/session']);
+$mfaRow = array_values(array_filter(json_decode($r['body'], true) ?: [], static fn ($u) => $u['username'] === $mfaName))[0] ?? [];
+$ok(($mfaRow['totp'] ?? null) === true && ($mfaRow['passkeys'] ?? null) === 1, "A's users list shows the user's 2FA");
+
+// A passkey of tenant B (registered for B's domain) presented at A's host: the generic error.
+$local = ['host' => 'localhost:' . $port];
+$pkCookie = 'roxy_ipam_sid=pk' . bin2hex(random_bytes(8));
+$r = $http('POST', '/api/auth/passkey/options', null, $local + ['session' => $pkCookie]);
+$pkWho = $local + ['session' => (string) ($cookieOf($r) ?? $pkCookie)];
+$ok($r['status'] === 200 && (json_decode($r['body'], true)['publicKey']['rpId'] ?? null) === 'localhost', 'passkey options at localhost carry RP ID localhost: ' . substr(trim($r['body']), 0, 120));
+$cd = rtrim(strtr(base64_encode(json_encode(['type' => 'webauthn.get', 'challenge' => json_decode($r['body'], true)['publicKey']['challenge'] ?? '', 'origin' => 'http://localhost:' . $port])), '+/', '-_'), '=');
+$r = $http('POST', '/api/auth/passkey/login', ['id' => $B['passkey_cred'], 'clientDataJSON' => $cd, 'authenticatorData' => 'AAAA', 'signature' => 'AAAA'], $pkWho);
+$wrongPw = $http('POST', '/api/auth/login', ['username' => $B['usernames']['viewer'], 'password' => PASSWORD]);
+$ok($r['status'] === 401 && $r['body'] === $wrongPw['body'], "B's passkey at A's host gets exactly the wrong-domain password answer ({$r['status']} " . trim($r['body']) . ')');
+$ok((int) $q("SELECT COUNT(*) FROM audit_log WHERE tenant_id = ? AND action = 'auth.passkey_failed' AND details LIKE '%other-domain%'", [$tidB])->fetchColumn() === 1, "the refusal is audited in B's tenant with reason other-domain");
+$q('DELETE FROM auth_throttle');
+
+// Admin resets.
+$r = $http('POST', "/api/users/{$B['mfa_user']}/reset-2fa", null, $identities['admin/session']);
+$ok($r['status'] === 404 && $factorRows($tidB) === $bFactors, "A's admin cannot reset B's user ({$r['status']})");
+$r = $http('POST', "/api/users/{$A['mfa_user']}/reset-2fa", null, $bAdmin);
+$ok($r['status'] === 404, "B's admin cannot reset A's user ({$r['status']})");
+foreach (['operator', 'viewer', 'client'] as $role) {
+    $ok(in_array($http('POST', "/api/users/{$A['mfa_user']}/reset-2fa", null, $identities["{$role}/session"])['status'], [403], true), "an A {$role} cannot reset 2FA");
+}
+$q('INSERT INTO user_totp (tenant_id, user_id, secret_enc, enabled_at) VALUES (?, ?, ?, UTC_TIMESTAMP())', [$tidA, $rootId, 'k1:placeholder']);
+$r = $http('POST', "/api/users/{$rootId}/reset-2fa", null, $identities['admin/session']);
+$ok($r['status'] === 403 && (int) $q('SELECT COUNT(*) FROM user_totp WHERE user_id = ?', [$rootId])->fetchColumn() === 1, "a tenant admin cannot reset a super-admin's 2FA ({$r['status']})");
+$r = $http('POST', "/api/users/{$rootId}/reset-2fa", null, $rootA);
+$ok($r['status'] === 200 && (int) $q('SELECT COUNT(*) FROM user_totp WHERE user_id = ?', [$rootId])->fetchColumn() === 0, "a super-admin can reset a super-admin's 2FA ({$r['status']})");
+$r = $http('POST', "/api/users/{$A['mfa_user']}/reset-2fa", null, $identities['admin/session']);
+$ok($r['status'] === 200 && $factorRows($tidA, $A['mfa_user']) === 'user_totp=0 user_recovery_codes=0 webauthn_credentials=0' && $factorRows($tidB) === $bFactors, "A's admin resets A's user: A's factors gone, B's unchanged ({$r['status']} " . trim($r['body']) . ')');
+$ok((int) $q("SELECT COUNT(*) FROM audit_log WHERE tenant_id = ? AND action = 'auth.2fa_reset' AND target = ?", [$tidA, $mfaName])->fetchColumn() === 1, 'the reset is audited in A');
+$r = $http('POST', '/api/auth/login', ['username' => $mfaName, 'password' => PASSWORD]);
+$ok($r['status'] === 200 && !isset(json_decode($r['body'], true)['two_factor_required']), 'after the reset the user signs in with the password alone');
+
+// CLI reset.
+$bMfaName = (string) $q('SELECT username FROM users WHERE id = ?', [$B['mfa_user']])->fetchColumn();
+[$code, $out] = $sh('bin/tenant.php user reset-2fa ' . escapeshellarg($bMfaName) . ' --dry-run');
+$ok($code === 0 && str_contains($out, 'passkeys 1') && $factorRows($tidB) === $bFactors, 'user reset-2fa --dry-run counts and changes nothing: ' . trim($out));
+[$code, $out] = $sh('bin/tenant.php user reset-2fa ' . escapeshellarg($bMfaName));
+$ok($code === 0 && $factorRows($tidB) === 'user_totp=0 user_recovery_codes=0 webauthn_credentials=0', 'user reset-2fa removes the factors: ' . trim($out));
+$ok((int) $q("SELECT COUNT(*) FROM audit_log WHERE tenant_id = ? AND action = 'auth.2fa_reset'", [$tidB])->fetchColumn() === 1 && (int) $q("SELECT COUNT(*) FROM audit_log WHERE tenant_id IS NULL AND action = 'auth.2fa_reset'")->fetchColumn() === 1, 'audited in B and as a platform event');
+[$code, $out] = $sh('bin/tenant.php user reset-2fa ' . escapeshellarg($bMfaName));
+$ok($code === 0 && str_contains($out, 'no changes'), 'running it again is a no-op: ' . trim($out));
+[$code, $out] = $sh('bin/tenant.php user reset-2fa nobody-here');
+$ok($code === 1, 'an unknown user is an error: ' . trim($out));
+
+// Locking out a tenant-B username from A's host: the lock is audited in B (its admins see the attack).
+$q('DELETE FROM auth_throttle');
+$before = (int) $q("SELECT COUNT(*) FROM audit_log WHERE tenant_id = ? AND action = 'auth.login_locked'", [$tidB])->fetchColumn();
+for ($i = 0; $i < 5; $i++) {
+    $r = $http('POST', '/api/auth/login', ['username' => $B['usernames']['operator'], 'password' => 'not-the-password']);
+}
+$r = $http('POST', '/api/auth/login', ['username' => $B['usernames']['operator'], 'password' => PASSWORD], ['host' => $bHost]);
+$ok($r['status'] === 429, "five wrong passwords lock the username, also at its own host ({$r['status']})");
+$ok((int) $q("SELECT COUNT(*) FROM audit_log WHERE tenant_id = ? AND action = 'auth.login_locked'", [$tidB])->fetchColumn() === $before + 1, "the lock is audited once, in the user's own tenant");
+$q('DELETE FROM auth_throttle');
+$r = $http('POST', '/login', ['__form' => ['csrf' => 'x', 'username' => $B['usernames']['viewer'], 'password' => PASSWORD]], null);
+$ok($r['status'] === 400 && $leak(str_replace($B['usernames']['viewer'], '', $r['body'])) === null, 'the form login echoes nothing of B but the username typed');
+
+// The pages.
+$r = $http('GET', '/.well-known/change-password', null, null);
+$ok($r['status'] === 302 && in_array('Location: /security#password', $r['headers'], true), '/.well-known/change-password redirects to the password form');
+$r = $http('GET', '/login', null, null);
+$ok($r['status'] === 200 && str_contains($r['body'], 'method="post" action="/login"') && str_contains($r['body'], 'autocomplete="current-password"'), '/login is a native POST form');
+preg_match('/name="csrf" value="([0-9a-f]+)"/', $r['body'], $m);
+$form = ['session' => (string) $cookieOf($r)];
+$r = $http('POST', '/login', ['__form' => ['csrf' => $m[1] ?? '', 'username' => $A['usernames']['viewer'], 'password' => PASSWORD]], $form);
+$ok($r['status'] === 303 && in_array('Location: /', $r['headers'], true), "a form sign-in redirects with 303 ({$r['status']})");
+$r = $http('POST', '/login', ['__form' => ['csrf' => 'forged', 'username' => $A['usernames']['viewer'], 'password' => PASSWORD]], null);
+$ok($r['status'] === 400, "a form sign-in without the CSRF token is refused ({$r['status']})");
+$q('DELETE FROM auth_throttle');
 
 // ---------------------------------------------------------------------------------------------
 $step('Guard: an unscoped statement raises TenantScopeError');

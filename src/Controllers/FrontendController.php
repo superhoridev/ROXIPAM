@@ -4,7 +4,11 @@ namespace App\Controllers;
 
 use App\Support\Auth;
 use App\Support\Branding;
+use App\Support\Csrf;
+use App\Support\Login;
+use App\Support\Passkeys;
 use App\Support\Scope;
+use App\Support\Throttle;
 
 final class FrontendController
 {
@@ -70,10 +74,106 @@ final class FrontendController
             header('Location: /');
             exit;
         }
+        Login::cancelPending();
+        $this->renderLogin(null, '', isset($_GET['expired']) ? 'The sign-in expired. Enter your password again.' : null);
+    }
+
+    /**
+     * The /login form posts here as a plain form submission, so password managers see a normal
+     * login: the page navigates away (303) on success and comes back with the form on failure.
+     */
+    public function loginSubmit(): void
+    {
+        $username = trim((string) ($_POST['username'] ?? ''));
+        $password = (string) ($_POST['password'] ?? '');
+        if (!Csrf::valid($_POST['csrf'] ?? null)) {
+            $this->renderLogin('The page expired. Sign in again.', $username, null, 400);
+        }
+        if ($username === '' || $password === '') {
+            $this->renderLogin('Username and password required', $username, null, 400);
+        }
+        $r = Login::password($username, $password, 'app');
+        match ($r['status']) {
+            'ok' => null,
+            'locked' => $this->renderLogin('Too many attempts. Try again in ' . Throttle::minutes((int) $r['retry']) . ' minute(s).', $username, null, 429),
+            'suspended' => $this->renderLogin('This organisation is suspended', $username, null, 403),
+            default => $this->renderLogin('Invalid credentials', $username, null, 401),
+        };
+        $this->redirect(Login::afterPassword($r['user'], 'app') === 'pending' ? '/login/2fa' : '/');
+    }
+
+    public function twoFactor(): void
+    {
+        $pending = Login::pending();
+        if ($pending === null) {
+            $this->redirect(Auth::check() ? '/' : '/login?expired=1');
+        }
+        $this->renderTwoFactor($pending, null);
+    }
+
+    public function twoFactorSubmit(): void
+    {
+        $pending = Login::pending();
+        if ($pending === null) {
+            $this->redirect('/login?expired=1');
+        }
+        if (!Csrf::valid($_POST['csrf'] ?? null)) {
+            $this->renderTwoFactor($pending, 'The page expired. Try again.', 400);
+        }
+        $recovery = trim((string) ($_POST['recovery_code'] ?? ''));
+        $r = Login::secondFactor($recovery !== '' ? $recovery : (string) ($_POST['code'] ?? ''), $recovery !== '' ? 'recovery' : 'totp');
+        match ($r['status']) {
+            'ok' => $this->redirect((string) $r['next']),
+            'expired' => $this->redirect('/login?expired=1'),
+            'locked' => $this->renderTwoFactor($pending, 'Too many attempts. Try again in ' . Throttle::minutes((int) $r['retry']) . ' minute(s).', 429),
+            'invalid' => $this->renderLogin('Invalid credentials', (string) $pending['username'], null, 401),
+            'suspended' => $this->renderLogin('This organisation is suspended', (string) $pending['username'], null, 403),
+            'unreadable' => $this->renderTwoFactor($pending, 'Authenticator codes cannot be checked right now. Use a recovery code, or ask an administrator.', 401, true),
+            default => $this->renderTwoFactor($pending, $recovery !== '' ? 'That recovery code is not valid or was already used.' : 'Invalid code. Try the next code from your app.', 401, $recovery !== ''),
+        };
+    }
+
+    public function security(): void { $this->shell('security', 'Security', 'security', 'security'); }
+
+    /** https://w3c.github.io/webappsec-change-password-url/ - password managers link here. */
+    public function changePasswordWellKnown(): void
+    {
+        $this->redirect('/security#password', 302);
+    }
+
+    private function redirect(string $to, int $status = 303): never
+    {
+        header('Cache-Control: no-store');
+        header('Location: ' . $to, true, $status);
+        exit;
+    }
+
+    private function renderLogin(?string $error, string $username, ?string $notice = null, int $status = 200): never
+    {
         $branding = Branding::all();
         $payload = Branding::publicPayload();
         $payload['title'] = 'Sign In - ' . $branding['site_name'];
-        echo render('app/login', ['branding' => $branding, 'payload' => $payload]);
+        http_response_code($status);
+        header('Cache-Control: no-store');
+        echo render('app/login', [
+            'branding' => $branding, 'payload' => $payload, 'csrf' => Csrf::token(), 'error' => $error,
+            'notice' => $notice, 'username' => $username, 'passkeys' => Passkeys::supportedHere(),
+        ]);
+        exit;
+    }
+
+    private function renderTwoFactor(array $pending, ?string $error, int $status = 200, bool $recovery = false): never
+    {
+        $branding = Branding::all();
+        $payload = Branding::publicPayload();
+        $payload['title'] = 'Two-factor sign-in - ' . $branding['site_name'];
+        http_response_code($status);
+        header('Cache-Control: no-store');
+        echo render('app/login-2fa', [
+            'branding' => $branding, 'payload' => $payload, 'csrf' => Csrf::token(), 'error' => $error,
+            'username' => (string) $pending['username'], 'recovery' => $recovery,
+            'expiresIn' => max(0, (int) $pending['expires'] - time()),
+        ]);
         exit;
     }
 

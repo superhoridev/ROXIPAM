@@ -6,12 +6,18 @@ use App\Support\Audit;
 use App\Support\Auth;
 use App\Support\Database;
 use App\Support\Http;
-use App\Support\RateLimiter;
+use App\Support\Login;
 use App\Support\Scoped;
 use App\Support\Tenant;
+use App\Support\Throttle;
 
 final class AuthController
 {
+    /**
+     * JSON sign-in for API clients (the /login page posts a native form instead, see
+     * FrontendController::loginSubmit). With TOTP on, the answer is {two_factor_required: true}
+     * and POST /api/auth/2fa completes it.
+     */
     public function login(): void
     {
         $username = Http::input('username');
@@ -20,28 +26,20 @@ final class AuthController
             Http::error('Username and password required', 400);
         }
 
-        $rate = RateLimiter::check($username);
-        if (!$rate['allowed']) {
-            Http::error("Account locked. Try again in {$rate['remaining_minutes']} minute(s).", 429);
+        $r = Login::password((string) $username, (string) $password, 'app');
+        match ($r['status']) {
+            'ok' => null,
+            'locked' => Http::error('Too many attempts. Try again in ' . Throttle::minutes((int) $r['retry']) . ' minute(s).', 429),
+            'suspended' => Http::error('This organisation is suspended', 403),
+            default => Http::error('Invalid credentials', 401),
+        };
+        if (Login::afterPassword($r['user'], 'app') === 'pending') {
+            Http::json(['two_factor_required' => true, 'methods' => ['totp', 'recovery_code'], 'expires_in' => Login::PENDING_TTL]);
         }
-
-        [$user, $refused] = Auth::attempt((string) $username, (string) $password, 'app');
-        if ($user === null) {
-            RateLimiter::recordFailure($username);
-            if ($refused === 'suspended') {
-                Http::error('This organisation is suspended', 403);
-            }
-            Http::error('Invalid credentials', 401);
-        }
-
-        RateLimiter::clear($username);
-        Auth::login($user);
-        Tenant::run((int) $user['tenant_id'], static fn () => Database::run('UPDATE users SET last_login_at = UTC_TIMESTAMP() WHERE id = ? AND tenant_id = @tenant', [$user['id']]));
-        Audit::log((int) $user['id'], $user['username'], 'auth.login', $user['username'], ['ip' => Http::ip()]);
 
         Http::json([
-            'id'       => (int) $user['id'],
-            'username' => $user['username'],
+            'id'       => (int) $r['user']['id'],
+            'username' => $r['user']['username'],
             'role'     => Auth::role(),
             'group_id' => Auth::groupId(),
         ]);
@@ -69,13 +67,20 @@ final class AuthController
             Http::error('New password must be at least 8 characters', 400);
         }
 
-        $user = Scoped::find('users', (int) Auth::id());
+        $username = (string) Auth::username();
+        $retry = Throttle::blocked([['login-user', $username], ['login-ip', Http::remoteIp()]]);
+        if ($retry > 0) {
+            Http::error('Too many attempts. Try again in ' . Throttle::minutes($retry) . ' minute(s).', 429);
+        }
+        $home = (int) (Auth::homeTenantId() ?? Tenant::id());
+        $user = Tenant::run($home, static fn () => Scoped::find('users', (int) Auth::id()));
         if (!$user || !password_verify($current, $user['password_hash'])) {
+            Login::recordPasswordFailure($username);
             Http::error('Invalid current password', 403);
         }
 
         $hash = password_hash($new, PASSWORD_BCRYPT);
-        Database::run('UPDATE users SET password_hash = ? WHERE id = ? AND tenant_id = @tenant', [$hash, Auth::id()]);
+        Tenant::run($home, static fn () => Database::run('UPDATE users SET password_hash = ? WHERE id = ? AND tenant_id = @tenant', [$hash, Auth::id()]));
         Audit::log(Auth::id(), Auth::username(), 'auth.password_change', Auth::username());
         Http::json(['ok' => true]);
     }

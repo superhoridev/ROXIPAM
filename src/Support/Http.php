@@ -45,6 +45,15 @@ final class Http
         return $_SERVER['REMOTE_ADDR'] ?? '0.0.0.0';
     }
 
+    /**
+     * The peer address of the connection. Unlike ip() it ignores X-Forwarded-For, which any client
+     * can set, so it is what sign-in throttling counts by.
+     */
+    public static function remoteIp(): string
+    {
+        return (string) ($_SERVER['REMOTE_ADDR'] ?? '0.0.0.0');
+    }
+
     public static function json(mixed $data, int $status = 200): never
     {
         if (!headers_sent()) {

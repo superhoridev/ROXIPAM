@@ -73,7 +73,7 @@ em { color: var(--danger); font-style: normal; }
 .card-title:first-child { margin-top: 0; }
 
 .form .field { display: block; margin-bottom: 14px; }
-.field > span { display: block; font-size: 13px; margin-bottom: 6px; font-weight: 600; }
+.field > span, .field > label { display: block; font-size: 13px; margin-bottom: 6px; font-weight: 600; }
 .field small { display: block; margin-top: 5px; font-size: 12px; }
 input[type=text], input[type=password] {
     width: 100%; padding: 10px 12px; background: var(--bg-2);

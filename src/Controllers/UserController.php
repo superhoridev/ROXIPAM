@@ -18,12 +18,20 @@ final class UserController
     {
         Acl::require('users', 'read');
         $rows = Database::all(
-            'SELECT u.id, u.username, u.role, u.group_id, u.created_at, u.last_login_at, u.is_super_admin, g.name AS group_name
-             FROM users u LEFT JOIN ip_groups g ON g.id = u.group_id AND g.tenant_id = u.tenant_id
-             WHERE u.tenant_id = @tenant ORDER BY u.id ASC'
+            'SELECT u.id, u.username, u.role, u.group_id, u.created_at, u.last_login_at, u.is_super_admin, g.name AS group_name,
+                    (t.enabled_at IS NOT NULL) AS totp, COUNT(w.id) AS passkeys
+             FROM users u
+             LEFT JOIN ip_groups g ON g.id = u.group_id AND g.tenant_id = u.tenant_id
+             LEFT JOIN user_totp t ON t.user_id = u.id AND t.tenant_id = u.tenant_id
+             LEFT JOIN webauthn_credentials w ON w.user_id = u.id AND w.tenant_id = u.tenant_id
+             WHERE u.tenant_id = @tenant
+             GROUP BY u.id, u.username, u.role, u.group_id, u.created_at, u.last_login_at, u.is_super_admin, g.name, t.enabled_at
+             ORDER BY u.id ASC'
         );
         $super = Auth::isSuperAdmin();
         Http::json(array_map(static function (array $u) use ($super): array {
+            $u['totp'] = (int) $u['totp'] === 1;
+            $u['passkeys'] = (int) $u['passkeys'];
             if ($super) {
                 $u['is_super_admin'] = (int) $u['is_super_admin'] === 1;
             } else {
