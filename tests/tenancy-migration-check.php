@@ -3,7 +3,7 @@
 declare(strict_types=1);
 
 /*
- * Tenancy migration check (schema version 1 -> 2 -> 1 -> 2) on the synthetic v1 fixture.
+ * Tenancy migration check (schema version 1 -> 3 -> 2 -> 3 -> 1 -> 3) on the synthetic v1 fixture.
  *
  * DB_DATABASE must already hold tests/fixtures/v1-sample.sql (scripts/check-tenancy-migration.sh
  * loads it into a throwaway MariaDB). The check snapshots every table (SHOW CREATE TABLE, row
@@ -12,6 +12,7 @@ declare(strict_types=1);
  *   up      row counts and every original column unchanged, every row in the one default
  *           tenant (Example Org), settings split into system keys and tenant_settings, nothing lost
  *   re-run  no change at all
+ *   down 2  (`--down 2`) drops shared scanner nodes (version 3) only; up again equals the first up
  *   down    (`--down 1`) SHOW CREATE TABLE and checksums equal the original v1 database
  *   up      equal to the first up
  *
@@ -29,6 +30,7 @@ declare(strict_types=1);
 $root = dirname(__DIR__);
 require $root . '/bootstrap.php';
 
+use App\Support\Migrator;
 use App\Support\Settings;
 use App\Support\SystemSettings;
 use App\Support\TenancyMigration;
@@ -200,8 +202,8 @@ if ($rc !== 0) {
 }
 printf("  migration took %.2fs\n", $secs);
 $s1 = $snapshot();
-if ((int) $q("SELECT value FROM schema_meta WHERE name = 'version'")->fetchColumn() !== 2) {
-    $fail('schema_meta.version is not 2');
+if ((int) $q("SELECT value FROM schema_meta WHERE name = 'version'")->fetchColumn() !== Migrator::VERSION) {
+    $fail('schema_meta.version is not ' . Migrator::VERSION);
 }
 $tenants = $q('SELECT * FROM tenants')->fetchAll();
 if (count($tenants) !== 1 || (int) $tenants[0]['is_default'] !== 1 || $tenants[0]['name'] !== 'Example Org' || $tenants[0]['slug'] !== 'example-org' || (int) $tenants[0]['scan_any_target'] !== 1) {
@@ -333,6 +335,19 @@ echo "\n== 2. re-run: php database/migrate.php\n";
 $rc !== 0 ? $fail("re-run exited with {$rc}:\n{$out}") : null;
 $compare('re-run vs first up', $s1, $snapshot());
 
+echo "\n== 2b. down to version 2 (shared scanner nodes), then up\n";
+$q('UPDATE scanner_nodes SET is_shared = 1 WHERE is_local = 1');
+[$rc, $out] = $migrate($db, '--down 2');
+$hasShared = (int) $q("SELECT COUNT(*) FROM information_schema.COLUMNS WHERE TABLE_SCHEMA = ? AND TABLE_NAME = 'scanner_nodes' AND COLUMN_NAME = 'is_shared'", [$db])->fetchColumn();
+if ($rc !== 0 || $hasShared !== 0 || (int) $q("SELECT value FROM schema_meta WHERE name = 'version'")->fetchColumn() !== 2 || !str_contains($out, "unshared node 'local'")) {
+    $fail("--down 2 (exit {$rc}) did not unshare local and drop scanner_nodes.is_shared at version 2:\n{$out}");
+} else {
+    echo "  ok   --down 2 unshared local, dropped scanner_nodes.is_shared, version 2\n";
+}
+[$rc, $out] = $migrate($db);
+$rc !== 0 ? $fail("up after --down 2 exited with {$rc}:\n{$out}") : null;
+$compare('down 2 + up vs first up', $s1, $snapshot());
+
 echo "\n== 3. down refuses while another tenant owns rows\n";
 $q("INSERT INTO tenants (slug, name) VALUES ('other', 'Other')");
 $other = (int) $pdo->lastInsertId();
@@ -367,4 +382,4 @@ if ($failures) {
     echo 'FAIL: ' . count($failures) . " check(s) failed\n";
     exit(1);
 }
-echo "PASS: v1 -> v2 -> re-run -> v1 -> v2 on MariaDB {$v1Version}" . ($scaleLive ? ' (live-size fixture)' : '') . "\n";
+echo "PASS: v1 -> v3 -> re-run -> v2 -> v3 -> v1 -> v3 on MariaDB {$v1Version}" . ($scaleLive ? ' (live-size fixture)' : '') . "\n";

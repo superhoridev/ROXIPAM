@@ -475,7 +475,7 @@ $roxRows = static function () use ($hasTenant, $rowsOf, $exampleOrg): array {
     $all = [];
     foreach ($hasTenant as $t) {
         if ($t !== 'audit_log') {
-            $drop = $t === 'scanner_nodes' ? ['last_heartbeat_at', 'version', 'capabilities', 'network', 'network_at'] : [];
+            $drop = $t === 'scanner_nodes' ? ['last_heartbeat_at', 'version', 'capabilities', 'network', 'network_at', 'is_shared'] : [];
             $all[$t] = md5(serialize($rowsOf($t, $drop, 'tenant_id = ?', [$exampleOrg])));
         }
     }
@@ -520,12 +520,84 @@ $ok($count('scan_observations', $acme, "job_id = {$multi}") > 0 && $count('scan_
 $ok($count('exposure_ports', $acme, "job_id = {$multi}") + $count('exposure_hosts', $acme, "last_job_id = {$multi}") > 0, 'exposure analysis of the scan wrote acme rows');
 
 $r = $http('POST', '/api/scans', ['target' => '203.0.113.11', 'scan_type' => 'quick'], $acmeAdmin);
+$ok($r['status'] === 400 && str_contains($r['body'], 'No scanner available'), "before local is shared, an ACME classic scan gets 'No scanner available' ({$r['status']} " . substr($r['body'], 0, 160) . ')');
+$nodesOf = static fn (array $who): array => array_column(json_decode($http('GET', '/api/scanners', null, $who)['body'], true) ?: [], null, 'name');
+$ok(!isset($nodesOf($acmeAdmin)['local']), "and ACME's scanner picker has no local");
+[$code, $out] = $sh('bin/tenant.php node share local --dry-run', $toAcme);
+$ok($code === 0 && (int) $q("SELECT is_shared FROM scanner_nodes WHERE name = 'local'")->fetchColumn() === 0, 'node share local --dry-run changes nothing: ' . trim($out));
+[$code, $out] = $sh('bin/tenant.php node share local', $toAcme);
+$ok($code === 0 && (int) $q("SELECT is_shared FROM scanner_nodes WHERE name = 'local' AND tenant_id = ?", [$exampleOrg])->fetchColumn() === 1, 'bin/tenant.php node share local: ' . trim($out));
+$local = $nodesOf($acmeAdmin)['local'] ?? [];
+$ok(($local['owned'] ?? null) === false && ($local['owner'] ?? '') === 'Example Org' && !isset($local['transport']) && !isset($local['deploy_defaults']), 'ACME now sees local in its scanner list as shared by Example Org, without owner-only fields');
+
+$r = $http('POST', '/api/scans', ['target' => '203.0.113.11', 'scan_type' => 'quick'], $acmeAdmin);
 $classic = (int) (json_decode($r['body'], true)['id'] ?? json_decode($r['body'], true)['job_id'] ?? 0);
-$ok($classic > 0, "the ACME admin starts a classic scan of a pool IP ({$r['status']} " . substr($r['body'], 0, 160) . ')');
+$ok($classic > 0, "the ACME admin starts a classic scan of a pool IP on the shared local ({$r['status']} " . substr($r['body'], 0, 160) . ')');
 for ($i = 0; $i < 3 && (string) $q('SELECT status FROM scan_jobs WHERE id = ?', [$classic])->fetchColumn() !== 'completed'; $i++) {
     [$code, $out] = $sh('bin/worker.php --once', $workerEnv);
 }
 $ok((string) $q('SELECT status FROM scan_jobs WHERE id = ? AND tenant_id = ?', [$classic, $acme])->fetchColumn() === 'completed', 'the classic scan completed in acme: ' . substr($out, -200));
+
+// The consensus scan Lilith asked for: ACME's four nodes plus Example Org's shared local.
+$fiveIds = [];
+foreach (['edge-1', 'edge-2', 'edge-3', 'edge-4', 'local'] as $n) {
+    $fiveIds[$n] = (int) $q('SELECT id FROM scanner_nodes WHERE name = ?', [$n])->fetchColumn();
+}
+// edge-2's and edge-3's fixture tokens are under the agent API's 20 characters: give them longer ones.
+foreach (['edge-2', 'edge-3'] as $n) {
+    $q('UPDATE scanner_nodes SET token_hash = ? WHERE name = ?', [hash('sha256', "fixture-token-{$n}-long"), $n]);
+}
+$tokens = ['edge-1' => 'fixture-token-edge-1', 'edge-2' => 'fixture-token-edge-2-long', 'edge-3' => 'fixture-token-edge-3-long', 'edge-4' => 'fixture-token-edge-4'];
+$r = $http('POST', '/api/scans', ['target' => $poolCidr, 'scan_type' => 'quick', 'nodes' => array_values($fiveIds)], $acmeAdmin);
+$consensus = (int) (json_decode($r['body'], true)['id'] ?? 0);
+$ok(in_array($r['status'], [200, 201], true) && $consensus > 0, "the ACME admin starts a consensus scan of the pool on edge-1, edge-2, edge-3, edge-4 and local ({$r['status']} " . substr($r['body'], 0, 200) . ')');
+foreach ($tokens as $node => $token) {
+    $agent = ['agent' => $token, 'host' => '127.0.0.1'];
+    $r = $http('POST', '/api/agent/claim', [], $agent);
+    $as = json_decode($r['body'], true)['assignment'] ?? null;
+    $ok($r['status'] === 200 && $as !== null && (int) $as['job_id'] === $consensus, "{$node} claims its assignment ({$r['status']} " . substr($r['body'], 0, 120) . ')');
+    if ($as) {
+        $obs = [];
+        foreach ($as['ips'] as $i => $ip) {
+            $obs[] = $i < 2
+                ? ['ip' => $ip, 'status' => 'up', 'hostname' => '', 'ports' => [['port' => 443, 'proto' => 'tcp', 'service' => 'https']], 'latency' => 5, 'os' => 'linux', 'reason' => 'syn-ack']
+                : ['ip' => $ip, 'status' => 'down'];
+        }
+        $r = $http('POST', '/api/agent/results', ['assignment_id' => $as['id'], 'observations' => $obs, 'ips_done' => count($obs), 'done' => true], $agent);
+        $ok($r['status'] === 200, "{$node} posts its results ({$r['status']} " . substr($r['body'], 0, 120) . ')');
+    }
+}
+for ($i = 0; $i < 4 && (string) $q('SELECT status FROM scan_jobs WHERE id = ?', [$consensus])->fetchColumn() !== 'completed'; $i++) {
+    [$code, $out] = $sh('bin/worker.php --once', $workerEnv);
+}
+$ok((string) $q('SELECT status FROM scan_jobs WHERE id = ? AND tenant_id = ?', [$consensus, $acme])->fetchColumn() === 'completed', 'the five-node consensus scan completed in acme: ' . substr($out, -200));
+$done = $q("SELECT node_id FROM scan_assignments WHERE job_id = ? AND status = 'completed' ORDER BY node_id", [$consensus])->fetchAll(PDO::FETCH_COLUMN);
+$want = array_values($fiveIds);
+sort($want);
+$ok(array_map('intval', $done) === $want, 'all five nodes completed their part, local included (' . json_encode($done) . ')');
+$summary = json_decode((string) $q('SELECT result_summary FROM scan_jobs WHERE id = ?', [$consensus])->fetchColumn(), true) ?: [];
+$ok(count($summary['nodes'] ?? []) === 5, 'the consensus summary covers five nodes');
+foreach (['scan_jobs' => 'id', 'scan_assignments' => 'job_id', 'scan_observations' => 'job_id', 'exposure_ports' => 'job_id'] as $t => $col) {
+    $tenants = array_map('intval', $q("SELECT DISTINCT tenant_id FROM `{$t}` WHERE {$col} = ?", [$consensus])->fetchAll(PDO::FETCH_COLUMN));
+    $ok($tenants === [] ? $t === 'exposure_ports' : $tenants === [$acme], "every {$t} row of the consensus scan is in acme (" . json_encode($tenants) . ')');
+}
+$ok((int) $q('SELECT COUNT(DISTINCT node_id) FROM scan_observations WHERE job_id = ? AND tenant_id = ?', [$consensus, $acme])->fetchColumn() === 5, 'acme holds the observations of all five nodes');
+$cmp = $http('GET', "/api/scans/{$consensus}/comparison", null, $acmeAdmin);
+$ok($cmp['status'] === 200 && str_contains($cmp['body'], '"local"') && str_contains($cmp['body'], '"edge-4"'), "ACME's comparison of the scan names local beside its own nodes");
+
+$localId = $fiveIds['local'];
+foreach ([
+    ['PUT', "/api/scanners/{$localId}", ['kind' => 'external']],
+    ['PUT', "/api/scanners/{$localId}/sharing", ['shared' => false]],
+    ['POST', "/api/scanners/{$localId}/rotate", null],
+    ['DELETE', "/api/scanners/{$localId}", null],
+    ['POST', "/api/scanners/{$localId}/deploy", ['method' => 'ssh_key', 'host' => '127.0.0.1', 'port' => 22, 'username' => 'root']],
+    ['GET', "/api/scanners/{$localId}/deploys", null],
+] as [$m, $p, $bd]) {
+    $r = $http($m, $p, $bd, $acmeAdmin);
+    $ok(in_array($r['status'], [403, 404], true), "ACME cannot {$m} {$p} ({$r['status']})");
+}
+$ok((string) $q('SELECT kind FROM scanner_nodes WHERE id = ?', [$localId])->fetchColumn() === 'internal' && (int) $q('SELECT is_shared FROM scanner_nodes WHERE id = ?', [$localId])->fetchColumn() === 1, 'local is unchanged');
 
 $fresh = "checked_at >= UTC_TIMESTAMP() - INTERVAL 5 MINUTE";
 $ph = $count('ping_history', $acme, $fresh);
@@ -559,6 +631,80 @@ proc_terminate($stub);
 $roxAfter = $roxRows();
 $ok($roxAfter === $roxBefore, 'none of it touched a Example Org row (audit entries aside): ' . implode(', ', array_keys(array_diff_assoc($roxAfter, $roxBefore))));
 $ok($count('scan_jobs', $exampleOrg) === 0 && $count('notifications', $exampleOrg) === 0 && $count('ping_history', $exampleOrg) === 0, 'Example Org holds no scans, notifications or ping history');
+
+// ---------------------------------------------------------------------------------------------
+$step('Example Org next to the shared local, then unsharing it');
+$acmeRows = static function () use ($hasTenant, $rowsOf, $acme): array {
+    $all = [];
+    foreach ($hasTenant as $t) {
+        if ($t !== 'audit_log') {
+            $drop = $t === 'scanner_nodes' ? ['last_heartbeat_at', 'version', 'capabilities', 'network', 'network_at', 'last_ip'] : [];
+            $all[$t] = md5(serialize($rowsOf($t, $drop, 'tenant_id = ?', [$acme])));
+        }
+    }
+    return $all;
+};
+$acmeBefore = $acmeRows();
+$roxWho = $roxA['who'];
+$r = $http('POST', '/api/scans', ['target' => '192.0.2.10', 'scan_type' => 'quick'], $roxWho);
+$roxScan = (int) (json_decode($r['body'], true)['id'] ?? 0);
+$ok(in_array($r['status'], [200, 201], true) && $roxScan > 0, "alice starts a Example Org scan on local ({$r['status']} " . substr($r['body'], 0, 160) . ')');
+for ($i = 0; $i < 3 && (string) $q('SELECT status FROM scan_jobs WHERE id = ?', [$roxScan])->fetchColumn() !== 'completed'; $i++) {
+    [$code, $out] = $sh('bin/worker.php --once', $workerEnv);
+}
+$ok((string) $q('SELECT status FROM scan_jobs WHERE id = ? AND tenant_id = ?', [$roxScan, $exampleOrg])->fetchColumn() === 'completed', 'the Example Org scan with local completed in Example Org: ' . substr($out, -200));
+$ok($acmeRows() === $acmeBefore, 'it touched no acme row: ' . implode(', ', array_keys(array_diff_assoc($acmeRows(), $acmeBefore))));
+$roxList = json_decode($http('GET', '/api/scans?limit=500', null, $roxWho)['body'], true) ?: [];
+$ok(array_map('intval', array_column($roxList, 'id')) === [$roxScan], 'Example Org lists only its own scan, none of the acme scans that ran on local');
+$ok($http('GET', "/api/scans/{$consensus}", null, $roxWho)['status'] === 404 && $http('GET', "/api/scans/{$consensus}/comparison", null, $roxWho)['status'] === 404, "Example Org cannot open acme's consensus scan");
+$roxLocal = $nodesOf($roxWho)['local'] ?? [];
+$ok(($roxLocal['owned'] ?? null) === true && ($roxLocal['is_shared'] ?? null) === true && (int) ($roxLocal['total_assignments'] ?? -1) === 0, "Example Org manages local, sees it shared, and counts none of acme's work on it");
+$ok(!str_contains($http('GET', '/api/ips/all?search=203.0.113&limit=50', null, $roxWho)['body'], '203.0.113.'), "Example Org sees no acme IP through local's scans");
+
+// Unsharing with ACME work queued on local.
+$r = $http('POST', '/api/scans', ['target' => $poolCidr, 'scan_type' => 'quick', 'nodes' => [$fiveIds['local'], $fiveIds['edge-1']]], $acmeAdmin);
+$queued = (int) (json_decode($r['body'], true)['id'] ?? 0);
+$r = $http('POST', '/api/scans', ['target' => '203.0.113.12', 'scan_type' => 'quick'], $acmeAdmin);
+$queuedClassic = (int) (json_decode($r['body'], true)['id'] ?? 0);
+$ok($queued > 0 && $queuedClassic > 0, 'acme queues a multi-node scan using local and a classic scan');
+[$code, $out] = $sh('bin/tenant.php node unshare local', $toAcme);
+$ok($code === 0 && (int) $q("SELECT is_shared FROM scanner_nodes WHERE name = 'local'")->fetchColumn() === 0, 'bin/tenant.php node unshare local: ' . trim($out));
+$ok(!isset($nodesOf($acmeAdmin)['local']), "local is gone from ACME's scanner picker");
+$a = $q('SELECT status, error FROM scan_assignments WHERE job_id = ? AND node_id = ?', [$queued, $fiveIds['local']])->fetch();
+$ok(($a['status'] ?? '') === 'failed' && ($a['error'] ?? '') === 'Node no longer shared', "acme's queued assignment on local failed cleanly (" . json_encode($a) . ')');
+$c = $q('SELECT status, error_message FROM scan_jobs WHERE id = ?', [$queuedClassic])->fetch();
+$ok(($c['status'] ?? '') === 'failed' && ($c['error_message'] ?? '') === 'Node no longer shared', "acme's queued classic scan failed cleanly (" . json_encode($c) . ')');
+$r = $http('POST', '/api/scans', ['target' => $poolCidr, 'scan_type' => 'quick', 'nodes' => [$fiveIds['local'], $fiveIds['edge-1']]], $acmeAdmin);
+$ok($r['status'] === 400, "a new acme job on local is refused ({$r['status']})");
+$r = $http('POST', '/api/scans', ['target' => '203.0.113.12', 'scan_type' => 'quick'], $acmeAdmin);
+$ok($r['status'] === 400 && str_contains($r['body'], 'No scanner available'), "a new acme classic scan is refused ({$r['status']})");
+$r = $http('POST', '/api/agent/claim', [], ['agent' => 'fixture-token-edge-1', 'host' => '127.0.0.1']);
+$as = json_decode($r['body'], true)['assignment'] ?? null;
+if ($as) {
+    $http('POST', '/api/agent/results', ['assignment_id' => $as['id'], 'observations' => [], 'ips_done' => count($as['ips']), 'done' => true], ['agent' => 'fixture-token-edge-1', 'host' => '127.0.0.1']);
+}
+for ($i = 0; $i < 3 && (string) $q('SELECT status FROM scan_jobs WHERE id = ?', [$queued])->fetchColumn() !== 'completed'; $i++) {
+    [$code, $out] = $sh('bin/worker.php --once', $workerEnv);
+}
+$ok((string) $q('SELECT status FROM scan_jobs WHERE id = ?', [$queued])->fetchColumn() === 'completed', "acme's job reconciled on edge-1 alone");
+$r = $http('POST', '/api/scans', ['target' => '192.0.2.11', 'scan_type' => 'quick'], $roxWho);
+$ok(in_array($r['status'], [200, 201], true), "Example Org still scans with local after unsharing ({$r['status']})");
+$q("UPDATE scan_jobs SET status = 'completed' WHERE id = ?", [(int) (json_decode($r['body'], true)['id'] ?? 0)]);
+
+// Schema version 3 is reversible: --down 2 unshares and drops the column, up restores it.
+[$code, $out] = $sh('bin/tenant.php node share local', $toAcme);
+$r = $http('POST', '/api/scans', ['target' => $poolCidr, 'scan_type' => 'quick', 'nodes' => [$fiveIds['local'], $fiveIds['edge-1']]], $acmeAdmin);
+$beforeDown = (int) (json_decode($r['body'], true)['id'] ?? 0);
+proc_terminate($server);
+[$code, $out] = $sh('database/migrate.php --down 2', $toAcme);
+$cols = $q("SELECT COUNT(*) FROM information_schema.COLUMNS WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'scanner_nodes' AND COLUMN_NAME = 'is_shared'")->fetchColumn();
+$ok($code === 0 && (int) $cols === 0 && (int) $q("SELECT value FROM schema_meta WHERE name = 'version'")->fetchColumn() === 2, 'migrate.php --down 2 drops scanner_nodes.is_shared and records version 2: ' . trim($out));
+$a = $q('SELECT status, error FROM scan_assignments WHERE job_id = ? AND node_id = ?', [$beforeDown, $fiveIds['local']])->fetch();
+$ok(($a['status'] ?? '') === 'failed' && str_contains((string) ($a['error'] ?? ''), 'Node no longer shared'), "the down migration first failed acme's queued work on local (" . json_encode($a) . ')');
+$ok((int) $q('SELECT COUNT(*) FROM scanner_perspectives p JOIN scanner_nodes n ON n.id = p.node_id WHERE n.tenant_id <> p.tenant_id')->fetchColumn() === 0, 'no cross-tenant perspective override is left for version 2');
+[$code, $out] = $sh('database/migrate.php', $toAcme);
+$cols = $q("SELECT COUNT(*) FROM information_schema.COLUMNS WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'scanner_nodes' AND COLUMN_NAME = 'is_shared'")->fetchColumn();
+$ok($code === 0 && (int) $cols === 1 && (int) $q("SELECT value FROM schema_meta WHERE name = 'version'")->fetchColumn() === 3 && (int) $q('SELECT COUNT(*) FROM scanner_nodes WHERE is_shared = 1')->fetchColumn() === 0, 'migrating up again restores version 3 with nothing shared: ' . substr(trim($out), -200));
 
 $appended = is_file($guardLog) ? (string) file_get_contents($guardLog, false, null, $guardLogStart) : '';
 $ok(!str_contains($appended, 'TenantScopeError'), 'no TenantScopeError in storage/logs/tenant-guard.log');

@@ -181,7 +181,8 @@ final class AgentController
         if ($claimed === null) {
             Http::json(['assignment' => null]);
         }
-        ['assignment' => $a, 'job' => $job, 'ips' => $ips] = $claimed;
+        ['assignment' => $a, 'job' => $job, 'ips' => $ips, 'tenant_id' => $tenant] = $claimed;
+        Tenant::set($tenant);
         Http::json(['assignment' => [
             'id' => (int) $a['id'],
             'job_id' => (int) $job['id'],
@@ -196,13 +197,22 @@ final class AgentController
         ]]);
     }
 
+    /**
+     * The running assignment this node posts about. It may belong to another tenant while the node
+     * is shared; the rest of the request then runs in that tenant, so its results land there.
+     */
     private function assignment(array $node): array
     {
         $id = (int) Http::input('assignment_id', 0);
-        $a = $id > 0 ? Database::get('SELECT * FROM scan_assignments WHERE id = ? AND tenant_id = @tenant', [$id]) : null;
-        if (!$a || (int) $a['node_id'] !== (int) $node['id']) {
+        $a = $id > 0 ? Tenant::system(static fn () => Database::get('SELECT * FROM scan_assignments WHERE id = ? AND node_id = ?', [$id, $node['id']])) : null;
+        if (!$a) {
             Http::error('Assignment not found for this node', 404);
         }
+        if ((int) $a['tenant_id'] !== (int) $node['tenant_id'] && !(int) ($node['is_shared'] ?? 0)) {
+            Http::error('Scanner node is no longer shared', 409);
+        }
+        Tenant::set((int) $a['tenant_id']);
+        $a = Database::get('SELECT * FROM scan_assignments WHERE id = ? AND tenant_id = @tenant', [$id]);
         if ($a['status'] !== 'running') {
             Http::error("Assignment is {$a['status']}", 409);
         }

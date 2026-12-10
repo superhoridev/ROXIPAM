@@ -13,9 +13,24 @@ final class SystemSettings
         'ping_monitor_interval' => '60',
     ];
 
+    /**
+     * System keys that are not seeded: the code falls back to the value here, and a row in
+     * `settings` overrides it. max_foreign_running caps how many other tenants' assignments one
+     * shared scanner node runs at once.
+     */
+    public const UNSEEDED = [
+        'max_foreign_running' => '2',
+    ];
+
     public static function isSystem(string $key): bool
     {
-        return array_key_exists($key, self::DEFAULTS);
+        return array_key_exists($key, self::DEFAULTS) || array_key_exists($key, self::UNSEEDED);
+    }
+
+    /** @return list<string> every declared system key, seeded or not */
+    public static function keys(): array
+    {
+        return [...array_keys(self::DEFAULTS), ...array_keys(self::UNSEEDED)];
     }
 
     public static function all(): array
@@ -30,7 +45,7 @@ final class SystemSettings
     public static function get(string $key, ?string $default = null): ?string
     {
         $value = Database::scalar('SELECT value FROM settings WHERE `key` = ?', [$key]);
-        return $value === null ? $default : (string) $value;
+        return $value === null ? ($default ?? self::UNSEEDED[$key] ?? null) : (string) $value;
     }
 
     public static function set(string $key, string $value): void

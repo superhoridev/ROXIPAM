@@ -6,6 +6,7 @@ use App\Scanner\AutoScan;
 use App\Scanner\Exposure;
 use App\Scanner\ExposurePolicy;
 use App\Scanner\FanOut;
+use App\Scanner\Nodes;
 use App\Scanner\Perspective;
 use App\Scanner\PerspectiveMap;
 use App\Scanner\Scanner;
@@ -358,7 +359,8 @@ final class ExposureController
     {
         Acl::require('subnets', 'read');
         $subnet = Scoped::findOr404('subnets', $subnetId, 'Subnet');
-        $nodes = Database::all('SELECT * FROM scanner_nodes WHERE tenant_id = @tenant AND deleted_at IS NULL ORDER BY is_local DESC, name');
+        $nodes = Nodes::usable();
+        $owners = Nodes::tenantNames();
         $overrides = Perspective::overrides((int) $subnet['id']);
         $selected = AutoScan::selectedIds($subnet);
         $local = FanOut::localNodeId();
@@ -376,7 +378,8 @@ final class ExposureController
                 'online' => !empty($n['last_heartbeat_at']) && strtotime($n['last_heartbeat_at'] . ' UTC') >= time() - AutoScan::ONLINE_SECONDS,
                 'override' => $overrides[(int) $n['id']] ?? null,
                 'selected' => $selected === [] ? (int) $n['id'] === $local : in_array((int) $n['id'], $selected, true),
-                'network' => json_decode((string) $n['network'], true),
+                'network' => Nodes::isForeign($n) ? null : json_decode((string) $n['network'], true),
+                'shared_by' => Nodes::isForeign($n) ? ($owners[(int) $n['tenant_id']] ?? null) : null,
             ] + $p;
         }
         $plan = AutoScan::plan($subnet);
@@ -405,7 +408,7 @@ final class ExposureController
         }
         $ids = array_values(array_unique(array_map('intval', $ids)));
         foreach ($ids as $nid) {
-            if (!Database::get('SELECT id FROM scanner_nodes WHERE id = ? AND tenant_id = @tenant AND deleted_at IS NULL', [$nid])) {
+            if (!Nodes::findUsable($nid)) {
                 Http::error("Scanner node #{$nid} does not exist", 400);
             }
         }
@@ -422,7 +425,7 @@ final class ExposureController
         Acl::require('exposure', 'write');
         $subnet = Scoped::find('subnets', $subnetId);
         $nodeId = (int) Http::input('node_id', 0);
-        $node = Database::get('SELECT id, name FROM scanner_nodes WHERE id = ? AND tenant_id = @tenant AND deleted_at IS NULL', [$nodeId]);
+        $node = Nodes::findUsable($nodeId);
         if (!$subnet || !$node) {
             Http::error('Subnet or scanner node not found', 404);
         }
@@ -448,7 +451,7 @@ final class ExposureController
         Acl::require('exposure', 'read');
         $ip = $this->validIp((string) Http::query('ip', ''));
         $subnet = Scanner::resolveTarget($ip)['subnet'];
-        $nodes = Database::all('SELECT * FROM scanner_nodes WHERE tenant_id = @tenant AND deleted_at IS NULL ORDER BY is_local DESC, name');
+        $nodes = Nodes::usable();
         $subnetOverrides = $subnet ? Perspective::overrides((int) $subnet['id']) : [];
         $ipOverrides = Perspective::ipOverrides($ip)[$ip] ?? [];
         $out = [];
@@ -477,7 +480,7 @@ final class ExposureController
         Acl::require('exposure', 'write');
         $ip = $this->validIp((string) Http::input('ip', ''));
         $nodeId = (int) Http::input('node_id', 0);
-        $node = Database::get('SELECT id, name FROM scanner_nodes WHERE id = ? AND tenant_id = @tenant AND deleted_at IS NULL', [$nodeId]);
+        $node = Nodes::findUsable($nodeId);
         if (!$node) {
             Http::error('Scanner node not found', 404);
         }
@@ -510,7 +513,7 @@ final class ExposureController
     {
         Acl::require('exposure', 'read');
         $names = [];
-        foreach (Database::all('SELECT id, name FROM scanner_nodes WHERE tenant_id = @tenant AND deleted_at IS NULL') as $n) {
+        foreach (Nodes::usable() as $n) {
             $names[(int) $n['id']] = $n['name'];
         }
         $local = FanOut::localNodeId();

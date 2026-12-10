@@ -35,16 +35,12 @@ final class Exposure
     public static function analyze(array $job, array $assignments, array $byIp, ?array $subnet, string $now): array
     {
         $nodeIds = array_values(array_unique(array_map(static fn (array $a): int => (int) $a['node_id'], $assignments)));
-        $nodes = [];
-        foreach ($nodeIds as $id) {
-            $row = Database::get('SELECT * FROM scanner_nodes WHERE id = ? AND tenant_id = @tenant', [$id]);
-            if ($row) {
-                $nodes[$id] = $row;
-            }
-        }
+        $nodes = Nodes::byIds($nodeIds);
         $live = [];
-        foreach (Database::all('SELECT * FROM scanner_nodes WHERE tenant_id = @tenant AND deleted_at IS NULL AND enabled = 1') as $row) {
-            $live[(int) $row['id']] = $row;
+        foreach (Nodes::usable() as $row) {
+            if ((int) $row['enabled']) {
+                $live[(int) $row['id']] = $row;
+            }
         }
         $map = new PerspectiveMap(array_values($nodes + $live), $subnet);
         $status = [];

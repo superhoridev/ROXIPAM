@@ -6,6 +6,7 @@ use App\Deploy\Credentials;
 use App\Deploy\ServerUrl;
 use App\Scanner\FanOut;
 use App\Scanner\NodeInfo;
+use App\Scanner\Nodes;
 use App\Scanner\Perspective;
 use App\Support\Acl;
 use App\Support\Audit;
@@ -13,6 +14,7 @@ use App\Support\Auth;
 use App\Support\Database;
 use App\Support\Http;
 use App\Support\IpUtils;
+use App\Support\Tenant;
 
 final class ScannerController
 {
@@ -43,10 +45,44 @@ final class ScannerController
         ];
     }
 
-    private function present(array $n): array
+    /**
+     * A node another tenant shares with the current one: what scanning with it needs (name,
+     * online, privileged, fallback kind) and who owns it. Never its host, network, addresses,
+     * allowlist, token, deploys or credentials.
+     */
+    private function presentShared(array $n, array $owners): array
     {
         $last = $n['last_heartbeat_at'] ? strtotime($n['last_heartbeat_at'] . ' UTC') : null;
+        $caps = json_decode((string) ($n['capabilities'] ?? ''), true);
         return [
+            'id' => (int) $n['id'],
+            'name' => $n['name'],
+            'is_local' => (bool) $n['is_local'],
+            'enabled' => (bool) $n['enabled'],
+            'has_token' => (bool) $n['is_local'] || !empty($n['token_hash']),
+            'kind' => $n['kind'],
+            'online' => $last !== null && (time() - $last) <= self::onlineWindow(),
+            'last_heartbeat_at' => $n['last_heartbeat_at'],
+            'capabilities' => is_array($caps) && array_key_exists('privileged', $caps) ? ['privileged' => (bool) $caps['privileged']] : null,
+            'public_addresses' => [],
+            'learned_addresses' => [],
+            'allowed_subnets' => [],
+            'active_assignments' => (int) ($n['active_assignments'] ?? 0),
+            'total_assignments' => (int) ($n['total_assignments'] ?? 0),
+            'is_shared' => true,
+            'owned' => false,
+            'owner' => $owners[(int) $n['tenant_id']] ?? null,
+        ];
+    }
+
+    private function present(array $n, ?array $owners = null): array
+    {
+        $last = $n['last_heartbeat_at'] ? strtotime($n['last_heartbeat_at'] . ' UTC') : null;
+        $owners ??= Nodes::tenantNames();
+        return [
+            'is_shared' => (bool) (int) ($n['is_shared'] ?? 0),
+            'owned' => true,
+            'owner' => $owners[(int) $n['tenant_id']] ?? null,
             'id' => (int) $n['id'],
             'name' => $n['name'],
             'is_local' => (bool) $n['is_local'],
@@ -119,15 +155,17 @@ final class ScannerController
         Acl::require('scanners', 'read');
         $rows = Database::all(
             "SELECT n.*,
-                (SELECT COUNT(*) FROM scan_assignments a WHERE a.tenant_id = n.tenant_id AND a.node_id = n.id AND a.status IN ('pending','running')) AS active_assignments,
-                (SELECT COUNT(*) FROM scan_assignments t WHERE t.tenant_id = n.tenant_id AND t.node_id = n.id) AS total_assignments,
+                (SELECT COUNT(*) FROM scan_assignments a WHERE a.tenant_id = @tenant AND a.node_id = n.id AND a.status IN ('pending','running')) AS active_assignments,
+                (SELECT COUNT(*) FROM scan_assignments t WHERE t.tenant_id = @tenant AND t.node_id = n.id) AS total_assignments,
                 d.id AS last_deploy_id, d.status AS last_deploy_status, d.step AS last_deploy_step, d.progress AS last_deploy_progress,
                 d.error AS last_deploy_error, COALESCE(d.finished_at, d.created_at) AS last_deploy_at
              FROM scanner_nodes n
-             LEFT JOIN scanner_deploys d ON d.id = (SELECT MAX(m.id) FROM scanner_deploys m WHERE m.tenant_id = n.tenant_id AND m.node_id = n.id) AND d.tenant_id = n.tenant_id
-             WHERE n.tenant_id = @tenant AND n.deleted_at IS NULL ORDER BY n.is_local DESC, n.name"
+             LEFT JOIN scanner_deploys d ON d.id = (SELECT MAX(m.id) FROM scanner_deploys m WHERE m.tenant_id = @tenant AND m.node_id = n.id) AND d.tenant_id = @tenant
+             WHERE (n.tenant_id = @tenant OR n.is_shared = 1) AND n.deleted_at IS NULL
+             ORDER BY n.is_local DESC, n.tenant_id = @tenant DESC, n.name"
         );
-        Http::json(array_map(fn ($n) => $this->present($n), $rows));
+        $owners = Nodes::tenantNames();
+        Http::json(array_map(fn ($n) => Nodes::isForeign($n) ? $this->presentShared($n, $owners) : $this->present($n, $owners), $rows));
     }
 
     private function parseAllowlist(mixed $raw): array
@@ -333,7 +371,11 @@ final class ScannerController
         if ((int) $node['is_local']) {
             Http::error('The built-in local node cannot be deleted', 400);
         }
-        $hasHistory = (int) Database::scalar('SELECT COUNT(*) FROM scan_assignments WHERE tenant_id = @tenant AND node_id = ?', [$node['id']], 0) > 0;
+        // Another tenant's scans on a shared node count too: a hard delete would cascade into them.
+        $hasHistory = (int) Tenant::system(static fn () => Database::scalar('SELECT COUNT(*) FROM scan_assignments WHERE node_id = ?', [$node['id']], 0)) > 0;
+        if ((int) $node['is_shared']) {
+            Database::transaction(static fn () => Nodes::setShared((int) $node['id'], false, 'Node removed'));
+        }
         if ($hasHistory) {
             FanOut::cancelForNode((int) $node['id'], 'Node removed');
             Database::run('UPDATE scanner_nodes SET token_hash = NULL, pending_token_hash = NULL, deploy_credentials = NULL, enabled = 0, deleted_at = UTC_TIMESTAMP() WHERE id = ? AND tenant_id = @tenant', [$node['id']]);
@@ -342,5 +384,22 @@ final class ScannerController
         }
         Audit::log(Auth::id(), Auth::username(), 'scanner.delete', $node['name'], ['kept_history' => $hasHistory]);
         Http::json(['ok' => true, 'kept_history' => $hasHistory]);
+    }
+
+    /** Super-admin only: share the node with every tenant, or stop sharing it (other tenants' queued work on it fails). */
+    public function share(string $id): void
+    {
+        Auth::requireSuperAdmin();
+        $node = $this->find($id);
+        $raw = Http::input('shared');
+        if (!is_bool($raw) && !in_array($raw, [0, 1, '0', '1', 'true', 'false'], true)) {
+            Http::error('shared must be true or false', 400);
+        }
+        $shared = filter_var($raw, FILTER_VALIDATE_BOOLEAN);
+        $result = Database::transaction(static fn (): array => Nodes::setShared((int) $node['id'], $shared));
+        if ($result['changed']) {
+            Audit::log(Auth::id(), Auth::username(), $shared ? 'scanner.share' : 'scanner.unshare', $node['name'], ['counts' => $result['counts']]);
+        }
+        Http::json($this->present($this->find($id)) + ['changes' => $result['counts']]);
     }
 }

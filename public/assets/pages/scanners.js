@@ -4,7 +4,8 @@
   const canWrite = page && page.dataset.canWrite === '1';
   const canExecute = page && page.dataset.canExecute === '1';
   const rememberAvailable = page && page.dataset.remember === '1';
-  const showActions = canWrite || canExecute;
+  const superAdmin = page && page.dataset.superAdmin === '1';
+  const showActions = canWrite || canExecute || superAdmin;
   let timer = null;
   let byId = {};
 
@@ -105,10 +106,12 @@
       let html = '<div class="table-wrap"><table class="grid"><thead><tr><th>Node</th><th>Status</th><th>Transport</th><th>Perspective</th><th>Version</th><th>Capabilities</th><th>Allowlist</th><th>Jobs</th>'
         + (showActions ? '<th style="text-align:right">Actions</th>' : '') + '</tr></thead><tbody>';
       nodes.forEach(n => {
+        if (!n.owned) { html += sharedRow(n); return; }
         const allow = n.allowed_subnets.length ? n.allowed_subnets.map(c => `<div class="mono" style="font-size:12px">${esc(c)}</div>`).join('') : '<span class="muted mono" style="font-size:12px">any target</span>';
         let actions = '';
+        const shareBtn = superAdmin ? `<button class="btn btn-sm btn-ghost btn-icon" title="${n.is_shared ? 'Stop sharing with other tenants' : 'Share with every tenant'}" onclick="shareScanner(${Number(n.id)}, ${n.is_shared ? 'false' : 'true'})"><i class="fa-solid ${n.is_shared ? 'fa-link-slash' : 'fa-share-nodes'}"></i></button>` : '';
         if (showActions && !n.is_local) {
-          actions = `<div class="cell-actions">
+          actions = `<div class="cell-actions">${shareBtn}
             ${canExecute ? `<button class="btn btn-sm btn-ghost btn-icon" title="Deploy over SSH" onclick="deployScanner(${Number(n.id)})"><i class="fa-solid fa-rocket"></i></button>` : ''}
             ${canWrite ? `<button class="btn btn-sm btn-ghost btn-icon" title="Edit" onclick="editScanner(${Number(n.id)})"><i class="fa-solid fa-pen"></i></button>
             <button class="btn btn-sm btn-ghost btn-icon" title="Rotate token" onclick="rotateScanner(${Number(n.id)})"><i class="fa-solid fa-key"></i></button>
@@ -116,11 +119,11 @@
             <button class="btn btn-sm btn-danger btn-icon" title="Remove" onclick="deleteScanner(${Number(n.id)})"><i class="fa-solid fa-trash"></i></button>` : ''}
           </div>`;
         } else if (showActions) {
-          actions = `<div class="cell-actions">${canWrite ? `<button class="btn btn-sm btn-ghost btn-icon" title="Public addresses and fallback" onclick="editScanner(${Number(n.id)})"><i class="fa-solid fa-pen"></i></button>` : '<span class="muted mono" style="font-size:11px">built-in</span>'}</div>`;
+          actions = `<div class="cell-actions">${shareBtn}${canWrite ? `<button class="btn btn-sm btn-ghost btn-icon" title="Public addresses and fallback" onclick="editScanner(${Number(n.id)})"><i class="fa-solid fa-pen"></i></button>` : (shareBtn ? '' : '<span class="muted mono" style="font-size:11px">built-in</span>')}</div>`;
         }
         html += `<tr>
           <td><div style="font-weight:600"><i class="fa-solid ${n.is_local ? 'fa-house-signal' : 'fa-satellite-dish'} muted" style="margin-right:8px"></i>${esc(n.name)}</div>
-            <div class="muted mono" style="font-size:11px;margin-top:2px">${n.is_local ? 'main server worker' : 'agent'}</div></td>
+            <div class="muted mono" style="font-size:11px;margin-top:2px">${n.is_local ? 'main server worker' : 'agent'}</div>${n.is_shared ? sharedBadge('Shared with every tenant', 'Other tenants can scan with this node; their results stay in their tenant and only this tenant manages it') : ''}</td>
           <td>${statusHtml(n)}${deployBadge(n)}</td>
           <td style="min-width:190px;max-width:260px">${transportHtml(n)}</td>
           <td>${kindHtml(n)}</td>
@@ -136,6 +139,27 @@
     } catch (e) { toast(e.message, 'err'); }
     clearTimeout(timer);
     timer = setTimeout(load, 15000);
+  }
+
+  function sharedBadge(text, title) {
+    return `<div style="margin-top:4px"><span class="badge badge-cyan" title="${esc(title)}"><i class="fa-solid fa-share-nodes"></i>${esc(text)}</span></div>`;
+  }
+
+  function sharedRow(n) {
+    const dash = '<span class="muted mono" style="font-size:12px">-</span>';
+    const priv = n.capabilities && n.capabilities.privileged ? '<span class="badge badge-green">privileged</span>' : (n.capabilities ? '<span class="badge badge-gray">unprivileged</span>' : dash);
+    return `<tr>
+      <td><div style="font-weight:600"><i class="fa-solid ${n.is_local ? 'fa-house-signal' : 'fa-satellite-dish'} muted" style="margin-right:8px"></i>${esc(n.name)}</div>
+        ${sharedBadge('Shared by ' + (n.owner || 'another tenant'), 'Scans you run on it land in your tenant. Only its owner can edit, deploy or remove it.')}</td>
+      <td>${statusHtml(n)}</td>
+      <td>${dash}</td>
+      <td><span class="badge badge-gray">${esc(n.kind)}</span></td>
+      <td>${dash}</td>
+      <td>${priv}</td>
+      <td><span class="muted mono" style="font-size:12px">set by owner</span></td>
+      <td class="mono" style="font-size:12px">${n.active_assignments ? `<span style="color:var(--cyan)">${n.active_assignments} active</span> / ` : ''}${n.total_assignments}</td>
+      ${showActions ? `<td style="text-align:right"><span class="muted mono" style="font-size:11px">${esc(n.owner || 'shared')}</span></td>` : ''}
+    </tr>`;
   }
 
   function kindHtml(n) {
@@ -539,6 +563,15 @@
       : `Remove scanner node "${n.name}"? Its token stops working immediately.`;
     if (!await confirmAction('Remove Node', msg, 'Remove')) return;
     try { await API.del('/api/scanners/' + id); toast('Node removed', 'ok'); load(); } catch (e) { toast(e.message, 'err'); }
+  };
+
+  window.shareScanner = async function (id, on) {
+    const name = (byId[id] || {}).name || '';
+    const msg = on
+      ? `Share "${name}" with every tenant? They can pick it for scans and perspectives; its scans for them land in their tenant, and only this tenant can manage it.`
+      : `Stop sharing "${name}"? Other tenants' queued and running work on it fails with "Node no longer shared", and their perspective overrides and auto-scan picks of it are removed.`;
+    if (!await confirmAction(on ? 'Share Node' : 'Stop Sharing', msg, on ? 'Share' : 'Stop sharing')) return;
+    try { await API.put('/api/scanners/' + id + '/sharing', { shared: on }); toast(on ? 'Node shared' : 'Node no longer shared', 'ok'); load(); } catch (e) { toast(e.message, 'err'); }
   };
 
   document.getElementById('refresh-scanners').onclick = load;

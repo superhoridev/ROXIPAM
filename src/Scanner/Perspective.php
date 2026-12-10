@@ -57,6 +57,10 @@ final class Perspective
     public static function resolve(array $node, ?array $subnet, ?string $override, ?string $ip = null, ?string $ipOverride = null): array
     {
         $derived = self::derive($node, $subnet, $ip);
+        if (Nodes::isForeign($node)) {
+            $derived['why'] = 'Derived from the network of a node shared by another tenant ('
+                . (PerspectiveMap::RULE_LABELS[$derived['rule']] ?? $derived['rule']) . '); its addresses stay with its owner';
+        }
         $extra = ['derived' => $derived['perspective'], 'derived_why' => $derived['why'], 'derived_rule' => $derived['rule']];
         if (in_array($ipOverride, self::VALUES, true)) {
             return ['perspective' => $ipOverride, 'source' => 'override', 'rule' => 'ip-override', 'why' => "Set by an admin for {$ip} (derived: {$derived['perspective']})", 'scope' => $derived['scope']] + $extra;

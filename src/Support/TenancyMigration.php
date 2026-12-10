@@ -134,6 +134,20 @@ final class TenancyMigration
         }
     }
 
+    /** Throws, listing them, while a tenant other than the default owns rows: version 2 cannot be reversed then. */
+    public static function assertReversible(callable $say): void
+    {
+        $default = Tenant::defaultIdOrNull();
+        $foreign = self::foreignRows($default);
+        if ($foreign) {
+            $say('  rows owned by a tenant other than the default (id ' . ($default ?? 'none') . '):');
+            foreach ($foreign as $table => $n) {
+                $say("    {$table}: {$n}");
+            }
+            throw new RuntimeException('Refusing to reverse schema version 2: other tenants own rows. Move or delete them first.');
+        }
+    }
+
     /**
      * Reverses up(). Refuses while any tenant other than the default owns a row.
      *
@@ -146,14 +160,7 @@ final class TenancyMigration
             return;
         }
         $default = Tenant::defaultIdOrNull();
-        $foreign = self::foreignRows($default);
-        if ($foreign) {
-            $say('  rows owned by a tenant other than the default (id ' . ($default ?? 'none') . '):');
-            foreach ($foreign as $table => $n) {
-                $say("    {$table}: {$n}");
-            }
-            throw new RuntimeException('Refusing to reverse schema version 2: other tenants own rows. Move or delete them first.');
-        }
+        self::assertReversible($say);
 
         $tables = array_reverse(self::TABLES, true);
         foreach ($tables as $table => $def) {
@@ -355,7 +362,7 @@ final class TenancyMigration
 
     private static function moveSettingsUp(int $default, callable $say): void
     {
-        $system = array_keys(SystemSettings::DEFAULTS);
+        $system = SystemSettings::keys();
         $marks = implode(', ', array_fill(0, count($system), '?'));
         $moving = (int) Database::scalar("SELECT COUNT(*) FROM settings WHERE `key` NOT IN ({$marks})", $system);
         if ($moving === 0) {

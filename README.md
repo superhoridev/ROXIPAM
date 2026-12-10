@@ -749,12 +749,15 @@ migration step.
   statement in the code statically, and `scripts/check-tenant-isolation.sh` drives
   every route as one tenant against another holding the same CIDRs. Tenants are
   created and managed with `php bin/tenant.php` (create, map/unmap a domain, rename,
-  suspend/resume, super-admin add/remove, and moving users, nodes, Virtualizor
+  suspend/resume, super-admin add/remove, sharing a scanner node with every tenant
+  (`node share|unshare`), and moving users, nodes, Virtualizor
   servers, groups and subnets between tenants, one by one or as a plan with
   `apply-plan`; see [docs/acme-split.md](docs/acme-split.md)). Two tenants may hold the same CIDR and the same IPs.
-  Schema version 2 (tenants) can be reversed with
-  `php database/migrate.php --down 1` while no other tenant owns rows: stop the web
-  server and daemons first, and check out the previous release right after.
+  A shared node is scanned with by every tenant and managed only by its owner; its
+  results for a tenant land in that tenant. Schema version 3 (shared nodes) can be
+  reversed with `php database/migrate.php --down 2`, which unshares every node first;
+  schema version 2 (tenants) with `--down 1` while no other tenant owns rows: stop the
+  web server and daemons first, and check out the matching release right after.
 - **Daemons.** The worker and ping monitor check the deployed code's schema
   version every loop. When a deploy brings a newer one, they stop taking new work,
   let running scans finish, and exit cleanly; systemd (`Restart=always`) or Docker

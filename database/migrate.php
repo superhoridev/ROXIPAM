@@ -8,7 +8,7 @@ use App\Support\Setup;
 
 if (in_array('--help', $argv, true) || in_array('-h', $argv, true)) {
     fwrite(STDOUT, <<<TXT
-    Usage: php database/migrate.php [--schema-only | --down 1]
+    Usage: php database/migrate.php [--schema-only | --down 2 | --down 1]
 
     Creates the database when it is missing (if the DB user may), applies
     database/schema.sql and every column/index change, then seeds the default
@@ -21,7 +21,10 @@ if (in_array('--help', $argv, true) || in_array('-h', $argv, true)) {
 
       --schema-only   apply the schema without seeding; the version is not
                       recorded, so the app still completes the seeding itself.
-      --down 1        reverse schema version 2 (tenants) back to version 1. It
+      --down 2        reverse schema version 3 (shared scanner nodes) back to
+                      version 2: every shared node is unshared first, which
+                      fails other tenants' queued and running work on it.
+      --down 1        reverse to version 1 (also undoes version 2, tenants). It
                       refuses while a tenant other than the default owns rows.
                       Stop the web server and daemons first, and check out the
                       previous release right after: the next request or daemon
@@ -35,7 +38,7 @@ $down = array_search('--down', $argv, true);
 if ($down !== false) {
     $target = $argv[$down + 1] ?? '';
     if (!ctype_digit($target)) {
-        fwrite(STDERR, "--down needs the target schema version, e.g. --down 1\n");
+        fwrite(STDERR, "--down needs the target schema version, e.g. --down 2\n");
         exit(2);
     }
     exit(Setup::migrateDownCli((int) $target));

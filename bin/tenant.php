@@ -13,6 +13,8 @@ declare(strict_types=1);
  *   php bin/tenant.php suspend|resume <slug>
  *   php bin/tenant.php super-admin add|remove <username>
  *   php bin/tenant.php super-admin list
+ *   php bin/tenant.php node share|unshare <name> [--tenant <slug>]
+ *   php bin/tenant.php node list [--json]
  *   php bin/tenant.php copy-settings --from <slug> --to <slug> <key>...
  *   php bin/tenant.php move-user <username> --to <slug>
  *   php bin/tenant.php move-node <name> --to <slug> [--from <slug>]
@@ -46,6 +48,8 @@ Usage:
   php bin/tenant.php rename <slug> <name>
   php bin/tenant.php suspend|resume <slug>
   php bin/tenant.php super-admin add|remove|list [<username>]
+  php bin/tenant.php node share|unshare <name> [--tenant <slug>]
+  php bin/tenant.php node list [--json]
   php bin/tenant.php copy-settings --from <slug> --to <slug> <key>...
   php bin/tenant.php move-user|move-node|move-virtualizor|move-group|move-subnet <item> --to <slug> [--from <slug>]
   php bin/tenant.php apply-plan <plan.json> [--reverse]
@@ -54,7 +58,7 @@ Conflict resolutions for moves: --drop-cross-group-members --clear-user-groups -
 
 TXT;
 
-const VALUED = ['domain', 'to', 'from'];
+const VALUED = ['domain', 'to', 'from', 'tenant'];
 
 $args = [];
 $opts = [];
@@ -95,6 +99,29 @@ $need = static function (?string $v, string $what) use ($usage): string {
     }
     return $v;
 };
+
+if ($command === 'node' && Migrator::storedVersion() < 3) {
+    fwrite(STDERR, "shared scanner nodes need schema version 3; run php database/migrate.php first\n");
+    exit(1);
+}
+if ($command === 'node' && ($args[1] ?? '') === 'list') {
+    $rows = Tenant::system(static fn () => Database::all(
+        'SELECT n.id, n.name, t.slug AS tenant, n.is_local, n.is_shared, n.enabled, n.last_heartbeat_at
+         FROM scanner_nodes n JOIN tenants t ON t.id = n.tenant_id WHERE n.deleted_at IS NULL ORDER BY t.id, n.is_local DESC, n.name'
+    ));
+    if (isset($opts['json'])) {
+        echo json_encode($rows, JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE), "\n";
+        exit(0);
+    }
+    printf("%-5s %-24s %-16s %-6s %-7s %-8s %s\n", 'id', 'name', 'tenant', 'local', 'shared', 'enabled', 'last heartbeat (UTC)');
+    foreach ($rows as $r) {
+        printf(
+            "%-5d %-24s %-16s %-6s %-7s %-8s %s\n",
+            $r['id'], $r['name'], $r['tenant'], $r['is_local'] ? 'yes' : '', $r['is_shared'] ? 'yes' : '', $r['enabled'] ? 'yes' : '', (string) ($r['last_heartbeat_at'] ?? 'never')
+        );
+    }
+    exit(0);
+}
 
 if ($command === 'list' || ($command === 'super-admin' && ($args[1] ?? '') === 'list')) {
     if ($command === 'super-admin') {
@@ -146,6 +173,11 @@ $plan = match ($command) {
         'op' => match ($args[1] ?? '') { 'add' => 'super-admin-add', 'remove' => 'super-admin-remove', default => $need(null, 'add|remove|list') },
         'username' => $need($args[2] ?? null, 'username'),
     ]]],
+    'node' => ['steps' => [array_filter([
+        'op' => match ($args[1] ?? '') { 'share' => 'node-share', 'unshare' => 'node-unshare', default => $need(null, 'share|unshare|list') },
+        'name' => $need($args[2] ?? null, 'node name'),
+        'tenant' => $opt('tenant'),
+    ], static fn ($v) => $v !== null)]],
     'copy-settings' => ['steps' => [['op' => 'copy-settings', 'from' => $need($opt('from'), '--from'), 'to' => $need($opt('to'), '--to'), 'keys' => array_slice($args, 1)]]],
     'move-user' => ['to' => $need($opt('to'), '--to'), 'steps' => $moveStep('move-user', 'username')],
     'move-node' => ['from' => $opt('from'), 'to' => $need($opt('to'), '--to'), 'steps' => $moveStep('move-node', 'name')],

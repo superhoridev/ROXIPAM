@@ -79,6 +79,7 @@ $router->put('/api/scanners/(\d+)', 'ScannerController@update');
 $router->post('/api/scanners/(\d+)/rotate', 'ScannerController@rotate');
 $router->post('/api/scanners/(\d+)/revoke', 'ScannerController@revoke');
 $router->delete('/api/scanners/(\d+)', 'ScannerController@destroy');
+$router->put('/api/scanners/(\d+)/sharing', 'ScannerController@share');
 $router->get('/api/scanners/tailnet', 'ScannerDeployController@tailnet');
 $router->post('/api/scanners/(\d+)/deploy', 'ScannerDeployController@deploy');
 $router->get('/api/scanners/(\d+)/deploys', 'ScannerDeployController@history');

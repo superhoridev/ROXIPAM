@@ -17,7 +17,7 @@ $consensus = \App\Scanner\Consensus::normalizeMode(\App\Support\Settings::get('s
     </div>
 </div>
 
-<div class="panel panel-flush" id="scanners-page" data-can-write="<?= $canWrite ? '1' : '0' ?>" data-can-execute="<?= $canExecute ? '1' : '0' ?>" data-remember="<?= \App\Deploy\Credentials::available() ? '1' : '0' ?>" data-app-url="<?= e(\App\Deploy\ServerUrl::public()) ?>">
+<div class="panel panel-flush" id="scanners-page" data-can-write="<?= $canWrite ? '1' : '0' ?>" data-can-execute="<?= $canExecute ? '1' : '0' ?>" data-remember="<?= \App\Deploy\Credentials::available() ? '1' : '0' ?>" data-app-url="<?= e(\App\Deploy\ServerUrl::public()) ?>" data-super-admin="<?= \App\Support\Auth::isSuperAdmin() ? '1' : '0' ?>">
     <div class="panel-head">
         <div class="panel-title"><i class="fa-solid fa-server"></i> Nodes</div>
         <button class="btn btn-sm btn-ghost" id="refresh-scanners"><i class="fa-solid fa-rotate"></i> Refresh</button>

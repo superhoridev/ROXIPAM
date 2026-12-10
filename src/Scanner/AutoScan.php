@@ -2,7 +2,6 @@
 
 namespace App\Scanner;
 
-use App\Support\Database;
 
 /**
  * Which nodes run a subnet's scheduled scan. The default (no nodes chosen, external off) is the
@@ -37,10 +36,13 @@ final class AutoScan
 
         $rows = [];
         foreach ($selected as $id) {
-            $rows[$id] = ['explicit' => true, 'row' => Database::get('SELECT * FROM scanner_nodes WHERE id = ? AND tenant_id = @tenant', [$id])];
+            $rows[$id] = ['explicit' => true, 'row' => Nodes::findUsable($id)];
         }
         if ($includeExternal) {
-            foreach (Database::all('SELECT * FROM scanner_nodes WHERE tenant_id = @tenant AND is_local = 0 AND deleted_at IS NULL AND enabled = 1 ORDER BY name') as $row) {
+            foreach (Nodes::usable() as $row) {
+                if ((int) $row['is_local'] === 1 || !(int) $row['enabled']) {
+                    continue;
+                }
                 $rows[(int) $row['id']] ??= ['explicit' => false, 'row' => $row];
             }
         }
@@ -50,7 +52,7 @@ final class AutoScan
         $skipped = [];
         foreach ($rows as $id => ['explicit' => $explicit, 'row' => $node]) {
             if (!$node || $node['deleted_at'] !== null) {
-                $skipped[] = "node #{$id} no longer exists";
+                $skipped[] = "node #{$id} no longer exists or is no longer shared";
                 continue;
             }
             $isLocal = (int) $node['is_local'] === 1;

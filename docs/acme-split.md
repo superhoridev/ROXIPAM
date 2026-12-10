@@ -15,6 +15,8 @@ php bin/tenant.php unmap <domain> --to <slug> [--return-branding]
 php bin/tenant.php rename <slug> <name>
 php bin/tenant.php suspend|resume <slug>
 php bin/tenant.php super-admin add|remove|list [<username>]
+php bin/tenant.php node share|unshare <name> [--tenant <slug>]
+php bin/tenant.php node list [--json]
 php bin/tenant.php copy-settings --from <slug> --to <slug> <key>...
 php bin/tenant.php move-user <username> --to <slug>
 php bin/tenant.php move-node <name> --to <slug> [--from <slug>]
@@ -43,6 +45,7 @@ A plan is a JSON file: `from` and `to` (tenant slugs), optional `options` (confl
 | `rename` | `slug`, `name` |
 | `suspend` / `resume` | `slug` |
 | `super-admin-add` / `super-admin-remove` | `username` |
+| `node-share` / `node-unshare` | `name`, optional `tenant` (the owner's slug, needed when two tenants have a node of that name) |
 | `copy-settings` | `keys` (from `from` to `to`; never `branding_*`) |
 | `copy-custom-ports` | (from `from` to `to`, ports the destination lacks) |
 | `move-user` | `username`, optional `expect: {"role": ...}` |
@@ -53,9 +56,15 @@ A plan is a JSON file: `from` and `to` (tenant slugs), optional `options` (confl
 
 `expect` guards a plan written against one database from running against a different one: a mismatch stops the run before anything changes.
 
-`apply-plan plan.json --reverse` builds the inverse plan: every move goes back to `from`, each `create … --domain` becomes `unmap <domain> --to <from> --return-branding`, and super-admin steps flip. Copied settings and ports stay in the emptied tenant; the tenant itself is not deleted.
+`apply-plan plan.json --reverse` builds the inverse plan: every move goes back to `from`, each `create … --domain` becomes `unmap <domain> --to <from> --return-branding`, and super-admin and node-share steps flip. Copied settings and ports stay in the emptied tenant; the tenant itself is not deleted.
 
 [`acme-split.plan.json`](acme-split.plan.json) is the live ACME split.
+
+## Shared scanner nodes
+
+`node share <name>` lets every tenant scan with a node (`scanner_nodes.is_shared`); a super-admin can also do it with `PUT /api/scanners/<id>/sharing {"shared": true}` while acting in the owner's tenant. Other tenants see the node in their scanner pickers and on the Scanners page as "shared by <owner>", with its name, online status, fallback kind and whether it is privileged, never its host, network, addresses, allowlist, deploys or credentials. They pick it for multi-node and consensus scans, auto-scans and perspective overrides; a tenant without a local node of its own runs classic scans on a shared `local`. Everything the node produces for a tenant (assignments, observations, exposure, IP updates, notifications) is written in that tenant; the owner sees none of it. The owner's allowlist applies to everyone, the requesting tenant's scan target policy applies to its own jobs, and the system setting `max_foreign_running` (default 2, a row in `settings`) caps how many other tenants' assignments one node runs at once.
+
+`node unshare <name>` fails other tenants' pending and running work on the node with "Node no longer shared" (their multi-node jobs reconcile with the nodes left; their queued classic scans fail when they have no local node of their own) and removes their perspective overrides and auto-scan picks of it. Their history stays.
 
 ## What moves with what
 

@@ -448,6 +448,7 @@ CREATE TABLE IF NOT EXISTS scanner_nodes (
     network           TEXT         NULL,
     network_at        DATETIME     NULL,
     public_addresses  TEXT         NULL,
+    is_shared         TINYINT(1)   NOT NULL DEFAULT 0,
     UNIQUE KEY uniq_scanner_tenant_name (tenant_id, name),
     UNIQUE KEY uniq_scanner_token (token_hash),
     UNIQUE KEY uniq_scanner_pending_token (pending_token_hash),

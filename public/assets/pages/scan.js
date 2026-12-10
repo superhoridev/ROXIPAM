@@ -48,12 +48,14 @@
     if (!field) return;
     try {
       const nodes = (await API.get('/api/scanners')).filter(n => n.enabled && n.has_token);
-      if (nodes.length < 2) return;
+      const hasLocal = nodes.some(n => n.is_local);
+      if (!nodes.length || (hasLocal && nodes.length < 2)) return;
       document.getElementById('node-picks').innerHTML = nodes.map(n => `
-        <label class="check-opt" style="display:inline-flex;margin:0 16px 6px 0" title="${esc(n.allowed_subnets.length ? 'Allowlist: ' + n.allowed_subnets.join(', ') : 'Any target')}">
-          <input type="checkbox" class="node-pick" value="${n.id}" ${n.is_local ? 'checked' : ''}>
+        <label class="check-opt" style="display:inline-flex;margin:0 16px 6px 0" title="${esc(n.owned === false ? 'Shared by ' + (n.owner || 'another tenant') + ': results land in your tenant' : (n.allowed_subnets.length ? 'Allowlist: ' + n.allowed_subnets.join(', ') : 'Any target'))}">
+          <input type="checkbox" class="node-pick" value="${n.id}" ${n.is_local || (!hasLocal && nodes.length === 1) ? 'checked' : ''}>
           <span class="dot-status ${n.online ? 'up' : 'down'}"></span>${esc(n.name)}
           <span class="muted mono" style="font-size:10px">${esc(n.kind)}</span>
+          ${n.owned === false ? `<span class="mono" style="font-size:10px;color:var(--cyan)"><i class="fa-solid fa-share-nodes"></i> ${esc(n.owner || 'shared')}</span>` : ''}
         </label>`).join('');
       field.style.display = '';
     } catch (e) { /* no scanner access: keep the classic form */ }

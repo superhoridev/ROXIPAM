@@ -4,12 +4,14 @@ declare(strict_types=1);
 
 namespace App\Support;
 
+use App\Scanner\Nodes;
 use RuntimeException;
 use Throwable;
 
 /**
  * Platform operations on tenants for bin/tenant.php: create, map and unmap domains, adopt or
- * return a domain's branding, rename, suspend, promote super-admins, copy settings, and move
+ * return a domain's branding, rename, suspend, promote super-admins, copy settings, share or
+ * unshare scanner nodes, and move
  * users, nodes, Virtualizor servers, IP groups and subnets (with everything hanging off them)
  * from one tenant to another.
  *
@@ -105,6 +107,8 @@ final class TenantMover
                 $after[] = ['op' => 'super-admin-remove'] + $step;
             } elseif ($op === 'super-admin-remove') {
                 $after[] = ['op' => 'super-admin-add'] + $step;
+            } elseif ($op === 'node-share' || $op === 'node-unshare') {
+                $after[] = ['op' => $op === 'node-share' ? 'node-unshare' : 'node-share'] + $step;
             }
         }
         return [
@@ -243,6 +247,10 @@ final class TenantMover
             case 'super-admin-add':
             case 'super-admin-remove':
                 $this->superAdmin(self::str($step, 'username'), $op === 'super-admin-add');
+                return;
+            case 'node-share':
+            case 'node-unshare':
+                $this->shareNode(self::str($step, 'name'), isset($step['tenant']) ? $this->tenant(self::str($step, 'tenant')) : null, $op === 'node-share');
                 return;
             case 'copy-settings':
                 $this->copySettings(
@@ -449,6 +457,40 @@ final class TenantMover
         ($this->out)(($on ? 'promoted' : 'demoted') . " '{$username}'");
     }
 
+    /**
+     * Shares a scanner node with every tenant, or stops sharing it (Nodes::setShared: other
+     * tenants' queued work on it fails, their overrides and auto-scan picks of it go).
+     *
+     * @param array{id: int, slug: string}|null $owner needed only when several tenants have a node of that name
+     */
+    private function shareNode(string $name, ?array $owner, bool $on): void
+    {
+        $rows = $owner === null
+            ? Database::all('SELECT id, tenant_id FROM scanner_nodes WHERE name = ? AND deleted_at IS NULL', [$name])
+            : Database::all('SELECT id, tenant_id FROM scanner_nodes WHERE name = ? AND tenant_id = ? AND deleted_at IS NULL', [$name, $owner['id']]);
+        if ($rows === []) {
+            throw new RuntimeException("no scanner node '{$name}'" . ($owner ? " in '{$owner['slug']}'" : ''));
+        }
+        if (count($rows) > 1) {
+            throw new RuntimeException("several tenants have a scanner node '{$name}'; name the owner with --tenant <slug>");
+        }
+        $result = Nodes::setShared((int) $rows[0]['id'], $on);
+        foreach ($result['counts'] as $kind => $tables) {
+            foreach ($tables as $table => $n) {
+                $this->count($kind, $table, $n);
+            }
+        }
+        $ownerSlug = Tenant::find((int) $rows[0]['tenant_id'])['slug'] ?? '?';
+        if (!$result['changed']) {
+            ($this->out)("node '{$name}' of '{$ownerSlug}' is " . ($on ? 'already shared' : 'not shared'));
+            return;
+        }
+        $action = $on ? 'scanner.share' : 'scanner.unshare';
+        $this->audit(null, $action, $name, ['owner' => $ownerSlug, 'counts' => $result['counts']]);
+        $this->auditIn((int) $rows[0]['tenant_id'], $action, $name, []);
+        ($this->out)(($on ? 'shared' : 'unshared') . " node '{$name}' of '{$ownerSlug}'" . ($on ? ' with every tenant' : ''));
+    }
+
     /** @param array{id: int, slug: string} $from @param array{id: int, slug: string} $to @param list<string> $keys */
     private function copySettings(array $from, array $to, array $keys): void
     {
@@ -532,7 +574,7 @@ final class TenantMover
         if ($stayingIps) {
             $this->notes[] = count($stayingIps) . ' moving IP address(es) also exist in a subnet that stays (' . implode(', ', array_slice($stayingIps, 0, 5)) . '); their exposure ports, hosts and per-IP perspectives stay in the source';
         }
-        $dstNodes = array_map('intval', array_column(Database::all('SELECT id FROM scanner_nodes WHERE tenant_id = ?', [$D]), 'id'));
+        $dstNodes = array_map('intval', array_column(Database::all('SELECT id FROM scanner_nodes WHERE tenant_id = ? OR is_shared = 1', [$D]), 'id'));
         $nodesAfter = array_merge($N, $dstNodes);
 
         $conflicts = [];
@@ -1133,8 +1175,8 @@ final class TenantMover
         foreach ([
             'users.group_id in another tenant' => 'SELECT COUNT(*) FROM users u JOIN ip_groups g ON g.id = u.group_id WHERE g.tenant_id <> u.tenant_id',
             'ip_addresses.virt_server_id in another tenant' => 'SELECT COUNT(*) FROM ip_addresses ia JOIN virtualizor_servers v ON v.id = ia.virt_server_id WHERE v.tenant_id <> ia.tenant_id',
-            'scanner_perspectives.node_id in another tenant' => 'SELECT COUNT(*) FROM scanner_perspectives p JOIN scanner_nodes n ON n.id = p.node_id WHERE n.tenant_id <> p.tenant_id',
-            'scanner_ip_perspectives.node_id in another tenant' => 'SELECT COUNT(*) FROM scanner_ip_perspectives p JOIN scanner_nodes n ON n.id = p.node_id WHERE n.tenant_id <> p.tenant_id',
+            'scanner_perspectives.node_id in another tenant, not shared' => 'SELECT COUNT(*) FROM scanner_perspectives p JOIN scanner_nodes n ON n.id = p.node_id WHERE n.tenant_id <> p.tenant_id AND n.is_shared = 0',
+            'scanner_ip_perspectives.node_id in another tenant, not shared' => 'SELECT COUNT(*) FROM scanner_ip_perspectives p JOIN scanner_nodes n ON n.id = p.node_id WHERE n.tenant_id <> p.tenant_id AND n.is_shared = 0',
             'exposure_findings.subnet_id in another tenant' => 'SELECT COUNT(*) FROM exposure_findings f JOIN subnets s ON s.id = f.subnet_id WHERE s.tenant_id <> f.tenant_id',
             'notification_groups without their items' => 'SELECT COUNT(*) FROM notification_groups g WHERE NOT EXISTS (SELECT 1 FROM notifications n WHERE n.occurrence_id = g.occurrence_id AND n.tenant_id = g.tenant_id)',
             'notifications split from their group' => 'SELECT COUNT(*) FROM notifications n JOIN notification_groups g ON g.occurrence_id = n.occurrence_id WHERE g.tenant_id <> n.tenant_id',

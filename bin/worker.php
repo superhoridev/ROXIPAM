@@ -8,6 +8,7 @@ use App\Deploy\Deployer;
 use App\Scanner\AutoScan;
 use App\Scanner\FanOut;
 use App\Scanner\NodeInfo;
+use App\Scanner\Nodes;
 use App\Scanner\Scanner;
 use App\Support\Database;
 use App\Support\IpUtils;
@@ -193,6 +194,14 @@ function enqueueTenantAutoScans(): void
                 echo "[Worker] Auto-scan of {$subnet['cidr']} could not fan out ({$e->getMessage()}); scanning locally\n";
             }
         }
+        if (FanOut::localNodeId() === null) {
+            static $warned = [];
+            if (!isset($warned[$subnet['tenant_id'] . ':' . $subnet['id']])) {
+                $warned[$subnet['tenant_id'] . ':' . $subnet['id']] = true;
+                echo "[Worker] Auto-scan of {$subnet['cidr']} skipped: " . Nodes::NO_SCANNER . "\n";
+            }
+            continue;
+        }
         echo "[Worker] Auto-scan enqueued for {$subnet['cidr']} ({$subnet['name']})\n";
         Database::run(
             'INSERT INTO scan_jobs (tenant_id, target, scan_type, created_by) VALUES (@tenant, ?, ?, NULL)',
@@ -264,18 +273,33 @@ function processQueue(array &$children, bool $canFork): void
     }
 }
 
-/** The oldest pending classic scan of any tenant, claimed (first in, first out across tenants); includes tenant_id. */
+/**
+ * The oldest pending classic scan of any tenant, claimed (first in, first out across tenants);
+ * includes tenant_id. Classic scans run on the local node, so a job whose tenant neither owns
+ * the local node nor has it shared fails instead of running.
+ */
 function claimNextPending(): ?array
 {
-    $job = Tenant::system(static fn () => Database::get("SELECT * FROM scan_jobs WHERE status = 'pending' AND multi_node = 0 ORDER BY id ASC LIMIT 1"));
-    if (!$job) {
-        return null;
+    for ($tries = 0; $tries < 20; $tries++) {
+        $job = Tenant::system(static fn () => Database::get("SELECT * FROM scan_jobs WHERE status = 'pending' AND multi_node = 0 ORDER BY id ASC LIMIT 1"));
+        if (!$job) {
+            return null;
+        }
+        if (Tenant::run((int) $job['tenant_id'], static fn (): bool => FanOut::localNodeId() === null)) {
+            echo "[Worker] Scan #{$job['id']} failed: " . Nodes::NO_SCANNER . "\n";
+            Tenant::run((int) $job['tenant_id'], static fn () => Database::run(
+                "UPDATE scan_jobs SET status = 'failed', completed_at = UTC_TIMESTAMP(), progress = 100, error_message = ?, progress_text = ? WHERE id = ? AND tenant_id = @tenant AND status = 'pending'",
+                [Nodes::NO_SCANNER, 'Scan failed: ' . Nodes::NO_SCANNER, $job['id']]
+            ));
+            continue;
+        }
+        $claimed = Tenant::system(static fn () => Database::run(
+            "UPDATE scan_jobs SET status = 'running', started_at = UTC_TIMESTAMP() WHERE id = ? AND status = 'pending'",
+            [$job['id']]
+        ));
+        return $claimed->changes === 1 ? $job : null;
     }
-    $claimed = Tenant::system(static fn () => Database::run(
-        "UPDATE scan_jobs SET status = 'running', started_at = UTC_TIMESTAMP() WHERE id = ? AND status = 'pending'",
-        [$job['id']]
-    ));
-    return $claimed->changes === 1 ? $job : null;
+    return null;
 }
 
 function runLocalAssignment(array $assignment): void

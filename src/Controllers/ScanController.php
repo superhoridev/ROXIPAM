@@ -3,6 +3,7 @@
 namespace App\Controllers;
 
 use App\Scanner\FanOut;
+use App\Scanner\Nodes;
 use App\Scanner\Scanner;
 use App\Support\Audit;
 use App\Support\Acl;
@@ -55,12 +56,15 @@ final class ScanController
             } catch (\InvalidArgumentException $e) {
                 Http::error($e->getMessage(), 400);
             }
-            $auditParams['nodes'] = Database::all(
-                'SELECT n.id, n.name FROM scan_assignments a JOIN scanner_nodes n ON n.id = a.node_id AND n.tenant_id = a.tenant_id WHERE a.tenant_id = @tenant AND a.job_id = ?',
-                [$job['id']]
+            $auditParams['nodes'] = array_map(
+                static fn (array $a): array => ['id' => (int) $a['node_id'], 'name' => $a['name']],
+                Nodes::assignmentsOf((int) $job['id'], 'a.id')
             );
             $auditParams['consensus'] = $job['consensus'];
         } else {
+            if ($localId === null) {
+                Http::error(Nodes::NO_SCANNER, 400);
+            }
             $res = Database::run(
                 'INSERT INTO scan_jobs (tenant_id, target, scan_type, created_by, scan_params) VALUES (@tenant, ?, ?, ?, ?)',
                 [$target, $type, Auth::id(), $paramsJson]
@@ -92,12 +96,10 @@ final class ScanController
             }
         }
         if ((int) ($scan['multi_node'] ?? 0)) {
-            $scan['assignments'] = Database::all(
-                'SELECT a.id, a.node_id, n.name, n.kind, n.is_local, a.status, a.progress, a.progress_text, a.ips_done, a.ips_total,
-                        a.started_at, a.completed_at, a.error
-                 FROM scan_assignments a JOIN scanner_nodes n ON n.id = a.node_id AND n.tenant_id = a.tenant_id WHERE a.tenant_id = @tenant AND a.job_id = ? ORDER BY n.is_local DESC, n.name',
-                [$scan['id']]
-            );
+            $scan['assignments'] = Nodes::sortForDisplay(Nodes::assignmentsOf(
+                (int) $scan['id'],
+                'a.id, a.node_id, a.status, a.progress, a.progress_text, a.ips_done, a.ips_total, a.started_at, a.completed_at, a.error'
+            ));
         }
         Http::json($scan);
     }

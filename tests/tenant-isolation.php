@@ -575,6 +575,10 @@ $cases = [
     'POST /api/scanners/(\d+)/rotate' => [['POST', "/api/scanners/{$b['node']}/rotate", null, 'deny']],
     'POST /api/scanners/(\d+)/revoke' => [['POST', "/api/scanners/{$b['node']}/revoke", null, 'deny']],
     'DELETE /api/scanners/(\d+)' => [['DELETE', "/api/scanners/{$b['node']}", null, 'deny']],
+    'PUT /api/scanners/(\d+)/sharing' => [
+        ['PUT', "/api/scanners/{$b['node']}/sharing", ['shared' => true], 'deny'],
+        ['PUT', "/api/scanners/{$a['node']}/sharing", ['shared' => true], 'deny'],
+    ],
     'GET /api/scanners/tailnet' => [['GET', '/api/scanners/tailnet', null, 'any']],
     'POST /api/scanners/(\d+)/deploy' => [['POST', "/api/scanners/{$b['node']}/deploy", ['method' => 'ssh_key', 'host' => '127.0.0.1', 'port' => 22, 'username' => 'root'], 'deny']],
     'GET /api/scanners/(\d+)/deploys' => [['GET', "/api/scanners/{$b['node']}/deploys", null, 'deny']],
@@ -1029,6 +1033,248 @@ for ($i = 0; $i < 3 && (int) $q("SELECT COUNT(*) FROM scan_jobs WHERE tenant_id 
 $ok((int) $q("SELECT COUNT(*) FROM scan_jobs WHERE tenant_id = ? AND multi_node = 0 AND status <> 'completed' AND id > ?", [$tidA, $multi])->fetchColumn() === 0, "tenant A's classic auto-scans completed");
 $bJobs = (int) $q("SELECT COUNT(*) FROM scan_jobs WHERE tenant_id = ? AND id > ?", [$tidB, $multi])->fetchColumn();
 $ok($bJobs === 0, "tenant B (auto-scan off) got no auto-scan ({$bJobs})");
+
+// ---------------------------------------------------------------------------------------------
+$step('Shared nodes: tenant A shares edge-1 and local with B; B scans with them, results stay in B');
+$q('UPDATE subnets SET auto_scan_nodes = NULL, auto_scan_external = 0');
+$q("INSERT INTO tenant_settings (tenant_id, `key`, value) VALUES (?, 'auto_scan_enabled', 'false'), (?, 'auto_scan_enabled', 'false') ON DUPLICATE KEY UPDATE value = 'false'", [$tidA, $tidB]);
+$q("UPDATE scan_jobs SET status = 'completed' WHERE status IN ('pending','running','reconciling')");
+$q("UPDATE scan_assignments SET status = 'completed' WHERE status IN ('pending','running')");
+$slugA = (string) $q('SELECT slug FROM tenants WHERE id = ?', [$tidA])->fetchColumn();
+$nameA = (string) $q('SELECT name FROM tenants WHERE id = ?', [$tidA])->fetchColumn();
+$bAdmin = ['session' => (string) $login($B['usernames']['admin'], $bHost), 'host' => $bHost];
+$bOperator = ['session' => (string) $login($B['usernames']['operator'], $bHost), 'host' => $bHost];
+$jobId = static fn (array $r): int => (int) (json_decode($r['body'], true)['id'] ?? 0);
+$nodeIdsOf = static fn (array $r): array => array_map('intval', array_column(json_decode($r['body'], true) ?: [], 'id'));
+$runWorker = static function (int $times = 1) use ($sh, $workerEnv): string {
+    $out = '';
+    for ($i = 0; $i < $times; $i++) {
+        $out .= $sh('bin/worker.php --once', null, $workerEnv)[1];
+    }
+    return $out;
+};
+// Owner-side rows that must never change while B scans: every tenant-A table except the node rows
+// themselves (heartbeats), and those on their stable columns.
+$stableA = static function () use ($checksum, $tidA, $q): array {
+    $c = $checksum($tidA);
+    unset($c['scanner_nodes']);
+    $c['scanner_nodes/stable'] = md5(json_encode($q(
+        'SELECT id, name, is_local, token_hash, enabled, kind, allowed_subnets, deleted_at, deploy_credentials, privileged_desired, public_addresses, is_shared FROM scanner_nodes WHERE tenant_id = ? ORDER BY id',
+        [$tidA]
+    )->fetchAll()));
+    return $c;
+};
+
+$r = $http('POST', '/api/scans', ['target' => '10.20.30.0/29', 'scan_type' => 'quick'], $bAdmin);
+$ok($r['status'] === 400 && str_contains($r['body'], 'No scanner available'), "before sharing, B (no local node) gets 'No scanner available' for a classic scan ({$r['status']} " . substr($r['body'], 0, 160) . ')');
+$ok(!array_intersect($nodeIdsOf($http('GET', '/api/scanners', null, $bAdmin)), [$A['node'], $A['local_node']]), "before sharing, B's scanner list has none of A's nodes");
+$r = $http('POST', '/api/scans', ['target' => '10.20.30.0/29', 'scan_type' => 'quick', 'nodes' => [$A['node'], $B['node']]], $bAdmin);
+$ok($r['status'] === 400, "before sharing, B cannot pick A's edge-1 ({$r['status']})");
+
+$ok($http('PUT', "/api/scanners/{$A['node']}/sharing", ['shared' => true], $identities['admin/session'])['status'] === 403, "A's tenant admin cannot share a node (super-admin only)");
+[$code, $out] = $sh('bin/tenant.php node share edge-1');
+$ok($code === 1 && str_contains($out, '--tenant'), 'node share with a name two tenants use asks for --tenant: ' . trim($out));
+[$code, $out] = $sh('bin/tenant.php node share edge-1 --tenant ' . escapeshellarg($slugA) . ' --dry-run');
+$ok($code === 0 && (int) $q('SELECT is_shared FROM scanner_nodes WHERE id = ?', [$A['node']])->fetchColumn() === 0, 'node share --dry-run changes nothing: ' . trim($out));
+[$code, $out] = $sh('bin/tenant.php node share local');
+$ok($code === 0 && (int) $q('SELECT is_shared FROM scanner_nodes WHERE id = ?', [$A['local_node']])->fetchColumn() === 1, 'bin/tenant.php node share local: ' . trim($out));
+[$code, $out] = $sh('bin/tenant.php node share local');
+$ok($code === 0 && str_contains($out, 'no changes'), 'sharing again is a no-op: ' . trim($out));
+[$code, $out] = $sh('bin/tenant.php node list');
+$ok($code === 0 && (bool) preg_match('/local\s+' . preg_quote($slugA, '/') . '\s+yes\s+yes/', $out), 'node list shows local as shared: ' . trim($out));
+$r = $http('PUT', "/api/scanners/{$A['node']}/sharing", ['shared' => true], $rootA);
+$sharedBody = json_decode($r['body'], true) ?: [];
+$ok($r['status'] === 200 && ($sharedBody['is_shared'] ?? null) === true && ($sharedBody['owned'] ?? null) === true, "the super-admin shares A's edge-1 through the API ({$r['status']} " . substr($r['body'], 0, 120) . ')');
+$ok($http('PUT', "/api/scanners/{$B['node']}/sharing", ['shared' => true], $rootA)['status'] === 404, "the super-admin acting in A cannot share B's node without switching to B");
+$ok((int) $q("SELECT COUNT(*) FROM audit_log WHERE tenant_id IS NULL AND action = 'scanner.share'")->fetchColumn() === 1
+    && (int) $q("SELECT COUNT(*) FROM audit_log WHERE tenant_id = ? AND action = 'scanner.share'", [$tidA])->fetchColumn() === 2, 'sharing is audited (platform for the CLI, in the owner tenant for both)');
+
+$r = $http('GET', '/api/scanners', null, $bAdmin);
+$list = json_decode($r['body'], true) ?: [];
+$foreign = array_values(array_filter($list, static fn ($n) => in_array((int) $n['id'], [$A['node'], $A['local_node']], true)));
+$ok(count($foreign) === 2, "B's scanner list now offers A's edge-1 and local (" . count($foreign) . ')');
+$allowedKeys = ['id', 'name', 'is_local', 'enabled', 'has_token', 'kind', 'online', 'last_heartbeat_at', 'capabilities', 'public_addresses', 'learned_addresses', 'allowed_subnets', 'active_assignments', 'total_assignments', 'is_shared', 'owned', 'owner'];
+foreach ($foreign as $n) {
+    $ok(($n['owned'] ?? null) === false && ($n['owner'] ?? null) === $nameA && ($n['is_shared'] ?? null) === true, "{$n['name']} is marked shared by {$nameA}");
+    $ok(array_diff(array_keys($n), $allowedKeys) === [] && $n['public_addresses'] === [] && $n['allowed_subnets'] === [], "{$n['name']} shows B no host, address, allowlist, transport, deploy or credential field: " . implode(',', array_diff(array_keys($n), $allowedKeys)));
+}
+$ok(!str_contains($r['body'], '203.0.113.10') && !str_contains($r['body'], 'deploy-' . strtolower(MARK_A)) && !str_contains($r['body'], hash('sha256', $A['node_token'])), "B's scanner list carries none of A's addresses, deploy host or token");
+$r = $http('GET', '/api/scanners', null, $identities['admin/session']);
+$own = array_values(array_filter(json_decode($r['body'], true) ?: [], static fn ($n) => (int) $n['id'] === $A['node']))[0] ?? [];
+$ok(($own['owned'] ?? null) === true && ($own['is_shared'] ?? null) === true && isset($own['public_addresses']), "A still manages edge-1 and sees it as shared");
+
+$stableBefore = $stableA();
+foreach ([$A['node'], $A['local_node']] as $nid) {
+    foreach ([
+        ['PUT', "/api/scanners/{$nid}", ['name' => 'hijack', 'kind' => 'external', 'public_addresses' => ['198.18.0.1']]],
+        ['PUT', "/api/scanners/{$nid}/sharing", ['shared' => false]],
+        ['POST', "/api/scanners/{$nid}/rotate", null],
+        ['POST', "/api/scanners/{$nid}/revoke", null],
+        ['DELETE', "/api/scanners/{$nid}", null],
+        ['POST', "/api/scanners/{$nid}/deploy", ['method' => 'ssh_key', 'host' => '127.0.0.1', 'port' => 22, 'username' => 'root']],
+        ['GET', "/api/scanners/{$nid}/deploys", null],
+        ['POST', "/api/scanners/{$nid}/retrust", null],
+        ['DELETE', "/api/scanners/{$nid}/credentials", null],
+    ] as [$m, $p, $bd]) {
+        $r = $http($m, $p, $bd, $bAdmin);
+        $ok(in_array($r['status'], [403, 404], true) && !str_contains($r['body'], 'deploy-' . strtolower(MARK_A)), "B cannot {$m} {$p} on A's shared node (got {$r['status']})");
+    }
+}
+$ok($http('GET', "/api/scanner-deploys/{$A['deploy']}", null, $bAdmin)['status'] === 404, "B cannot read A's deploy of the shared node");
+$ok($stableBefore === $stableA(), "B's attempts left tenant A unchanged: " . $diff($stableBefore, $stableA()));
+
+$r = $http('PUT', "/api/subnets/{$B['subnet']}/perspective", ['node_id' => $A['node'], 'perspective' => 'internal'], $bAdmin);
+$ok($r['status'] === 200 && (int) $q("SELECT COUNT(*) FROM scanner_perspectives WHERE tenant_id = ? AND node_id = ? AND subnet_id = ?", [$tidB, $A['node'], $B['subnet']])->fetchColumn() === 1, "B overrides the perspective of A's shared edge-1 for its own subnet ({$r['status']})");
+$r = $http('PUT', '/api/exposure/ip-perspective', ['ip' => '10.20.30.2', 'node_id' => $A['node'], 'perspective' => 'external'], $bAdmin);
+$ok($r['status'] === 200, "and per IP ({$r['status']})");
+$r = $http('PUT', "/api/subnets/{$B['only_subnet']}/auto-scan", ['nodes' => [$A['local_node'], $B['node']], 'include_external' => false], $bAdmin);
+$ok($r['status'] === 200, "B picks A's shared local for an auto-scan ({$r['status']})");
+$r = $http('GET', "/api/subnets/{$B['subnet']}/scanning", null, $bAdmin);
+$sc = array_values(array_filter(json_decode($r['body'], true)['nodes'] ?? [], static fn ($n) => (int) $n['id'] === $A['node']))[0] ?? [];
+$ok($r['status'] === 200 && ($sc['shared_by'] ?? null) === $nameA && array_key_exists('network', $sc) && $sc['network'] === null && ($sc['override'] ?? null) === 'internal', "B's subnet scanning view lists A's edge-1 as shared, without its network, with B's override");
+$ok((int) $q('SELECT COUNT(*) FROM scanner_perspectives WHERE tenant_id = ? AND node_id = ?', [$tidA, $A['node']])->fetchColumn() === 1, "B's override did not touch A's own override of edge-1");
+
+// A consensus scan by B on its own edge-1 plus A's edge-1 and local.
+$stableBefore = $stableA();
+$q("UPDATE scanner_nodes SET last_heartbeat_at = UTC_TIMESTAMP() WHERE id IN (?, ?)", [$A['node'], $B['node']]);
+$r = $http('POST', '/api/scans', ['target' => '10.20.30.0/29', 'scan_type' => 'quick', 'nodes' => [$A['local_node'], $A['node'], $B['node']]], $bOperator);
+$shared = $jobId($r);
+$ok(in_array($r['status'], [200, 201], true) && $shared > 0 && (int) $q('SELECT tenant_id FROM scan_jobs WHERE id = ?', [$shared])->fetchColumn() === $tidB, "B starts a multi-node scan on B's edge-1, A's edge-1 and A's local ({$r['status']} " . substr($r['body'], 0, 160) . ')');
+$asg = $q('SELECT node_id, tenant_id FROM scan_assignments WHERE job_id = ? ORDER BY node_id', [$shared])->fetchAll();
+$ok(count($asg) === 3 && count(array_filter($asg, static fn ($a) => (int) $a['tenant_id'] === $tidB)) === 3, 'its three assignments are in B');
+$q("INSERT INTO settings (`key`, value) VALUES ('max_foreign_running', '0') ON DUPLICATE KEY UPDATE value = '0'");
+$r = $http('POST', '/api/agent/claim', [], $nodeA);
+$ok($r['status'] === 200 && array_key_exists('assignment', json_decode($r['body'], true) ?: []) && json_decode($r['body'], true)['assignment'] === null, 'with max_foreign_running = 0, A\'s edge-1 claims none of B\'s work: ' . substr($r['body'], 0, 120));
+[$code, $out] = $sh('database/migrate.php');
+$ok($code === 0 && $q("SELECT value FROM settings WHERE `key` = 'max_foreign_running'")->fetchColumn() === '0', 'migrate.php keeps the unseeded system key max_foreign_running in settings: ' . substr(trim($out), -120));
+// At the cap, 20+ older foreign pending assignments must not starve the owner's own newer work.
+$flood = [];
+foreach ([$A['node'], $A['local_node']] as $nid) {
+    for ($i = 0; $i < 21; $i++) {
+        $q("INSERT INTO scan_jobs (tenant_id, target, scan_type, status, multi_node) VALUES (?, '10.20.30.7', 'quick', 'pending', 1)", [$tidB]);
+        $fj = (int) $pdo->lastInsertId();
+        $q("INSERT INTO scan_assignments (tenant_id, job_id, node_id, ips_total) VALUES (?, ?, ?, 1)", [$tidB, $fj, $nid]);
+        $flood[] = $fj;
+    }
+}
+$r = $http('POST', '/api/scans', ['target' => '10.20.30.0/30', 'scan_type' => 'quick', 'nodes' => [$A['node']]], $identities['admin/session']);
+$ownJob = $jobId($r);
+$r = $http('POST', '/api/agent/claim', [], $nodeA);
+$ownAs = json_decode($r['body'], true)['assignment'] ?? null;
+$ok($ownJob > 0 && $ownAs !== null && (int) $ownAs['job_id'] === $ownJob, "at the cap, A's edge-1 still claims A's own job behind 21 older foreign ones (" . substr($r['body'], 0, 120) . ')');
+if ($ownAs) {
+    $http('POST', '/api/agent/results', ['assignment_id' => $ownAs['id'], 'observations' => [], 'ips_done' => count($ownAs['ips']), 'done' => true], $nodeA);
+}
+$q("INSERT INTO scan_jobs (tenant_id, target, scan_type, status, multi_node) VALUES (?, '10.20.30.6', 'quick', 'pending', 1)", [$tidA]);
+$ownLocalJob = (int) $pdo->lastInsertId();
+$q("INSERT INTO scan_assignments (tenant_id, job_id, node_id, ips_total) VALUES (?, ?, ?, 1)", [$tidA, $ownLocalJob, $A['local_node']]);
+$runWorker(1);
+$ok($q('SELECT status FROM scan_assignments WHERE job_id = ?', [$ownLocalJob])->fetchColumn() === 'completed'
+    && (int) $q("SELECT COUNT(*) FROM scan_assignments WHERE job_id IN (" . implode(',', $flood) . ") AND status <> 'pending'")->fetchColumn() === 0,
+    "at the cap, the local worker runs A's own assignment behind 21 older foreign ones and none of those");
+$q('DELETE FROM scan_jobs WHERE id IN (' . implode(',', $flood) . ')');
+$q("DELETE FROM settings WHERE `key` = 'max_foreign_running'");
+$stableBefore = $stableA();
+$agentPost = static function (array $who, int $job) use ($http): array {
+    $r = $http('POST', '/api/agent/claim', [], $who);
+    $as = json_decode($r['body'], true)['assignment'] ?? null;
+    if (!$as || (int) $as['job_id'] !== $job) {
+        return [$r, null, null];
+    }
+    $obs = [];
+    foreach ($as['ips'] as $ip) {
+        $obs[] = $ip === '10.20.30.2'
+            ? ['ip' => $ip, 'status' => 'up', 'hostname' => '', 'ports' => [['port' => 22, 'proto' => 'tcp', 'service' => 'ssh']], 'latency' => 2, 'os' => 'linux', 'reason' => 'syn-ack']
+            : ['ip' => $ip, 'status' => 'down'];
+    }
+    return [$r, $as, $http('POST', '/api/agent/results', ['assignment_id' => $as['id'], 'observations' => $obs, 'ips_done' => count($obs), 'done' => true], $who)];
+};
+[$r, $as, $posted] = $agentPost($nodeA, $shared);
+$ok($as !== null && (int) $q('SELECT tenant_id FROM scan_assignments WHERE id = ?', [$as['id']])->fetchColumn() === $tidB, "A's edge-1 claims B's assignment through the agent API (" . substr($r['body'], 0, 160) . ')');
+$ok(($posted['status'] ?? 0) === 200, "and posts its results (" . ($posted['status'] ?? 0) . ' ' . substr($posted['body'] ?? '', 0, 160) . ')');
+[$r, $asB, $postedB] = $agentPost(['agent' => $B['node_token']], $shared);
+$ok(($postedB['status'] ?? 0) === 200, "B's edge-1 claims and posts its part (" . substr($r['body'], 0, 120) . ')');
+$out = $runWorker(3);
+$st = $q('SELECT status, error_message, result_summary FROM scan_jobs WHERE id = ?', [$shared])->fetch();
+$ok(($st['status'] ?? '') === 'completed', 'the shared-node scan completed: ' . json_encode(array_slice($st ?: [], 0, 2)) . ' ' . substr($out, -300));
+$ok($q("SELECT status FROM scan_assignments WHERE job_id = ? AND node_id = ?", [$shared, $A['local_node']])->fetchColumn() === 'completed', "A's local worker ran B's assignment");
+$obsTenants = $q('SELECT DISTINCT tenant_id FROM scan_observations WHERE job_id = ?', [$shared])->fetchAll(PDO::FETCH_COLUMN);
+$obsNodes = array_map('intval', $q('SELECT DISTINCT node_id FROM scan_observations WHERE job_id = ? ORDER BY node_id', [$shared])->fetchAll(PDO::FETCH_COLUMN));
+$ok(array_map('intval', $obsTenants) === [$tidB] && count($obsNodes) === 3, 'every observation of the three nodes is in B (tenants ' . json_encode($obsTenants) . ', nodes ' . json_encode($obsNodes) . ')');
+$ok((int) $q('SELECT COUNT(*) FROM exposure_hosts WHERE tenant_id = ? AND last_job_id = ?', [$tidB, $shared])->fetchColumn()
+    + (int) $q('SELECT COUNT(*) FROM exposure_ports WHERE tenant_id = ? AND job_id = ?', [$tidB, $shared])->fetchColumn() > 0, 'its exposure analysis wrote B rows');
+foreach ([...TenantGuard::TABLES] as $t) {
+    if (in_array('job_id', $columns[$t] ?? [], true)) {
+        $ok((int) $q("SELECT COUNT(*) FROM `{$t}` WHERE job_id = ? AND tenant_id <> ?", [$shared, $tidB])->fetchColumn() === 0, "no {$t} row of the scan outside B");
+    }
+}
+$ok($stableBefore === $stableA(), "the scan changed nothing in tenant A: " . $diff($stableBefore, $stableA()));
+$r = $http('GET', "/api/scans/{$shared}/comparison", null, $bAdmin);
+$cmp = json_decode($r['body'], true) ?: [];
+$names = array_column($cmp['nodes'] ?? [], 'name');
+sort($names);
+$ok($r['status'] === 200 && $names === ['edge-1', 'edge-1', 'local'] && count($cmp['rows'] ?? []) > 0, "B's comparison shows all three nodes by name (" . json_encode($names) . ')');
+$ok(!str_contains($r['body'], '203.0.113.10'), "and none of A's node addresses");
+$ok($http('GET', "/api/scans/{$shared}", null, $identities['admin/session'])['status'] === 404 && $http('GET', "/api/scans/{$shared}/comparison", null, $identities['admin/session'])['status'] === 404, "A cannot open B's scan that ran on A's nodes");
+$aScans = $http('GET', '/api/scans?limit=500', null, $identities['admin/session'])['body'];
+$ok(!in_array($shared, array_map('intval', array_column(json_decode($aScans, true) ?: [], 'id')), true), "A's scan list does not include it");
+$aList = json_decode($http('GET', '/api/scanners', null, $identities['admin/session'])['body'], true) ?: [];
+$aEdge = array_values(array_filter($aList, static fn ($n) => (int) $n['id'] === $A['node']))[0] ?? [];
+$ok((int) ($aEdge['total_assignments'] ?? -1) === (int) $q('SELECT COUNT(*) FROM scan_assignments WHERE tenant_id = ? AND node_id = ?', [$tidA, $A['node']])->fetchColumn(), "A's job count of edge-1 counts only A's own scans");
+
+// A classic scan by B runs on A's shared local node and lands in B.
+$beforeIpsB = $q('SELECT ip, status, last_seen FROM ip_addresses WHERE tenant_id = ? ORDER BY id', [$tidB])->fetchAll();
+$r = $http('POST', '/api/scans', ['target' => '10.20.30.0/29', 'scan_type' => 'quick'], $bAdmin);
+$classicB = $jobId($r);
+$ok(in_array($r['status'], [200, 201], true) && $classicB > 0, "with local shared, B starts a classic scan ({$r['status']})");
+$runWorker(1);
+$ok($q('SELECT status FROM scan_jobs WHERE id = ? AND tenant_id = ?', [$classicB, $tidB])->fetchColumn() === 'completed', 'the classic scan completed in B');
+$ok($beforeIpsB !== $q('SELECT ip, status, last_seen FROM ip_addresses WHERE tenant_id = ? ORDER BY id', [$tidB])->fetchAll(), "and updated B's IPs");
+$ok($stableBefore === $stableA(), "still nothing changed in tenant A: " . $diff($stableBefore, $stableA()));
+
+// Unsharing: queued work fails cleanly, pickers drop the nodes, overrides and picks go.
+$r = $http('POST', '/api/scans', ['target' => '10.20.30.0/29', 'scan_type' => 'quick', 'nodes' => [$A['node'], $B['node']]], $bAdmin);
+$running = $jobId($r);
+$r = $http('POST', '/api/agent/claim', [], $nodeA);
+$runningAs = json_decode($r['body'], true)['assignment'] ?? null;
+$ok($runningAs !== null && (int) $runningAs['job_id'] === $running, "A's edge-1 is running B's next assignment");
+$r = $http('POST', '/api/scans', ['target' => '10.20.30.0/29', 'scan_type' => 'quick', 'nodes' => [$A['local_node'], $B['node']]], $bAdmin);
+$queuedLocal = $jobId($r);
+$r = $http('POST', '/api/scans', ['target' => '10.20.30.0/29', 'scan_type' => 'quick'], $bAdmin);
+$queuedClassic = $jobId($r);
+$ok($running > 0 && $queuedLocal > 0 && $queuedClassic > 0, 'B queued a running agent assignment, a pending local assignment and a classic scan on A\'s nodes');
+$r = $http('PUT', "/api/scanners/{$A['node']}/sharing", ['shared' => false], $rootA);
+$ok($r['status'] === 200 && (json_decode($r['body'], true)['is_shared'] ?? null) === false, "the super-admin unshares edge-1 ({$r['status']})");
+[$code, $out] = $sh('bin/tenant.php node unshare local');
+$ok($code === 0 && str_contains($out, 'scan_jobs'), 'bin/tenant.php node unshare local: ' . trim($out));
+$a1 = $q('SELECT status, error FROM scan_assignments WHERE job_id = ? AND node_id = ?', [$running, $A['node']])->fetch();
+$ok(($a1['status'] ?? '') === 'failed' && ($a1['error'] ?? '') === 'Node no longer shared', "B's running assignment on edge-1 failed with 'Node no longer shared' (" . json_encode($a1) . ')');
+$a2 = $q('SELECT status, error FROM scan_assignments WHERE job_id = ? AND node_id = ?', [$queuedLocal, $A['local_node']])->fetch();
+$ok(($a2['status'] ?? '') === 'failed' && ($a2['error'] ?? '') === 'Node no longer shared', "B's pending assignment on local failed the same way");
+$c = $q('SELECT status, error_message FROM scan_jobs WHERE id = ?', [$queuedClassic])->fetch();
+$ok(($c['status'] ?? '') === 'failed' && ($c['error_message'] ?? '') === 'Node no longer shared', "B's queued classic scan failed the same way (" . json_encode($c) . ')');
+$r = $http('POST', '/api/agent/results', ['assignment_id' => $runningAs['id'] ?? 0, 'observations' => [['ip' => '10.20.30.1', 'status' => 'down']], 'done' => true], $nodeA);
+$ok($r['status'] === 409, "A's edge-1 posting to B's withdrawn assignment gets 409 ({$r['status']} " . substr($r['body'], 0, 120) . ')');
+$ok(!array_intersect($nodeIdsOf($http('GET', '/api/scanners', null, $bAdmin)), [$A['node'], $A['local_node']]), "B's scanner list no longer offers A's nodes");
+$r = $http('POST', '/api/scans', ['target' => '10.20.30.0/29', 'scan_type' => 'quick', 'nodes' => [$A['node'], $B['node']]], $bAdmin);
+$ok($r['status'] === 400, "a new B scan on A's edge-1 is refused ({$r['status']})");
+$r = $http('POST', '/api/scans', ['target' => '10.20.30.0/29', 'scan_type' => 'quick'], $bAdmin);
+$ok($r['status'] === 400 && str_contains($r['body'], 'No scanner available'), "and a classic one gets 'No scanner available' again ({$r['status']})");
+$ok((int) $q('SELECT COUNT(*) FROM scanner_perspectives WHERE tenant_id = ? AND node_id = ?', [$tidB, $A['node']])->fetchColumn() === 0
+    && (int) $q('SELECT COUNT(*) FROM scanner_ip_perspectives WHERE tenant_id = ? AND node_id = ?', [$tidB, $A['node']])->fetchColumn() === 0, "B's overrides of edge-1 are gone");
+$ok((int) $q('SELECT COUNT(*) FROM scanner_perspectives WHERE tenant_id = ? AND node_id = ?', [$tidA, $A['node']])->fetchColumn() === 1, "A's own override of edge-1 stays");
+$ok((string) $q('SELECT auto_scan_nodes FROM subnets WHERE id = ?', [$B['only_subnet']])->fetchColumn() === json_encode([$B['node']]), "B's auto-scan pick of local is gone, its own node stays");
+$r = $http('POST', '/api/scans', ['target' => '10.20.30.0/29', 'scan_type' => 'quick', 'nodes' => [$B['node'], $A['local_node']]], $bAdmin);
+$ok($r['status'] === 400, "B can no longer pick local ({$r['status']})");
+[$r, $asB2, $postedB2] = $agentPost(['agent' => $B['node_token']], $running);
+$ok(($postedB2['status'] ?? 0) === 200, "B's own edge-1 still runs its part of the withdrawn job");
+$runWorker(2);
+$fin = $q('SELECT status, error_message FROM scan_jobs WHERE id = ?', [$running])->fetch();
+$ok(($fin['status'] ?? '') === 'completed' && str_contains((string) $fin['error_message'], 'Node no longer shared'), 'that job reconciled with the node left and records the withdrawn one: ' . json_encode($fin));
+$ok($q("SELECT COUNT(*) FROM scan_assignments WHERE tenant_id = ? AND node_id IN (?, ?) AND status IN ('pending','running')", [$tidB, $A['node'], $A['local_node']])->fetchColumn() == 0, "no B work is left queued on A's nodes");
+$r = $http('POST', '/api/agent/claim', [], $nodeA);
+$ok($r['status'] === 200 && (json_decode($r['body'], true)['assignment'] ?? null) === null, "A's edge-1 claims nothing of B's after unsharing");
+$ok($http('GET', "/api/scans/{$shared}/comparison", null, $bAdmin)['status'] === 200, "B's history of the shared scan stays readable");
 
 // ---------------------------------------------------------------------------------------------
 $step('Ping monitor: each tenant\'s history lands in that tenant');

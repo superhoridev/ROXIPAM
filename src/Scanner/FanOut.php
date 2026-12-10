@@ -6,6 +6,7 @@ use App\Support\Audit;
 use App\Support\Database;
 use App\Support\IpUtils;
 use App\Support\Settings;
+use App\Support\SystemSettings;
 use App\Support\Tenant;
 use InvalidArgumentException;
 
@@ -15,15 +16,16 @@ final class FanOut
     public const TERMINAL = ['completed', 'failed', 'timeout', 'cancelled'];
     public const OUTPUT_CAP = 1_000_000;
 
+    /** The local node the current tenant scans with: its own, else one shared with it. */
     public static function localNode(): ?array
     {
-        return Database::get('SELECT * FROM scanner_nodes WHERE tenant_id = @tenant AND is_local = 1 ORDER BY id LIMIT 1');
+        return Nodes::usableLocal();
     }
 
     public static function localNodeId(): ?int
     {
-        $id = Database::scalar('SELECT id FROM scanner_nodes WHERE tenant_id = @tenant AND is_local = 1 ORDER BY id LIMIT 1');
-        return $id === null ? null : (int) $id;
+        $node = Nodes::usableLocal();
+        return $node === null ? null : (int) $node['id'];
     }
 
     public static function allowedSubnets(array $node): array
@@ -85,7 +87,7 @@ final class FanOut
 
         $nodes = [];
         foreach ($nodeIds as $id) {
-            $node = Database::get('SELECT * FROM scanner_nodes WHERE id = ? AND tenant_id = @tenant', [$id]);
+            $node = Nodes::findUsable($id);
             if (!$node) {
                 throw new InvalidArgumentException("Scanner node #{$id} does not exist");
             }
@@ -120,62 +122,111 @@ final class FanOut
         });
     }
 
+    /**
+     * The next assignment for an agent node, claimed: its owner's work and, while the node is
+     * shared, any tenant's, first in first out, with at most max_foreign_running assignments of
+     * other tenants running at once. Everything after the pick runs in the assignment's tenant.
+     *
+     * @return array{assignment: array, job: array, ips: list<string>, tenant_id: int}|null
+     */
     public static function claimFor(array $node): ?array
     {
-        $candidates = Database::all(
-            "SELECT a.* FROM scan_assignments a JOIN scan_jobs j ON j.id = a.job_id AND j.tenant_id = a.tenant_id
-             WHERE a.tenant_id = @tenant AND a.node_id = ? AND a.status IN ('pending','running') AND j.status IN ('pending','running')
-             ORDER BY (a.status = 'running') DESC, a.id ASC LIMIT 5",
+        $owner = (int) $node['tenant_id'];
+        // At the cap, other tenants' pending work is left out of the query itself, so it can never
+        // crowd the owner's newer assignments out of the batch.
+        $capped = (int) ($node['is_shared'] ?? 0) === 1 && Nodes::foreignRunning((int) $node['id'], $owner) >= self::maxForeignRunning();
+        $candidates = Tenant::system(static fn () => Database::all(
+            "SELECT a.* FROM scan_assignments a
+             JOIN scanner_nodes n ON n.id = a.node_id
+             JOIN scan_jobs j ON j.id = a.job_id AND j.tenant_id = a.tenant_id
+             WHERE a.node_id = ? AND (a.tenant_id = n.tenant_id OR n.is_shared = 1)
+               AND a.status IN ('pending','running') AND j.status IN ('pending','running')"
+            . ($capped ? " AND (a.tenant_id = n.tenant_id OR a.status = 'running')" : '') . "
+             ORDER BY (a.status = 'running') DESC, a.id ASC LIMIT 20",
             [$node['id']]
-        );
+        ));
         foreach ($candidates as $a) {
-            $job = Database::get('SELECT * FROM scan_jobs WHERE id = ? AND tenant_id = @tenant', [$a['job_id']]);
-            $resolved = Scanner::resolveTarget($job['target']);
-            if (!self::allowsIps($node, $resolved['ips'])) {
-                self::finishAssignment((int) $a['id'], 'failed', 'Target is outside this node\'s allowlist');
-                continue;
+            $tenant = (int) $a['tenant_id'];
+            $claimed = Tenant::run($tenant, static fn (): ?array => self::claimOne($node, $a));
+            if ($claimed !== null) {
+                return $claimed + ['tenant_id' => $tenant];
             }
-            if ($a['status'] === 'pending') {
-                $claimed = Database::run(
-                    "UPDATE scan_assignments SET status = 'running', started_at = UTC_TIMESTAMP(), updated_at = UTC_TIMESTAMP(), progress_text = 'Claimed' WHERE id = ? AND tenant_id = @tenant AND status = 'pending'",
-                    [$a['id']]
-                );
-                if ($claimed->changes !== 1) {
-                    continue;
-                }
-            } else {
-                Database::run("UPDATE scan_assignments SET progress = 0, ips_done = 0, updated_at = UTC_TIMESTAMP(), progress_text = 'Re-claimed after node restart' WHERE id = ? AND tenant_id = @tenant", [$a['id']]);
-            }
-            self::refreshJob((int) $a['job_id']);
-            $a = Database::get('SELECT * FROM scan_assignments WHERE id = ? AND tenant_id = @tenant', [$a['id']]);
-            return ['assignment' => $a, 'job' => $job, 'ips' => $resolved['ips']];
         }
         return null;
     }
 
-    /** The oldest pending assignment on the local node (of the node's own tenant), claimed; includes tenant_id. */
-    public static function claimLocal(): ?array
+    /** The per-node cap on other tenants' running assignments (system setting max_foreign_running). */
+    public static function maxForeignRunning(): int
     {
-        $a = Tenant::system(static fn () => Database::get(
-            "SELECT a.* FROM scan_assignments a
-             JOIN scanner_nodes n ON n.id = a.node_id AND n.tenant_id = a.tenant_id
-             JOIN scan_jobs j ON j.id = a.job_id AND j.tenant_id = a.tenant_id
-             WHERE n.is_local = 1 AND a.status = 'pending' AND j.status IN ('pending','running') ORDER BY a.id ASC LIMIT 1"
-        ));
-        if (!$a) {
+        return max(0, (int) SystemSettings::get('max_foreign_running'));
+    }
+
+    /** Runs in the assignment's tenant. */
+    private static function claimOne(array $node, array $a): ?array
+    {
+        $job = Database::get('SELECT * FROM scan_jobs WHERE id = ? AND tenant_id = @tenant', [$a['job_id']]);
+        if (!$job) {
             return null;
         }
-        return Tenant::run((int) $a['tenant_id'], static function () use ($a): ?array {
+        $resolved = Scanner::resolveTarget($job['target']);
+        if (!self::allowsIps($node, $resolved['ips'])) {
+            self::finishAssignment((int) $a['id'], 'failed', 'Target is outside this node\'s allowlist');
+            return null;
+        }
+        if ($a['status'] === 'pending') {
             $claimed = Database::run(
-                "UPDATE scan_assignments SET status = 'running', started_at = UTC_TIMESTAMP(), updated_at = UTC_TIMESTAMP(), progress_text = 'Claimed by local worker' WHERE id = ? AND tenant_id = @tenant AND status = 'pending'",
+                "UPDATE scan_assignments SET status = 'running', started_at = UTC_TIMESTAMP(), updated_at = UTC_TIMESTAMP(), progress_text = 'Claimed' WHERE id = ? AND tenant_id = @tenant AND status = 'pending'",
                 [$a['id']]
             );
             if ($claimed->changes !== 1) {
                 return null;
             }
-            self::refreshJob((int) $a['job_id']);
-            return $a;
-        });
+        } else {
+            Database::run("UPDATE scan_assignments SET progress = 0, ips_done = 0, updated_at = UTC_TIMESTAMP(), progress_text = 'Re-claimed after node restart' WHERE id = ? AND tenant_id = @tenant", [$a['id']]);
+        }
+        self::refreshJob((int) $a['job_id']);
+        $a = Database::get('SELECT * FROM scan_assignments WHERE id = ? AND tenant_id = @tenant', [$a['id']]);
+        return ['assignment' => $a, 'job' => $job, 'ips' => $resolved['ips']];
+    }
+
+    /**
+     * The oldest pending assignment on a local node, claimed: the node owner's, and other tenants'
+     * while the node is shared (within max_foreign_running). Includes tenant_id.
+     */
+    public static function claimLocal(): ?array
+    {
+        $capped = [];
+        foreach (Tenant::system(static fn () => Database::all('SELECT id, tenant_id FROM scanner_nodes WHERE is_local = 1 AND is_shared = 1')) as $n) {
+            if (Nodes::foreignRunning((int) $n['id'], (int) $n['tenant_id']) >= self::maxForeignRunning()) {
+                $capped[] = (int) $n['id'];
+            }
+        }
+        $candidates = Tenant::system(static fn () => Database::all(
+            "SELECT a.* FROM scan_assignments a
+             JOIN scanner_nodes n ON n.id = a.node_id
+             JOIN scan_jobs j ON j.id = a.job_id AND j.tenant_id = a.tenant_id
+             WHERE n.is_local = 1 AND (a.tenant_id = n.tenant_id OR n.is_shared = 1)
+               AND a.status = 'pending' AND j.status IN ('pending','running')"
+            . ($capped ? ' AND (a.tenant_id = n.tenant_id OR a.node_id NOT IN (' . implode(',', $capped) . '))' : '') . '
+             ORDER BY a.id ASC LIMIT 20'
+        ));
+        foreach ($candidates as $a) {
+            $claimed = Tenant::run((int) $a['tenant_id'], static function () use ($a): bool {
+                $claimed = Database::run(
+                    "UPDATE scan_assignments SET status = 'running', started_at = UTC_TIMESTAMP(), updated_at = UTC_TIMESTAMP(), progress_text = 'Claimed by local worker' WHERE id = ? AND tenant_id = @tenant AND status = 'pending'",
+                    [$a['id']]
+                );
+                if ($claimed->changes !== 1) {
+                    return false;
+                }
+                self::refreshJob((int) $a['job_id']);
+                return true;
+            });
+            if ($claimed) {
+                return $a;
+            }
+        }
+        return null;
     }
 
     public static function runLocalAssignment(int $assignmentId): void
@@ -267,19 +318,18 @@ final class FanOut
         return $res->changes === 1;
     }
 
+    /** Cancels every tenant's active assignments on a node: the owner's and, for a shared node, other tenants'. */
     public static function cancelForNode(int $nodeId, string $reason): void
     {
-        foreach (Database::all("SELECT id FROM scan_assignments WHERE tenant_id = @tenant AND node_id = ? AND status IN ('pending','running')", [$nodeId]) as $a) {
-            self::finishAssignment((int) $a['id'], 'cancelled', $reason);
+        $active = Tenant::system(static fn () => Database::all("SELECT id, tenant_id FROM scan_assignments WHERE node_id = ? AND status IN ('pending','running')", [$nodeId]));
+        foreach ($active as $a) {
+            Tenant::run((int) $a['tenant_id'], static fn () => self::finishAssignment((int) $a['id'], 'cancelled', $reason));
         }
     }
 
     public static function refreshJob(int $jobId): void
     {
-        $rows = Database::all(
-            'SELECT a.status, a.progress, n.name FROM scan_assignments a JOIN scanner_nodes n ON n.id = a.node_id AND n.tenant_id = a.tenant_id WHERE a.tenant_id = @tenant AND a.job_id = ? ORDER BY a.id',
-            [$jobId]
-        );
+        $rows = Nodes::assignmentsOf($jobId, 'a.status, a.progress');
         if ($rows === []) {
             return;
         }
@@ -387,10 +437,7 @@ final class FanOut
     {
         $job = Database::get('SELECT * FROM scan_jobs WHERE id = ? AND tenant_id = @tenant', [$jobId]);
         $mode = Consensus::normalizeMode($job['consensus'] ?? null);
-        $assignments = Database::all(
-            'SELECT a.*, n.name AS node_name FROM scan_assignments a JOIN scanner_nodes n ON n.id = a.node_id AND n.tenant_id = a.tenant_id WHERE a.tenant_id = @tenant AND a.job_id = ? ORDER BY a.id',
-            [$jobId]
-        );
+        $assignments = array_map(static fn (array $a): array => $a + ['node_name' => $a['name']], Nodes::assignmentsOf($jobId));
         $completedIds = [];
         $failures = [];
         $nmapOut = [];
@@ -483,25 +530,17 @@ final class FanOut
     public static function comparison(int $jobId): array
     {
         $job = Database::get('SELECT id, target, scan_type, status, consensus, multi_node FROM scan_jobs WHERE id = ? AND tenant_id = @tenant', [$jobId]);
-        $assignments = Database::all(
-            'SELECT a.id, a.node_id, a.status, a.progress, a.progress_text, a.error, a.started_at, a.completed_at, a.ips_done, a.ips_total,
-                    n.name, n.kind, n.is_local
-             FROM scan_assignments a JOIN scanner_nodes n ON n.id = a.node_id AND n.tenant_id = a.tenant_id WHERE a.tenant_id = @tenant AND a.job_id = ? ORDER BY n.is_local DESC, n.name',
-            [$jobId]
-        );
+        $assignments = Nodes::sortForDisplay(Nodes::assignmentsOf(
+            $jobId,
+            'a.id, a.node_id, a.status, a.progress, a.progress_text, a.error, a.started_at, a.completed_at, a.ips_done, a.ips_total'
+        ));
         $mode = Consensus::normalizeMode($job['consensus'] ?? null);
         $finished = !in_array($job['status'], ['pending', 'running', 'reconciling'], true);
         $resolved = Scanner::resolveTarget($job['target']);
         $stored = json_decode((string) Database::scalar('SELECT result_summary FROM scan_jobs WHERE id = ? AND tenant_id = @tenant', [$jobId]), true);
         $perspectives = $stored['exposure']['perspectives'] ?? null;
         if (!is_array($perspectives)) {
-            $nodeRows = [];
-            foreach ($assignments as $a) {
-                $row = Database::get('SELECT * FROM scanner_nodes WHERE id = ? AND tenant_id = @tenant', [$a['node_id']]);
-                if ($row) {
-                    $nodeRows[] = $row;
-                }
-            }
+            $nodeRows = array_values(Nodes::byIds(array_column($assignments, 'node_id')));
             $map = new PerspectiveMap($nodeRows, $resolved['subnet']);
             $perspectives = [];
             foreach ($nodeRows as $row) {

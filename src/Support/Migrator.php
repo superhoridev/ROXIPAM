@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace App\Support;
 
+use App\Scanner\Nodes;
 use App\Virtualizor\Migration as VirtualizorMigration;
 use RuntimeException;
 
@@ -14,7 +15,7 @@ use RuntimeException;
  */
 final class Migrator
 {
-    public const VERSION = 2;
+    public const VERSION = 3;
 
     private const COLUMNS = [
         ['scan_jobs', 'scan_params', 'TEXT NULL'],
@@ -59,6 +60,7 @@ final class Migrator
         ['exposure_findings', 'accepted_fps', 'TEXT NULL'],
         ['exposure_ports', 'ext_nodes', 'TEXT NULL'],
         ['users', 'email', 'VARCHAR(191) NULL'],
+        ['scanner_nodes', 'is_shared', 'TINYINT(1) NOT NULL DEFAULT 0'],
     ];
 
     private const DROPPED_COLUMNS = [
@@ -162,19 +164,39 @@ final class Migrator
     }
 
     /**
-     * Reverses the newest schema version to $target (only 2 -> 1 exists). The code on disk must
-     * be put back to a version-1 release right after, or the next request migrates up again.
+     * Reverses the schema to $target: 3 -> 2 drops shared scanner nodes (every shared node is
+     * unshared first, which fails other tenants' queued work on it), 2 -> 1 drops tenancy. The code
+     * on disk must be put back to a release of that version right after, or the next request
+     * migrates up again.
      */
     public static function down(callable $say, int $target): void
     {
-        if ($target !== 1) {
-            throw new RuntimeException("Only --down 1 is supported (schema version {$target} requested)");
+        if ($target !== 1 && $target !== 2) {
+            throw new RuntimeException("Only --down 2 or --down 1 is supported (schema version {$target} requested)");
         }
         Tenant::system(static function () use ($say, $target): void {
-            $say('→ Reversing schema version 2 (tenants)...');
-            TenancyMigration::down($say);
-            self::stamp($target);
-            $say("✓ Schema is at version {$target}. Check out the previous release now.");
+            if ($target === 1 && Database::tableExists('tenants')) {
+                TenancyMigration::assertReversible($say);
+            }
+            if (self::columnExists('scanner_nodes', 'is_shared')) {
+                $say('→ Reversing schema version 3 (shared scanner nodes)...');
+                foreach (Database::all('SELECT id, name FROM scanner_nodes WHERE is_shared = 1 AND deleted_at IS NULL ORDER BY id') as $node) {
+                    $result = Database::transaction(static fn (): array => Nodes::setShared((int) $node['id'], false, Nodes::NOT_SHARED . ' (schema downgrade)'));
+                    $failed = ($result['counts']['failed']['scan_assignments'] ?? 0) + ($result['counts']['failed']['scan_jobs'] ?? 0);
+                    $say("  unshared node '{$node['name']}' ({$failed} queued or running scan(s) of other tenants failed)");
+                }
+                Database::exec('ALTER TABLE scanner_nodes DROP COLUMN is_shared');
+                $say('  dropped column scanner_nodes.is_shared');
+                self::stamp(2);
+                $say('✓ Schema is at version 2.');
+            }
+            if ($target === 1) {
+                $say('→ Reversing schema version 2 (tenants)...');
+                TenancyMigration::down($say);
+                self::stamp(1);
+                $say('✓ Schema is at version 1.');
+            }
+            $say("Check out a release of schema version {$target} now.");
         });
     }
 

@@ -125,7 +125,7 @@
     const dis = d.can_write ? '' : 'disabled';
     const rows = d.nodes.map(n => `<tr>
       <td style="width:40px"><input type="checkbox" class="sd-node" value="${n.id}" ${n.selected ? 'checked' : ''} ${dis} ${n.enabled ? '' : 'title="disabled or revoked"'}></td>
-      <td style="font-weight:600">${esc(n.name)} ${n.is_local ? '<span class="badge badge-gray">local</span>' : ''}${n.is_local || n.online ? '' : ' <span class="badge badge-gray">offline</span>'}</td>
+      <td style="font-weight:600">${esc(n.name)} ${n.is_local ? '<span class="badge badge-gray">local</span>' : ''}${n.is_local || n.online ? '' : ' <span class="badge badge-gray">offline</span>'}${n.shared_by ? ` <span class="badge badge-cyan" title="Shared with this tenant; only its owner manages it"><i class="fa-solid fa-share-nodes"></i>${esc(n.shared_by)}</span>` : ''}</td>
       <td>${perspectiveBadge(n.perspective, n.source)}</td>
       <td class="muted" style="font-size:12px;max-width:380px">${d.per_ip ? `<span class="mono">${esc(n.text || n.why)}</span>${n.source === 'override' ? '<br>' + esc(n.why) : ''}` : esc(n.source === 'override' ? n.why + '. ' + n.derived_why : n.why)}</td>
       <td style="width:150px"><select class="select sd-persp" data-node="${n.id}" ${d.can_override ? '' : 'disabled'} style="padding-top:4px;padding-bottom:4px">

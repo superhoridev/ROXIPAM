@@ -159,7 +159,7 @@ $expectFirstAdmin = static function (string $label, string $schema, string $user
     if (count($nodes) !== 1 || $nodes[0]['name'] !== 'local') {
         $fail("{$label}: scanner_nodes: expected only the built-in `local` node");
     } else {
-        $nodeDefaults = ['tenant_id' => (string) $tid, 'name' => 'local', 'is_local' => '1', 'enabled' => '1', 'kind' => 'internal', 'transport' => 'public', 'privileged_desired' => '0'];
+        $nodeDefaults = ['tenant_id' => (string) $tid, 'name' => 'local', 'is_local' => '1', 'enabled' => '1', 'kind' => 'internal', 'transport' => 'public', 'privileged_desired' => '0', 'is_shared' => '0'];
         foreach ($nodes[0] as $col => $value) {
             if ($col === 'id' || $col === 'created_at') {
                 continue;
