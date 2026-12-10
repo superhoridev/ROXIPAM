@@ -1280,9 +1280,10 @@ deleted or no longer external for the subnet.
   reachable until you know otherwise.
 
 **Acknowledge** marks an open finding as seen, with an optional note. **Accept as
-intended** needs a reason. It records who accepted it and the service fingerprint
-at that moment, and moves the finding out of the open list. An accepted finding
-does not alert again while it closes and reopens, unless the service changes:
+intended** takes an optional reason. It records who accepted it and the service
+fingerprint at that moment, and moves the finding out of the open list. An
+accepted finding does not alert again while it closes and reopens, unless the
+service changes:
 an external node identifies a product, version or banner that was not in the
 fingerprint at accept time. It is compared only on scans that ran version
 detection. Then it reopens and alerts. A node dropping out, or seeing only a

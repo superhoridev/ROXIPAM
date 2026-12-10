@@ -114,22 +114,24 @@ final class ExposureController
         return $f;
     }
 
-    private static function text(string $key, int $max, bool $required): ?string
+    private static function text(string $key, int $max): ?string
     {
         $v = trim((string) Http::input($key, ''));
-        if ($required && $v === '') {
-            Http::error(ucfirst($key) . ' is required', 400);
-        }
         return $v === '' ? null : mb_substr($v, 0, $max);
+    }
+
+    private static function fingerprints(array $f): array
+    {
+        return json_decode((string) ($f['service_fps'] ?? ''), true) ?: [];
     }
 
     public function acknowledge(string $id): void
     {
         Acl::require('exposure', 'write');
         $f = self::finding($id);
-        $note = self::text('note', 500, false);
+        $note = self::text('note', 500);
         Database::run('UPDATE exposure_findings SET acked_by = ?, acked_at = UTC_TIMESTAMP(), ack_note = ? WHERE id = ?', [Auth::id(), $note, $f['id']]);
-        Audit::log(Auth::id(), $_SESSION['username'] ?? null, 'exposure.acknowledge', "{$f['ip']}:{$f['port']}", ['finding' => (int) $f['id'], 'kind' => $f['kind'], 'note' => $note]);
+        Audit::log(Auth::id(), $_SESSION['username'] ?? null, 'exposure.acknowledge', "{$f['ip']}:{$f['port']}", ['finding' => (int) $f['id'], 'kind' => $f['kind'], 'note' => $note, 'service' => $f['service'], 'service_fps' => self::fingerprints($f)]);
         Http::json(['ok' => true]);
     }
 
@@ -140,12 +142,12 @@ final class ExposureController
         if ($f['state'] !== 'open') {
             Http::error('Only open findings can be accepted', 409);
         }
-        $reason = self::text('reason', 500, true);
+        $reason = self::text('reason', 500);
         Database::run(
             "UPDATE exposure_findings SET state = 'accepted', accepted_by = ?, accepted_at = UTC_TIMESTAMP(), accept_reason = ?, accepted_fps = service_fps WHERE id = ?",
             [Auth::id(), $reason, $f['id']]
         );
-        Audit::log(Auth::id(), $_SESSION['username'] ?? null, 'exposure.accept', "{$f['ip']}:{$f['port']}", ['finding' => (int) $f['id'], 'kind' => $f['kind'], 'reason' => $reason, 'service' => $f['service']]);
+        Audit::log(Auth::id(), $_SESSION['username'] ?? null, 'exposure.accept', "{$f['ip']}:{$f['port']}", ['finding' => (int) $f['id'], 'kind' => $f['kind'], 'reason' => $reason, 'service' => $f['service'], 'service_fps' => self::fingerprints($f)]);
         Http::json(['ok' => true]);
     }
 

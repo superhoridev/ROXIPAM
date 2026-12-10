@@ -13,6 +13,8 @@
     ? '<span class="badge badge-magenta" title="The TCP handshake completed but nothing identified the service: the real service, a proxy or a tarpit">Handshake, no banner</span>'
     : '<span class="badge badge-green" title="nmap identified the service or it sent a banner">Service identified</span>';
   const perspBadge = perspectiveBadge;
+  const byLine = (verb, user, at) => `${verb} by ${esc(user || 'deleted user')} <span title="${esc(fmtDate(at))}">${fmtRel(at)}</span>`;
+  const reasonLine = t => t ? `<br><span class="muted">${esc(t)}</span>` : '';
   const when = s => s ? `<span title="${esc(fmtDate(s))}">${fmtRel(s)}</span>` : '<span class="muted">never</span>';
 
   function stats(c) {
@@ -53,7 +55,7 @@
           <td class="mono" style="font-size:12px;max-width:260px">${esc(f.service || '-')}${f.banner ? `<div class="cell-meta" title="${esc(f.banner)}">${esc(f.banner.slice(0, 60))}</div>` : ''}</td>
           <td class="nowrap">${when(f.first_seen)}</td>
           <td class="nowrap">${when(f.last_seen)}</td>
-          <td><span class="badge ${STATE[f.state]}">${esc(f.state)}</span>${f.acked_at && f.state === 'open' ? '<div class="cell-meta"><i class="fa-solid fa-eye"></i> acknowledged</div>' : ''}${f.resolved_at ? `<div class="cell-meta">resolved ${fmtRel(f.resolved_at)}</div>` : ''}</td>
+          <td><span class="badge ${STATE[f.state]}">${esc(f.state)}</span>${f.state === 'accepted' && f.accepted_at ? `<div class="cell-meta">${byLine('accepted', f.accepted_by_name, f.accepted_at)}</div>` : ''}${f.acked_at && f.state === 'open' ? `<div class="cell-meta"><i class="fa-solid fa-eye"></i> ${byLine('acknowledged', f.acked_by_name, f.acked_at)}</div>` : ''}${f.resolved_at ? `<div class="cell-meta">resolved ${fmtRel(f.resolved_at)}</div>` : ''}</td>
           <td style="text-align:right"><button class="btn btn-sm btn-ghost" data-open="${f.id}"><i class="fa-solid fa-magnifying-glass"></i> Evidence</button></td>
         </tr>`).join('') + '</tbody></table></div>';
       box.querySelectorAll('tr[data-id]').forEach(tr => { tr.onclick = () => openFinding(+tr.dataset.id); });
@@ -95,15 +97,15 @@
         <dt>Last seen</dt><dd>${esc(fmtDate(f.last_seen))}</dd>
         ${f.kind === 'new_external' && prev ? `<dt>Before</dt><dd>${prev.open ? 'open' : 'not open'} from outside at ${esc(fmtDate(prev.checked_at))}</dd>` : ''}
         ${f.resolved_at ? `<dt>Resolved</dt><dd>${esc(fmtDate(f.resolved_at))}</dd>` : ''}
-        ${f.acked_at ? `<dt>Acknowledged</dt><dd>${esc(f.acked_by_name || 'deleted user')} · ${esc(fmtDate(f.acked_at))}${f.ack_note ? '<br>' + esc(f.ack_note) : ''}</dd>` : ''}
-        ${f.accepted_at ? `<dt>Accepted</dt><dd>${esc(f.accepted_by_name || 'deleted user')} · ${esc(fmtDate(f.accepted_at))}<br>${esc(f.accept_reason || '')}</dd>` : ''}
+        ${f.acked_at ? `<dt>Acknowledged</dt><dd>Acknowledged by ${esc(f.acked_by_name || 'deleted user')} ${esc(fmtDate(f.acked_at))}${reasonLine(f.ack_note)}</dd>` : ''}
+        ${f.accepted_at ? `<dt>Accepted</dt><dd>Accepted by ${esc(f.accepted_by_name || 'deleted user')} ${esc(fmtDate(f.accepted_at))}${reasonLine(f.accept_reason)}</dd>` : ''}
         <dt>Group key</dt><dd>${esc(f.group_key)}</dd>
       </dl>
       ${f.confidence === 'handshake' && f.kind !== 'internal_only' ? '<p class="muted" style="font-size:13px;margin:0 0 12px">The connection completed but nothing identified the service. It can be the real service holding its greeting, a load balancer or proxy with no backend, or a tarpit. Treat it as reachable until you know otherwise.</p>' : ''}
       <div class="panel-title" style="margin-bottom:10px"><i class="fa-solid fa-table-cells"></i> Evidence from scan #${ev.job_id ?? '-'}<span class="muted mono" style="font-size:11px;margin-left:8px;text-transform:none">${esc(ev.scan_type || '')}${ev.version_detection === false ? ', no version detection' : ''} · ${ev.checked_at ? esc(fmtDate(ev.checked_at)) : ''}</span></div>
       ${evidenceTable(ev)}
       <div class="mt-16"><button class="btn btn-sm btn-ghost" id="fx-persp-btn"><i class="fa-solid fa-binoculars"></i> Node perspectives for ${esc(f.ip)}${canWrite ? ' and overrides' : ''}</button><div id="fx-persp" class="mt-16" style="display:none"></div></div>
-      ${canWrite && f.state !== 'resolved' && f.kind !== 'internal_only' ? `<div class="field mt-16"><label>Note or reason</label><textarea class="input" id="fx-text" rows="2" placeholder="Required to accept; optional to acknowledge"></textarea></div>` : ''}`;
+      ${canWrite && f.state !== 'resolved' && f.kind !== 'internal_only' ? `<div class="field mt-16"><label>Note or reason <span class="muted">(optional)</span></label><textarea class="input" id="fx-text" rows="2" maxlength="500" placeholder="Why this is acknowledged or intended"></textarea></div>` : ''}`;
     let foot = '<button class="btn btn-ghost" id="fx-close">Close</button>';
     if (canWrite && f.kind !== 'internal_only') {
       if (f.state === 'open') foot += `<button class="btn btn-ghost" id="fx-ack"><i class="fa-solid fa-eye"></i> Acknowledge</button><button class="btn btn-primary" id="fx-accept"><i class="fa-solid fa-check"></i> Accept as intended</button>`;
@@ -117,17 +119,16 @@
       box.innerHTML = '<div class="loading"><span class="spinner"></span></div>';
       PerspectivePanel.render(box, f.ip);
     };
-    const act = (sel, path, key, required) => {
+    const act = (sel, path, key) => {
       const b = m.querySelector(sel); if (!b) return;
       b.onclick = async () => {
         const t = m.querySelector('#fx-text'); const v = t ? t.value.trim() : '';
-        if (required && !v) { toast('Give a reason for accepting this exposure', 'err'); return; }
         try { await API.post(`/api/exposure/findings/${f.id}/${path}`, key ? { [key]: v } : {}); toast('Saved', 'ok'); Modal.close(); loadFindings(); } catch (e) { toast(e.message, 'err'); }
       };
     };
-    act('#fx-ack', 'acknowledge', 'note', false);
-    act('#fx-accept', 'accept', 'reason', true);
-    act('#fx-reopen', 'reopen', null, false);
+    act('#fx-ack', 'acknowledge', 'note');
+    act('#fx-accept', 'accept', 'reason');
+    act('#fx-reopen', 'reopen', null);
   };
 
   let subnets = [];
