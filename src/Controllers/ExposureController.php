@@ -17,6 +17,8 @@ use App\Support\Http;
 
 final class ExposureController
 {
+    public const BULK_MAX = 500;
+
     private const SELECT = 'SELECT f.*, s.name AS subnet_name, s.cidr AS subnet_cidr, ua.username AS acked_by_name, uc.username AS accepted_by_name,
             (SELECT i.id FROM ip_addresses i WHERE i.ip = f.ip ORDER BY i.id LIMIT 1) AS ip_id
         FROM exposure_findings f
@@ -125,13 +127,25 @@ final class ExposureController
         return json_decode((string) ($f['service_fps'] ?? ''), true) ?: [];
     }
 
+    private static function acknowledgeFinding(array $f, ?string $note, bool $bulk = false): void
+    {
+        Database::run('UPDATE exposure_findings SET acked_by = ?, acked_at = UTC_TIMESTAMP(), ack_note = ? WHERE id = ?', [Auth::id(), $note, $f['id']]);
+        Audit::log(Auth::id(), $_SESSION['username'] ?? null, 'exposure.acknowledge', "{$f['ip']}:{$f['port']}", ['finding' => (int) $f['id'], 'kind' => $f['kind'], 'note' => $note, 'service' => $f['service'], 'service_fps' => self::fingerprints($f)] + ($bulk ? ['bulk' => true] : []));
+    }
+
+    private static function acceptFinding(array $f, ?string $reason, bool $bulk = false): void
+    {
+        Database::run(
+            "UPDATE exposure_findings SET state = 'accepted', accepted_by = ?, accepted_at = UTC_TIMESTAMP(), accept_reason = ?, accepted_fps = service_fps WHERE id = ?",
+            [Auth::id(), $reason, $f['id']]
+        );
+        Audit::log(Auth::id(), $_SESSION['username'] ?? null, 'exposure.accept', "{$f['ip']}:{$f['port']}", ['finding' => (int) $f['id'], 'kind' => $f['kind'], 'reason' => $reason, 'service' => $f['service'], 'service_fps' => self::fingerprints($f)] + ($bulk ? ['bulk' => true] : []));
+    }
+
     public function acknowledge(string $id): void
     {
         Acl::require('exposure', 'write');
-        $f = self::finding($id);
-        $note = self::text('note', 500);
-        Database::run('UPDATE exposure_findings SET acked_by = ?, acked_at = UTC_TIMESTAMP(), ack_note = ? WHERE id = ?', [Auth::id(), $note, $f['id']]);
-        Audit::log(Auth::id(), $_SESSION['username'] ?? null, 'exposure.acknowledge', "{$f['ip']}:{$f['port']}", ['finding' => (int) $f['id'], 'kind' => $f['kind'], 'note' => $note, 'service' => $f['service'], 'service_fps' => self::fingerprints($f)]);
+        self::acknowledgeFinding(self::finding($id), self::text('note', 500));
         Http::json(['ok' => true]);
     }
 
@@ -142,13 +156,90 @@ final class ExposureController
         if ($f['state'] !== 'open') {
             Http::error('Only open findings can be accepted', 409);
         }
-        $reason = self::text('reason', 500);
-        Database::run(
-            "UPDATE exposure_findings SET state = 'accepted', accepted_by = ?, accepted_at = UTC_TIMESTAMP(), accept_reason = ?, accepted_fps = service_fps WHERE id = ?",
-            [Auth::id(), $reason, $f['id']]
-        );
-        Audit::log(Auth::id(), $_SESSION['username'] ?? null, 'exposure.accept', "{$f['ip']}:{$f['port']}", ['finding' => (int) $f['id'], 'kind' => $f['kind'], 'reason' => $reason, 'service' => $f['service'], 'service_fps' => self::fingerprints($f)]);
+        self::acceptFinding($f, self::text('reason', 500));
         Http::json(['ok' => true]);
+    }
+
+    private static function bulkSkipReason(array $f, string $action): ?string
+    {
+        if ($f['kind'] === 'internal_only') {
+            return 'internal_only';
+        }
+        if ($f['state'] === 'resolved') {
+            return 'resolved';
+        }
+        if ($f['state'] === 'accepted') {
+            return 'already_accepted';
+        }
+        if ($action === 'acknowledge' && $f['acked_at'] !== null) {
+            return 'already_acknowledged';
+        }
+        return null;
+    }
+
+    public function bulk(): void
+    {
+        Acl::require('exposure', 'write');
+        $action = (string) Http::input('action', '');
+        if (!in_array($action, ['acknowledge', 'accept'], true)) {
+            Http::error('action must be acknowledge or accept', 400);
+        }
+        $raw = Http::input('ids');
+        if (!is_array($raw) || $raw === [] || !array_is_list($raw)) {
+            Http::error('ids must be a non-empty list of finding ids', 400);
+        }
+        if (count($raw) > self::BULK_MAX) {
+            Http::error('At most ' . self::BULK_MAX . ' findings per request', 400);
+        }
+        $ids = [];
+        foreach ($raw as $v) {
+            if (!(is_int($v) || (is_string($v) && ctype_digit($v))) || (int) $v < 1) {
+                Http::error('ids must be finding ids', 400);
+            }
+            $ids[(int) $v] = true;
+        }
+        $ids = array_keys($ids);
+        sort($ids);
+        $text = self::text('note', 500);
+
+        [$updated, $skipped] = Database::transaction(static function () use ($ids, $action, $text): array {
+            $marks = implode(',', array_fill(0, count($ids), '?'));
+            $byId = [];
+            foreach (Database::all("SELECT * FROM exposure_findings WHERE id IN ({$marks}) ORDER BY id FOR UPDATE", $ids) as $f) {
+                $byId[(int) $f['id']] = $f;
+            }
+            $updated = [];
+            $skipped = [];
+            foreach ($ids as $id) {
+                $f = $byId[$id] ?? null;
+                $why = $f === null ? 'not_found' : self::bulkSkipReason($f, $action);
+                if ($why !== null) {
+                    $skipped[] = ['id' => $id, 'reason' => $why];
+                    continue;
+                }
+                if ($action === 'accept') {
+                    self::acceptFinding($f, $text, true);
+                } else {
+                    self::acknowledgeFinding($f, $text, true);
+                }
+                $updated[] = $id;
+            }
+            return [$updated, $skipped];
+        });
+
+        $reasons = [];
+        foreach ($skipped as $s) {
+            $reasons[$s['reason']] = ($reasons[$s['reason']] ?? 0) + 1;
+        }
+        Http::json([
+            'ok' => true,
+            'action' => $action,
+            'updated' => count($updated),
+            'skipped' => count($skipped),
+            'skipped_reasons' => (object) $reasons,
+            'updated_ids' => $updated,
+            'skipped_findings' => $skipped,
+        ]);
     }
 
     public function reopen(string $id): void

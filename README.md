@@ -1292,6 +1292,18 @@ detection. Then it reopens and alerts. A node dropping out, or seeing only a
 handshake, is not a change. **Reopen** undoes an accept. Every action is in the
 audit log.
 
+To act on many findings at once, tick them in the findings list (the header box
+selects every finding the current filters show) and use **Acknowledge** or
+**Accept as intended** in the bar that appears. One optional note or reason goes
+on every selected finding. Findings the action does not apply to are skipped and
+counted: already accepted, already acknowledged, resolved or internal only. Each
+finding that changes gets its own audit entry, marked `bulk`, so its history
+reads the same as a single action. The API is
+`POST /api/exposure/findings/bulk` with `{"action": "accept" | "acknowledge",
+"ids": [...], "note": "..."}`, at most 500 ids per call, applied in one
+transaction. It returns the `updated` and `skipped` counts, `skipped_reasons`
+and the ids on each side.
+
 ### Alerts
 
 Findings notify through the normal notifications (the bell and the Alerts page):

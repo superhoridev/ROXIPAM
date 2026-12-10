@@ -42,6 +42,7 @@ $router->get('/api/scans/(\d+)/comparison', 'ScanController@comparison');
 
 $router->get('/api/exposure/findings', 'ExposureController@index');
 $router->get('/api/exposure/findings/(\d+)', 'ExposureController@show');
+$router->post('/api/exposure/findings/bulk', 'ExposureController@bulk');
 $router->post('/api/exposure/findings/(\d+)/acknowledge', 'ExposureController@acknowledge');
 $router->post('/api/exposure/findings/(\d+)/accept', 'ExposureController@accept');
 $router->post('/api/exposure/findings/(\d+)/reopen', 'ExposureController@reopen');

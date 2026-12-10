@@ -438,3 +438,55 @@ table.grid.ngroup-subgrid tr.is-read { opacity: .6; }
 .dot-status.down-red { background: var(--red); box-shadow: 0 0 8px var(--red); }
 .alerts-pager { display: flex; justify-content: flex-end; align-items: center; gap: 10px; margin-top: 14px; font-size: 12px; }
 .alerts-pager:empty { display: none; }
+
+/* ===== bulk selection ===== */
+table.grid th.sel-col, table.grid td.sel-col { width: 40px; padding: 0 0 0 4px; }
+table.grid .sel-col + th, table.grid .sel-col + td { padding-left: 6px; }
+.sel-hit { display: flex; align-items: center; justify-content: center; width: 36px; min-height: 40px; cursor: pointer; }
+.sel-hit input {
+    -webkit-appearance: none; appearance: none; width: 16px; height: 16px; margin: 0; cursor: pointer; display: grid; place-content: center;
+    background: var(--void-2); border: 1px solid var(--paper-dimmer); transition: border-color .15s, background .15s, box-shadow .15s;
+}
+.sel-hit:hover input { border-color: var(--magenta); }
+.sel-hit input:checked, .sel-hit input:indeterminate { background: var(--magenta); border-color: var(--magenta); box-shadow: 0 0 10px rgba(255,43,214,0.45); }
+.sel-hit input:checked::after { content: ''; width: 9px; height: 5px; border: solid var(--void); border-width: 0 0 2px 2px; transform: translateY(-1px) rotate(-45deg); }
+.sel-hit input:indeterminate::after { content: ''; width: 8px; height: 2px; background: var(--void); }
+.sel-hit input:focus-visible { outline: 2px solid var(--cyan); outline-offset: 3px; }
+table.grid tbody tr.is-selected { background: rgba(255,43,214,0.08); }
+table.grid tbody tr.is-selected td:first-child { box-shadow: inset 3px 0 0 var(--magenta); }
+
+.bulk-bar {
+    position: fixed; z-index: 35; bottom: 22px; left: calc(var(--sidebar-w) + (100vw - var(--sidebar-w)) / 2); transform: translateX(-50%);
+    display: flex; align-items: center; gap: 18px; padding: 12px 14px 12px 20px; max-width: calc(100vw - var(--sidebar-w) - 40px);
+    background: linear-gradient(180deg, var(--ink-2), var(--void-2)); border: 1px solid rgba(255,43,214,0.45);
+    box-shadow: 0 18px 50px rgba(0,0,0,.65), 0 0 28px rgba(255,43,214,0.16);
+    -webkit-clip-path: polygon(0 0, calc(100% - 12px) 0, 100% 12px, 100% 100%, 12px 100%, 0 calc(100% - 12px));
+    clip-path: polygon(0 0, calc(100% - 12px) 0, 100% 12px, 100% 100%, 12px 100%, 0 calc(100% - 12px));
+    animation: bulk-in .22s cubic-bezier(.2,.7,.2,1) both;
+}
+.bulk-bar[hidden] { display: none; }
+@keyframes bulk-in { from { opacity: 0; transform: translate(-50%, 12px); } to { opacity: 1; transform: translate(-50%, 0); } }
+.bulk-count { display: flex; align-items: baseline; gap: 9px; font-family: var(--font-mono); font-size: 12px; letter-spacing: .04em; color: var(--paper-dim); white-space: nowrap; }
+.bulk-num { font-family: var(--font-hero); font-size: 22px; line-height: 1; color: var(--magenta); text-shadow: 0 0 14px rgba(255,43,214,0.45); font-variant-numeric: tabular-nums; }
+.bulk-actions { display: flex; gap: 8px; }
+.bulk-clear { color: var(--paper-dim); border-color: transparent; }
+.bulk-clear:hover { color: var(--paper); }
+body.has-bulk-bar .content { padding-bottom: 120px; }
+body.has-bulk-bar .toast-wrap { bottom: 96px; }
+.bulk-lede { font-size: 14px; line-height: 1.6; color: var(--paper); margin: 0; }
+.bulk-lede b { font-family: var(--font-mono); color: var(--magenta); font-weight: 400; }
+.bulk-skip { margin: 12px 0 0; padding: 9px 12px; font-family: var(--font-mono); font-size: 12px; line-height: 1.5; color: var(--amber); background: rgba(255,138,85,0.07); border-left: 2px solid var(--amber); }
+.bulk-skip i { margin-right: 6px; }
+
+@media (max-width: 960px) {
+    .bulk-bar { left: 10px; right: 10px; bottom: calc(10px + env(safe-area-inset-bottom, 0px)); max-width: none; transform: none; animation-name: bulk-in-m;
+        display: grid; grid-template-columns: 1fr auto; gap: 10px 12px; padding: 12px; }
+    @keyframes bulk-in-m { from { opacity: 0; transform: translateY(12px); } to { opacity: 1; transform: none; } }
+    .bulk-actions { grid-column: 1 / -1; grid-row: 2; }
+    .bulk-actions .btn { flex: 1; justify-content: center; padding-top: 11px; padding-bottom: 11px; }
+    .bulk-clear { grid-column: 2; grid-row: 1; }
+    body.has-bulk-bar .content { padding-bottom: 150px; }
+    body.has-bulk-bar .toast-wrap { bottom: 132px; }
+    .toast { max-width: calc(100vw - 48px); }
+}
+@media (prefers-reduced-motion: reduce) { .bulk-bar { animation: none; } }

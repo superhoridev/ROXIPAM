@@ -7,6 +7,13 @@
   const STATE = { open: 'badge-amber', accepted: 'badge-gray', resolved: 'badge-green' };
   const CELL = { open: 'Open', not_open: 'Closed / filtered', no_result: 'No result', failed: 'Node failed', timeout: 'Node timed out', cancelled: 'Cancelled' };
   let findings = [];
+  const selected = new Set();
+  const BULK_MAX = 500;
+  const BULK = {
+    accept: { verb: 'Accept as intended', done: 'accepted', icon: 'fa-check', title: n => `Accept ${n} as intended`, lede: n => `${n === 1 ? 'is' : 'are'} accepted as intended exposure. A later service change still re-alerts.` },
+    acknowledge: { verb: 'Acknowledge', done: 'acknowledged', icon: 'fa-eye', title: n => `Acknowledge ${n}`, lede: n => `${n === 1 ? 'is' : 'are'} marked acknowledged and stay${n === 1 ? 's' : ''} open.` },
+  };
+  const SKIP = { already_accepted: 'already accepted', already_acknowledged: 'already acknowledged', resolved: 'resolved', internal_only: 'internal only', not_found: 'no longer exists' };
 
   const sevBadge = s => { const x = SEV[s] || SEV.info; return `<span class="badge ${x[0]}"><i class="fa-solid ${x[1]}"></i> ${x[2]}</span>`; };
   const confBadge = c => c === 'handshake'
@@ -16,6 +23,8 @@
   const byLine = (verb, user, at) => `${verb} by ${esc(user || 'deleted user')} <span title="${esc(fmtDate(at))}">${fmtRel(at)}</span>`;
   const reasonLine = t => t ? `<br><span class="muted">${esc(t)}</span>` : '';
   const when = s => s ? `<span title="${esc(fmtDate(s))}">${fmtRel(s)}</span>` : '<span class="muted">never</span>';
+  const noteField = id => `<div class="field mt-16"><label for="${id}">Note or reason <span class="muted">(optional)</span></label><textarea class="input" id="${id}" rows="2" maxlength="500" placeholder="Why this is acknowledged or intended"></textarea></div>`;
+  const findingsWord = n => n === 1 ? 'finding' : 'findings';
 
   function stats(c) {
     const cards = [
@@ -45,9 +54,12 @@
       const d = await API.get('/api/exposure/findings?' + q.toString());
       findings = d.findings;
       stats(d.counts);
-      if (!findings.length) { box.innerHTML = '<div class="empty"><i class="fa-solid fa-shield-halved"></i>No findings match. Findings appear after a scan that includes at least one external node.</div>'; return; }
-      box.innerHTML = '<div class="table-wrap"><table class="grid"><thead><tr><th>Severity</th><th>Endpoint</th><th>Finding</th><th>Open from outside</th><th>Service</th><th>First seen</th><th>Last seen</th><th>State</th><th></th></tr></thead><tbody>'
+      const visible = new Set(findings.map(f => f.id));
+      [...selected].forEach(id => { if (!visible.has(id)) selected.delete(id); });
+      if (!findings.length) { box.innerHTML = '<div class="empty"><i class="fa-solid fa-shield-halved"></i>No findings match. Findings appear after a scan that includes at least one external node.</div>'; syncSelection(); return; }
+      box.innerHTML = '<div class="table-wrap"><table class="grid ex-findings"><thead><tr>' + (canWrite ? '<th class="sel-col"><label class="sel-hit" title="Select all shown"><input type="checkbox" id="ex-sel-all" aria-label="Select all shown findings"></label></th>' : '') + '<th>Severity</th><th>Endpoint</th><th>Finding</th><th>Open from outside</th><th>Service</th><th>First seen</th><th>Last seen</th><th>State</th><th></th></tr></thead><tbody>'
         + findings.map(f => `<tr class="clickable" data-id="${f.id}">
+          ${canWrite ? `<td class="sel-col"><label class="sel-hit"><input type="checkbox" class="ex-sel" data-sel="${f.id}" aria-label="Select ${esc(f.ip)}:${f.port}"></label></td>` : ''}
           <td>${sevBadge(f.severity)}</td>
           <td><div class="mono" style="font-weight:600">${esc(f.ip)}:${f.port}</div><div class="cell-meta">${esc(f.label || '')}${f.subnet_name ? ' · ' + esc(f.subnet_name) : ''}</div></td>
           <td><div>${KIND[f.kind] || esc(f.kind)}</div><div style="margin-top:4px">${f.kind === 'internal_only' ? '' : confBadge(f.confidence)}</div></td>
@@ -56,10 +68,17 @@
           <td class="nowrap">${when(f.first_seen)}</td>
           <td class="nowrap">${when(f.last_seen)}</td>
           <td><span class="badge ${STATE[f.state]}">${esc(f.state)}</span>${f.state === 'accepted' && f.accepted_at ? `<div class="cell-meta">${byLine('accepted', f.accepted_by_name, f.accepted_at)}</div>` : ''}${f.acked_at && f.state === 'open' ? `<div class="cell-meta"><i class="fa-solid fa-eye"></i> ${byLine('acknowledged', f.acked_by_name, f.acked_at)}</div>` : ''}${f.resolved_at ? `<div class="cell-meta">resolved ${fmtRel(f.resolved_at)}</div>` : ''}</td>
-          <td style="text-align:right"><button class="btn btn-sm btn-ghost" data-open="${f.id}"><i class="fa-solid fa-magnifying-glass"></i> Evidence</button></td>
+          <td style="text-align:right"><button class="btn btn-sm btn-ghost btn-icon" data-open="${f.id}" title="Evidence" aria-label="Evidence for ${esc(f.ip)}:${f.port}"><i class="fa-solid fa-magnifying-glass"></i></button></td>
         </tr>`).join('') + '</tbody></table></div>';
       box.querySelectorAll('tr[data-id]').forEach(tr => { tr.onclick = () => openFinding(+tr.dataset.id); });
-    } catch (e) { box.innerHTML = `<div class="empty"><i class="fa-solid fa-lock"></i>${esc(e.message)}</div>`; }
+      box.querySelectorAll('.sel-hit').forEach(l => { l.onclick = e => e.stopPropagation(); });
+      box.querySelectorAll('.ex-sel').forEach(cb => {
+        cb.onchange = () => { if (cb.checked) selected.add(+cb.dataset.sel); else selected.delete(+cb.dataset.sel); syncSelection(); };
+      });
+      const all = document.getElementById('ex-sel-all');
+      if (all) all.onchange = () => { findings.forEach(f => { if (all.checked) selected.add(f.id); else selected.delete(f.id); }); syncSelection(); };
+      syncSelection();
+    } catch (e) { findings = []; clearSelection(); box.innerHTML = `<div class="empty"><i class="fa-solid fa-lock"></i>${esc(e.message)}</div>`; }
   }
 
   function evidenceTable(ev) {
@@ -105,7 +124,7 @@
       <div class="panel-title" style="margin-bottom:10px"><i class="fa-solid fa-table-cells"></i> Evidence from scan #${ev.job_id ?? '-'}<span class="muted mono" style="font-size:11px;margin-left:8px;text-transform:none">${esc(ev.scan_type || '')}${ev.version_detection === false ? ', no version detection' : ''} · ${ev.checked_at ? esc(fmtDate(ev.checked_at)) : ''}</span></div>
       ${evidenceTable(ev)}
       <div class="mt-16"><button class="btn btn-sm btn-ghost" id="fx-persp-btn"><i class="fa-solid fa-binoculars"></i> Node perspectives for ${esc(f.ip)}${canWrite ? ' and overrides' : ''}</button><div id="fx-persp" class="mt-16" style="display:none"></div></div>
-      ${canWrite && f.state !== 'resolved' && f.kind !== 'internal_only' ? `<div class="field mt-16"><label>Note or reason <span class="muted">(optional)</span></label><textarea class="input" id="fx-text" rows="2" maxlength="500" placeholder="Why this is acknowledged or intended"></textarea></div>` : ''}`;
+      ${canWrite && f.state !== 'resolved' && f.kind !== 'internal_only' ? noteField('fx-text') : ''}`;
     let foot = '<button class="btn btn-ghost" id="fx-close">Close</button>';
     if (canWrite && f.kind !== 'internal_only') {
       if (f.state === 'open') foot += `<button class="btn btn-ghost" id="fx-ack"><i class="fa-solid fa-eye"></i> Acknowledge</button><button class="btn btn-primary" id="fx-accept"><i class="fa-solid fa-check"></i> Accept as intended</button>`;
@@ -130,6 +149,103 @@
     act('#fx-accept', 'accept', 'reason');
     act('#fx-reopen', 'reopen', null);
   };
+
+  function syncSelection() {
+    const bar = document.getElementById('ex-bulk');
+    if (!bar) return;
+    const n = selected.size;
+    document.querySelectorAll('#ex-findings .ex-sel').forEach(cb => {
+      cb.checked = selected.has(+cb.dataset.sel);
+      cb.closest('tr').classList.toggle('is-selected', cb.checked);
+    });
+    const all = document.getElementById('ex-sel-all');
+    if (all) {
+      const shown = findings.filter(f => selected.has(f.id)).length;
+      all.checked = shown > 0 && shown === findings.length;
+      all.indeterminate = shown > 0 && shown < findings.length;
+    }
+    document.getElementById('ex-bulk-count').textContent = n;
+    document.getElementById('ex-bulk-noun').textContent = n === 1 ? 'finding selected' : 'findings selected';
+    bar.hidden = n === 0;
+    document.body.classList.toggle('has-bulk-bar', n > 0);
+  }
+
+  function clearSelection() { selected.clear(); syncSelection(); }
+
+  function bulkSkipReason(f, action) {
+    if (f.kind === 'internal_only') return 'internal_only';
+    if (f.state === 'resolved') return 'resolved';
+    if (f.state === 'accepted') return 'already_accepted';
+    if (action === 'acknowledge' && f.acked_at) return 'already_acknowledged';
+    return null;
+  }
+
+  const reasonSummary = counts => Object.entries(counts).sort((a, b) => b[1] - a[1]).map(([r, n]) => `${n} ${SKIP[r] || r.replace(/_/g, ' ')}`).join(', ');
+
+  const skipWhy = reasons => { const keys = Object.keys(reasons); return keys.length === 1 ? SKIP[keys[0]] || keys[0].replace(/_/g, ' ') : reasonSummary(reasons); };
+
+  function bulkSummary(action, updated, skipped, reasons) {
+    const head = `${updated} ${BULK[action].done}`;
+    return skipped ? `${head}, ${skipped} skipped (${skipWhy(reasons)})` : head;
+  }
+
+  function bulkModal(action) {
+    const a = BULK[action];
+    const ids = [...selected];
+    const byId = new Map(findings.map(f => [f.id, f]));
+    const preview = {};
+    ids.forEach(id => { const f = byId.get(id); const r = f ? bulkSkipReason(f, action) : 'not_found'; if (r) preview[r] = (preview[r] || 0) + 1; });
+    const skipN = Object.values(preview).reduce((x, y) => x + y, 0);
+    const doN = ids.length - skipN;
+    const body = `
+      <p class="bulk-lede">${doN ? `<b>${doN}</b> ${findingsWord(doN)} ${a.lede(doN)} The note is saved on each one, and each gets its own audit entry.` : `None of the selected findings can be ${a.done}.`}</p>
+      ${skipN ? `<p class="bulk-skip"><i class="fa-solid fa-forward"></i> ${skipN} of ${ids.length} selected will be skipped (${esc(skipWhy(preview))}).</p>` : ''}
+      ${noteField('bx-text')}`;
+    const foot = `<button class="btn btn-ghost" id="bx-cancel">Cancel</button><button class="btn btn-primary" id="bx-go"${doN ? '' : ' disabled'}><i class="fa-solid ${a.icon}"></i> ${esc(a.title(doN))}</button>`;
+    const m = Modal.open(`${a.verb}: ${ids.length} selected`, body, foot);
+    m.querySelector('#bx-cancel').onclick = () => Modal.close();
+    m.querySelector('#bx-go').onclick = async () => {
+      const go = m.querySelector('#bx-go');
+      go.disabled = true;
+      const note = m.querySelector('#bx-text').value.trim();
+      let updated = 0, skipped = 0;
+      const reasons = {};
+      try {
+        for (let i = 0; i < ids.length; i += BULK_MAX) {
+          const r = await API.post('/api/exposure/findings/bulk', { action, ids: ids.slice(i, i + BULK_MAX), note });
+          updated += r.updated; skipped += r.skipped;
+          Object.entries(r.skipped_reasons || {}).forEach(([k, v]) => { reasons[k] = (reasons[k] || 0) + v; });
+        }
+      } catch (e) {
+        toast(e.message, 'err');
+        if (updated || skipped) { Modal.close(); clearSelection(); loadFindings(); } else go.disabled = false;
+        return;
+      }
+      Modal.close();
+      toast(bulkSummary(action, updated, skipped, reasons), updated ? 'ok' : 'warn');
+      clearSelection();
+      loadFindings();
+    };
+  }
+
+  if (canWrite) {
+    const bar = el('div', 'bulk-bar');
+    bar.id = 'ex-bulk';
+    bar.hidden = true;
+    bar.setAttribute('role', 'region');
+    bar.setAttribute('aria-label', 'Bulk actions');
+    bar.innerHTML = `
+      <div class="bulk-count" aria-live="polite"><span class="bulk-num" id="ex-bulk-count">0</span><span id="ex-bulk-noun">findings selected</span></div>
+      <div class="bulk-actions">
+        <button class="btn btn-ghost" id="ex-bulk-ack"><i class="fa-solid fa-eye"></i> Acknowledge</button>
+        <button class="btn btn-primary" id="ex-bulk-accept"><i class="fa-solid fa-check"></i> Accept as intended</button>
+      </div>
+      <button class="btn btn-ghost btn-sm bulk-clear" id="ex-bulk-clear"><i class="fa-solid fa-xmark"></i> Clear</button>`;
+    document.body.appendChild(bar);
+    bar.querySelector('#ex-bulk-ack').onclick = () => bulkModal('acknowledge');
+    bar.querySelector('#ex-bulk-accept').onclick = () => bulkModal('accept');
+    bar.querySelector('#ex-bulk-clear').onclick = clearSelection;
+  }
 
   let subnets = [];
   async function loadSubnets() {
@@ -222,10 +338,11 @@
   function show(tab) {
     document.querySelectorAll('#ex-tabs .tab').forEach(t => t.classList.toggle('active', t.dataset.tab === tab));
     document.querySelectorAll('#exposure-page [data-panel]').forEach(p => { p.style.display = p.dataset.panel === tab ? '' : 'none'; });
+    if (tab !== 'findings') clearSelection();
     loaders[tab]();
   }
   document.querySelectorAll('#ex-tabs .tab').forEach(t => { t.onclick = () => show(t.dataset.tab); });
-  ['ex-state', 'ex-sev', 'ex-kind', 'ex-subnet'].forEach(id => { document.getElementById(id).onchange = loadFindings; });
+  ['ex-state', 'ex-sev', 'ex-kind', 'ex-subnet'].forEach(id => { document.getElementById(id).onchange = () => { clearSelection(); loadFindings(); }; });
   document.getElementById('ex-refresh').onclick = () => show(document.querySelector('#ex-tabs .tab.active').dataset.tab);
   const addBtn = document.getElementById('ex-add-rule'); if (addBtn) addBtn.onclick = () => ruleModal(null);
 
