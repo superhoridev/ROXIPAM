@@ -12,6 +12,8 @@ declare(strict_types=1);
 require dirname(__DIR__) . '/bootstrap.php';
 
 use App\Deploy\Deployer;
+use App\Support\Database;
+use App\Support\Tenant;
 
 $id = (int) ($argv[1] ?? 0);
 if ($id <= 0) {
@@ -29,6 +31,10 @@ if ($fh) {
 $input = json_decode($raw, true);
 unset($raw);
 $input = is_array($input) ? $input : [];
+$tenant = Tenant::system(static fn () => Database::scalar('SELECT tenant_id FROM scanner_deploys WHERE id = ?', [$id]));
+if ($tenant !== null) {
+    Tenant::set((int) $tenant);
+}
 $requireHostKey = isset($input['require_host_key']) && is_string($input['require_host_key']) ? $input['require_host_key'] : null;
 $ok = (new Deployer($id, is_array($input['secrets'] ?? null) ? $input['secrets'] : [], $requireHostKey))->run();
 exit($ok ? 0 : 1);

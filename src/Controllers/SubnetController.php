@@ -60,7 +60,7 @@ final class SubnetController
 
         try {
             $res = Database::run(
-                'INSERT INTO subnets (name, cidr, description, vlan_id) VALUES (?, ?, ?, ?)',
+                'INSERT INTO subnets (tenant_id, name, cidr, description, vlan_id) VALUES (@tenant, ?, ?, ?, ?)',
                 [$name, $cidr, $description ?: '', $vlanId ?: null]
             );
             $newId = $res->lastInsertRowid;
@@ -69,7 +69,7 @@ final class SubnetController
                 $ips = IpUtils::expandCidr($cidr);
                 Database::transaction(function () use ($ips, $newId) {
                     foreach ($ips as $ip) {
-                        Database::run('INSERT IGNORE INTO ip_addresses (subnet_id, ip) VALUES (?, ?)', [$newId, $ip]);
+                        Database::run('INSERT IGNORE INTO ip_addresses (tenant_id, subnet_id, ip) VALUES (@tenant, ?, ?)', [$newId, $ip]);
                     }
                 });
             }

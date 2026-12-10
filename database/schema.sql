@@ -1,42 +1,79 @@
 SET NAMES utf8mb4;
 SET FOREIGN_KEY_CHECKS = 0;
 
+CREATE TABLE IF NOT EXISTS tenants (
+    id              INT AUTO_INCREMENT PRIMARY KEY,
+    slug            VARCHAR(64)  NOT NULL,
+    name            VARCHAR(191) NOT NULL,
+    is_default      TINYINT(1)   NOT NULL DEFAULT 0,
+    status          VARCHAR(16)  NOT NULL DEFAULT 'active',
+    scan_any_target TINYINT(1)   NOT NULL DEFAULT 0,
+    created_by      INT          NULL,
+    created_at      DATETIME     NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    UNIQUE KEY uniq_tenant_slug (slug)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+CREATE TABLE IF NOT EXISTS tenant_settings (
+    tenant_id INT          NOT NULL,
+    `key`     VARCHAR(191) NOT NULL,
+    value     TEXT         NOT NULL,
+    PRIMARY KEY (tenant_id, `key`),
+    CONSTRAINT fk_tsettings_tenant FOREIGN KEY (tenant_id)
+        REFERENCES tenants(id) ON DELETE CASCADE
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
 CREATE TABLE IF NOT EXISTS ip_groups (
     id          INT AUTO_INCREMENT PRIMARY KEY,
-    name        VARCHAR(191) NOT NULL UNIQUE,
+    tenant_id   INT NOT NULL,
+    name        VARCHAR(191) NOT NULL,
     color       VARCHAR(32)  DEFAULT '#6c63ff',
     description TEXT,
-    created_at  DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP
+    created_at  DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    UNIQUE KEY uniq_group_tenant_name (tenant_id, name),
+    UNIQUE KEY uniq_ip_groups_tenant_id (tenant_id, id),
+    CONSTRAINT fk_ip_groups_tenant FOREIGN KEY (tenant_id)
+        REFERENCES tenants(id)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
 CREATE TABLE IF NOT EXISTS users (
     id            INT AUTO_INCREMENT PRIMARY KEY,
+    tenant_id     INT NOT NULL,
     username      VARCHAR(191) NOT NULL UNIQUE,
     password_hash VARCHAR(255) NOT NULL,
     role          VARCHAR(32)  NOT NULL DEFAULT 'viewer',
+    is_super_admin TINYINT(1) NOT NULL DEFAULT 0,
     email         VARCHAR(191) NULL,
     group_id      INT NULL,
     created_at    DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
     last_login_at DATETIME NULL,
+    UNIQUE KEY uniq_users_tenant_id (tenant_id, id),
+    CONSTRAINT fk_users_tenant FOREIGN KEY (tenant_id)
+        REFERENCES tenants(id),
     CONSTRAINT fk_users_group FOREIGN KEY (group_id)
         REFERENCES ip_groups(id) ON DELETE SET NULL
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
 CREATE TABLE IF NOT EXISTS subnets (
     id           INT AUTO_INCREMENT PRIMARY KEY,
+    tenant_id    INT NOT NULL,
     name         VARCHAR(191) NOT NULL,
-    cidr         VARCHAR(191) NOT NULL UNIQUE,
+    cidr         VARCHAR(191) NOT NULL,
     description  TEXT,
     vlan_id      INT NULL,
     created_at   DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
     last_scan_at DATETIME NULL,
     auto_scan_nodes       TEXT NULL,
     auto_scan_external    TINYINT(1) NOT NULL DEFAULT 0,
-    last_external_scan_at DATETIME NULL
+    last_external_scan_at DATETIME NULL,
+    UNIQUE KEY uniq_subnet_tenant_cidr (tenant_id, cidr),
+    UNIQUE KEY uniq_subnets_tenant_id (tenant_id, id),
+    CONSTRAINT fk_subnets_tenant FOREIGN KEY (tenant_id)
+        REFERENCES tenants(id)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
 CREATE TABLE IF NOT EXISTS ip_addresses (
     id               INT AUTO_INCREMENT PRIMARY KEY,
+    tenant_id        INT NOT NULL,
     subnet_id        INT NOT NULL,
     ip               VARCHAR(45) NOT NULL,
     hostname         VARCHAR(255) DEFAULT '',
@@ -52,12 +89,16 @@ CREATE TABLE IF NOT EXISTS ip_addresses (
     vname            VARCHAR(255) NULL,
     vserver          VARCHAR(191) NULL,
     UNIQUE KEY uniq_subnet_ip (subnet_id, ip),
-    CONSTRAINT fk_ip_subnet FOREIGN KEY (subnet_id)
-        REFERENCES subnets(id) ON DELETE CASCADE
+    UNIQUE KEY uniq_ip_addresses_tenant_id (tenant_id, id),
+    KEY idx_ip_t_subnet (tenant_id, subnet_id),
+    KEY idx_ip_tenant_ip (tenant_id, ip),
+    CONSTRAINT fk_ip_subnet_t FOREIGN KEY (tenant_id, subnet_id)
+        REFERENCES subnets(tenant_id, id) ON DELETE CASCADE ON UPDATE CASCADE
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
 CREATE TABLE IF NOT EXISTS scan_jobs (
     id            INT AUTO_INCREMENT PRIMARY KEY,
+    tenant_id     INT NOT NULL,
     target        VARCHAR(191) NOT NULL,
     scan_type     VARCHAR(32)  NOT NULL DEFAULT 'quick',
     status        VARCHAR(32)  NOT NULL DEFAULT 'pending',
@@ -69,6 +110,10 @@ CREATE TABLE IF NOT EXISTS scan_jobs (
     error_message TEXT,
     scan_params    TEXT NULL,
     result_summary MEDIUMTEXT NULL,
+    UNIQUE KEY uniq_scan_jobs_tenant_id (tenant_id, id),
+    KEY idx_scan_tenant_status (tenant_id, status),
+    CONSTRAINT fk_scan_jobs_tenant FOREIGN KEY (tenant_id)
+        REFERENCES tenants(id),
     CONSTRAINT fk_scan_user FOREIGN KEY (created_by)
         REFERENCES users(id) ON DELETE SET NULL
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
@@ -80,27 +125,35 @@ CREATE TABLE IF NOT EXISTS settings (
 
 CREATE TABLE IF NOT EXISTS ip_group_members (
     id       INT AUTO_INCREMENT PRIMARY KEY,
+    tenant_id INT NOT NULL,
     group_id INT NOT NULL,
     ip_id    INT NOT NULL,
     UNIQUE KEY uniq_group_ip (group_id, ip_id),
-    CONSTRAINT fk_igm_group FOREIGN KEY (group_id)
-        REFERENCES ip_groups(id) ON DELETE CASCADE,
-    CONSTRAINT fk_igm_ip FOREIGN KEY (ip_id)
-        REFERENCES ip_addresses(id) ON DELETE CASCADE
+    KEY idx_igm_t_group (tenant_id, group_id),
+    KEY idx_igm_t_ip (tenant_id, ip_id),
+    CONSTRAINT fk_igm_group_t FOREIGN KEY (tenant_id, group_id)
+        REFERENCES ip_groups(tenant_id, id) ON DELETE CASCADE ON UPDATE CASCADE,
+    CONSTRAINT fk_igm_ip_t FOREIGN KEY (tenant_id, ip_id)
+        REFERENCES ip_addresses(tenant_id, id) ON DELETE CASCADE ON UPDATE CASCADE
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
 CREATE TABLE IF NOT EXISTS audit_log (
     id         INT AUTO_INCREMENT PRIMARY KEY,
+    tenant_id  INT NULL,
     user_id    INT NULL,
     username   VARCHAR(191) NOT NULL DEFAULT 'system',
     action     VARCHAR(128) NOT NULL,
     target     VARCHAR(255) NOT NULL DEFAULT '',
     details    TEXT,
-    created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP
+    created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    KEY idx_audit_tenant_created (tenant_id, created_at),
+    CONSTRAINT fk_audit_log_tenant FOREIGN KEY (tenant_id)
+        REFERENCES tenants(id)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
 CREATE TABLE IF NOT EXISTS ip_history (
     id         INT AUTO_INCREMENT PRIMARY KEY,
+    tenant_id  INT NOT NULL,
     ip_id      INT NOT NULL,
     old_status VARCHAR(32) NULL,
     new_status VARCHAR(32) NOT NULL,
@@ -109,12 +162,15 @@ CREATE TABLE IF NOT EXISTS ip_history (
     changed_by VARCHAR(191) DEFAULT 'scanner',
     details    TEXT,
     created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
-    CONSTRAINT fk_history_ip FOREIGN KEY (ip_id)
-        REFERENCES ip_addresses(id) ON DELETE CASCADE
+    KEY idx_history_t_ip (tenant_id, ip_id),
+    KEY idx_history_tenant_created (tenant_id, created_at),
+    CONSTRAINT fk_history_ip_t FOREIGN KEY (tenant_id, ip_id)
+        REFERENCES ip_addresses(tenant_id, id) ON DELETE CASCADE ON UPDATE CASCADE
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
 CREATE TABLE IF NOT EXISTS notifications (
     id         INT AUTO_INCREMENT PRIMARY KEY,
+    tenant_id  INT NOT NULL,
     type       VARCHAR(64)  NOT NULL,
     title      VARCHAR(255) NOT NULL,
     message    TEXT,
@@ -129,11 +185,16 @@ CREATE TABLE IF NOT EXISTS notifications (
     flaps      INT NOT NULL DEFAULT 0,
     dismissed  TINYINT NOT NULL DEFAULT 0,
     created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
-    last_event_at DATETIME NULL
+    last_event_at DATETIME NULL,
+    KEY idx_notif_tenant_group (tenant_id, group_key),
+    KEY idx_notif_tenant_occ (tenant_id, occurrence_id, last_event_at),
+    CONSTRAINT fk_notifications_tenant FOREIGN KEY (tenant_id)
+        REFERENCES tenants(id)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
 CREATE TABLE IF NOT EXISTS notification_groups (
     occurrence_id INT PRIMARY KEY,
+    tenant_id   INT NOT NULL,
     group_key   VARCHAR(191) NOT NULL,
     head_id     INT NOT NULL,
     items       INT NOT NULL,
@@ -149,68 +210,92 @@ CREATE TABLE IF NOT EXISTS notification_groups (
     subject_min VARCHAR(191) NULL,
     subject_max VARCHAR(191) NULL,
     INDEX idx_ngroups_last (last_at, head_id),
-    INDEX idx_ngroups_unread (unread, unread_rank)
+    INDEX idx_ngroups_unread (unread, unread_rank),
+    KEY idx_ngroups_tenant_last (tenant_id, last_at, head_id),
+    KEY idx_ngroups_tenant_unread (tenant_id, unread, unread_rank),
+    CONSTRAINT fk_notification_groups_tenant FOREIGN KEY (tenant_id)
+        REFERENCES tenants(id)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
 CREATE TABLE IF NOT EXISTS api_keys (
     id         INT AUTO_INCREMENT PRIMARY KEY,
+    tenant_id  INT NOT NULL,
     name       VARCHAR(191) NOT NULL,
     key_hash   VARCHAR(191) NOT NULL UNIQUE,
     prefix     VARCHAR(64)  NOT NULL,
     user_id    INT NOT NULL,
     last_used  DATETIME NULL,
     created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
-    CONSTRAINT fk_apikey_user FOREIGN KEY (user_id)
-        REFERENCES users(id) ON DELETE CASCADE
+    KEY idx_apikey_t_user (tenant_id, user_id),
+    KEY fk_apikey_user (user_id),
+    CONSTRAINT fk_apikey_user_t FOREIGN KEY (tenant_id, user_id)
+        REFERENCES users(tenant_id, id) ON DELETE CASCADE ON UPDATE CASCADE
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
 CREATE TABLE IF NOT EXISTS tags (
     id    INT AUTO_INCREMENT PRIMARY KEY,
-    name  VARCHAR(191) NOT NULL UNIQUE,
-    color VARCHAR(32) DEFAULT '#6c63ff'
+    tenant_id INT NOT NULL,
+    name  VARCHAR(191) NOT NULL,
+    color VARCHAR(32) DEFAULT '#6c63ff',
+    UNIQUE KEY uniq_tag_tenant_name (tenant_id, name),
+    UNIQUE KEY uniq_tags_tenant_id (tenant_id, id),
+    CONSTRAINT fk_tags_tenant FOREIGN KEY (tenant_id)
+        REFERENCES tenants(id)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
 CREATE TABLE IF NOT EXISTS ip_tags (
     id     INT AUTO_INCREMENT PRIMARY KEY,
+    tenant_id INT NOT NULL,
     ip_id  INT NOT NULL,
     tag_id INT NOT NULL,
     UNIQUE KEY uniq_ip_tag (ip_id, tag_id),
-    CONSTRAINT fk_iptag_ip FOREIGN KEY (ip_id)
-        REFERENCES ip_addresses(id) ON DELETE CASCADE,
-    CONSTRAINT fk_iptag_tag FOREIGN KEY (tag_id)
-        REFERENCES tags(id) ON DELETE CASCADE
+    KEY idx_iptag_t_ip (tenant_id, ip_id),
+    KEY idx_iptag_t_tag (tenant_id, tag_id),
+    CONSTRAINT fk_iptag_ip_t FOREIGN KEY (tenant_id, ip_id)
+        REFERENCES ip_addresses(tenant_id, id) ON DELETE CASCADE ON UPDATE CASCADE,
+    CONSTRAINT fk_iptag_tag_t FOREIGN KEY (tenant_id, tag_id)
+        REFERENCES tags(tenant_id, id) ON DELETE CASCADE ON UPDATE CASCADE
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
 CREATE TABLE IF NOT EXISTS ping_targets (
     id          INT AUTO_INCREMENT PRIMARY KEY,
+    tenant_id   INT NOT NULL,
     ip_id       INT NOT NULL UNIQUE,
     enabled     TINYINT NOT NULL DEFAULT 1,
     interval_ms INT NOT NULL DEFAULT 60000,
     created_at  DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
-    CONSTRAINT fk_pingtarget_ip FOREIGN KEY (ip_id)
-        REFERENCES ip_addresses(id) ON DELETE CASCADE
+    KEY idx_pingtarget_t_ip (tenant_id, ip_id),
+    CONSTRAINT fk_pingtarget_ip_t FOREIGN KEY (tenant_id, ip_id)
+        REFERENCES ip_addresses(tenant_id, id) ON DELETE CASCADE ON UPDATE CASCADE
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
 CREATE TABLE IF NOT EXISTS ping_history (
     id         INT AUTO_INCREMENT PRIMARY KEY,
+    tenant_id  INT NOT NULL,
     ip_id      INT NOT NULL,
     latency    INT NULL,
     reachable  TINYINT NOT NULL DEFAULT 0,
     checked_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
-    CONSTRAINT fk_pinghist_ip FOREIGN KEY (ip_id)
-        REFERENCES ip_addresses(id) ON DELETE CASCADE
+    KEY idx_pinghist_t_ip (tenant_id, ip_id),
+    CONSTRAINT fk_pinghist_ip_t FOREIGN KEY (tenant_id, ip_id)
+        REFERENCES ip_addresses(tenant_id, id) ON DELETE CASCADE ON UPDATE CASCADE
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
 CREATE TABLE IF NOT EXISTS custom_ports (
     id         INT AUTO_INCREMENT PRIMARY KEY,
-    port       VARCHAR(32) NOT NULL UNIQUE,
+    tenant_id  INT NOT NULL,
+    port       VARCHAR(32) NOT NULL,
     service    VARCHAR(128) NOT NULL,
     product    VARCHAR(191) NOT NULL,
-    created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP
+    created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    UNIQUE KEY uniq_port_tenant_port (tenant_id, port),
+    CONSTRAINT fk_custom_ports_tenant FOREIGN KEY (tenant_id)
+        REFERENCES tenants(id)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
 CREATE TABLE IF NOT EXISTS virtualizor_servers (
     id                INT AUTO_INCREMENT PRIMARY KEY,
+    tenant_id         INT NOT NULL,
     source            VARCHAR(8)   NOT NULL DEFAULT 'ui',
     env_slot          INT          NULL,
     name              VARCHAR(191) NOT NULL,
@@ -226,11 +311,15 @@ CREATE TABLE IF NOT EXISTS virtualizor_servers (
     last_success_at   DATETIME     NULL,
     failing_since     DATETIME     NULL,
     vps_count         INT          NULL,
-    UNIQUE KEY uniq_virt_env_slot (env_slot)
+    UNIQUE KEY uniq_virt_env_slot (env_slot),
+    UNIQUE KEY uniq_virtualizor_servers_tenant_id (tenant_id, id),
+    CONSTRAINT fk_virtualizor_servers_tenant FOREIGN KEY (tenant_id)
+        REFERENCES tenants(id)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
 CREATE TABLE IF NOT EXISTS virtualizor_vps (
     id                 INT AUTO_INCREMENT PRIMARY KEY,
+    tenant_id          INT NOT NULL,
     server_id          INT          NOT NULL,
     vpsid              VARCHAR(32)  NOT NULL,
     vps_name           VARCHAR(64)  NULL,
@@ -264,8 +353,9 @@ CREATE TABLE IF NOT EXISTS virtualizor_vps (
     removed_at         DATETIME     NULL,
     UNIQUE KEY uniq_virt_vps (server_id, vpsid),
     KEY idx_virt_vps_state (state),
-    CONSTRAINT fk_virt_vps_server FOREIGN KEY (server_id)
-        REFERENCES virtualizor_servers(id) ON DELETE CASCADE
+    KEY idx_virt_vps_t_server (tenant_id, server_id),
+    CONSTRAINT fk_virt_vps_server_t FOREIGN KEY (tenant_id, server_id)
+        REFERENCES virtualizor_servers(tenant_id, id) ON DELETE CASCADE ON UPDATE CASCADE
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
 CREATE INDEX idx_ip_subnet          ON ip_addresses(subnet_id);
@@ -291,32 +381,43 @@ CREATE INDEX idx_ip_tags_tag        ON ip_tags(tag_id);
 
 CREATE TABLE IF NOT EXISTS domains (
     id          INT AUTO_INCREMENT PRIMARY KEY,
+    tenant_id   INT NOT NULL,
     domain      VARCHAR(191) NOT NULL,
     is_primary  TINYINT(1) NOT NULL DEFAULT 0,
     created_at  DATETIME DEFAULT CURRENT_TIMESTAMP,
-    UNIQUE KEY uniq_domain (domain)
+    UNIQUE KEY uniq_domain (domain),
+    KEY idx_domain_tenant (tenant_id),
+    CONSTRAINT fk_domains_tenant FOREIGN KEY (tenant_id)
+        REFERENCES tenants(id)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
 CREATE TABLE IF NOT EXISTS roles (
     id          INT AUTO_INCREMENT PRIMARY KEY,
+    tenant_id   INT NOT NULL,
     name        VARCHAR(64) NOT NULL,
     label       VARCHAR(128) NOT NULL,
     is_system   TINYINT(1) NOT NULL DEFAULT 0,
     created_at  DATETIME DEFAULT CURRENT_TIMESTAMP,
-    UNIQUE KEY uniq_role_name (name)
+    UNIQUE KEY uniq_role_tenant_name (tenant_id, name),
+    CONSTRAINT fk_roles_tenant FOREIGN KEY (tenant_id)
+        REFERENCES tenants(id)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
 CREATE TABLE IF NOT EXISTS role_permissions (
     id          INT AUTO_INCREMENT PRIMARY KEY,
+    tenant_id   INT NOT NULL,
     role        VARCHAR(64) NOT NULL,
     resource    VARCHAR(64) NOT NULL,
     action      VARCHAR(16) NOT NULL,
     allowed     TINYINT(1) NOT NULL DEFAULT 0,
-    UNIQUE KEY uniq_role_res_act (role, resource, action)
+    UNIQUE KEY uniq_roleperm_tenant (tenant_id, role, resource, action),
+    CONSTRAINT fk_role_permissions_tenant FOREIGN KEY (tenant_id)
+        REFERENCES tenants(id)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
 CREATE TABLE IF NOT EXISTS scanner_nodes (
     id                INT AUTO_INCREMENT PRIMARY KEY,
+    tenant_id         INT NOT NULL,
     name              VARCHAR(64)  NOT NULL,
     is_local          TINYINT(1)   NOT NULL DEFAULT 0,
     token_hash        CHAR(64)     NULL,
@@ -347,15 +448,17 @@ CREATE TABLE IF NOT EXISTS scanner_nodes (
     network           TEXT         NULL,
     network_at        DATETIME     NULL,
     public_addresses  TEXT         NULL,
-    UNIQUE KEY uniq_scanner_name (name),
+    UNIQUE KEY uniq_scanner_tenant_name (tenant_id, name),
     UNIQUE KEY uniq_scanner_token (token_hash),
-    UNIQUE KEY uniq_scanner_pending_token (pending_token_hash)
+    UNIQUE KEY uniq_scanner_pending_token (pending_token_hash),
+    UNIQUE KEY uniq_scanner_nodes_tenant_id (tenant_id, id),
+    CONSTRAINT fk_scanner_nodes_tenant FOREIGN KEY (tenant_id)
+        REFERENCES tenants(id)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
-
-INSERT IGNORE INTO scanner_nodes (name, is_local, kind) VALUES ('local', 1, 'internal');
 
 CREATE TABLE IF NOT EXISTS scan_assignments (
     id           INT AUTO_INCREMENT PRIMARY KEY,
+    tenant_id    INT NOT NULL,
     job_id       INT NOT NULL,
     node_id      INT NOT NULL,
     status       VARCHAR(16)  NOT NULL DEFAULT 'pending',
@@ -372,14 +475,17 @@ CREATE TABLE IF NOT EXISTS scan_assignments (
     UNIQUE KEY uniq_assignment_job_node (job_id, node_id),
     KEY idx_assignment_node_status (node_id, status),
     KEY idx_assignment_status (status),
-    CONSTRAINT fk_assignment_job FOREIGN KEY (job_id)
-        REFERENCES scan_jobs(id) ON DELETE CASCADE,
+    UNIQUE KEY uniq_scan_assignments_tenant_id (tenant_id, id),
+    KEY idx_assignment_t_job (tenant_id, job_id),
+    CONSTRAINT fk_assignment_job_t FOREIGN KEY (tenant_id, job_id)
+        REFERENCES scan_jobs(tenant_id, id) ON DELETE CASCADE ON UPDATE CASCADE,
     CONSTRAINT fk_assignment_node FOREIGN KEY (node_id)
         REFERENCES scanner_nodes(id) ON DELETE CASCADE
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
 CREATE TABLE IF NOT EXISTS scan_observations (
     id            INT AUTO_INCREMENT PRIMARY KEY,
+    tenant_id     INT NOT NULL,
     job_id        INT NOT NULL,
     assignment_id INT NOT NULL,
     node_id       INT NOT NULL,
@@ -394,16 +500,19 @@ CREATE TABLE IF NOT EXISTS scan_observations (
     observed_at   DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
     UNIQUE KEY uniq_observation (assignment_id, ip),
     KEY idx_observation_job_ip (job_id, ip),
-    CONSTRAINT fk_observation_job FOREIGN KEY (job_id)
-        REFERENCES scan_jobs(id) ON DELETE CASCADE,
-    CONSTRAINT fk_observation_assignment FOREIGN KEY (assignment_id)
-        REFERENCES scan_assignments(id) ON DELETE CASCADE,
+    KEY idx_observation_t_assignment (tenant_id, assignment_id),
+    KEY idx_observation_t_job (tenant_id, job_id),
+    CONSTRAINT fk_observation_job_t FOREIGN KEY (tenant_id, job_id)
+        REFERENCES scan_jobs(tenant_id, id) ON DELETE CASCADE ON UPDATE CASCADE,
+    CONSTRAINT fk_observation_assignment_t FOREIGN KEY (tenant_id, assignment_id)
+        REFERENCES scan_assignments(tenant_id, id) ON DELETE CASCADE ON UPDATE CASCADE,
     CONSTRAINT fk_observation_node FOREIGN KEY (node_id)
         REFERENCES scanner_nodes(id) ON DELETE CASCADE
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
 CREATE TABLE IF NOT EXISTS scanner_deploys (
     id            INT AUTO_INCREMENT PRIMARY KEY,
+    tenant_id     INT NOT NULL,
     node_id       INT NOT NULL,
     method        VARCHAR(16)  NOT NULL,
     host          VARCHAR(255) NOT NULL,
@@ -429,39 +538,48 @@ CREATE TABLE IF NOT EXISTS scanner_deploys (
     updated_at    DATETIME     NOT NULL DEFAULT CURRENT_TIMESTAMP,
     KEY idx_deploy_node (node_id, id),
     KEY idx_deploy_status (status),
-    CONSTRAINT fk_deploy_node FOREIGN KEY (node_id)
-        REFERENCES scanner_nodes(id) ON DELETE CASCADE
+    KEY idx_deploy_t_node (tenant_id, node_id),
+    CONSTRAINT fk_deploy_node_t FOREIGN KEY (tenant_id, node_id)
+        REFERENCES scanner_nodes(tenant_id, id) ON DELETE CASCADE ON UPDATE CASCADE
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
 SET FOREIGN_KEY_CHECKS = 1;
 
 CREATE TABLE IF NOT EXISTS scanner_perspectives (
+    tenant_id   INT NOT NULL,
     node_id     INT NOT NULL,
     subnet_id   INT NOT NULL,
     perspective VARCHAR(8) NOT NULL,
     updated_by  INT NULL,
     updated_at  DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
     PRIMARY KEY (node_id, subnet_id),
+    KEY idx_perspective_t_subnet (tenant_id, subnet_id),
+    KEY fk_perspective_subnet (subnet_id),
     CONSTRAINT fk_perspective_node FOREIGN KEY (node_id)
         REFERENCES scanner_nodes(id) ON DELETE CASCADE,
-    CONSTRAINT fk_perspective_subnet FOREIGN KEY (subnet_id)
-        REFERENCES subnets(id) ON DELETE CASCADE
+    CONSTRAINT fk_perspective_subnet_t FOREIGN KEY (tenant_id, subnet_id)
+        REFERENCES subnets(tenant_id, id) ON DELETE CASCADE ON UPDATE CASCADE
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
 CREATE TABLE IF NOT EXISTS scanner_ip_perspectives (
+    tenant_id   INT NOT NULL,
     node_id     INT NOT NULL,
     ip          VARCHAR(45) NOT NULL,
     perspective VARCHAR(8) NOT NULL,
     updated_by  INT NULL,
     updated_at  DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
-    PRIMARY KEY (node_id, ip),
+    PRIMARY KEY (tenant_id, node_id, ip),
     KEY idx_ip_perspective_ip (ip),
+    KEY idx_ip_perspective_node (node_id),
+    CONSTRAINT fk_scanner_ip_perspectives_tenant FOREIGN KEY (tenant_id)
+        REFERENCES tenants(id),
     CONSTRAINT fk_ip_perspective_node FOREIGN KEY (node_id)
         REFERENCES scanner_nodes(id) ON DELETE CASCADE
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
 CREATE TABLE IF NOT EXISTS exposure_rules (
     id         INT AUTO_INCREMENT PRIMARY KEY,
+    tenant_id  INT NOT NULL,
     scope      VARCHAR(8)   NOT NULL DEFAULT 'global',
     subnet_id  INT          NULL,
     ip         VARCHAR(45)  NULL,
@@ -475,12 +593,17 @@ CREATE TABLE IF NOT EXISTS exposure_rules (
     created_at DATETIME     NOT NULL DEFAULT CURRENT_TIMESTAMP,
     KEY idx_rule_scope (scope, subnet_id),
     KEY idx_rule_ip (ip),
-    CONSTRAINT fk_rule_subnet FOREIGN KEY (subnet_id)
-        REFERENCES subnets(id) ON DELETE CASCADE
+    KEY idx_rule_t_subnet (tenant_id, subnet_id),
+    KEY fk_rule_subnet (subnet_id),
+    CONSTRAINT fk_exposure_rules_tenant FOREIGN KEY (tenant_id)
+        REFERENCES tenants(id),
+    CONSTRAINT fk_rule_subnet_t FOREIGN KEY (tenant_id, subnet_id)
+        REFERENCES subnets(tenant_id, id) ON DELETE CASCADE ON UPDATE CASCADE
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
 CREATE TABLE IF NOT EXISTS exposure_findings (
     id            INT AUTO_INCREMENT PRIMARY KEY,
+    tenant_id     INT NOT NULL,
     ip            VARCHAR(45)  NOT NULL,
     proto         VARCHAR(4)   NOT NULL DEFAULT 'tcp',
     port          INT          NOT NULL,
@@ -507,14 +630,18 @@ CREATE TABLE IF NOT EXISTS exposure_findings (
     accept_reason VARCHAR(500) NULL,
     accepted_fps  TEXT         NULL,
     notified_at   DATETIME     NULL,
-    UNIQUE KEY uniq_finding (ip, proto, port, kind),
+    UNIQUE KEY uniq_finding_tenant (tenant_id, ip, proto, port, kind),
     KEY idx_finding_state (state, severity),
     KEY idx_finding_subnet (subnet_id),
+    KEY idx_finding_tenant_state (tenant_id, state, severity),
+    CONSTRAINT fk_exposure_findings_tenant FOREIGN KEY (tenant_id)
+        REFERENCES tenants(id),
     CONSTRAINT fk_finding_subnet FOREIGN KEY (subnet_id)
         REFERENCES subnets(id) ON DELETE SET NULL
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
 CREATE TABLE IF NOT EXISTS exposure_ports (
+    tenant_id  INT NOT NULL,
     ip         VARCHAR(45) NOT NULL,
     proto      VARCHAR(4)  NOT NULL DEFAULT 'tcp',
     port       INT         NOT NULL,
@@ -522,14 +649,20 @@ CREATE TABLE IF NOT EXISTS exposure_ports (
     ext_nodes  TEXT        NULL,
     checked_at DATETIME    NOT NULL,
     job_id     INT         NULL,
-    PRIMARY KEY (ip, proto, port)
+    PRIMARY KEY (tenant_id, ip, proto, port),
+    CONSTRAINT fk_exposure_ports_tenant FOREIGN KEY (tenant_id)
+        REFERENCES tenants(id)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
 CREATE TABLE IF NOT EXISTS exposure_hosts (
-    ip               VARCHAR(45) NOT NULL PRIMARY KEY,
+    tenant_id        INT NOT NULL,
+    ip               VARCHAR(45) NOT NULL,
     covered          TEXT        NULL,
     last_external_at DATETIME    NULL,
-    last_job_id      INT         NULL
+    last_job_id      INT         NULL,
+    PRIMARY KEY (tenant_id, ip),
+    CONSTRAINT fk_exposure_hosts_tenant FOREIGN KEY (tenant_id)
+        REFERENCES tenants(id)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
 CREATE TABLE IF NOT EXISTS schema_meta (

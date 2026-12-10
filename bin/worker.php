@@ -14,6 +14,8 @@ use App\Support\IpUtils;
 use App\Support\Migrator;
 use App\Support\Settings;
 use App\Support\Setup;
+use App\Support\SystemSettings;
+use App\Support\Tenant;
 
 $poll = max(2, (int) env('WORKER_POLL_SECONDS', 5));
 $stuckTimeoutMin = max(1, (int) env('STUCK_SCAN_TIMEOUT_MIN', 30));
@@ -52,6 +54,7 @@ while ($running) {
         break;
     }
     try {
+        Tenant::enterDefault();
         reapChildren($children, $canFork);
         heartbeatLocalNode($localCapabilities);
         recoverStuckScans($stuckTimeoutMin, $children);
@@ -167,7 +170,7 @@ function enqueueAutoScans(): void
         }
         echo "[Worker] Auto-scan enqueued for {$subnet['cidr']} ({$subnet['name']})\n";
         Database::run(
-            'INSERT INTO scan_jobs (target, scan_type, created_by) VALUES (?, ?, NULL)',
+            'INSERT INTO scan_jobs (tenant_id, target, scan_type, created_by) VALUES (@tenant, ?, ?, NULL)',
             [$subnet['cidr'], $scanType]
         );
     }
@@ -175,7 +178,7 @@ function enqueueAutoScans(): void
 
 function processQueue(array &$children, bool $canFork): void
 {
-    $maxConcurrent = max(1, (int) (Settings::get('max_concurrent_scans') ?? 3));
+    $maxConcurrent = max(1, (int) (SystemSettings::get('max_concurrent_scans') ?? 3));
 
     if ($canFork) {
         while (count($children) < $maxConcurrent) {

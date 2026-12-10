@@ -60,42 +60,47 @@ final class Branding
         return self::$currentDomain;
     }
 
-    private static function keyFor(string $key, ?string $domain): ?string
+    /**
+     * The branding of a tenant (default: the current one) as seen at $domain (default: the
+     * request host). Each key resolves from the domain override (branding_d_<domain>_<key>),
+     * then the tenant's branding_<key>, then DEFAULTS; empty values fall through.
+     */
+    public static function all(?int $tenantId = null, ?string $domain = null): array
     {
         $domain = $domain !== null ? self::normalizeDomain($domain) : self::currentDomain();
-        if ($domain !== '') {
-            $scoped = Settings::get('branding_d_' . $domain . '_' . $key);
-            if ($scoped !== null && $scoped !== '') {
-                return $scoped;
-            }
-        }
-        $global = Settings::get('branding_' . $key);
-        if ($global !== null && $global !== '') {
-            return $global;
-        }
-        return null;
-    }
-
-    public static function all(?string $domain = null): array
-    {
+        $stored = self::stored($tenantId);
         $out = self::DEFAULTS;
         foreach (array_keys(self::DEFAULTS) as $key) {
-            $value = self::keyFor($key, $domain);
-            if ($value !== null && $value !== '') {
+            $scoped = $domain !== '' ? ($stored['branding_d_' . $domain . '_' . $key] ?? '') : '';
+            $value = $scoped !== '' ? $scoped : ($stored['branding_' . $key] ?? '');
+            if ($value !== '') {
                 $out[$key] = $value;
             }
         }
         return $out;
     }
 
+    /** @return array<string, string> every branding_* row of the tenant */
+    private static function stored(?int $tenantId): array
+    {
+        if ($tenantId !== null) {
+            return Tenant::run($tenantId, static fn () => self::stored(null));
+        }
+        $out = [];
+        foreach (Database::all("SELECT `key`, value FROM tenant_settings WHERE tenant_id = @tenant AND `key` LIKE 'branding\\_%'") as $row) {
+            $out[(string) $row['key']] = (string) $row['value'];
+        }
+        return $out;
+    }
+
     public static function get(string $key, ?string $domain = null): string
     {
-        return self::all($domain)[$key] ?? '';
+        return self::all(null, $domain)[$key] ?? '';
     }
 
     public static function title(?string $domain = null): string
     {
-        $b = self::all($domain);
+        $b = self::all(null, $domain);
         return $b['tagline'] !== '' ? "{$b['site_name']} - {$b['tagline']}" : $b['site_name'];
     }
 
@@ -108,6 +113,17 @@ final class Branding
             if (array_key_exists($key, $data)) {
                 Settings::set($prefix . $key, (string) $data[$key]);
             }
+        }
+    }
+
+    /** Removes stored values (the defaults show again) for $keys of the current tenant at $domain, or its own branding. */
+    public static function forget(array $keys, ?string $domain = null): void
+    {
+        $prefix = $domain !== null && self::normalizeDomain($domain) !== ''
+            ? 'branding_d_' . self::normalizeDomain($domain) . '_'
+            : 'branding_';
+        foreach ($keys as $key) {
+            Settings::delete($prefix . $key);
         }
     }
 
@@ -139,7 +155,7 @@ final class Branding
 
     public static function publicPayload(?string $domain = null): array
     {
-        $b = self::all($domain);
+        $b = self::all(null, $domain);
         $logo = self::logoPath($domain);
         $favicon = self::faviconPath($domain);
 
@@ -171,7 +187,7 @@ final class Branding
 
     public static function cssVars(?string $domain = null): string
     {
-        $b = self::all($domain);
+        $b = self::all(null, $domain);
         $d = self::DEFAULTS;
         $primary = self::hex($b['primary_color'], $d['primary_color']);
         $map = [

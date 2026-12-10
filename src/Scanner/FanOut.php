@@ -102,12 +102,12 @@ final class FanOut
         $mode = Consensus::normalizeMode(Settings::get('scanner_consensus'));
         return Database::transaction(function () use ($target, $type, $paramsJson, $userId, $mode, $nodes, $resolved) {
             $jobId = Database::run(
-                'INSERT INTO scan_jobs (target, scan_type, created_by, scan_params, multi_node, consensus) VALUES (?, ?, ?, ?, 1, ?)',
+                'INSERT INTO scan_jobs (tenant_id, target, scan_type, created_by, scan_params, multi_node, consensus) VALUES (@tenant, ?, ?, ?, ?, 1, ?)',
                 [$target, $type, $userId, $paramsJson, $mode]
             )->lastInsertRowid;
             foreach ($nodes as $node) {
                 Database::run(
-                    'INSERT INTO scan_assignments (job_id, node_id, ips_total, progress_text) VALUES (?, ?, ?, ?)',
+                    'INSERT INTO scan_assignments (tenant_id, job_id, node_id, ips_total, progress_text) VALUES (@tenant, ?, ?, ?, ?)',
                     [$jobId, $node['id'], count($resolved['ips']), 'Waiting for node']
                 );
             }
@@ -227,8 +227,8 @@ final class FanOut
         Database::transaction(function () use ($a, $observations) {
             foreach ($observations as $o) {
                 Database::run(
-                    'INSERT INTO scan_observations (job_id, assignment_id, node_id, ip, status, hostname, ports, latency, os, reason, confidence, observed_at)
-                     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, UTC_TIMESTAMP())
+                    'INSERT INTO scan_observations (tenant_id, job_id, assignment_id, node_id, ip, status, hostname, ports, latency, os, reason, confidence, observed_at)
+                     VALUES (@tenant, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, UTC_TIMESTAMP())
                      ON DUPLICATE KEY UPDATE status = VALUES(status), hostname = VALUES(hostname), ports = VALUES(ports), latency = VALUES(latency),
                         os = VALUES(os), reason = VALUES(reason), confidence = VALUES(confidence), observed_at = VALUES(observed_at)',
                     [

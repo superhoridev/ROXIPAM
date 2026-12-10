@@ -4,7 +4,6 @@ declare(strict_types=1);
 
 namespace App\Support;
 
-use App\Scanner\ExposurePolicy;
 use App\Virtualizor\Migration as VirtualizorMigration;
 use RuntimeException;
 
@@ -15,7 +14,7 @@ use RuntimeException;
  */
 final class Migrator
 {
-    public const VERSION = 1;
+    public const VERSION = 2;
 
     private const COLUMNS = [
         ['scan_jobs', 'scan_params', 'TEXT NULL'],
@@ -75,35 +74,6 @@ final class Migrator
         ['notifications', 'idx_notif_sev_occ', 'INDEX idx_notif_sev_occ (severity, occurrence_id)'],
     ];
 
-    public const DEFAULT_SETTINGS = [
-        'default_scan_type' => 'standard',
-        'max_concurrent_scans' => '3',
-        'scan_timeout' => '30',
-        'timezone' => 'UTC',
-        'date_format' => 'YYYY-MM-DD HH:mm',
-        'auto_scan_enabled' => 'false',
-        'auto_scan_interval' => 'disabled',
-        'auto_scan_time' => '03:00',
-        'theme' => 'dark',
-        'alert_subnet_threshold' => '80',
-        'alert_offline_critical' => 'true',
-        'discord_webhook' => '',
-        'ping_monitor_enabled' => 'false',
-        'ping_monitor_interval' => '60',
-        'ripe_atlas_enabled' => 'false',
-        'ripe_atlas_api_key' => '',
-        'ripe_atlas_probe_count' => '5',
-        'ripe_atlas_min_confirm' => '3',
-        'ripe_atlas_use_for_ambiguous' => 'true',
-        'scanner_consensus' => 'majority',
-    ];
-
-    public const DEFAULT_TAGS = [
-        ['production', '#ef4444'], ['staging', '#f59e0b'], ['development', '#22c55e'],
-        ['game-server', '#8b5cf6'], ['web-server', '#3b82f6'], ['database', '#06b6d4'],
-        ['backup', '#64748b'], ['monitoring', '#ec4899'],
-    ];
-
     /**
      * Apply the schema, then (unless $seed is false) the default rows. Never
      * creates a user: the first admin comes from /setup or the installer.
@@ -112,9 +82,17 @@ final class Migrator
      */
     public static function run(callable $say, bool $seed = true): void
     {
+        Tenant::system(static function () use ($say, $seed): void {
+            self::apply($say, $seed);
+        });
+    }
+
+    private static function apply(callable $say, bool $seed): void
+    {
         $say('→ Applying schema...');
+        $deferred = [];
         try {
-            $applied = self::applySchemaFile();
+            $applied = self::applySchemaFile($deferred);
         } finally {
             Database::exec('SET FOREIGN_KEY_CHECKS = 1');
         }
@@ -142,32 +120,62 @@ final class Migrator
                 $say("  added index {$table}.{$index}");
             }
         }
-        Notifications::backfill($say);
-        VirtualizorMigration::apply($say);
+        TenancyMigration::up($say);
+        foreach ($deferred as [$table, $name, $clause]) {
+            if (!self::foreignKeyExists($table, $name)) {
+                Database::exec("ALTER TABLE `{$table}` ADD {$clause}");
+                $say("  added foreign key {$table}.{$name}");
+            }
+        }
+        $default = Tenant::defaultIdOrNull();
+        Notifications::backfill($say, $default === null ? null : Tenant::run($default, Notifications::windowHours(...)));
+        VirtualizorMigration::apply($say, $default);
 
         if (!$seed) {
             $say('✓ Schema ready (seeding skipped).');
             return;
         }
 
-        foreach (self::DEFAULT_SETTINGS as $k => $v) {
+        foreach (SystemSettings::DEFAULTS as $k => $v) {
             Database::run('INSERT IGNORE INTO settings (`key`, value) VALUES (?, ?)', [$k, $v]);
         }
-        $say('  seeded default settings');
+        $say('  seeded default system settings');
 
-        foreach (self::DEFAULT_TAGS as [$name, $color]) {
-            Database::run('INSERT IGNORE INTO tags (name, color) VALUES (?, ?)', [$name, $color]);
+        $tenants = array_map('intval', array_column(Database::all('SELECT id FROM tenants ORDER BY id'), 'id'));
+        foreach ($tenants as $id) {
+            $seeded = Tenant::run($id, static function () use ($id, $default): array {
+                $seeded = Tenants::seed();
+                $seeded['local'] = $id === $default && Tenants::ensureLocalNode();
+                return $seeded;
+            });
+            $say(sprintf(
+                '  tenant %d: seeded %d default setting(s), %d tag(s), %d sensitive-port rule(s)%s',
+                $id, $seeded['settings'], $seeded['tags'], $seeded['rules'], $seeded['local'] ? ', the local scanner node' : ''
+            ));
         }
-        $say('  seeded default tags');
-
-        if (Settings::get('exposure_policy_seeded') === null) {
-            $seeded = ExposurePolicy::seedDefaults();
-            Settings::set('exposure_policy_seeded', gmdate('Y-m-d H:i:s'));
-            $say("  seeded {$seeded} default sensitive-port rules");
+        if (!$tenants) {
+            $say('  no tenant yet: the first admin (/setup or bin/create-admin.php) creates the default tenant and its defaults');
         }
 
-        self::stamp();
+        self::stamp(self::VERSION);
         $say('✓ Migration complete (schema version ' . self::VERSION . ').');
+    }
+
+    /**
+     * Reverses the newest schema version to $target (only 2 -> 1 exists). The code on disk must
+     * be put back to a version-1 release right after, or the next request migrates up again.
+     */
+    public static function down(callable $say, int $target): void
+    {
+        if ($target !== 1) {
+            throw new RuntimeException("Only --down 1 is supported (schema version {$target} requested)");
+        }
+        Tenant::system(static function () use ($say, $target): void {
+            $say('→ Reversing schema version 2 (tenants)...');
+            TenancyMigration::down($say);
+            self::stamp($target);
+            $say("✓ Schema is at version {$target}. Check out the previous release now.");
+        });
     }
 
     /** The version recorded by the last complete run; 0 when none was recorded. */
@@ -189,16 +197,23 @@ final class Migrator
         return self::VERSION;
     }
 
-    private static function stamp(): void
+    private static function stamp(int $version): void
     {
         Database::run(
             "INSERT INTO schema_meta (name, value) VALUES ('version', ?)
              ON DUPLICATE KEY UPDATE value = VALUES(value), updated_at = CURRENT_TIMESTAMP",
-            [(string) self::VERSION]
+            [(string) $version]
         );
     }
 
-    private static function applySchemaFile(): int
+    /**
+     * Creates the tables schema.sql has and the database lacks. A new table's foreign key to a
+     * table that exists in an older shape (no tenant_id or no matching key yet) cannot be created
+     * before TenancyMigration::up(), so it is left out and returned in $deferred to add after.
+     *
+     * @param list<array{string, string, string}> $deferred [table, constraint name, clause]
+     */
+    private static function applySchemaFile(array &$deferred): int
     {
         $schema = file_get_contents(base_path('database/schema.sql'));
         if ($schema === false) {
@@ -213,6 +228,9 @@ final class Migrator
 
         $applied = 0;
         foreach ($statements as $statement) {
+            if (preg_match('/^CREATE TABLE IF NOT EXISTS\s+`?(\w+)`?/i', $statement, $m) && !Database::tableExists($m[1])) {
+                $statement = self::deferForeignKeys($m[1], $statement, $deferred);
+            }
             try {
                 Database::exec($statement);
                 $applied++;
@@ -232,6 +250,53 @@ final class Migrator
             }
         }
         return $applied;
+    }
+
+    /** @param list<array{string, string, string}> $deferred */
+    private static function deferForeignKeys(string $table, string $statement, array &$deferred): string
+    {
+        $pattern = '/,\s*(CONSTRAINT\s+`?(\w+)`?\s+FOREIGN KEY\s*\([^)]*\)\s*REFERENCES\s+`?(\w+)`?\s*\(([^)]*)\)[^,)]*)/i';
+        return (string) preg_replace_callback($pattern, static function (array $m) use ($table, &$deferred): string {
+            [$whole, $clause, $name, $parent, $columns] = $m;
+            if (!Database::tableExists($parent) || self::hasKeyOn($parent, array_map(
+                static fn (string $c): string => trim($c, " `\n\r\t"),
+                explode(',', $columns)
+            ))) {
+                return $whole;
+            }
+            $deferred[] = [$table, $name, trim((string) preg_replace('/\s+/', ' ', $clause))];
+            return '';
+        }, $statement);
+    }
+
+    /** @param list<string> $columns */
+    private static function hasKeyOn(string $table, array $columns): bool
+    {
+        $rows = Database::all(
+            'SELECT INDEX_NAME, COLUMN_NAME FROM INFORMATION_SCHEMA.STATISTICS
+             WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = ? ORDER BY INDEX_NAME, SEQ_IN_INDEX',
+            [$table]
+        );
+        $indexes = [];
+        foreach ($rows as $row) {
+            $indexes[$row['INDEX_NAME']][] = strtolower((string) $row['COLUMN_NAME']);
+        }
+        $want = array_map('strtolower', $columns);
+        foreach ($indexes as $cols) {
+            if (array_slice($cols, 0, count($want)) === $want) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private static function foreignKeyExists(string $table, string $name): bool
+    {
+        return (bool) Database::get(
+            "SELECT CONSTRAINT_NAME FROM INFORMATION_SCHEMA.TABLE_CONSTRAINTS
+             WHERE CONSTRAINT_SCHEMA = DATABASE() AND TABLE_NAME = ? AND CONSTRAINT_NAME = ? AND CONSTRAINT_TYPE = 'FOREIGN KEY'",
+            [$table, $name]
+        );
     }
 
     private static function columnExists(string $table, string $column): bool

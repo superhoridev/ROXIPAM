@@ -32,7 +32,7 @@ final class TagController
         if (Database::get('SELECT id FROM tags WHERE name = ?', [strtolower($name)])) {
             Http::error('Tag already exists', 409);
         }
-        $res = Database::run('INSERT INTO tags (name, color) VALUES (?, ?)', [strtolower($name), $color]);
+        $res = Database::run('INSERT INTO tags (tenant_id, name, color) VALUES (@tenant, ?, ?)', [strtolower($name), $color]);
         Audit::log(Auth::id(), $_SESSION['username'], 'tag.create', $name);
         Http::json(['id' => $res->lastInsertRowid, 'name' => strtolower($name), 'color' => $color], 201);
     }
@@ -58,7 +58,7 @@ final class TagController
         }
         Database::transaction(function () use ($tagIds, $ipId) {
             foreach ($tagIds as $tagId) {
-                Database::run('INSERT IGNORE INTO ip_tags (ip_id, tag_id) VALUES (?, ?)', [$ipId, $tagId]);
+                Database::run('INSERT IGNORE INTO ip_tags (tenant_id, ip_id, tag_id) VALUES (@tenant, ?, ?)', [$ipId, $tagId]);
             }
         });
         Http::json(['ok' => true]);

@@ -40,6 +40,7 @@ final class Database
             );
 
             self::$pdo->exec("SET time_zone = '+00:00'");
+            self::$pdo->exec('SET @tenant = ' . self::tenantLiteral(Tenant::idOrNull()));
         } catch (PDOException $e) {
             throw new RuntimeException('Database connection failed: ' . $e->getMessage(), (int) $e->getCode());
         }
@@ -52,6 +53,19 @@ final class Database
         self::$pdo = null;
     }
 
+    /** Mirrors the tenant context into @tenant on the open connection; new connections set it themselves. */
+    public static function applyTenant(?int $id): void
+    {
+        if (self::$pdo instanceof PDO) {
+            self::$pdo->exec('SET @tenant = ' . self::tenantLiteral($id));
+        }
+    }
+
+    private static function tenantLiteral(?int $id): string
+    {
+        return $id === null ? 'NULL' : (string) $id;
+    }
+
     private static function isGoneAway(PDOException $e): bool
     {
         $code = $e->errorInfo[1] ?? null;
@@ -62,6 +76,7 @@ final class Database
 
     private static function prepared(string $sql, array $params): PDOStatement
     {
+        TenantGuard::check($sql);
         try {
             $stmt = self::connection()->prepare($sql);
             $stmt->execute($params);

@@ -56,7 +56,7 @@ final class ScanController
             $auditParams['consensus'] = $job['consensus'];
         } else {
             $res = Database::run(
-                'INSERT INTO scan_jobs (target, scan_type, created_by, scan_params) VALUES (?, ?, ?, ?)',
+                'INSERT INTO scan_jobs (tenant_id, target, scan_type, created_by, scan_params) VALUES (@tenant, ?, ?, ?, ?)',
                 [$target, $type, Auth::id(), $paramsJson]
             );
             $job = Database::get('SELECT * FROM scan_jobs WHERE id = ?', [$res->lastInsertRowid]);

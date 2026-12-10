@@ -41,7 +41,7 @@ final class PortController
 
         try {
             $res = Database::run(
-                'INSERT INTO custom_ports (port, service, product) VALUES (?, ?, ?)',
+                'INSERT INTO custom_ports (tenant_id, port, service, product) VALUES (@tenant, ?, ?, ?)',
                 [$portValue, strtolower(trim($service)), trim((string) ($product ?: $service))]
             );
             Http::json(Database::get('SELECT * FROM custom_ports WHERE id = ?', [$res->lastInsertRowid]), 201);

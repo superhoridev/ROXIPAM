@@ -9,6 +9,7 @@ use App\Support\Database;
 use App\Support\Migrator;
 use App\Support\Settings;
 use App\Support\Setup;
+use App\Support\Tenant;
 
 $ping = (string) env('PING_PATH', '/bin/ping');
 echo "[PingMonitor] Started (binary: {$ping})\n";
@@ -31,6 +32,7 @@ while ($running) {
         break;
     }
     try {
+        Tenant::enterDefault();
         if (Settings::get('ping_monitor_enabled') === 'true') {
             $targets = Database::all(
                 'SELECT pt.*, ia.ip, ia.hostname, ia.status
@@ -42,13 +44,13 @@ while ($running) {
                 [$reachable, $latency] = pingOnce($ping, $t['ip']);
 
                 if ($reachable) {
-                    Database::run('INSERT INTO ping_history (ip_id, latency, reachable) VALUES (?, ?, 1)', [$t['ip_id'], $latency]);
+                    Database::run('INSERT INTO ping_history (tenant_id, ip_id, latency, reachable) VALUES (@tenant, ?, ?, 1)', [$t['ip_id'], $latency]);
                     $prev = Database::get('SELECT reachable FROM ping_history WHERE ip_id = ? ORDER BY checked_at DESC LIMIT 1 OFFSET 1', [$t['ip_id']]);
                     if ($prev && (int) $prev['reachable'] === 0) {
                         Audit::notify('ping_recovered', "{$t['ip']} back online", "Latency: {$latency}ms", 'success', "/ip/detail?id={$t['ip_id']}", "ping:{$t['ip']}", $t['ip'], 'up');
                     }
                 } else {
-                    Database::run('INSERT INTO ping_history (ip_id, latency, reachable) VALUES (?, NULL, 0)', [$t['ip_id']]);
+                    Database::run('INSERT INTO ping_history (tenant_id, ip_id, latency, reachable) VALUES (@tenant, ?, NULL, 0)', [$t['ip_id']]);
                     $prev = Database::get('SELECT reachable FROM ping_history WHERE ip_id = ? ORDER BY checked_at DESC LIMIT 1 OFFSET 1', [$t['ip_id']]);
                     if (!$prev || (int) $prev['reachable'] === 1) {
                         $label = $t['hostname'] ?: $t['ip'];

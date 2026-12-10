@@ -46,7 +46,7 @@ final class AclController
                 foreach (Acl::ACTIONS as $action) {
                     $allowed = !empty($actions[$action]) ? 1 : 0;
                     Database::run(
-                        'INSERT INTO role_permissions (role, resource, action, allowed) VALUES (?, ?, ?, ?)
+                        'INSERT INTO role_permissions (tenant_id, role, resource, action, allowed) VALUES (@tenant, ?, ?, ?, ?)
                          ON DUPLICATE KEY UPDATE allowed = VALUES(allowed)',
                         [$role, $resource, $action, $allowed]
                     );
@@ -74,11 +74,11 @@ final class AclController
         if (in_array($name, array_column(Acl::roles(), 'name'), true)) {
             Http::error('A role with that name already exists', 400);
         }
-        Database::run('INSERT INTO roles (name, label, is_system) VALUES (?, ?, 0)', [$name, $label]);
+        Database::run('INSERT INTO roles (tenant_id, name, label, is_system) VALUES (@tenant, ?, ?, 0)', [$name, $label]);
         foreach (Acl::RESOURCES as $res => $_) {
             foreach (Acl::ACTIONS as $act) {
                 Database::run(
-                    'INSERT INTO role_permissions (role, resource, action, allowed) VALUES (?, ?, ?, 0)
+                    'INSERT INTO role_permissions (tenant_id, role, resource, action, allowed) VALUES (@tenant, ?, ?, ?, 0)
                      ON DUPLICATE KEY UPDATE allowed = allowed',
                     [$name, $res, $act]
                 );

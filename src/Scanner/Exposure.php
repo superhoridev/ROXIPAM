@@ -239,7 +239,7 @@ final class Exposure
             }
 
             Database::run(
-                "INSERT INTO exposure_ports (ip, proto, port, ext_open, ext_nodes, checked_at, job_id) VALUES (?, 'tcp', ?, ?, ?, ?, ?)
+                "INSERT INTO exposure_ports (tenant_id, ip, proto, port, ext_open, ext_nodes, checked_at, job_id) VALUES (@tenant, ?, 'tcp', ?, ?, ?, ?, ?)
                  ON DUPLICATE KEY UPDATE ext_open = VALUES(ext_open), ext_nodes = VALUES(ext_nodes), checked_at = VALUES(checked_at), job_id = VALUES(job_id)",
                 [$ip, $port, $extOpen !== [] ? 1 : 0, $extNodes === [] ? null : json_encode($extNodes), $now, $jobId]
             );
@@ -250,7 +250,7 @@ final class Exposure
         }
         $covered = ScanProfile::mergeRanges(array_merge($prevCovered, $coverage ?? []));
         Database::run(
-            'INSERT INTO exposure_hosts (ip, covered, last_external_at, last_job_id) VALUES (?, ?, ?, ?)
+            'INSERT INTO exposure_hosts (tenant_id, ip, covered, last_external_at, last_job_id) VALUES (@tenant, ?, ?, ?, ?)
              ON DUPLICATE KEY UPDATE covered = VALUES(covered), last_external_at = VALUES(last_external_at), last_job_id = VALUES(last_job_id)',
             [$ip, ScanProfile::rangesToString($covered), $now, $jobId]
         );
@@ -365,8 +365,8 @@ final class Exposure
         $notify = null;
         if ($row === null) {
             $id = Database::run(
-                'INSERT INTO exposure_findings (ip, proto, port, kind, subnet_id, state, severity, confidence, label, service, banner, service_fps, evidence, first_seen, last_seen, opened_at, last_job_id)
-                 VALUES (?, \'tcp\', ?, ?, ?, \'open\', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
+                'INSERT INTO exposure_findings (tenant_id, ip, proto, port, kind, subnet_id, state, severity, confidence, label, service, banner, service_fps, evidence, first_seen, last_seen, opened_at, last_job_id)
+                 VALUES (@tenant, ?, \'tcp\', ?, ?, ?, \'open\', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
                 [$ip, $port, $kind, $ctx['subnet_id'], $severity, $confidence, $fields['label'], $fields['service'], $fields['banner'], $fpsJson, $evidenceJson, $now, $now, $now, $jobId]
             )->lastInsertRowid;
             $row = ['id' => $id, 'state' => 'open', 'first_seen' => $now];

@@ -7,7 +7,6 @@ namespace App\Controllers;
 use App\Support\Audit;
 use App\Support\Auth;
 use App\Support\Branding;
-use App\Support\Database;
 use App\Support\Http;
 use App\Support\Setup;
 
@@ -52,19 +51,7 @@ final class SetupController
         }
 
         $hash = password_hash($password, PASSWORD_BCRYPT);
-        $user = Setup::withLock('setup', 10, static function () use ($username, $email, $hash): ?array {
-            if (Setup::adminExists()) {
-                return null;
-            }
-            if (Database::get('SELECT id FROM users WHERE username = ?', [$username])) {
-                return ['taken' => true];
-            }
-            $id = Database::run(
-                "INSERT INTO users (username, password_hash, role, email) VALUES (?, ?, 'admin', ?)",
-                [$username, $hash, $email !== '' ? $email : null]
-            )->lastInsertRowid;
-            return Database::get('SELECT * FROM users WHERE id = ?', [$id]);
-        });
+        $user = Setup::createFirstAdmin($username, $hash, $email !== '' ? $email : null);
         if ($user === null) {
             $this->locked();
         }

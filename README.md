@@ -710,7 +710,8 @@ migration step.
   the stored version is missing or older, the first web request, `bin/worker.php`
   or `bin/ping-monitor.php` runs the same idempotent steps as
   `php database/migrate.php`: `database/schema.sql`, added columns and indexes,
-  data backfills, and the default settings, tags and sensitive-port rules. A MySQL
+  data backfills, the system settings, and each tenant's missing default
+  settings, tags and sensitive-port rules. A MySQL
   named lock (`GET_LOCK`) makes sure exactly one process migrates; others wait up
   to 10 seconds (web) or 5 minutes (daemons), and a web request still waiting
   after that gets a 503 "upgrading" page (JSON on `/api/*`) with `Retry-After`.
@@ -721,7 +722,22 @@ migration step.
   `/setup` creates the admin (CSRF-protected, serialised by a named lock so two
   submissions cannot both win) and is closed from then on. Set `SETUP_TOKEN` in
   `.env` to require that value on the form, for servers that are public before
-  you get to them. `install.sh` creates the admin itself before the site is served.
+  you get to them. `install.sh` creates the admin itself before the site is served,
+  through `bin/create-admin.php` (password on stdin). Both go through
+  `Setup::createFirstAdmin()`, which in one transaction creates the default tenant,
+  its default settings, tags, sensitive-port rules and the `local` scanner node, and
+  the admin (a super-admin) in it.
+- **Tenants.** Every row belongs to a tenant (`tenants`; `tenant_id` on every data
+  table, with `(tenant_id, parent_id)` foreign keys so a row can never point into
+  another tenant). Tenant settings and branding live in `tenant_settings`; the
+  `settings` table keeps only the install-wide keys (`App\Support\SystemSettings`).
+  For now every request and daemon runs as the one default tenant. Each connection
+  carries the tenant in the `@tenant` session variable, and `App\Support\TenantGuard`
+  writes every statement that is not tied to a tenant once to
+  `storage/logs/tenant-guard.log`; that log is the list of queries the next phase
+  scopes. Schema version 2 (tenants) can be reversed with
+  `php database/migrate.php --down 1` while no other tenant owns rows: stop the web
+  server and daemons first, and check out the previous release right after.
 - **Daemons.** The worker and ping monitor check the deployed code's schema
   version every loop. When a deploy brings a newer one, they stop taking new work,
   let running scans finish, and exit cleanly; systemd (`Restart=always`) or Docker
@@ -731,7 +747,9 @@ migration step.
 Developers: bump `Migrator::VERSION` with every change to `database/schema.sql` or
 `src/Support/Migrator.php`, so existing installs pick the change up.
 
-**Fresh installs start empty.** `scripts/check-fresh-install.sh` runs the setup above against a throwaway MariaDB in Docker (or point `php tests/fresh-install-check.php` at an empty database through `DB_*`) and fails unless every table except the default settings, tags, sensitive-port rules, the `local` scanner node and `schema_meta` holds zero rows.
+**Fresh installs start empty.** `scripts/check-fresh-install.sh` runs the setup above against a throwaway MariaDB in Docker (or point `php tests/fresh-install-check.php` at an empty database through `DB_*`) and fails unless every table except the system settings and `schema_meta` holds zero rows, and unless the first admin (through `/setup`'s `Setup::createFirstAdmin()`, and in install.sh's order through `bin/create-admin.php`) adds exactly one default tenant with its default settings, tags, sensitive-port rules and the `local` scanner node.
+
+**The tenancy migration is reversible.** `scripts/check-tenancy-migration.sh` loads `tests/fixtures/v1-sample.sql` (a synthetic schema-version-1 database shaped like a real install) into a throwaway MariaDB (`MARIADB_IMAGE`, default `mariadb:10.6`), then migrates up, re-runs, migrates down and up again, comparing `SHOW CREATE TABLE` and row checksums at each step, and checks that a fresh install has the same columns, keys and foreign keys as a migrated one. `--scale=live` grows the fixture to a production-sized database first and reports the timing.
 
 **Coming from the Node.js version?** Its SQLite database cannot be loaded by this
 release. The SQLite importer (`database/import_sqlite.php`) was removed after
@@ -1814,14 +1832,18 @@ ipam/
 │   ├── agent.php           scanner node agent (no DB, no Composer needed; self-updating)
 │   ├── deploy.php          runs one scanner node deploy (started detached by the web app)
 │   ├── ping-monitor.php    ping monitor daemon
+│   ├── create-admin.php    creates or resets an admin (install.sh; password on stdin)
 │   └── provision-domain.sh nginx + certbot helper called by auto-provisioning
 ├── database/
 │   ├── schema.sql          MySQL schema
 │   └── migrate.php         optional CLI for the auto-setup (App\Support\Migrator)
 ├── scripts/
-│   └── check-fresh-install.sh  fresh-install check in a throwaway MariaDB (Docker)
+│   ├── check-fresh-install.sh     fresh-install check in a throwaway MariaDB (Docker)
+│   └── check-tenancy-migration.sh schema v1 -> v2 -> v1 -> v2 check on the v1 fixture (Docker)
 ├── tests/
-│   └── fresh-install-check.php asserts a new install holds no data
+│   ├── fresh-install-check.php    asserts a new install holds no data until the first admin
+│   ├── tenancy-migration-check.php up / re-run / down / up with SHOW CREATE TABLE and checksums
+│   └── fixtures/                  v1-sample.sql (synthetic v1 database) and its generator
 ├── deploy/
 │   ├── ipam-provision.sudoers  sudoers rule for one-click domain provisioning
 │   └── roxipam-agent.service   systemd unit for a scanner node agent

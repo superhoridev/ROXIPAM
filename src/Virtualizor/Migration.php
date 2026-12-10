@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace App\Virtualizor;
 
 use App\Support\Database;
+use App\Support\Tenant;
 
 /**
  * Columns on ip_addresses and the one-time move of existing links to server ids. Idempotent:
@@ -12,7 +13,8 @@ use App\Support\Database;
  */
 final class Migration
 {
-    public static function apply(callable $say): void
+    /** $tenant: the default tenant, which owns the .env servers; null before one exists. */
+    public static function apply(callable $say, ?int $tenant): void
     {
         $columns = [
             ['ip_addresses', 'virt_server_id', 'INT NULL'],
@@ -42,13 +44,19 @@ final class Migration
             $say('  added index ip_addresses.idx_ip_virt_server');
         }
 
-        Servers::syncEnv();
-        $assigned = Servers::backfillLinks();
-        $unmatched = (int) Database::scalar(
-            "SELECT COUNT(*) FROM ip_addresses WHERE virt_server_id IS NULL AND vmid IS NOT NULL AND vmid != ''",
-            [],
-            0
-        );
-        $say("  virtualizor: {$assigned} linked IP(s) assigned to a server id" . ($unmatched ? ", {$unmatched} link(s) match no configured server" : ''));
+        if ($tenant === null) {
+            $say('  virtualizor: no tenant yet, .env servers are added once the first admin exists');
+            return;
+        }
+        Tenant::run($tenant, static function () use ($say): void {
+            Servers::syncEnv();
+            $assigned = Servers::backfillLinks();
+            $unmatched = (int) Database::scalar(
+                "SELECT COUNT(*) FROM ip_addresses WHERE virt_server_id IS NULL AND vmid IS NOT NULL AND vmid != ''",
+                [],
+                0
+            );
+            $say("  virtualizor: {$assigned} linked IP(s) assigned to a server id" . ($unmatched ? ", {$unmatched} link(s) match no configured server" : ''));
+        });
     }
 }

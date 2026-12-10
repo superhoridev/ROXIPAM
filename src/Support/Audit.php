@@ -14,7 +14,7 @@ final class Audit
     ): void {
         try {
             Database::run(
-                'INSERT INTO audit_log (user_id, username, action, target, details) VALUES (?, ?, ?, ?, ?)',
+                'INSERT INTO audit_log (tenant_id, user_id, username, action, target, details) VALUES (@tenant, ?, ?, ?, ?, ?)',
                 [
                     $userId,
                     $username ?: 'system',
@@ -41,8 +41,8 @@ final class Audit
     ): void {
         try {
             Database::run(
-                'INSERT INTO ip_history (ip_id, old_status, new_status, old_os, new_os, changed_by, details)
-                 VALUES (?, ?, ?, ?, ?, ?, ?)',
+                'INSERT INTO ip_history (tenant_id, ip_id, old_status, new_status, old_os, new_os, changed_by, details)
+                 VALUES (@tenant, ?, ?, ?, ?, ?, ?, ?)',
                 [$ipId, $oldStatus, $newStatus, $oldOs, $newOs, $changedBy ?: 'system', $details]
             );
         } catch (\Throwable $e) {

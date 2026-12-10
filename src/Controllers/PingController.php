@@ -39,7 +39,7 @@ final class PingController
         if (!$ipId) {
             Http::error('ip_id required', 400);
         }
-        Database::run('INSERT IGNORE INTO ping_targets (ip_id) VALUES (?)', [$ipId]);
+        Database::run('INSERT IGNORE INTO ping_targets (tenant_id, ip_id) VALUES (@tenant, ?)', [$ipId]);
         Http::json(['ok' => true], 201);
     }
 

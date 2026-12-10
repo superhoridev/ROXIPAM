@@ -223,7 +223,7 @@ final class ScannerController
             );
         } else {
             $id = Database::run(
-                'INSERT INTO scanner_nodes (name, kind, public_addresses, allowed_subnets, transport, server_url, privileged_desired, enabled) VALUES (?, ?, ?, ?, ?, ?, ?, 1)',
+                'INSERT INTO scanner_nodes (tenant_id, name, kind, public_addresses, allowed_subnets, transport, server_url, privileged_desired, enabled) VALUES (@tenant, ?, ?, ?, ?, ?, ?, ?, 1)',
                 [$name, $kind, $public ? json_encode($public) : null, json_encode($allow), $transport, $serverUrl, $privileged]
             )->lastInsertRowid;
         }

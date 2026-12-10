@@ -149,7 +149,7 @@ final class ScannerDeployController
                 Http::error('A deploy is already running for this node', 409);
             }
             return (int) Database::run(
-                'INSERT INTO scanner_deploys (node_id, method, host, port, username, server_url, remember, privileged, created_by, created_by_name) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
+                'INSERT INTO scanner_deploys (tenant_id, node_id, method, host, port, username, server_url, remember, privileged, created_by, created_by_name) VALUES (@tenant, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
                 [$node['id'], $method, $host, $port, $user, $serverUrl, $remember ? 1 : 0, (int) $node['privileged_desired'], Auth::id(), $_SESSION['username'] ?? null]
             )->lastInsertRowid;
         });

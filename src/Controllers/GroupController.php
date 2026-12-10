@@ -41,7 +41,7 @@ final class GroupController
             Http::error('A group with this name already exists', 409);
         }
         $res = Database::run(
-            'INSERT INTO ip_groups (name, color, description) VALUES (?, ?, ?)',
+            'INSERT INTO ip_groups (tenant_id, name, color, description) VALUES (@tenant, ?, ?, ?)',
             [$name, Http::input('color', '#6c63ff') ?: '#6c63ff', Http::input('description', '') ?: '']
         );
         Audit::log(Auth::id(), $_SESSION['username'], 'group.create', $name);
@@ -121,7 +121,7 @@ final class GroupController
         }
         Database::transaction(function () use ($ipIds, $id) {
             foreach ($ipIds as $ipId) {
-                Database::run('INSERT IGNORE INTO ip_group_members (group_id, ip_id) SELECT ?, id FROM ip_addresses WHERE id = ?', [$id, $ipId]);
+                Database::run('INSERT IGNORE INTO ip_group_members (tenant_id, group_id, ip_id) SELECT @tenant, ?, id FROM ip_addresses WHERE id = ?', [$id, $ipId]);
             }
         });
         $count = (int) Database::scalar('SELECT COUNT(*) FROM ip_group_members WHERE group_id = ?', [$id], 0);

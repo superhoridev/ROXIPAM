@@ -34,7 +34,6 @@ fi
 
 NOTICES=()
 TMPD=""
-PUBD=""
 OWND=""
 STOPPED_UNITS=()
 BACKUP_PATH=""
@@ -114,7 +113,7 @@ USAGE
 
 cleanup() {
     local d
-    for d in "$TMPD" "$PUBD" "$OWND"; do
+    for d in "$TMPD" "$OWND"; do
         if [ -n "$d" ] && [ -d "$d" ]; then
             rm -rf "$d"
         fi
@@ -511,13 +510,10 @@ preflight() {
     exec 9>/run/roxipam-install.lock
     flock -n 9 || die "another run of the installer is in progress"
 
-    # TMPD (root, 700) holds everything secret. PUBD holds the non-secret PHP
-    # helper www-data runs; OWND (owned by the code owner) holds git's askpass
-    # helper and Composer's home when the checkout is not root's.
+    # TMPD (root, 700) holds everything secret. OWND (owned by the code owner)
+    # holds git's askpass helper and Composer's home when the checkout is not root's.
     TMPD=$(mktemp -d /tmp/roxipam-install.XXXXXX)
     chmod 700 "$TMPD"
-    PUBD=$(mktemp -d /tmp/roxipam-helper.XXXXXX)
-    chmod 755 "$PUBD"
 }
 
 # ---------------------------------------------------------------- settings
@@ -1233,57 +1229,22 @@ migrate() {
 ADMIN_PASSWORD_SHOWN=""
 setup_admin() {
     step "Creating the admin account"
-    local pw helper="$PUBD/admin.php" generated=0
+    local pw generated=0
     pw=$OPT_ADMIN_PASSWORD
     if [ -z "$pw" ]; then
         pw=$(rand_password)
         generated=1
     fi
-    cat >"$helper" <<'PHP'
-<?php
-declare(strict_types=1);
-require $argv[1] . '/bootstrap.php';
-use App\Support\Database;
-$user = $argv[2];
-$pw = rtrim((string) stream_get_contents(STDIN), "\r\n");
-if (strlen($pw) < 8) { fwrite(STDERR, "password too short\n"); exit(1); }
-$hash = password_hash($pw, PASSWORD_BCRYPT);
-$email = ($argv[3] ?? '') !== '' ? $argv[3] : null;
-$hasEmail = (bool) Database::get("SELECT 1 AS ok FROM INFORMATION_SCHEMA.COLUMNS WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'users' AND COLUMN_NAME = 'email'");
-$row = Database::get('SELECT id FROM users WHERE username = ?', [$user]);
-if ($row) {
-    Database::run("UPDATE users SET password_hash = ?, role = 'admin' WHERE id = ?", [$hash, $row['id']]);
-} else {
-    Database::run("INSERT INTO users (username, password_hash, role) VALUES (?, ?, 'admin')", [$user, $hash]);
-}
-if ($hasEmail && $email !== null) {
-    Database::run('UPDATE users SET email = ? WHERE username = ?', [$email, $user]);
-}
-if ($user !== 'admin') {
-    // A default admin/admin account left by an older release keeps its role but
-    // gets a password nobody knows. Releases before auto-setup (an older --ref)
-    // also seed admin/admin whenever no 'admin' row exists, so for those one
-    // must exist up front.
-    $lock = password_hash(bin2hex(random_bytes(32)), PASSWORD_BCRYPT);
-    $seed = Database::get("SELECT id, password_hash FROM users WHERE username = 'admin'");
-    if ($seed && password_verify('admin', $seed['password_hash'])) {
-        Database::run('UPDATE users SET password_hash = ? WHERE id = ?', [$lock, $seed['id']]);
-        echo "locked the default 'admin' account\n";
-    } elseif (!$seed && !class_exists('App\\Support\\Setup')) {
-        Database::run("INSERT INTO users (username, password_hash, role) VALUES ('admin', ?, 'viewer')", [$lock]);
-        echo "locked the default 'admin' account\n";
-    }
-}
-echo "ok\n";
-PHP
-    chmod 644 "$helper"
-    printf '%s\n' "$pw" | as_app "$PHP_BIN" "$helper" "$INSTALL_DIR" "$ADMIN_USER" "$ADMIN_EMAIL" >"$TMPD/admin.log" 2>&1 || {
+    [ -f "$INSTALL_DIR/bin/create-admin.php" ] \
+        || die "this release has no bin/create-admin.php; install it with the install.sh from the same release"
+    # The first admin goes through Setup::createFirstAdmin(), which also creates the
+    # default tenant; an existing account gets the new password and the admin role.
+    printf '%s\n' "$pw" | as_app "$PHP_BIN" "$INSTALL_DIR/bin/create-admin.php" "$ADMIN_USER" "$ADMIN_EMAIL" >"$TMPD/admin.log" 2>&1 || {
         cat "$TMPD/admin.log" >&2
         die "could not create the admin account"
     }
-    rm -f "$helper"
     if grep -q "locked the default" "$TMPD/admin.log"; then
-        info "the 'admin' account had the default password or was missing on an older release; it now has a random password nobody knows"
+        info "the 'admin' account had the default password 'admin'; it now has a random password nobody knows"
     fi
     ADMIN_READY=1
     state_save

@@ -44,7 +44,7 @@ final class UserController
 
         $hash = password_hash($password, PASSWORD_BCRYPT);
         $res = Database::run(
-            'INSERT INTO users (username, password_hash, role, group_id) VALUES (?, ?, ?, ?)',
+            'INSERT INTO users (tenant_id, username, password_hash, role, group_id) VALUES (@tenant, ?, ?, ?, ?)',
             [$username, $hash, $role ?: 'viewer', $groupId ?: null]
         );
         Audit::log(Auth::id(), $_SESSION['username'], 'user.create', $username, ['role' => $role ?: 'viewer']);

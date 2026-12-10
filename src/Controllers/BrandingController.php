@@ -44,7 +44,7 @@ final class BrandingController
         $domain = isset($_GET['domain']) ? Branding::normalizeDomain((string) $_GET['domain']) : null;
         $hasDomains = Database::tableExists('domains');
         Http::json([
-            'branding' => Branding::all($domain),
+            'branding' => Branding::all(null, $domain),
             'payload'  => Branding::publicPayload($domain),
             'domain'   => $domain,
             'domains'  => $hasDomains ? Database::all('SELECT id, domain, is_primary FROM domains ORDER BY is_primary DESC, domain ASC') : [],
@@ -89,17 +89,14 @@ final class BrandingController
             Http::error($e->getMessage(), 400);
         }
         Audit::log(Auth::id(), $_SESSION['username'], 'branding.update', ($domain ?: 'default') . ': ' . $fields['site_name']);
-        Http::json(['ok' => true, 'branding' => Branding::all($domain), 'payload' => Branding::publicPayload($domain), 'domain' => $domain]);
+        Http::json(['ok' => true, 'branding' => Branding::all(null, $domain), 'payload' => Branding::publicPayload($domain), 'domain' => $domain]);
     }
 
     public function apiReset(): void
     {
         Acl::require('branding', 'write');
         $domain = Http::input('domain') !== null ? Branding::normalizeDomain((string) Http::input('domain')) : null;
-        $prefix = $domain !== null && $domain !== '' ? 'branding_d_' . $domain . '_' : 'branding_';
-        foreach (array_keys(Branding::DEFAULTS) as $key) {
-            Database::run('DELETE FROM settings WHERE `key` = ?', [$prefix . $key]);
-        }
+        Branding::forget(array_keys(Branding::DEFAULTS), $domain);
         if ($domain === null || $domain === '') {
             foreach (glob(base_path(Branding::UPLOAD_DIR . '/*')) ?: [] as $file) {
                 if (is_file($file) && basename($file) !== '.gitkeep') {
@@ -114,7 +111,7 @@ final class BrandingController
             }
         }
         Audit::log(Auth::id(), $_SESSION['username'], 'branding.reset', $domain ?: 'defaults');
-        Http::json(['ok' => true, 'branding' => Branding::all($domain), 'payload' => Branding::publicPayload($domain), 'domain' => $domain]);
+        Http::json(['ok' => true, 'branding' => Branding::all(null, $domain), 'payload' => Branding::publicPayload($domain), 'domain' => $domain]);
     }
 
     public function apiResetColor(): void
@@ -125,10 +122,9 @@ final class BrandingController
         if (!in_array($key, Branding::COLOR_KEYS, true)) {
             Http::error('Unknown color', 400);
         }
-        $prefix = $domain !== null && $domain !== '' ? 'branding_d_' . $domain . '_' : 'branding_';
-        Database::run('DELETE FROM settings WHERE `key` = ?', [$prefix . $key]);
+        Branding::forget([$key], $domain);
         Audit::log(Auth::id(), $_SESSION['username'], 'branding.reset_color', ($domain ?: 'default') . ':' . $key);
-        Http::json(['ok' => true, 'key' => $key, 'value' => Branding::get($key, $domain), 'branding' => Branding::all($domain), 'payload' => Branding::publicPayload($domain)]);
+        Http::json(['ok' => true, 'key' => $key, 'value' => Branding::get($key, $domain), 'branding' => Branding::all(null, $domain), 'payload' => Branding::publicPayload($domain)]);
     }
 
     public function domainsList(): void
@@ -159,7 +155,7 @@ final class BrandingController
         if ($isPrimary) {
             Database::run('UPDATE domains SET is_primary = 0');
         }
-        $res = Database::run('INSERT INTO domains (domain, is_primary) VALUES (?, ?)', [$domain, $isPrimary]);
+        $res = Database::run('INSERT INTO domains (tenant_id, domain, is_primary) VALUES (@tenant, ?, ?)', [$domain, $isPrimary]);
         Audit::log(Auth::id(), $_SESSION['username'], 'domain.add', $domain);
 
         $provision = null;
@@ -222,9 +218,7 @@ final class BrandingController
             Audit::log(Auth::id(), $_SESSION['username'], 'domain.deprovision', $d['domain']);
         }
         Database::run('DELETE FROM domains WHERE id = ?', [$id]);
-        foreach (array_keys(Branding::DEFAULTS) as $key) {
-            Database::run('DELETE FROM settings WHERE `key` = ?', ['branding_d_' . $d['domain'] . '_' . $key]);
-        }
+        Branding::forget(array_keys(Branding::DEFAULTS), $d['domain']);
         foreach (glob(base_path(Branding::UPLOAD_DIR . '/' . $d['domain'] . '-*')) ?: [] as $file) {
             if (is_file($file)) {
                 @unlink($file);
@@ -442,9 +436,7 @@ final class BrandingController
     public function resetBranding(): void
     {
         $this->requireAdminHtml();
-        foreach (array_keys(Branding::DEFAULTS) as $key) {
-            Database::run('DELETE FROM settings WHERE `key` = ?', ['branding_' . $key]);
-        }
+        Branding::forget(array_keys(Branding::DEFAULTS));
 
         foreach (glob(base_path(Branding::UPLOAD_DIR . '/*')) ?: [] as $file) {
             if (is_file($file) && basename($file) !== '.gitkeep') {

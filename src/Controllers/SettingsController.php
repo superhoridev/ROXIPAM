@@ -9,6 +9,7 @@ use App\Support\Database;
 use App\Support\Http;
 use App\Support\Notifications;
 use App\Support\Settings;
+use App\Support\SystemSettings;
 
 final class SettingsController
 {
@@ -24,7 +25,7 @@ final class SettingsController
     public function index(): void
     {
         Acl::require('settings', 'read');
-        Http::json(Settings::all());
+        Http::json(self::merged());
     }
 
     public function update(): void
@@ -60,11 +61,25 @@ final class SettingsController
         Database::transaction(function () use ($body) {
             foreach ($body as $key => $value) {
                 if (in_array($key, self::ALLOWED, true)) {
-                    Settings::set($key, is_bool($value) ? ($value ? 'true' : 'false') : (string) $value);
+                    $value = is_bool($value) ? ($value ? 'true' : 'false') : (string) $value;
+                    SystemSettings::isSystem($key) ? SystemSettings::set($key, $value) : Settings::set($key, $value);
                 }
             }
         });
         Audit::log(Auth::id(), $_SESSION['username'], 'settings.update', 'Global Settings', $body);
-        Http::json(Settings::all());
+        Http::json(self::merged());
+    }
+
+    /** The system settings and the current tenant's settings in one object, ordered by key as before the split. */
+    private static function merged(): array
+    {
+        $out = [];
+        $rows = Database::all(
+            'SELECT `key`, value FROM settings UNION ALL SELECT `key`, value FROM tenant_settings WHERE tenant_id = @tenant ORDER BY `key`'
+        );
+        foreach ($rows as $row) {
+            $out[$row['key']] = $row['value'];
+        }
+        return $out;
     }
 }

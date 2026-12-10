@@ -45,6 +45,8 @@ final class Setup
             self::respondError(new SetupError('Database setup failed', $detail), $api);
         }
 
+        self::enterDefaultTenant($api);
+
         if (!$state['admin'] && !in_array($path, self::ADMIN_GATE_EXEMPT, true) && !str_starts_with($path, '/api/agent/')) {
             if ($api) {
                 Http::json(['error' => 'Setup required: create the first admin account at /setup', 'setup' => '/setup'], 503);
@@ -62,6 +64,7 @@ final class Setup
             if ($state['version'] < Migrator::VERSION && self::upgrade(self::CLI_WAIT, $who) === null) {
                 throw new SetupError('Database upgrade still running', 'gave up after ' . self::CLI_WAIT . 's waiting for another process to finish it');
             }
+            Tenant::enterDefault();
         } catch (Throwable $e) {
             self::cliFail($who, $e);
         }
@@ -94,9 +97,74 @@ final class Setup
         return 0;
     }
 
+    /** Explicit reversal (database/migrate.php --down N), under the same lock. */
+    public static function migrateDownCli(int $target): int
+    {
+        try {
+            self::state();
+            $lock = self::lockName('schema');
+            if ((int) Database::scalar('SELECT GET_LOCK(?, ?)', [$lock, self::CLI_WAIT]) !== 1) {
+                throw new SetupError('Database upgrade still running', 'another process held the schema lock for ' . self::CLI_WAIT . 's');
+            }
+            try {
+                self::log('cli pid ' . getmypid() . ": migrate.php --down {$target}");
+                Migrator::down(static fn (string $line) => fwrite(STDOUT, $line . "\n"), $target);
+            } finally {
+                self::release($lock);
+            }
+        } catch (Throwable $e) {
+            self::cliFail('migrate', $e);
+        }
+        return 0;
+    }
+
     public static function adminExists(): bool
     {
-        return (bool) Database::scalar("SELECT EXISTS(SELECT 1 FROM users WHERE role = 'admin')");
+        return (bool) Tenant::system(static fn () => Database::scalar("SELECT EXISTS(SELECT 1 FROM users WHERE role = 'admin')"));
+    }
+
+    /**
+     * The first admin of a new install, in one transaction: the default tenant (unless the
+     * upgrade already made one), its defaults and the `local` node via Tenants::bootstrap(), and
+     * the user as admin and super-admin. Returns the user row and leaves the request in that
+     * tenant; null when an admin exists already; ['taken' => true] when the username is in use.
+     */
+    public static function createFirstAdmin(string $username, string $hash, ?string $email, string $orgName = 'Default'): ?array
+    {
+        $result = self::withLock('setup', 10, static fn (): ?array => Tenant::system(static function () use ($username, $hash, $email, $orgName): ?array {
+            if (self::adminExists()) {
+                return null;
+            }
+            if (Database::get('SELECT id FROM users WHERE username = ?', [$username])) {
+                return ['taken' => true];
+            }
+            return Database::transaction(static function () use ($username, $hash, $email, $orgName): array {
+                $tenantId = Tenant::defaultIdOrNull() ?? Tenants::create($orgName, true, true);
+                Tenants::bootstrap($tenantId, true);
+                return Tenant::run($tenantId, static function () use ($username, $hash, $email): array {
+                    $id = Database::run(
+                        "INSERT INTO users (tenant_id, username, password_hash, role, email, is_super_admin) VALUES (@tenant, ?, ?, 'admin', ?, 1)",
+                        [$username, $hash, $email !== null && $email !== '' ? $email : null]
+                    )->lastInsertRowid;
+                    return Database::get('SELECT * FROM users WHERE id = ? AND tenant_id = @tenant', [$id]) ?? [];
+                });
+            });
+        }));
+        if (isset($result['tenant_id'])) {
+            Tenant::set((int) $result['tenant_id']);
+        }
+        return $result;
+    }
+
+    /** Phase 1: every request runs as the default tenant once it exists (none before the first admin). */
+    private static function enterDefaultTenant(bool $api): void
+    {
+        try {
+            Tenant::enterDefault();
+        } catch (Throwable $e) {
+            self::log('web: entering the default tenant failed: ' . $e->getMessage());
+            self::respondError(new SetupError('Database setup failed', 'The default tenant could not be loaded; see storage/logs/schema.log.'), $api);
+        }
     }
 
     /**

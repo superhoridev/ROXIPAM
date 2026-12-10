@@ -33,7 +33,7 @@ final class ApiKeyController
         $keyHash = hash('sha256', $rawKey);
 
         $res = Database::run(
-            'INSERT INTO api_keys (name, key_hash, prefix, user_id) VALUES (?, ?, ?, ?)',
+            'INSERT INTO api_keys (tenant_id, name, key_hash, prefix, user_id) VALUES (@tenant, ?, ?, ?, ?)',
             [$name, $keyHash, $prefix, Auth::id()]
         );
         Audit::log(Auth::id(), $_SESSION['username'], 'apikey.create', $name);

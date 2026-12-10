@@ -45,7 +45,7 @@ final class ExposurePolicy
         $n = 0;
         foreach (self::DEFAULTS as [$from, $to, $severity, $label]) {
             Database::run(
-                "INSERT INTO exposure_rules (scope, port_from, port_to, action, severity, label, note) VALUES ('global', ?, ?, 'sensitive', ?, ?, 'default')",
+                "INSERT INTO exposure_rules (tenant_id, scope, port_from, port_to, action, severity, label, note) VALUES (@tenant, 'global', ?, ?, 'sensitive', ?, ?, 'default')",
                 [$from, $to, $severity, self::nameFor($from, $names, $label)]
             );
             $n++;

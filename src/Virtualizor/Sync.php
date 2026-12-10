@@ -178,10 +178,10 @@ final class Sync
         $u = $v['usage'];
         Database::run(
             'INSERT INTO virtualizor_vps
-                (server_id, vpsid, vps_name, hostname, state, suspend_reason, virt, os_name, os_distro, plan_id, plan_name,
+                (tenant_id, server_id, vpsid, vps_name, hostname, state, suspend_reason, virt, os_name, os_distro, plan_id, plan_name,
                  ram_mb, cores, cpu_units, disk_gb, bandwidth_limit_gb, bandwidth_used_gb, owner_uid, owner_email, mac,
                  ipv4, ipv6, cpu_percent, ram_used_mb, disk_used_gb, net_in, net_out, usage_at, first_seen_at, last_synced_at, removed_at)
-             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, UTC_TIMESTAMP(), UTC_TIMESTAMP(), NULL)
+             VALUES (@tenant, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, UTC_TIMESTAMP(), UTC_TIMESTAMP(), NULL)
              ON DUPLICATE KEY UPDATE vps_name = VALUES(vps_name), hostname = VALUES(hostname), state = VALUES(state),
                 suspend_reason = VALUES(suspend_reason), virt = VALUES(virt), os_name = VALUES(os_name), os_distro = VALUES(os_distro),
                 plan_id = VALUES(plan_id), plan_name = VALUES(plan_name), ram_mb = VALUES(ram_mb), cores = VALUES(cores),
@@ -262,8 +262,8 @@ final class Sync
                     continue;
                 }
                 $newId = Database::run(
-                    "INSERT INTO ip_addresses (subnet_id, ip, status, hostname, os, scan_reason, virtualizor_link, vmid, vname, vserver, virt_server_id)
-                     VALUES (?, ?, 'in_use', ?, ?, 'virtualizor-sync', ?, ?, ?, ?, ?)",
+                    "INSERT INTO ip_addresses (tenant_id, subnet_id, ip, status, hostname, os, scan_reason, virtualizor_link, vmid, vname, vserver, virt_server_id)
+                     VALUES (@tenant, ?, ?, 'in_use', ?, ?, 'virtualizor-sync', ?, ?, ?, ?, ?)",
                     [$subnetId, $ip, $vpsHostname, $os, $link, $vmid, $vname, $vserver, $sid]
                 )->lastInsertRowid;
                 Audit::logIpChange($newId, null, 'in_use', null, $os, self::ACTOR, 'Virtualizor: added, linked to ' . self::describe($vmid, $vname, $vserver));

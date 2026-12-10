@@ -801,7 +801,7 @@ final class Scanner
                 Database::run('UPDATE ip_addresses SET ' . implode(', ', $sets) . ' WHERE id = ?', $vals);
             } else {
                 Database::run(
-                    'INSERT INTO ip_addresses (subnet_id, ip, hostname, status, os, last_seen, open_ports, latency, scan_reason) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)',
+                    'INSERT INTO ip_addresses (tenant_id, subnet_id, ip, hostname, status, os, last_seen, open_ports, latency, scan_reason) VALUES (@tenant, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
                     [$subnetId, $host['ip'], $host['hostname'] ?: '', $host['status'], $host['os'], $completedAt, json_encode($host['ports'], JSON_UNESCAPED_SLASHES), $host['latency'], $host['scan_reason']]
                 );
             }
@@ -812,8 +812,8 @@ final class Scanner
                     $hasTag = Database::get('SELECT 1 FROM tags t JOIN ip_tags it ON t.id = it.tag_id WHERE it.ip_id = ? AND t.name = ?', [$ipRec['id'], $host['os']]);
                     if (!$hasTag) {
                         $tag = Database::get('SELECT id FROM tags WHERE name = ?', [$host['os']]);
-                        $tagId = $tag['id'] ?? Database::run('INSERT INTO tags (name, color) VALUES (?, ?)', [$host['os'], '#10b981'])->lastInsertRowid;
-                        Database::run('INSERT IGNORE INTO ip_tags (ip_id, tag_id) VALUES (?, ?)', [$ipRec['id'], $tagId]);
+                        $tagId = $tag['id'] ?? Database::run('INSERT INTO tags (tenant_id, name, color) VALUES (@tenant, ?, ?)', [$host['os'], '#10b981'])->lastInsertRowid;
+                        Database::run('INSERT IGNORE INTO ip_tags (tenant_id, ip_id, tag_id) VALUES (@tenant, ?, ?)', [$ipRec['id'], $tagId]);
                     }
                 }
             }

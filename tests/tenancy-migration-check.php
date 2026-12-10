@@ -1,0 +1,370 @@
+<?php
+
+declare(strict_types=1);
+
+/*
+ * Tenancy migration check (schema version 1 -> 2 -> 1 -> 2) on the synthetic v1 fixture.
+ *
+ * DB_DATABASE must already hold tests/fixtures/v1-sample.sql (scripts/check-tenancy-migration.sh
+ * loads it into a throwaway MariaDB). The check snapshots every table (SHOW CREATE TABLE, row
+ * count and a checksum of all rows in primary-key order), then runs `php database/migrate.php`:
+ *
+ *   up      row counts and every original column unchanged, every row in the one default
+ *           tenant (Example Org), settings split into system keys and tenant_settings, nothing lost
+ *   re-run  no change at all
+ *   down    (`--down 1`) SHOW CREATE TABLE and checksums equal the original v1 database
+ *   up      equal to the first up
+ *
+ * It also proves `--down 1` refuses while another tenant owns a row, that a fresh install
+ * of database/schema.sql has the same columns, keys and foreign keys as the migrated database,
+ * and that the schema.sql of every older commit (from git history, when present) upgrades to
+ * that same structure. Scratch databases get a random suffix and only those are dropped.
+ *
+ *   --scale=live   first grow the fixture to the live box's size (about 60k ping_history rows,
+ *                  1,633 scan jobs holding 28 MB of result summaries) and report the timing.
+ *
+ * Exit status 0 when every check passes, 1 otherwise.
+ */
+
+$root = dirname(__DIR__);
+require $root . '/bootstrap.php';
+
+use App\Support\Settings;
+use App\Support\SystemSettings;
+use App\Support\TenancyMigration;
+
+$scaleLive = in_array('--scale=live', $argv, true);
+$db = (string) env('DB_DATABASE', 'roxy_ipam');
+$scratch = static fn (string $what): string => $db . '_' . $what . '_' . bin2hex(random_bytes(4));
+$failures = [];
+$fail = static function (string $msg) use (&$failures): void {
+    $failures[] = $msg;
+    echo "  FAIL {$msg}\n";
+};
+$pdo = new PDO(
+    sprintf('mysql:host=%s;port=%s;dbname=%s;charset=utf8mb4', (string) env('DB_HOST', '127.0.0.1'), (string) env('DB_PORT', '3306'), $db),
+    (string) env('DB_USERNAME', 'root'),
+    (string) env('DB_PASSWORD', ''),
+    [PDO::ATTR_ERRMODE => PDO::ERRMODE_EXCEPTION, PDO::ATTR_DEFAULT_FETCH_MODE => PDO::FETCH_ASSOC, PDO::MYSQL_ATTR_USE_BUFFERED_QUERY => true]
+);
+$q = static fn (string $sql, array $p = []) => (static function () use ($pdo, $sql, $p) {
+    $st = $pdo->prepare($sql);
+    $st->execute($p);
+    return $st;
+})();
+
+$migrate = static function (string $database, string $args = '') use ($root): array {
+    $cmd = 'DB_DATABASE=' . escapeshellarg($database) . ' ' . escapeshellarg(PHP_BINARY) . ' ' . escapeshellarg($root . '/database/migrate.php') . ($args !== '' ? ' ' . $args : '') . ' 2>&1';
+    $started = microtime(true);
+    exec($cmd, $out, $rc);
+    return [$rc, implode("\n", $out), microtime(true) - $started];
+};
+
+$tables = static function (string $schema) use ($q): array {
+    return array_column($q('SELECT TABLE_NAME AS t FROM information_schema.TABLES WHERE TABLE_SCHEMA = ? ORDER BY TABLE_NAME', [$schema])->fetchAll(), 't');
+};
+
+/** SHOW CREATE TABLE, row count and checksum per table; $columns limits the checksum to those columns. */
+$snapshot = static function (?array $columns = null) use ($q, $db, $tables): array {
+    $out = [];
+    foreach ($tables($db) as $t) {
+        $create = (string) $q("SHOW CREATE TABLE `{$t}`")->fetch()['Create Table'];
+        $pk = array_column($q(
+            "SELECT COLUMN_NAME AS c FROM information_schema.STATISTICS WHERE TABLE_SCHEMA = ? AND TABLE_NAME = ? AND INDEX_NAME = 'PRIMARY' ORDER BY SEQ_IN_INDEX",
+            [$db, $t]
+        )->fetchAll(), 'c');
+        $cols = $columns[$t] ?? array_column($q(
+            'SELECT COLUMN_NAME AS c FROM information_schema.COLUMNS WHERE TABLE_SCHEMA = ? AND TABLE_NAME = ? ORDER BY ORDINAL_POSITION',
+            [$db, $t]
+        )->fetchAll(), 'c');
+        $skip = ['schema_meta' => ['updated_at'], 'tenants' => ['created_at']][$t] ?? [];
+        $cols = array_values(array_diff($cols, $skip));
+        $list = implode(', ', array_map(static fn ($c) => "`{$c}`", $cols));
+        $order = implode(', ', array_map(static fn ($c) => "`{$c}`", $pk ?: $cols));
+        $hash = hash_init('sha256');
+        $n = 0;
+        $st = $q("SELECT {$list} FROM `{$t}` ORDER BY {$order}");
+        while ($row = $st->fetch(PDO::FETCH_NUM)) {
+            hash_update($hash, json_encode($row) . "\n");
+            $n++;
+        }
+        $out[$t] = ['create' => $create, 'rows' => $n, 'sum' => hash_final($hash), 'cols' => $cols];
+    }
+    return $out;
+};
+
+$compare = static function (string $label, array $a, array $b, bool $create = true) use ($fail): void {
+    $bad = 0;
+    foreach (array_diff(array_keys($a), array_keys($b)) as $t) {
+        $fail("{$label}: table {$t} missing");
+        $bad++;
+    }
+    foreach (array_diff(array_keys($b), array_keys($a)) as $t) {
+        $fail("{$label}: unexpected table {$t}");
+        $bad++;
+    }
+    foreach (array_intersect_key($a, $b) as $t => $x) {
+        if ($create && $x['create'] !== $b[$t]['create']) {
+            $fail("{$label}: SHOW CREATE TABLE {$t} differs");
+            $bad++;
+            foreach (array_diff(explode("\n", $b[$t]['create']), explode("\n", $x['create'])) as $line) {
+                echo "         now: {$line}\n";
+            }
+            foreach (array_diff(explode("\n", $x['create']), explode("\n", $b[$t]['create'])) as $line) {
+                echo "         was: {$line}\n";
+            }
+        }
+        if ($x['rows'] !== $b[$t]['rows'] || $x['sum'] !== $b[$t]['sum']) {
+            $fail("{$label}: {$t} rows {$x['rows']} -> {$b[$t]['rows']}" . ($x['rows'] === $b[$t]['rows'] ? ', checksum differs' : ''));
+            $bad++;
+        }
+    }
+    if ($bad === 0) {
+        echo "  ok   {$label}: " . count($a) . " tables identical (SHOW CREATE TABLE" . ($create ? '' : ' not compared') . ", row counts, checksums)\n";
+    }
+};
+
+/** Columns (in order), indexes and foreign keys from information_schema, for the fresh-vs-migrated comparison. */
+$structure = static function (string $schema) use ($q, $tables): array {
+    $out = [];
+    foreach ($tables($schema) as $t) {
+        $cols = [];
+        foreach ($q('SELECT COLUMN_NAME, COLUMN_TYPE, IS_NULLABLE, COLUMN_DEFAULT, EXTRA FROM information_schema.COLUMNS WHERE TABLE_SCHEMA = ? AND TABLE_NAME = ? ORDER BY ORDINAL_POSITION', [$schema, $t])->fetchAll() as $c) {
+            $cols[] = implode(' ', array_map('strval', $c));
+        }
+        $idx = [];
+        foreach ($q('SELECT INDEX_NAME, NON_UNIQUE, GROUP_CONCAT(COLUMN_NAME ORDER BY SEQ_IN_INDEX) AS cols FROM information_schema.STATISTICS WHERE TABLE_SCHEMA = ? AND TABLE_NAME = ? GROUP BY INDEX_NAME, NON_UNIQUE', [$schema, $t])->fetchAll() as $i) {
+            $idx[] = ($i['NON_UNIQUE'] ? 'KEY ' : 'UNIQUE ') . $i['INDEX_NAME'] . ' (' . $i['cols'] . ')';
+        }
+        sort($idx);
+        $fks = [];
+        foreach ($q(
+            'SELECT k.CONSTRAINT_NAME AS n, GROUP_CONCAT(k.COLUMN_NAME ORDER BY k.ORDINAL_POSITION) AS cols, k.REFERENCED_TABLE_NAME AS rt,
+                    GROUP_CONCAT(k.REFERENCED_COLUMN_NAME ORDER BY k.ORDINAL_POSITION) AS rc, r.UPDATE_RULE AS ur, r.DELETE_RULE AS dr
+             FROM information_schema.KEY_COLUMN_USAGE k
+             JOIN information_schema.REFERENTIAL_CONSTRAINTS r ON r.CONSTRAINT_SCHEMA = k.CONSTRAINT_SCHEMA AND r.CONSTRAINT_NAME = k.CONSTRAINT_NAME AND r.TABLE_NAME = k.TABLE_NAME
+             WHERE k.TABLE_SCHEMA = ? AND k.TABLE_NAME = ? AND k.REFERENCED_TABLE_NAME IS NOT NULL
+             GROUP BY k.CONSTRAINT_NAME, k.REFERENCED_TABLE_NAME, r.UPDATE_RULE, r.DELETE_RULE',
+            [$schema, $t]
+        )->fetchAll() as $f) {
+            $fks[] = "{$f['n']} ({$f['cols']}) -> {$f['rt']} ({$f['rc']}) ON DELETE {$f['dr']} ON UPDATE {$f['ur']}";
+        }
+        sort($fks);
+        $out[$t] = ['columns' => $cols, 'indexes' => $idx, 'fks' => $fks];
+    }
+    return $out;
+};
+
+if ($tables($db) === [] || (int) $q("SELECT value FROM schema_meta WHERE name = 'version'")->fetchColumn() !== 1 || in_array('tenants', $tables($db), true)) {
+    fwrite(STDERR, "Refusing to run: `{$db}` must hold the schema-version-1 fixture (tests/fixtures/v1-sample.sql).\n");
+    exit(1);
+}
+
+if ($scaleLive) {
+    echo "== growing the fixture to the live size\n";
+    $q('SET SESSION max_statement_time = 0');
+    $ipIds = array_column($q('SELECT ip_id FROM ping_targets ORDER BY ip_id')->fetchAll(), 'ip_id');
+    $need = 59782 - (int) $q('SELECT COUNT(*) FROM ping_history')->fetchColumn();
+    $q("INSERT INTO ping_history (ip_id, latency, reachable, checked_at)
+        SELECT ELT(1 + seq % " . count($ipIds) . ', ' . implode(', ', $ipIds) . "), 1 + seq % 50, seq % 23 > 0, '2026-12-03 00:00:00' + INTERVAL (seq DIV 20) * 30 SECOND
+        FROM seq_1_to_{$need}");
+    $summary = str_repeat('{"ip":"198.51.100.10","status":"online","ports":[22,80,443],"os":"Linux","latency":4},', 220);
+    $need = 1633 - (int) $q('SELECT COUNT(*) FROM scan_jobs')->fetchColumn();
+    $q("INSERT INTO scan_jobs (target, scan_type, status, progress, progress_text, started_at, completed_at, scan_params, result_summary)
+        SELECT 'custom:1733097600_2', 'standard', 'completed', 100, 'Done', '2026-11-01 00:00:00' + INTERVAL seq HOUR, '2026-11-01 00:01:00' + INTERVAL seq HOUR,
+               '{\"ports\":\"top-1000\"}', CONCAT('{\"hosts\":[', ?, '{}]}')
+        FROM seq_1_to_{$need}", [$summary]);
+    $mb = $q('SELECT ROUND(SUM(LENGTH(result_summary)) / 1048576, 1) FROM scan_jobs')->fetchColumn();
+    echo '  ping_history ' . $q('SELECT COUNT(*) FROM ping_history')->fetchColumn() . ' rows, scan_jobs ' . $q('SELECT COUNT(*) FROM scan_jobs')->fetchColumn() . " rows ({$mb} MB of result summaries)\n";
+}
+
+$v1Version = $q("SELECT VERSION()")->fetchColumn();
+echo "== MariaDB {$v1Version}, database `{$db}`\n";
+$s0 = $snapshot();
+$v1Columns = array_map(static fn (array $t) => $t['cols'], $s0);
+$v1Settings = [];
+foreach ($q('SELECT `key`, value FROM settings')->fetchAll() as $r) {
+    $v1Settings[$r['key']] = $r['value'];
+}
+ksort($v1Settings);
+$branding = array_filter(array_keys($v1Settings), static fn (string $k) => str_starts_with($k, 'branding_'));
+$acmeKeys = array_filter($branding, static fn (string $k) => str_starts_with($k, 'branding_d_ipam.acme.example_'));
+echo '  v1 fixture: ' . count($s0) . ' tables, ' . array_sum(array_column($s0, 'rows')) . ' rows, ' . count($branding) . ' branding keys (' . count($acmeKeys) . " for ipam.acme.example)\n";
+
+echo "\n== 1. up: php database/migrate.php\n";
+[$rc, $out, $secs] = $migrate($db);
+echo preg_replace('/^/m', '     | ', $out) . "\n";
+if ($rc !== 0) {
+    $fail("migrate.php exited with {$rc}");
+    exit(1);
+}
+printf("  migration took %.2fs\n", $secs);
+$s1 = $snapshot();
+if ((int) $q("SELECT value FROM schema_meta WHERE name = 'version'")->fetchColumn() !== 2) {
+    $fail('schema_meta.version is not 2');
+}
+$tenants = $q('SELECT * FROM tenants')->fetchAll();
+if (count($tenants) !== 1 || (int) $tenants[0]['is_default'] !== 1 || $tenants[0]['name'] !== 'Example Org' || $tenants[0]['slug'] !== 'example-org' || (int) $tenants[0]['scan_any_target'] !== 1) {
+    $fail('expected exactly one tenant: the default Example Org (slug example-org, scan_any_target 1), got ' . json_encode($tenants));
+} else {
+    echo "  ok   one tenant: Example Org (id {$tenants[0]['id']}, slug example-org, default, scan_any_target)\n";
+}
+$defaultId = (int) ($tenants[0]['id'] ?? 0);
+
+$s1orig = $snapshot($v1Columns);
+$changed = [];
+foreach ($s0 as $t => $x) {
+    if (in_array($t, ['settings', 'schema_meta'], true)) {
+        continue;
+    }
+    if ($x['rows'] !== $s1orig[$t]['rows'] || $x['sum'] !== $s1orig[$t]['sum']) {
+        $changed[] = "{$t} ({$x['rows']} -> {$s1orig[$t]['rows']} rows)";
+    }
+}
+$changed ? $fail('original columns changed in: ' . implode(', ', $changed)) : print("  ok   row counts and every v1 column unchanged in " . (count($s0) - 2) . " tables\n");
+
+$owned = 0;
+foreach (array_merge(array_keys(TenancyMigration::TABLES), ['tenant_settings']) as $t) {
+    $ids = array_map('intval', array_column($q("SELECT DISTINCT tenant_id AS t FROM `{$t}`")->fetchAll(), 't'));
+    $rows = (int) $q("SELECT COUNT(*) FROM `{$t}`")->fetchColumn();
+    if ($rows > 0 && $ids !== [$defaultId]) {
+        $fail("{$t}: tenant ids " . json_encode($ids) . ", expected only {$defaultId}");
+    }
+    $owned += $rows;
+}
+echo "  ok   all {$owned} rows in " . (count(TenancyMigration::TABLES) + 1) . " tenant tables belong to Example Org\n";
+
+$settings = array_column($q('SELECT `key` FROM settings ORDER BY `key`')->fetchAll(), 'key');
+$extra = array_diff($settings, array_keys(SystemSettings::DEFAULTS));
+$extra ? $fail('settings holds non-system keys: ' . implode(', ', $extra)) : print('  ok   settings holds only system keys: ' . implode(', ', $settings) . "\n");
+$merged = [];
+foreach ($q('SELECT `key`, value FROM settings UNION ALL SELECT `key`, value FROM tenant_settings')->fetchAll() as $r) {
+    $merged[$r['key']] = $r['value'];
+}
+ksort($merged);
+if ($merged !== $v1Settings) {
+    $fail('settings + tenant_settings differ from the v1 settings: ' . json_encode(array_merge(array_diff_assoc($merged, $v1Settings), array_diff_assoc($v1Settings, $merged))));
+} else {
+    echo '  ok   settings + tenant_settings hold exactly the ' . count($v1Settings) . " v1 settings, values unchanged\n";
+}
+$tsBranding = (int) $q("SELECT COUNT(*) FROM tenant_settings WHERE `key` LIKE 'branding\\_%'")->fetchColumn();
+$tsAcme = (int) $q("SELECT COUNT(*) FROM tenant_settings WHERE `key` LIKE 'branding\\_d\\_ipam.acme.example\\_%'")->fetchColumn();
+if ($tsBranding !== count($branding) || $tsAcme !== count($acmeKeys) || $tsAcme !== 21) {
+    $fail("tenant_settings holds {$tsBranding} branding keys ({$tsAcme} for ipam.acme.example), expected " . count($branding) . ' (21)');
+} else {
+    echo "  ok   tenant_settings holds all {$tsBranding} branding keys, 21 of them branding_d_ipam.acme.example_*\n";
+}
+foreach (array_keys(Settings::TENANT_DEFAULTS) as $k) {
+    if (!array_key_exists($k, $merged) || in_array($k, $settings, true)) {
+        $fail("tenant default {$k} is not in tenant_settings");
+    }
+}
+$supers = $q("SELECT username FROM users WHERE is_super_admin = 1 ORDER BY username")->fetchAll(PDO::FETCH_COLUMN);
+$admins = $q("SELECT username FROM users WHERE role = 'admin' ORDER BY username")->fetchAll(PDO::FETCH_COLUMN);
+$supers !== $admins ? $fail('is_super_admin should mark exactly the admins') : print('  ok   is_super_admin = the ' . count($admins) . " admins\n");
+$client = $q("SELECT u.group_id, g.name FROM users u JOIN ip_groups g ON g.id = u.group_id WHERE u.role = 'client'")->fetch();
+($client['name'] ?? '') !== '#COLO-01' ? $fail('the client lost its group') : print("  ok   the client still points at #COLO-01\n");
+
+/** Databases this run created; only these are dropped. */
+$created = [];
+$createDb = static function (string $what) use ($q, $scratch, &$created): string {
+    $name = $scratch($what);
+    $q("CREATE DATABASE `{$name}` CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci");
+    $created[] = $name;
+    return $name;
+};
+$structureDiff = static function (array $a, array $b, bool $columnOrder = true): array {
+    $diff = [];
+    foreach (array_unique(array_merge(array_keys($a), array_keys($b))) as $t) {
+        foreach (['columns', 'indexes', 'fks'] as $part) {
+            $x = $a[$t][$part] ?? [];
+            $y = $b[$t][$part] ?? [];
+            if (!$columnOrder && $part === 'columns') {
+                sort($x);
+                sort($y);
+            }
+            if ($x !== $y) {
+                $diff[] = "{$t} {$part}: first-only " . json_encode(array_values(array_diff($x, $y))) . ', second-only ' . json_encode(array_values(array_diff($y, $x))) . (array_diff($x, $y) || array_diff($y, $x) ? '' : ' (order)');
+            }
+        }
+    }
+    return $diff;
+};
+
+$freshDb = $createDb('fresh');
+$freshStructure = null;
+[$rc, $out] = $migrate($freshDb);
+if ($rc !== 0) {
+    $fail("fresh install into {$freshDb} failed:\n{$out}");
+} else {
+    $a = $structure($db);
+    $freshStructure = $structure($freshDb);
+    $diff = $structureDiff($a, $freshStructure);
+    $diff ? $fail("migrated v1 and a fresh install differ:\n         " . implode("\n         ", $diff)) : print('  ok   a fresh install of database/schema.sql has the same columns, keys and foreign keys (' . count($a) . " tables)\n");
+}
+
+echo "\n== 1b. upgrade from every older database/schema.sql in git history\n";
+exec('git -C ' . escapeshellarg($root) . ' log --format=%h 1f7ac64 -- database/schema.sql 2>/dev/null', $commits, $gitRc);
+if ($gitRc !== 0 || !$commits) {
+    echo "  skip no git history here\n";
+} elseif ($freshStructure !== null) {
+    $dsn = sprintf('mysql:host=%s;port=%s;charset=utf8mb4', (string) env('DB_HOST', '127.0.0.1'), (string) env('DB_PORT', '3306'));
+    foreach ($commits as $commit) {
+        $old = $createDb('old');
+        $sql = (string) shell_exec('git -C ' . escapeshellarg($root) . ' show ' . escapeshellarg($commit . ':database/schema.sql'));
+        $conn = new PDO($dsn . ";dbname={$old}", (string) env('DB_USERNAME', 'root'), (string) env('DB_PASSWORD', ''), [PDO::ATTR_ERRMODE => PDO::ERRMODE_EXCEPTION]);
+        $conn->exec($sql);
+        $conn = null;
+        [$rc, $out] = $migrate($old);
+        if ($rc !== 0) {
+            $fail("upgrading the schema of {$commit} failed:\n{$out}");
+            continue;
+        }
+        $diff = $structureDiff($structure($old), $freshStructure, false);
+        $diff ? $fail("{$commit} upgraded differs from a fresh install:\n         " . implode("\n         ", $diff)) : print("  ok   {$commit}: upgrades to the fresh-install structure\n");
+    }
+}
+foreach ($created as $name) {
+    $q("DROP DATABASE `{$name}`");
+}
+
+echo "\n== 2. re-run: php database/migrate.php\n";
+[$rc, $out] = $migrate($db);
+$rc !== 0 ? $fail("re-run exited with {$rc}:\n{$out}") : null;
+$compare('re-run vs first up', $s1, $snapshot());
+
+echo "\n== 3. down refuses while another tenant owns rows\n";
+$q("INSERT INTO tenants (slug, name) VALUES ('other', 'Other')");
+$other = (int) $pdo->lastInsertId();
+$q("INSERT INTO tags (tenant_id, name, color) VALUES (?, 'other-tag', '#000000')", [$other]);
+[$rc, $out] = $migrate($db, '--down 1');
+if ($rc === 0 || !str_contains($out, 'tags: 1')) {
+    $fail("down did not refuse (exit {$rc}):\n{$out}");
+} else {
+    echo "  ok   refused, listing `tags: 1`\n";
+}
+$q('DELETE FROM tags WHERE tenant_id = ?', [$other]);
+$q('DELETE FROM tenants WHERE id = ?', [$other]);
+foreach (['tenants', 'tags'] as $t) {
+    preg_match('/AUTO_INCREMENT=(\d+)/', $s1[$t]['create'], $m);
+    $q("ALTER TABLE `{$t}` AUTO_INCREMENT = " . (int) ($m[1] ?? 1));
+}
+$compare('after the refused down', $s1, $snapshot());
+
+echo "\n== 4. down: php database/migrate.php --down 1\n";
+[$rc, $out, $secs] = $migrate($db, '--down 1');
+echo preg_replace('/^/m', '     | ', $out) . "\n";
+$rc !== 0 ? $fail("down exited with {$rc}") : printf("  down took %.2fs\n", $secs);
+$compare('down vs original v1', $s0, $snapshot());
+
+echo "\n== 5. up again\n";
+[$rc, $out, $secs] = $migrate($db);
+$rc !== 0 ? $fail("second up exited with {$rc}:\n{$out}") : printf("  migration took %.2fs\n", $secs);
+$compare('second up vs first up', $s1, $snapshot());
+
+echo "\n";
+if ($failures) {
+    echo 'FAIL: ' . count($failures) . " check(s) failed\n";
+    exit(1);
+}
+echo "PASS: v1 -> v2 -> re-run -> v1 -> v2 on MariaDB {$v1Version}" . ($scaleLive ? ' (live-size fixture)' : '') . "\n";

@@ -324,7 +324,7 @@ final class ExposureController
         Acl::require('exposure', 'write');
         $r = self::ruleInput();
         $id = Database::run(
-            'INSERT INTO exposure_rules (scope, subnet_id, ip, port_from, port_to, action, severity, label, note, created_by) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
+            'INSERT INTO exposure_rules (tenant_id, scope, subnet_id, ip, port_from, port_to, action, severity, label, note, created_by) VALUES (@tenant, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
             [$r['scope'], $r['subnet_id'], $r['ip'], $r['port_from'], $r['port_to'], $r['action'], $r['severity'], $r['label'], $r['note'], Auth::id()]
         )->lastInsertRowid;
         Audit::log(Auth::id(), $_SESSION['username'] ?? null, 'exposure.rule.create', (string) $id, $r);
@@ -442,7 +442,7 @@ final class ExposureController
             Database::run('DELETE FROM scanner_perspectives WHERE node_id = ? AND subnet_id = ?', [$nodeId, $subnet['id']]);
         } elseif (in_array($value, Perspective::VALUES, true)) {
             Database::run(
-                'INSERT INTO scanner_perspectives (node_id, subnet_id, perspective, updated_by, updated_at) VALUES (?, ?, ?, ?, UTC_TIMESTAMP())
+                'INSERT INTO scanner_perspectives (tenant_id, node_id, subnet_id, perspective, updated_by, updated_at) VALUES (@tenant, ?, ?, ?, ?, UTC_TIMESTAMP())
                  ON DUPLICATE KEY UPDATE perspective = VALUES(perspective), updated_by = VALUES(updated_by), updated_at = VALUES(updated_at)',
                 [$nodeId, $subnet['id'], $value, Auth::id()]
             );
@@ -497,7 +497,7 @@ final class ExposureController
             Database::run('DELETE FROM scanner_ip_perspectives WHERE node_id = ? AND ip = ?', [$nodeId, $ip]);
         } elseif (in_array($value, Perspective::VALUES, true)) {
             Database::run(
-                'INSERT INTO scanner_ip_perspectives (node_id, ip, perspective, updated_by, updated_at) VALUES (?, ?, ?, ?, UTC_TIMESTAMP())
+                'INSERT INTO scanner_ip_perspectives (tenant_id, node_id, ip, perspective, updated_by, updated_at) VALUES (@tenant, ?, ?, ?, ?, UTC_TIMESTAMP())
                  ON DUPLICATE KEY UPDATE perspective = VALUES(perspective), updated_by = VALUES(updated_by), updated_at = VALUES(updated_at)',
                 [$nodeId, $ip, $value, Auth::id()]
             );

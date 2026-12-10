@@ -111,7 +111,7 @@ final class Servers
         foreach ($slots as $slot => $s) {
             if (!isset($kept[$slot])) {
                 Database::run(
-                    "INSERT INTO virtualizor_servers (source, env_slot, name, host) VALUES ('env', ?, ?, ?)",
+                    "INSERT INTO virtualizor_servers (tenant_id, source, env_slot, name, host) VALUES (@tenant, 'env', ?, ?, ?)",
                     [$slot, $s['name'], $s['host']]
                 );
             }
@@ -226,7 +226,7 @@ final class Servers
     {
         return (int) Database::transaction(static function () use ($name, $host, $key, $pass, $userId) {
             $id = Database::run(
-                "INSERT INTO virtualizor_servers (source, name, host, created_by) VALUES ('ui', ?, ?, ?)",
+                "INSERT INTO virtualizor_servers (tenant_id, source, name, host, created_by) VALUES (@tenant, 'ui', ?, ?, ?)",
                 [$name, $host, $userId]
             )->lastInsertRowid;
             Database::run('UPDATE virtualizor_servers SET credentials = ? WHERE id = ?', [self::seal($id, $host, $key, $pass), $id]);

@@ -22,7 +22,7 @@ final class Notifications
     public const ITEMS_LIMIT = 200;
 
     private const RANK_SQL = "CASE severity WHEN 'danger' THEN 3 WHEN 'warning' THEN 2 WHEN 'success' THEN 0 ELSE 1 END";
-    private const SUMMARY_COLUMNS = 'occurrence_id, group_key, head_id, items, events, unread, visible, first_at, last_at, max_rank, unread_rank, flaps, subjects, subject_min, subject_max';
+    private const SUMMARY_COLUMNS = 'occurrence_id, tenant_id, group_key, head_id, items, events, unread, visible, first_at, last_at, max_rank, unread_rank, flaps, subjects, subject_min, subject_max';
     private const RANKS = [0 => 'success', 1 => 'info', 2 => 'warning', 3 => 'danger'];
 
     /** @return int|null the id of the row created, or of the row an identical repeat was folded into */
@@ -69,8 +69,8 @@ final class Notifications
 
             $insert = static function () use ($type, $title, $message, $severity, $targetUrl, $key, $subject, $state, $flap, $now, $occurrence): int {
                 $id = Database::run(
-                    'INSERT INTO notifications (type, title, message, severity, target_url, group_key, subject, state, flaps, occurrence_id, created_at, last_event_at)
-                     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
+                    'INSERT INTO notifications (tenant_id, type, title, message, severity, target_url, group_key, subject, state, flaps, occurrence_id, created_at, last_event_at)
+                     VALUES (@tenant, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
                     [$type, $title, $message, $severity, $targetUrl, $key, $subject, $state, $flap, $occurrence, $now, $now]
                 )->lastInsertRowid;
                 if ($occurrence === null) {
@@ -247,7 +247,7 @@ final class Notifications
     private static function aggregateSql(string $where): string
     {
         $rank = self::RANK_SQL;
-        return "SELECT occurrence_id, MAX(group_key),
+        return "SELECT occurrence_id, MIN(tenant_id), MAX(group_key),
                 SUBSTRING(MAX(CONCAT(DATE_FORMAT(last_event_at, '%Y%m%d%H%i%s'), LPAD(id, 12, '0'))), 15) + 0,
                 COUNT(*), SUM(1 + repeats), SUM(`read` = 0), SUM(dismissed = 0), MIN(created_at), MAX(last_event_at),
                 MAX({$rank}), MAX(IF(`read` = 0, {$rank}, NULL)), SUM(flaps),
@@ -502,11 +502,12 @@ final class Notifications
     /**
      * Gives rows written before grouping (or by an older process during a deploy) a group key, subject, state and
      * occurrence, replaying the burst-window rule in id order. Idempotent: only rows without an occurrence are touched.
+     * $windowHours is the owning tenant's window when the caller runs outside a tenant (the migrator).
      */
-    public static function backfill(?callable $log = null): int
+    public static function backfill(?callable $log = null, ?int $windowHours = null): int
     {
         Database::run('UPDATE notifications SET last_event_at = created_at WHERE last_event_at IS NULL');
-        $window = self::windowHours() * 3600;
+        $window = ($windowHours ?? self::windowHours()) * 3600;
         $groups = [];
         $touched = [];
         $done = 0;

@@ -240,7 +240,7 @@ final class IpController
         }
 
         $res = Database::run(
-            'INSERT INTO ip_addresses (subnet_id, ip, hostname, notes) VALUES (?, ?, ?, ?)',
+            'INSERT INTO ip_addresses (tenant_id, subnet_id, ip, hostname, notes) VALUES (@tenant, ?, ?, ?, ?)',
             [$subnetId, $ip, $hostname ?: '', $notes ?: '']
         );
         Audit::log(Auth::id(), $_SESSION['username'], 'ip.create', $ip, ['subnet' => $subnet['name']]);
@@ -276,7 +276,7 @@ final class IpController
                     continue;
                 }
                 Database::run(
-                    'INSERT IGNORE INTO ip_addresses (subnet_id, ip, hostname, notes, status) VALUES (?, ?, ?, ?, ?)',
+                    'INSERT IGNORE INTO ip_addresses (tenant_id, subnet_id, ip, hostname, notes, status) VALUES (@tenant, ?, ?, ?, ?, ?)',
                     [
                         $subnetId,
                         $ipAddr,
