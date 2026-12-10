@@ -7,6 +7,8 @@ use App\Support\Auth;
 use App\Support\Database;
 use App\Support\Http;
 use App\Support\RateLimiter;
+use App\Support\Scoped;
+use App\Support\Tenant;
 
 final class AuthController
 {
@@ -23,7 +25,7 @@ final class AuthController
             Http::error("Account locked. Try again in {$rate['remaining_minutes']} minute(s).", 429);
         }
 
-        $user = Database::get('SELECT * FROM users WHERE username = ?', [$username]);
+        $user = Tenant::system(static fn () => Database::get('SELECT * FROM users WHERE username = ?', [$username]));
         if (!$user || !password_verify($password, $user['password_hash'])) {
             RateLimiter::recordFailure($username);
             Audit::log(null, $username, 'auth.login_failed', $username, 'Invalid credentials');
@@ -32,7 +34,8 @@ final class AuthController
 
         RateLimiter::clear($username);
         Auth::login($user);
-        Database::run('UPDATE users SET last_login_at = UTC_TIMESTAMP() WHERE id = ?', [$user['id']]);
+        Tenant::set((int) $user['tenant_id']);
+        Database::run('UPDATE users SET last_login_at = UTC_TIMESTAMP() WHERE id = ? AND tenant_id = @tenant', [$user['id']]);
         Audit::log((int) $user['id'], $user['username'], 'auth.login', $user['username'], ['ip' => Http::ip()]);
 
         Http::json([
@@ -65,14 +68,14 @@ final class AuthController
             Http::error('New password must be at least 8 characters', 400);
         }
 
-        $user = Database::get('SELECT * FROM users WHERE id = ?', [Auth::id()]);
+        $user = Scoped::find('users', (int) Auth::id());
         if (!$user || !password_verify($current, $user['password_hash'])) {
             Http::error('Invalid current password', 403);
         }
 
         $hash = password_hash($new, PASSWORD_BCRYPT);
-        Database::run('UPDATE users SET password_hash = ? WHERE id = ?', [$hash, Auth::id()]);
-        Audit::log(Auth::id(), $_SESSION['username'], 'auth.password_change', $_SESSION['username']);
+        Database::run('UPDATE users SET password_hash = ? WHERE id = ? AND tenant_id = @tenant', [$hash, Auth::id()]);
+        Audit::log(Auth::id(), Auth::username(), 'auth.password_change', Auth::username());
         Http::json(['ok' => true]);
     }
 
@@ -83,13 +86,10 @@ final class AuthController
         if (!$new || strlen($new) < 8) {
             Http::error('New password must be at least 8 characters', 400);
         }
-        $target = Database::get('SELECT * FROM users WHERE id = ?', [$userId]);
-        if (!$target) {
-            Http::error('User not found', 404);
-        }
+        $target = Scoped::findOr404('users', $userId, 'User');
         $hash = password_hash($new, PASSWORD_BCRYPT);
-        Database::run('UPDATE users SET password_hash = ? WHERE id = ?', [$hash, $userId]);
-        Audit::log(Auth::id(), $_SESSION['username'], 'auth.password_reset', $target['username'], ['admin' => $_SESSION['username']]);
+        Database::run('UPDATE users SET password_hash = ? WHERE id = ? AND tenant_id = @tenant', [$hash, $userId]);
+        Audit::log(Auth::id(), Auth::username(), 'auth.password_reset', $target['username'], ['admin' => Auth::username()]);
         Http::json(['ok' => true]);
     }
 

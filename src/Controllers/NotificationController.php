@@ -6,6 +6,8 @@ use App\Support\Auth;
 use App\Support\Database;
 use App\Support\Http;
 use App\Support\Notifications;
+use App\Support\Scope;
+use App\Support\Scoped;
 
 final class NotificationController
 {
@@ -28,7 +30,7 @@ final class NotificationController
             'groups' => $groups,
             'unreadCount' => $unread['total'],
             'severity_counts' => $unread['severity'],
-            'types' => array_column(Database::all('SELECT DISTINCT type FROM notifications ORDER BY type'), 'type'),
+            'types' => array_column(Database::all('SELECT DISTINCT type FROM notifications WHERE tenant_id = @tenant ORDER BY type'), 'type'),
             'window_hours' => Notifications::windowHours(),
             'pagination' => ['page' => $page, 'limit' => $limit, 'total' => $total, 'totalPages' => (int) ceil($total / $limit)],
         ]);
@@ -37,7 +39,7 @@ final class NotificationController
     public function preview(): void
     {
         Auth::requireAuth();
-        if (Auth::role() === 'client') {
+        if (Scope::isClient()) {
             Http::json(['groups' => [], 'unreadCount' => 0]);
         }
         [$groups] = Notifications::groups(['unread' => true], 6, 0);
@@ -57,37 +59,37 @@ final class NotificationController
     public function markGroupRead(string $id): void
     {
         self::guard();
-        Http::json(['ok' => true, 'changed' => Notifications::markGroupRead((int) $id)]);
+        Http::json(['ok' => true, 'changed' => Notifications::markGroupRead(self::groupId($id))]);
     }
 
     public function dismissGroup(string $id): void
     {
         self::guard();
-        Http::json(['ok' => true, 'changed' => Notifications::dismissGroup((int) $id)]);
+        Http::json(['ok' => true, 'changed' => Notifications::dismissGroup(self::groupId($id))]);
     }
 
     public function deleteGroup(string $id): void
     {
         self::guard();
-        Http::json(['ok' => true, 'deleted' => Notifications::deleteGroup((int) $id)]);
+        Http::json(['ok' => true, 'deleted' => Notifications::deleteGroup(self::groupId($id))]);
     }
 
     public function markRead(string $id): void
     {
         self::guard();
-        Http::json(['ok' => true, 'changed' => Notifications::markRead((int) $id)]);
+        Http::json(['ok' => true, 'changed' => Notifications::markRead(self::itemId($id))]);
     }
 
     public function dismiss(string $id): void
     {
         self::guard();
-        Http::json(['ok' => true, 'changed' => Notifications::dismiss((int) $id)]);
+        Http::json(['ok' => true, 'changed' => Notifications::dismiss(self::itemId($id))]);
     }
 
     public function delete(string $id): void
     {
         self::guard();
-        Http::json(['ok' => true, 'deleted' => Notifications::delete((int) $id)]);
+        Http::json(['ok' => true, 'deleted' => Notifications::delete(self::itemId($id))]);
     }
 
     public function markAllRead(): void
@@ -116,8 +118,24 @@ final class NotificationController
     private static function guard(): void
     {
         Auth::requireAuth();
-        if (Auth::role() === 'client') {
+        if (Scope::isClient()) {
             Http::error('Access denied', 403);
         }
+    }
+
+    private static function groupId(string $id): int
+    {
+        if (!Notifications::hasGroup((int) $id)) {
+            Http::error('Notification group not found', 404);
+        }
+        return (int) $id;
+    }
+
+    private static function itemId(string $id): int
+    {
+        if (!Scoped::exists('notifications', (int) $id)) {
+            Http::error('Notification not found', 404);
+        }
+        return (int) $id;
     }
 }

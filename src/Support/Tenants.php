@@ -15,13 +15,18 @@ final class Tenants
         ['backup', '#64748b'], ['monitoring', '#ec4899'],
     ];
 
-    /** Inserts a tenant row (tenants is a global table) and returns its id. */
-    public static function create(string $name, bool $isDefault, bool $scanAnyTarget, ?int $createdBy = null): int
+    /** Inserts a tenant row (tenants is a global table) and returns its id. The slug defaults to one derived from the name. */
+    public static function create(string $name, bool $isDefault, bool $scanAnyTarget, ?int $createdBy = null, ?string $slug = null): int
     {
         return Tenant::system(static fn () => Database::run(
             'INSERT INTO tenants (slug, name, is_default, scan_any_target, created_by) VALUES (?, ?, ?, ?, ?)',
-            [self::slugFor($name), $name, $isDefault ? 1 : 0, $scanAnyTarget ? 1 : 0, $createdBy]
+            [$slug ?? self::slugFor($name), $name, $isDefault ? 1 : 0, $scanAnyTarget ? 1 : 0, $createdBy]
         )->lastInsertRowid);
+    }
+
+    public static function validSlug(string $slug): bool
+    {
+        return (bool) preg_match('/^[a-z0-9](?:[a-z0-9-]{0,62}[a-z0-9])?$/', $slug);
     }
 
     public static function slugFor(string $name): string

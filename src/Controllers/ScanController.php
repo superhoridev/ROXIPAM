@@ -3,12 +3,14 @@
 namespace App\Controllers;
 
 use App\Scanner\FanOut;
+use App\Scanner\Scanner;
 use App\Support\Audit;
 use App\Support\Acl;
 use App\Support\Auth;
 use App\Support\Database;
 use App\Support\Http;
 use App\Support\IpUtils;
+use App\Support\Scoped;
 
 final class ScanController
 {
@@ -25,6 +27,10 @@ final class ScanController
         }
         if (!IpUtils::isValidIPv4($target) && !IpUtils::isValidCidrOrPool($target)) {
             Http::error('Target must be a valid IPv4 address or CIDR/Pool', 400);
+        }
+        $policyError = Scanner::targetPolicyError($target);
+        if ($policyError !== null) {
+            Http::error($policyError, 400);
         }
 
         $paramsJson = null;
@@ -50,7 +56,7 @@ final class ScanController
                 Http::error($e->getMessage(), 400);
             }
             $auditParams['nodes'] = Database::all(
-                'SELECT n.id, n.name FROM scan_assignments a JOIN scanner_nodes n ON n.id = a.node_id WHERE a.job_id = ?',
+                'SELECT n.id, n.name FROM scan_assignments a JOIN scanner_nodes n ON n.id = a.node_id AND n.tenant_id = a.tenant_id WHERE a.tenant_id = @tenant AND a.job_id = ?',
                 [$job['id']]
             );
             $auditParams['consensus'] = $job['consensus'];
@@ -59,10 +65,10 @@ final class ScanController
                 'INSERT INTO scan_jobs (tenant_id, target, scan_type, created_by, scan_params) VALUES (@tenant, ?, ?, ?, ?)',
                 [$target, $type, Auth::id(), $paramsJson]
             );
-            $job = Database::get('SELECT * FROM scan_jobs WHERE id = ?', [$res->lastInsertRowid]);
+            $job = Scoped::find('scan_jobs', $res->lastInsertRowid);
         }
         $auditParams['jobId'] = $job['id'];
-        Audit::log(Auth::id(), $_SESSION['username'], 'scan.start', $target, $auditParams);
+        Audit::log(Auth::id(), Auth::username(), 'scan.start', $target, $auditParams);
         Http::json($job, 201);
     }
 
@@ -70,16 +76,13 @@ final class ScanController
     {
         Acl::require('scans', 'read');
         $limit = (int) Http::query('limit', 20);
-        Http::json(Database::all('SELECT * FROM scan_jobs ORDER BY id DESC LIMIT ?', [$limit]));
+        Http::json(Database::all('SELECT * FROM scan_jobs WHERE tenant_id = @tenant ORDER BY id DESC LIMIT ?', [$limit]));
     }
 
     public function show(string $id): void
     {
         Acl::require('scans', 'read');
-        $scan = Database::get('SELECT * FROM scan_jobs WHERE id = ?', [$id]);
-        if (!$scan) {
-            Http::error('Scan job not found', 404);
-        }
+        $scan = Scoped::findOr404('scan_jobs', $id, 'Scan job');
         $scan['scan_params'] = !empty($scan['scan_params']) ? json_decode((string) $scan['scan_params'], true) : null;
         $scan['result_summary'] = !empty($scan['result_summary']) ? json_decode((string) $scan['result_summary'], true) : null;
         if (!Acl::can('scans', 'execute')) {
@@ -92,7 +95,7 @@ final class ScanController
             $scan['assignments'] = Database::all(
                 'SELECT a.id, a.node_id, n.name, n.kind, n.is_local, a.status, a.progress, a.progress_text, a.ips_done, a.ips_total,
                         a.started_at, a.completed_at, a.error
-                 FROM scan_assignments a JOIN scanner_nodes n ON n.id = a.node_id WHERE a.job_id = ? ORDER BY n.is_local DESC, n.name',
+                 FROM scan_assignments a JOIN scanner_nodes n ON n.id = a.node_id AND n.tenant_id = a.tenant_id WHERE a.tenant_id = @tenant AND a.job_id = ? ORDER BY n.is_local DESC, n.name',
                 [$scan['id']]
             );
         }
@@ -103,10 +106,7 @@ final class ScanController
     {
         Acl::require('scans', 'read');
         Acl::require('scanners', 'read');
-        $scan = Database::get('SELECT id, multi_node FROM scan_jobs WHERE id = ?', [$id]);
-        if (!$scan) {
-            Http::error('Scan job not found', 404);
-        }
+        $scan = Scoped::findOr404('scan_jobs', $id, 'Scan job', 'id, multi_node');
         if (!(int) $scan['multi_node']) {
             Http::error('Not a multi-node scan', 400);
         }
@@ -116,6 +116,7 @@ final class ScanController
     public function stream(string $id): void
     {
         Acl::require('scans', 'execute');
+        Scoped::findOr404('scan_jobs', $id, 'Scan');
 
         @ini_set('zlib.output_compression', '0');
         while (ob_get_level() > 0) {
@@ -131,7 +132,7 @@ final class ScanController
         $start = time();
 
         while (!connection_aborted() && (time() - $start) < $maxSeconds) {
-            $scan = Database::get('SELECT * FROM scan_jobs WHERE id = ?', [$id]);
+            $scan = Scoped::find('scan_jobs', $id);
             if (!$scan) {
                 break;
             }

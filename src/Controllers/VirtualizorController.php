@@ -7,6 +7,7 @@ use App\Support\Audit;
 use App\Support\Auth;
 use App\Support\Database;
 use App\Support\Http;
+use App\Support\Scoped;
 use App\Support\Settings;
 use App\Virtualizor\Client;
 use App\Virtualizor\Servers;
@@ -16,7 +17,7 @@ final class VirtualizorController
 {
     private static function username(): ?string
     {
-        return $_SESSION['username'] ?? null;
+        return Auth::username();
     }
 
     public function sync(): void
@@ -98,7 +99,7 @@ final class VirtualizorController
         $counts = [];
         foreach (Database::all(
             "SELECT virt_server_id AS sid, SUM(virt_orphaned_at IS NULL) AS linked, SUM(virt_orphaned_at IS NOT NULL) AS orphaned
-             FROM ip_addresses WHERE virt_server_id IS NOT NULL AND vmid IS NOT NULL AND vmid != '' GROUP BY virt_server_id"
+             FROM ip_addresses WHERE tenant_id = @tenant AND virt_server_id IS NOT NULL AND vmid IS NOT NULL AND vmid != '' GROUP BY virt_server_id"
         ) as $r) {
             $counts[(int) $r['sid']] = $r;
         }
@@ -111,13 +112,13 @@ final class VirtualizorController
             'settings' => ['interval' => Sync::intervalMinutes(), 'stale_policy' => Sync::policy()],
             'manage'   => ['can_write' => Acl::can('virtualizor', 'write'), 'can_execute' => Acl::can('virtualizor', 'execute'), 'enabled' => $problem === null, 'reason' => $problem],
             'unmatched_links' => (int) Database::scalar(
-                "SELECT COUNT(*) FROM ip_addresses WHERE virt_server_id IS NULL AND vmid IS NOT NULL AND vmid != ''", [], 0
+                "SELECT COUNT(*) FROM ip_addresses WHERE tenant_id = @tenant AND virt_server_id IS NULL AND vmid IS NOT NULL AND vmid != ''", [], 0
             ),
             'vps_totals' => Database::get(
                 "SELECT COUNT(*) AS total, COALESCE(SUM(state IN ('suspended','network-suspended','bandwidth-suspended')), 0) AS suspended,
                         COALESCE(SUM(state = 'running'), 0) AS running, COALESCE(SUM(state = 'stopped'), 0) AS stopped,
                         COALESCE(SUM(state = 'unknown'), 0) AS unknown
-                 FROM virtualizor_vps WHERE removed_at IS NULL"
+                 FROM virtualizor_vps WHERE tenant_id = @tenant AND removed_at IS NULL"
             ),
         ]);
     }
@@ -299,12 +300,13 @@ final class VirtualizorController
 
     private static function vpsRows(?int $serverId): array
     {
-        $where = $serverId ? 'WHERE v.server_id = ?' : '';
+        $where = $serverId ? 'AND v.server_id = ?' : '';
         $rows = Database::all(
             "SELECT v.*, s.name AS server_name, s.host,
-                    (SELECT COUNT(*) FROM ip_addresses ia WHERE ia.virt_server_id = v.server_id AND ia.vmid = v.vpsid AND ia.virt_orphaned_at IS NULL) AS linked_ips,
-                    (SELECT COUNT(*) FROM ip_addresses ia WHERE ia.virt_server_id = v.server_id AND ia.vmid = v.vpsid AND ia.virt_orphaned_at IS NOT NULL) AS orphaned_ips
-             FROM virtualizor_vps v JOIN virtualizor_servers s ON s.id = v.server_id {$where}
+                    (SELECT COUNT(*) FROM ip_addresses ia WHERE ia.virt_server_id = v.server_id AND ia.tenant_id = v.tenant_id AND ia.vmid = v.vpsid AND ia.virt_orphaned_at IS NULL) AS linked_ips,
+                    (SELECT COUNT(*) FROM ip_addresses ia WHERE ia.virt_server_id = v.server_id AND ia.tenant_id = v.tenant_id AND ia.vmid = v.vpsid AND ia.virt_orphaned_at IS NOT NULL) AS orphaned_ips
+             FROM virtualizor_vps v JOIN virtualizor_servers s ON s.id = v.server_id AND s.tenant_id = v.tenant_id
+             WHERE v.tenant_id = @tenant {$where}
              ORDER BY s.name, v.removed_at IS NOT NULL, CAST(v.vpsid AS UNSIGNED), v.vpsid",
             $serverId ? [$serverId] : []
         );
@@ -316,8 +318,8 @@ final class VirtualizorController
         $where = $serverId ? 'AND ia.virt_server_id = ?' : '';
         $rows = Database::all(
             "SELECT ia.id, ia.ip, ia.status, ia.vmid, ia.vname, ia.vserver, ia.virt_server_id, ia.virt_orphaned_at, s.name AS server_name
-             FROM ip_addresses ia LEFT JOIN virtualizor_servers s ON s.id = ia.virt_server_id
-             WHERE ia.virt_orphaned_at IS NOT NULL {$where}
+             FROM ip_addresses ia LEFT JOIN virtualizor_servers s ON s.id = ia.virt_server_id AND s.tenant_id = ia.tenant_id
+             WHERE ia.tenant_id = @tenant AND ia.virt_orphaned_at IS NOT NULL {$where}
              ORDER BY s.name, ia.vmid, ia.ip",
             $serverId ? [$serverId] : []
         );
@@ -332,7 +334,7 @@ final class VirtualizorController
             $groups[$k]['ips'][] = ['id' => (int) $r['id'], 'ip' => $r['ip'], 'status' => $r['status'], 'orphaned_at' => $r['virt_orphaned_at']];
         }
         foreach ($groups as &$g) {
-            $vps = $g['server_id'] ? Database::get('SELECT * FROM virtualizor_vps WHERE server_id = ? AND vpsid = ?', [$g['server_id'], $g['vmid']]) : null;
+            $vps = $g['server_id'] ? Database::get('SELECT * FROM virtualizor_vps WHERE tenant_id = @tenant AND server_id = ? AND vpsid = ?', [$g['server_id'], $g['vmid']]) : null;
             $g['vps'] = $vps ? self::vpsOut($vps) : null;
         }
         return array_values($groups);
@@ -342,12 +344,16 @@ final class VirtualizorController
     {
         Acl::require('virtualizor', 'read');
         $sid = (int) Http::query('server', 0) ?: null;
+        if ($sid !== null) {
+            Scoped::findOr404('virtualizor_servers', $sid, 'Server', 'id');
+        }
         Http::json(['vps' => self::vpsRows($sid), 'orphans' => self::orphans($sid)]);
     }
 
     public function vps(string $id): void
     {
         Acl::require('virtualizor', 'read');
+        Scoped::findOr404('virtualizor_servers', (int) $id, 'Server', 'id');
         Http::json(['ok' => true, 'vps' => self::vpsRows((int) $id), 'orphans' => self::orphans((int) $id)]);
     }
 
@@ -357,24 +363,22 @@ final class VirtualizorController
         Http::json(['ips' => Database::all(
             "SELECT ia.id, ia.ip, ia.hostname, ia.vname, ia.vmid, ia.vserver, ia.os, ia.status, ia.virt_server_id, ia.virt_orphaned_at,
                     s.name AS subnet_name, v.state AS vps_state
-             FROM ip_addresses ia LEFT JOIN subnets s ON s.id = ia.subnet_id
-             LEFT JOIN virtualizor_vps v ON v.server_id = ia.virt_server_id AND v.vpsid = ia.vmid
-             WHERE ia.vmid IS NOT NULL AND ia.vmid != '' ORDER BY ia.vserver, ia.vname, ia.ip"
+             FROM ip_addresses ia LEFT JOIN subnets s ON s.id = ia.subnet_id AND s.tenant_id = ia.tenant_id
+             LEFT JOIN virtualizor_vps v ON v.server_id = ia.virt_server_id AND v.vpsid = ia.vmid AND v.tenant_id = ia.tenant_id
+             WHERE ia.tenant_id = @tenant AND ia.vmid IS NOT NULL AND ia.vmid != '' ORDER BY ia.vserver, ia.vname, ia.ip"
         )]);
     }
 
     public function forIp(string $ipId): void
     {
         Acl::require('virtualizor', 'read');
-        $ip = Database::get('SELECT id, vmid, vname, vserver, virt_server_id, virt_orphaned_at FROM ip_addresses WHERE id = ?', [(int) $ipId]);
-        if (!$ip) {
-            Http::error('IP not found', 404);
-        }
-        $server = $ip['virt_server_id'] ? Database::get('SELECT id, name, source FROM virtualizor_servers WHERE id = ?', [$ip['virt_server_id']]) : null;
+        $ip = Scoped::findOr404('ip_addresses', (int) $ipId, 'IP', 'id, vmid, vname, vserver, virt_server_id, virt_orphaned_at');
+        $server = $ip['virt_server_id'] ? Scoped::find('virtualizor_servers', $ip['virt_server_id'], 'id, name, source') : null;
         $vps = null;
         if ($server && ($ip['vmid'] ?? '') !== '') {
             $row = Database::get(
-                'SELECT v.*, s.host FROM virtualizor_vps v JOIN virtualizor_servers s ON s.id = v.server_id WHERE v.server_id = ? AND v.vpsid = ?',
+                'SELECT v.*, s.host FROM virtualizor_vps v JOIN virtualizor_servers s ON s.id = v.server_id AND s.tenant_id = v.tenant_id
+                 WHERE v.tenant_id = @tenant AND v.server_id = ? AND v.vpsid = ?',
                 [$server['id'], $ip['vmid']]
             );
             $vps = $row ? self::vpsOut($row) : null;
@@ -398,6 +402,7 @@ final class VirtualizorController
         if (!in_array($action, ['free', 'unlink'], true)) {
             Http::error('action must be free or unlink', 422);
         }
+        Scoped::findOr404('ip_addresses', (int) $ipId, 'IP', 'id');
         $r = Sync::resolveOrphan((int) $ipId, $action, (string) (self::username() ?? 'user'));
         if (!$r['ok']) {
             Http::error($r['error'], 409);
@@ -409,10 +414,7 @@ final class VirtualizorController
     public function sso(string $ipId): void
     {
         Acl::require('virtualizor', 'execute');
-        $ip = Database::get('SELECT id, ip, vmid, virt_server_id, virt_orphaned_at FROM ip_addresses WHERE id = ?', [(int) $ipId]);
-        if (!$ip) {
-            Http::error('IP not found', 404);
-        }
+        $ip = Scoped::findOr404('ip_addresses', (int) $ipId, 'IP', 'id, ip, vmid, virt_server_id, virt_orphaned_at');
         $vmid = (string) ($ip['vmid'] ?? '');
         if ($vmid === '') {
             Http::error('This IP is not linked to a Virtualizor VPS', 400);

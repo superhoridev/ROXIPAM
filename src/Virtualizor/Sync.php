@@ -8,15 +8,16 @@ use App\Support\Audit;
 use App\Support\Database;
 use App\Support\IpUtils;
 use App\Support\Settings;
+use App\Support\Tenant;
 
 /**
- * One sync run over every configured server:
+ * One sync run over every server of the current tenant:
  *  1. fetch every server completely (paged); a server is ok, partial or failed;
  *  2. upsert VPS records and link every reported IPv4 to its VPS (relinking IPs that moved);
  *  3. for servers that came back ok, reconcile links to VPS/IPs the server no longer reports
  *     under the stale policy. Partial or failed servers are never reconciled.
  * Reserved IPs are never changed by either step: not their status, link, hostname or flags.
- * A MySQL named lock keeps runs (scheduled or manual, any process) from overlapping.
+ * A MySQL named lock per tenant keeps runs (scheduled or manual, any process) from overlapping.
  */
 final class Sync
 {
@@ -35,21 +36,28 @@ final class Sync
         return max(0, min(1440, (int) Settings::get('virtualizor_sync_interval', '15')));
     }
 
+    /** The current tenant's sync lock. */
+    public static function lockName(): string
+    {
+        return self::LOCK . ':' . Tenant::id();
+    }
+
     public static function lockFree(): bool
     {
-        return (int) Database::scalar('SELECT IS_FREE_LOCK(?)', [self::LOCK], 0) === 1;
+        return (int) Database::scalar('SELECT IS_FREE_LOCK(?)', [self::lockName()], 0) === 1;
     }
 
     public static function run(string $trigger, ?int $userId = null, ?string $username = null): array
     {
-        if ((int) Database::scalar('SELECT GET_LOCK(?, 0)', [self::LOCK], 0) !== 1) {
+        $lock = self::lockName();
+        if ((int) Database::scalar('SELECT GET_LOCK(?, 0)', [$lock], 0) !== 1) {
             return ['success' => false, 'busy' => true, 'error' => 'A Virtualizor sync is already running'];
         }
         try {
             $result = self::runLocked($trigger);
         } finally {
             try {
-                Database::scalar('SELECT RELEASE_LOCK(?)', [self::LOCK]);
+                Database::scalar('SELECT RELEASE_LOCK(?)', [$lock]);
             } catch (\Throwable) {
             }
         }
@@ -225,7 +233,7 @@ final class Sync
             $ph = implode(',', array_fill(0, count($chunk), '?'));
             foreach (Database::all(
                 "SELECT id, ip, subnet_id, status, os, hostname, vmid, vname, vserver, virtualizor_link, virt_server_id, virt_orphaned_at
-                 FROM ip_addresses WHERE ip IN ({$ph})",
+                 FROM ip_addresses WHERE tenant_id = @tenant AND ip IN ({$ph})",
                 $chunk
             ) as $r) {
                 $rowsByIp[$r['ip']][] = $r;
@@ -247,7 +255,7 @@ final class Sync
 
             if (!isset($rowsByIp[$ip])) {
                 $subnets ??= array_values(array_filter(
-                    Database::all('SELECT id, cidr FROM subnets ORDER BY id'),
+                    Database::all('SELECT id, cidr FROM subnets WHERE tenant_id = @tenant ORDER BY id'),
                     static fn ($s) => !str_starts_with((string) $s['cidr'], 'custom:')
                 ));
                 $subnetId = null;
@@ -289,7 +297,7 @@ final class Sync
                 }
                 Database::run(
                     'UPDATE ip_addresses SET status = ?, os = ?, virtualizor_link = ?, vmid = ?, vname = ?, vserver = ?,
-                        virt_server_id = ?, virt_orphaned_at = NULL, hostname = ? WHERE id = ?',
+                        virt_server_id = ?, virt_orphaned_at = NULL, hostname = ? WHERE id = ? AND tenant_id = @tenant',
                     [$newStatus, $os, $link, $vmid, $vname, $vserver, $sid, $hostname, $row['id']]
                 );
                 $target = self::describe($vmid, $vname, $vserver);
@@ -319,7 +327,7 @@ final class Sync
         $sid = (int) $srv['id'];
         $rows = Database::all(
             "SELECT id, ip, status, os, vmid, vname, vserver, virt_orphaned_at FROM ip_addresses
-             WHERE virt_server_id = ? AND vmid IS NOT NULL AND vmid != '' AND status != 'reserved'",
+             WHERE tenant_id = @tenant AND virt_server_id = ? AND vmid IS NOT NULL AND vmid != '' AND status != 'reserved'",
             [$sid]
         );
         $stale = array_values(array_filter($rows, static fn ($r) => !isset($claims[$r['ip']])));
@@ -331,10 +339,10 @@ final class Sync
             return [];
         }
 
-        $removed = Database::all('SELECT vpsid FROM virtualizor_vps WHERE server_id = ? AND removed_at IS NULL', [$sid]);
+        $removed = Database::all('SELECT vpsid FROM virtualizor_vps WHERE tenant_id = @tenant AND server_id = ? AND removed_at IS NULL', [$sid]);
         foreach ($removed as $r) {
             if (!isset($vpsList[(string) $r['vpsid']])) {
-                Database::run('UPDATE virtualizor_vps SET removed_at = UTC_TIMESTAMP() WHERE server_id = ? AND vpsid = ?', [$sid, $r['vpsid']]);
+                Database::run('UPDATE virtualizor_vps SET removed_at = UTC_TIMESTAMP() WHERE tenant_id = @tenant AND server_id = ? AND vpsid = ?', [$sid, $r['vpsid']]);
                 $stat['vps_removed']++;
             }
         }
@@ -352,13 +360,13 @@ final class Sync
                 if ($r['virt_orphaned_at'] !== null) {
                     continue;
                 }
-                Database::run('UPDATE ip_addresses SET virt_orphaned_at = UTC_TIMESTAMP() WHERE id = ? AND status != \'reserved\'', [$r['id']]);
+                Database::run('UPDATE ip_addresses SET virt_orphaned_at = UTC_TIMESTAMP() WHERE id = ? AND tenant_id = @tenant AND status != \'reserved\'', [$r['id']]);
                 Audit::logIpChange((int) $r['id'], $r['status'], $r['status'], $r['os'], $r['os'], self::ACTOR, "Virtualizor: {$why}; flagged orphaned for review");
                 $stat['orphaned']++;
             } else {
                 Database::run(
                     "UPDATE ip_addresses SET status = 'free', vmid = NULL, vname = NULL, vserver = NULL, virtualizor_link = NULL,
-                        virt_server_id = NULL, virt_orphaned_at = NULL WHERE id = ? AND status != 'reserved'",
+                        virt_server_id = NULL, virt_orphaned_at = NULL WHERE id = ? AND tenant_id = @tenant AND status != 'reserved'",
                     [$r['id']]
                 );
                 Audit::logIpChange((int) $r['id'], $r['status'], 'free', $r['os'], $r['os'], self::ACTOR, "Virtualizor: {$why}; unlinked and freed");
@@ -376,7 +384,7 @@ final class Sync
 
     private static function recordServerState(array $srv, array $stat): void
     {
-        $row = Database::get('SELECT failing_since FROM virtualizor_servers WHERE id = ?', [$srv['id']]);
+        $row = Database::get('SELECT failing_since FROM virtualizor_servers WHERE id = ? AND tenant_id = @tenant', [$srv['id']]);
         if (!$row) {
             return;
         }
@@ -388,7 +396,7 @@ final class Sync
                 vps_count = IF(? = \'failed\', vps_count, ?),
                 last_success_at = IF(? = \'ok\', UTC_TIMESTAMP(), last_success_at),
                 failing_since = IF(?, COALESCE(failing_since, UTC_TIMESTAMP()), NULL)
-             WHERE id = ?',
+             WHERE id = ? AND tenant_id = @tenant',
             [
                 $stat['status'], $stat['error'] === null ? null : mb_substr((string) $stat['error'], 0, 255), json_encode($summary),
                 $stat['status'], $stat['vps'], $stat['status'], $failing ? 1 : 0, $srv['id'],
@@ -415,7 +423,7 @@ final class Sync
     /** Review action for an orphaned IP: `free` releases it, `unlink` keeps its status and drops the link. */
     public static function resolveOrphan(int $ipId, string $action, string $actor): array
     {
-        $row = Database::get('SELECT id, ip, status, os, vmid, vname, vserver, virt_server_id, virt_orphaned_at FROM ip_addresses WHERE id = ?', [$ipId]);
+        $row = Database::get('SELECT id, ip, status, os, vmid, vname, vserver, virt_server_id, virt_orphaned_at FROM ip_addresses WHERE id = ? AND tenant_id = @tenant', [$ipId]);
         if (!$row) {
             return ['ok' => false, 'error' => 'IP not found'];
         }
@@ -429,7 +437,7 @@ final class Sync
         $changed = Database::run(
             "UPDATE ip_addresses SET status = ?, vmid = NULL, vname = NULL, vserver = NULL, virtualizor_link = NULL,
                 virt_server_id = NULL, virt_orphaned_at = NULL
-             WHERE id = ? AND virt_orphaned_at = ? AND status = ? AND status != 'reserved' AND vmid <=> ? AND virt_server_id <=> ?",
+             WHERE id = ? AND tenant_id = @tenant AND virt_orphaned_at = ? AND status = ? AND status != 'reserved' AND vmid <=> ? AND virt_server_id <=> ?",
             [$newStatus, $ipId, $row['virt_orphaned_at'], $row['status'], $row['vmid'], $row['virt_server_id']]
         )->changes;
         if ($changed !== 1) {

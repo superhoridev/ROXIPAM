@@ -8,8 +8,10 @@ namespace App\Support;
  * Checks that every statement on a tenant table is tied to a tenant. Runs inside
  * Database::prepared() for every statement outside Tenant::system().
  *
- * Phase 1 only logs: each unscoped statement is written once (per call site) to
- * storage/logs/tenant-guard.log, which is the worklist for phase 2. Phase 2 makes it throw.
+ * By default (TENANT_GUARD=enforce) an unscoped statement throws TenantScopeError before it runs,
+ * and the error is written to the PHP error log and to storage/logs/tenant-guard.log. The emergency
+ * switch TENANT_GUARD=log only writes each unscoped statement once (per call site) to that log
+ * and lets it run, the phase 1 behaviour.
  *
  * The rule: every reference to a tenant table after FROM, JOIN, UPDATE or INTO is anchored by
  * `alias.tenant_id = @tenant`, by `alias.tenant_id = other.tenant_id` where `other` is anchored,
@@ -52,7 +54,21 @@ final class TenantGuard
         if ($bad === '') {
             return;
         }
-        self::logOnce($bad, $sql);
+        if (self::mode() === 'log') {
+            self::logOnce($bad, $sql);
+            return;
+        }
+        $site = self::callSite();
+        $msg = "unscoped {$bad} at {$site}: " . substr(trim((string) preg_replace('/\s+/', ' ', $sql)), 0, 300);
+        error_log('TenantScopeError: ' . $msg);
+        @file_put_contents(base_path(self::LOG_FILE), '[' . gmdate('Y-m-d H:i:s') . "] TenantScopeError: {$msg}\n", FILE_APPEND | LOCK_EX);
+        throw new TenantScopeError($msg);
+    }
+
+    /** `enforce` (the default) or `log`, the emergency switch back to phase 1 behaviour. */
+    public static function mode(): string
+    {
+        return strtolower(trim((string) env('TENANT_GUARD', 'enforce'))) === 'log' ? 'log' : 'enforce';
     }
 
     /** The first tenant table the statement does not tie to a tenant, or null when it is anchored. */

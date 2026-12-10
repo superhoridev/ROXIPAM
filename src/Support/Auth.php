@@ -4,6 +4,8 @@ namespace App\Support;
 
 final class Auth
 {
+    /** @var array{id: int, username: string, role: string, group_id: ?int}|null the X-Api-Key identity of this request */
+    private static ?array $apiUser = null;
 
     public static function boot(): void
     {
@@ -42,11 +44,14 @@ final class Auth
 
     public static function check(): bool
     {
-        return !empty($_SESSION['userId']);
+        return self::$apiUser !== null || !empty($_SESSION['userId']);
     }
 
     public static function user(): ?array
     {
+        if (self::$apiUser !== null) {
+            return self::$apiUser;
+        }
         if (!self::check()) {
             return null;
         }
@@ -60,40 +65,89 @@ final class Auth
 
     public static function id(): ?int
     {
-        return $_SESSION['userId'] ?? null;
+        return self::$apiUser['id'] ?? $_SESSION['userId'] ?? null;
+    }
+
+    public static function username(): ?string
+    {
+        return self::$apiUser['username'] ?? $_SESSION['username'] ?? null;
     }
 
     public static function role(): ?string
     {
-        return $_SESSION['role'] ?? null;
+        return self::$apiUser['role'] ?? $_SESSION['role'] ?? null;
     }
 
     public static function groupId(): ?int
     {
+        if (self::$apiUser !== null) {
+            return self::$apiUser['group_id'];
+        }
         return $_SESSION['group_id'] ?? null;
     }
 
+    /**
+     * Whether the current user is flagged super-admin (users.is_super_admin). Phase 2 only uses it to
+     * guard install-wide settings; switching tenants arrives with phase 3.
+     */
+    public static function isSuperAdmin(): bool
+    {
+        $id = self::id();
+        if ($id === null) {
+            return false;
+        }
+        return (int) Database::scalar('SELECT is_super_admin FROM users WHERE id = ? AND tenant_id = @tenant', [$id], 0) === 1;
+    }
+
+    /**
+     * Web requests: a logged-in session runs in its user's tenant. Anonymous requests stay in the
+     * default tenant that Setup::web() entered. A session whose user no longer exists is ended.
+     */
+    public static function enterSessionTenant(): void
+    {
+        if (empty($_SESSION['userId'])) {
+            return;
+        }
+        $tenantId = Tenant::system(static fn () => Database::scalar('SELECT tenant_id FROM users WHERE id = ?', [(int) $_SESSION['userId']]));
+        if ($tenantId === null) {
+            $_SESSION = [];
+            return;
+        }
+        Tenant::set((int) $tenantId);
+    }
+
+    /**
+     * An X-Api-Key request acts as the key's user in the key's tenant. The identity is held for
+     * this request only and never written into the session, so a key used next to a browser
+     * cookie cannot change that session.
+     */
     private static function tryApiKey(): bool
     {
+        if (self::$apiUser !== null) {
+            return true;
+        }
         $apiKey = Http::header('X-Api-Key');
         if (!$apiKey) {
             return false;
         }
         $hash = hash('sha256', $apiKey);
-        $key = Database::get(
-            'SELECT ak.*, u.username, u.role, u.group_id
-             FROM api_keys ak JOIN users u ON u.id = ak.user_id
+        $key = Tenant::system(static fn () => Database::get(
+            'SELECT ak.id, ak.user_id, ak.tenant_id, u.username, u.role, u.group_id
+             FROM api_keys ak JOIN users u ON u.id = ak.user_id AND u.tenant_id = ak.tenant_id
              WHERE ak.key_hash = ?',
             [$hash]
-        );
+        ));
         if (!$key) {
             Http::error('Invalid API key', 401);
         }
-        $_SESSION['userId']   = (int) $key['user_id'];
-        $_SESSION['username'] = $key['username'];
-        $_SESSION['role']     = $key['role'];
-        $_SESSION['group_id'] = $key['group_id'] !== null ? (int) $key['group_id'] : null;
-        Database::run('UPDATE api_keys SET last_used = UTC_TIMESTAMP() WHERE id = ?', [$key['id']]);
+        Tenant::set((int) $key['tenant_id']);
+        self::$apiUser = [
+            'id'       => (int) $key['user_id'],
+            'username' => $key['username'],
+            'role'     => $key['role'],
+            'group_id' => $key['group_id'] !== null ? (int) $key['group_id'] : null,
+        ];
+        Database::run('UPDATE api_keys SET last_used = UTC_TIMESTAMP() WHERE id = ? AND tenant_id = @tenant', [$key['id']]);
         return true;
     }
 

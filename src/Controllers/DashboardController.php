@@ -6,6 +6,7 @@ use App\Support\Auth;
 use App\Support\Database;
 use App\Support\Http;
 use App\Support\IpUtils;
+use App\Support\Scope;
 use App\Support\Settings;
 
 final class DashboardController
@@ -14,18 +15,17 @@ final class DashboardController
     public function client(): void
     {
         Auth::requireAuth();
-        if (Auth::role() !== 'client' || !Auth::groupId()) {
+        if (!Scope::isClient() || !Auth::groupId()) {
             Http::error('Client access required', 403);
         }
-        $groupId = Auth::groupId();
+        $client = Scope::clientIps('ia');
 
         $ips = Database::all(
             'SELECT ia.id, ia.ip, ia.status, ia.hostname, ia.notes, ia.os, s.name AS subnet_name
              FROM ip_addresses ia
-             JOIN ip_group_members igm ON igm.ip_id = ia.id
-             JOIN subnets s ON s.id = ia.subnet_id
-             WHERE igm.group_id = ?',
-            [$groupId]
+             JOIN subnets s ON s.id = ia.subnet_id AND s.tenant_id = ia.tenant_id
+             WHERE ia.tenant_id = @tenant' . $client['sql'],
+            $client['params']
         );
 
         $online = 0;
@@ -41,13 +41,12 @@ final class DashboardController
         $incidents = Database::all(
             "SELECT ia.ip, ph.checked_at AS last_checked, 'Unreachable' AS error_msg
              FROM ip_addresses ia
-             JOIN ip_group_members igm ON igm.ip_id = ia.id
-             JOIN ping_targets pt ON pt.ip_id = ia.id
-             JOIN ping_history ph ON ph.ip_id = ia.id
-             WHERE igm.group_id = ?
-               AND ph.id = (SELECT id FROM ping_history WHERE ip_id = ia.id ORDER BY checked_at DESC LIMIT 1)
-               AND ph.reachable = 0",
-            [$groupId]
+             JOIN ping_targets pt ON pt.ip_id = ia.id AND pt.tenant_id = ia.tenant_id
+             JOIN ping_history ph ON ph.ip_id = ia.id AND ph.tenant_id = ia.tenant_id
+             WHERE ia.tenant_id = @tenant
+               AND ph.id = (SELECT p2.id FROM ping_history p2 WHERE p2.ip_id = ia.id AND p2.tenant_id = ia.tenant_id ORDER BY p2.checked_at DESC LIMIT 1)
+               AND ph.reachable = 0" . $client['sql'],
+            $client['params']
         );
 
         Http::json([
@@ -62,10 +61,10 @@ final class DashboardController
     public function index(): void
     {
         Auth::requireAuth();
-        if (Auth::role() === 'client') {
+        if (Scope::isClient()) {
             Http::error('Not available for client accounts', 403);
         }
-        $subnets = Database::all('SELECT * FROM subnets ORDER BY name');
+        $subnets = Database::all('SELECT * FROM subnets WHERE tenant_id = @tenant ORDER BY name');
 
         $totalIps = 0;
         $usedIps = 0;
@@ -75,10 +74,10 @@ final class DashboardController
 
         foreach ($subnets as $s) {
             $total = IpUtils::getHostCount($s['cidr']);
-            $used = (int) Database::scalar("SELECT COUNT(*) FROM ip_addresses WHERE subnet_id = ? AND status = 'in_use'", [$s['id']], 0);
-            $reserved = (int) Database::scalar("SELECT COUNT(*) FROM ip_addresses WHERE subnet_id = ? AND status = 'reserved'", [$s['id']], 0);
+            $used = (int) Database::scalar("SELECT COUNT(*) FROM ip_addresses WHERE tenant_id = @tenant AND subnet_id = ? AND status = 'in_use'", [$s['id']], 0);
+            $reserved = (int) Database::scalar("SELECT COUNT(*) FROM ip_addresses WHERE tenant_id = @tenant AND subnet_id = ? AND status = 'reserved'", [$s['id']], 0);
             if (str_starts_with($s['cidr'], 'custom:')) {
-                $total = (int) Database::scalar('SELECT COUNT(*) FROM ip_addresses WHERE subnet_id = ?', [$s['id']], 0);
+                $total = (int) Database::scalar('SELECT COUNT(*) FROM ip_addresses WHERE tenant_id = @tenant AND subnet_id = ?', [$s['id']], 0);
             }
             $totalIps += $total;
             $usedIps += $used;
@@ -89,7 +88,7 @@ final class DashboardController
             ];
         }
 
-        foreach (Database::all("SELECT os, COUNT(*) AS cnt FROM ip_addresses WHERE status = 'in_use' GROUP BY os") as $row) {
+        foreach (Database::all("SELECT os, COUNT(*) AS cnt FROM ip_addresses WHERE tenant_id = @tenant AND status = 'in_use' GROUP BY os") as $row) {
             $key = $row['os'];
             if (array_key_exists($key, $osDistribution)) {
                 $osDistribution[$key] = (int) $row['cnt'];
@@ -116,14 +115,14 @@ final class DashboardController
     public function activity(): void
     {
         Auth::requireAuth();
-        if (Auth::role() === 'client') {
+        if (Scope::isClient()) {
             Http::error('Not available for client accounts', 403);
         }
         $limit = (int) Http::query('limit', 20);
 
         $audit = Database::all(
             "SELECT 'audit' AS source, id, username AS actor, action AS event_type, target, details, created_at
-             FROM audit_log ORDER BY created_at DESC LIMIT ?",
+             FROM audit_log WHERE tenant_id = @tenant ORDER BY created_at DESC LIMIT ?",
             [$limit]
         );
 
@@ -139,8 +138,9 @@ final class DashboardController
                                 'old_os', ih.old_os, 'new_os', ih.new_os, 'subnet', s.name) AS details,
                     ih.created_at
              FROM ip_history ih
-             JOIN ip_addresses ia ON ia.id = ih.ip_id
-             JOIN subnets s ON s.id = ia.subnet_id
+             JOIN ip_addresses ia ON ia.id = ih.ip_id AND ia.tenant_id = ih.tenant_id
+             JOIN subnets s ON s.id = ia.subnet_id AND s.tenant_id = ia.tenant_id
+             WHERE ih.tenant_id = @tenant
              ORDER BY ih.created_at DESC LIMIT ?",
             [$limit]
         );
@@ -153,32 +153,32 @@ final class DashboardController
     public function trends(): void
     {
         Auth::requireAuth();
-        if (Auth::role() === 'client') {
+        if (Scope::isClient()) {
             Http::error('Not available for client accounts', 403);
         }
         $days = (int) Http::query('days', 7);
 
         $onlinePerDay = Database::all(
             "SELECT DATE(created_at) AS day, COUNT(*) AS count FROM ip_history
-             WHERE new_status = 'in_use' AND created_at >= DATE_SUB(UTC_TIMESTAMP(), INTERVAL ? DAY)
+             WHERE tenant_id = @tenant AND new_status = 'in_use' AND created_at >= DATE_SUB(UTC_TIMESTAMP(), INTERVAL ? DAY)
              GROUP BY DATE(created_at) ORDER BY day ASC",
             [$days]
         );
         $offlinePerDay = Database::all(
             "SELECT DATE(created_at) AS day, COUNT(*) AS count FROM ip_history
-             WHERE new_status = 'free' AND old_status = 'in_use' AND created_at >= DATE_SUB(UTC_TIMESTAMP(), INTERVAL ? DAY)
+             WHERE tenant_id = @tenant AND new_status = 'free' AND old_status = 'in_use' AND created_at >= DATE_SUB(UTC_TIMESTAMP(), INTERVAL ? DAY)
              GROUP BY DATE(created_at) ORDER BY day ASC",
             [$days]
         );
         $changesPerDay = Database::all(
             "SELECT DATE(created_at) AS day, COUNT(*) AS count FROM ip_history
-             WHERE created_at >= DATE_SUB(UTC_TIMESTAMP(), INTERVAL ? DAY)
+             WHERE tenant_id = @tenant AND created_at >= DATE_SUB(UTC_TIMESTAMP(), INTERVAL ? DAY)
              GROUP BY DATE(created_at) ORDER BY day ASC",
             [$days]
         );
         $scansPerDay = Database::all(
             "SELECT DATE(started_at) AS day, COUNT(*) AS count FROM scan_jobs
-             WHERE started_at IS NOT NULL AND started_at >= DATE_SUB(UTC_TIMESTAMP(), INTERVAL ? DAY)
+             WHERE tenant_id = @tenant AND started_at IS NOT NULL AND started_at >= DATE_SUB(UTC_TIMESTAMP(), INTERVAL ? DAY)
              GROUP BY DATE(started_at) ORDER BY day ASC",
             [$days]
         );
@@ -189,9 +189,9 @@ final class DashboardController
             'changes_per_day' => $changesPerDay,
             'scans_per_day' => $scansPerDay,
             'current' => [
-                'used' => (int) Database::scalar("SELECT COUNT(*) FROM ip_addresses WHERE status = 'in_use'", [], 0),
-                'reserved' => (int) Database::scalar("SELECT COUNT(*) FROM ip_addresses WHERE status = 'reserved'", [], 0),
-                'free' => (int) Database::scalar("SELECT COUNT(*) FROM ip_addresses WHERE status = 'free'", [], 0),
+                'used' => (int) Database::scalar("SELECT COUNT(*) FROM ip_addresses WHERE tenant_id = @tenant AND status = 'in_use'", [], 0),
+                'reserved' => (int) Database::scalar("SELECT COUNT(*) FROM ip_addresses WHERE tenant_id = @tenant AND status = 'reserved'", [], 0),
+                'free' => (int) Database::scalar("SELECT COUNT(*) FROM ip_addresses WHERE tenant_id = @tenant AND status = 'free'", [], 0),
             ],
         ]);
     }
@@ -199,7 +199,7 @@ final class DashboardController
     public function health(): void
     {
         Auth::requireAuth();
-        if (Auth::role() === 'client') {
+        if (Scope::isClient()) {
             Http::error('Not available for client accounts', 403);
         }
 
@@ -209,7 +209,7 @@ final class DashboardController
             0
         );
 
-        $lastScan = Database::get("SELECT * FROM scan_jobs WHERE status = 'completed' ORDER BY completed_at DESC LIMIT 1");
+        $lastScan = Database::get("SELECT * FROM scan_jobs WHERE tenant_id = @tenant AND status = 'completed' ORDER BY completed_at DESC LIMIT 1");
         $settings = Settings::all();
         $uptime = (int) (Database::get("SHOW GLOBAL STATUS LIKE 'Uptime'")['Value'] ?? 0);
 
@@ -219,14 +219,14 @@ final class DashboardController
                 ? round($dbSize / 1024, 1) . ' KB'
                 : round($dbSize / (1024 * 1024), 2) . ' MB',
             'scan_queue' => [
-                'pending' => (int) Database::scalar("SELECT COUNT(*) FROM scan_jobs WHERE status = 'pending'", [], 0),
-                'running' => (int) Database::scalar("SELECT COUNT(*) FROM scan_jobs WHERE status = 'running'", [], 0),
-                'total' => (int) Database::scalar('SELECT COUNT(*) FROM scan_jobs', [], 0),
+                'pending' => (int) Database::scalar("SELECT COUNT(*) FROM scan_jobs WHERE tenant_id = @tenant AND status = 'pending'", [], 0),
+                'running' => (int) Database::scalar("SELECT COUNT(*) FROM scan_jobs WHERE tenant_id = @tenant AND status = 'running'", [], 0),
+                'total' => (int) Database::scalar('SELECT COUNT(*) FROM scan_jobs WHERE tenant_id = @tenant', [], 0),
             ],
             'last_scan' => $lastScan ? ['target' => $lastScan['target'], 'completed_at' => $lastScan['completed_at'], 'type' => $lastScan['scan_type']] : null,
             'ping_monitor' => [
                 'enabled' => ($settings['ping_monitor_enabled'] ?? 'false') === 'true',
-                'active_targets' => (int) Database::scalar('SELECT COUNT(*) FROM ping_targets WHERE enabled = 1', [], 0),
+                'active_targets' => (int) Database::scalar('SELECT COUNT(*) FROM ping_targets WHERE tenant_id = @tenant AND enabled = 1', [], 0),
             ],
             'auto_scan' => [
                 'enabled' => ($settings['auto_scan_enabled'] ?? 'false') === 'true',
@@ -234,11 +234,11 @@ final class DashboardController
             ],
             'unread_notifications' => \App\Support\Notifications::unreadCounts()['total'],
             'records' => [
-                'ips' => (int) Database::scalar('SELECT COUNT(*) FROM ip_addresses', [], 0),
-                'subnets' => (int) Database::scalar('SELECT COUNT(*) FROM subnets', [], 0),
-                'users' => (int) Database::scalar('SELECT COUNT(*) FROM users', [], 0),
-                'audit_logs' => (int) Database::scalar('SELECT COUNT(*) FROM audit_log', [], 0),
-                'history_entries' => (int) Database::scalar('SELECT COUNT(*) FROM ip_history', [], 0),
+                'ips' => (int) Database::scalar('SELECT COUNT(*) FROM ip_addresses WHERE tenant_id = @tenant', [], 0),
+                'subnets' => (int) Database::scalar('SELECT COUNT(*) FROM subnets WHERE tenant_id = @tenant', [], 0),
+                'users' => (int) Database::scalar('SELECT COUNT(*) FROM users WHERE tenant_id = @tenant', [], 0),
+                'audit_logs' => (int) Database::scalar('SELECT COUNT(*) FROM audit_log WHERE tenant_id = @tenant', [], 0),
+                'history_entries' => (int) Database::scalar('SELECT COUNT(*) FROM ip_history WHERE tenant_id = @tenant', [], 0),
             ],
             'server_uptime_seconds' => $uptime,
             'server_uptime_human' => intdiv($uptime, 3600) . 'h ' . intdiv($uptime % 3600, 60) . 'm',

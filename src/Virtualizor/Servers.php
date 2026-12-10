@@ -6,9 +6,11 @@ namespace App\Virtualizor;
 
 use App\Deploy\Credentials;
 use App\Support\Database;
+use App\Support\Tenant;
 
 /**
- * The server registry. `.env` slots (VIRTUALIZOR_{1..10}_*) are mirrored into virtualizor_servers
+ * The server registry, per tenant. `.env` slots (VIRTUALIZOR_{1..10}_*) belong to the default tenant,
+ * or to the tenant whose slug VIRTUALIZOR_{n}_TENANT names, and are mirrored into virtualizor_servers
  * as read-only rows so every server has a stable id that IPs and VPS records point at; their
  * credentials are never stored, they are read from the environment at use. Servers added in the
  * UI store their API key/pass sealed with XChaCha20-Poly1305 under DEPLOY_SECRET_KEY, bound to
@@ -18,7 +20,8 @@ use App\Support\Database;
 final class Servers
 {
     private const PREFIX = 'v1:';
-    private static bool $envSynced = false;
+    /** @var array<int, true> tenants whose .env slots this process has mirrored */
+    private static array $envSynced = [];
 
     public static function manageProblem(): ?string
     {
@@ -66,10 +69,11 @@ final class Servers
         return is_string($host) ? self::normalizeHost($host) : null;
     }
 
-    /** @return array<int, array{slot:int,name:string,host:?string,key:string,pass:string}> */
+    /** @return array<int, array{slot:int,name:string,host:?string,key:string,pass:string,tenant:?int}> */
     public static function envSlots(): array
     {
         $out = [];
+        $default = null;
         for ($i = 1; $i <= 10; $i++) {
             $ip = env("VIRTUALIZOR_{$i}_IP");
             $key = env("VIRTUALIZOR_{$i}_KEY");
@@ -81,28 +85,41 @@ final class Servers
                     'host' => self::normalizeHost((string) $ip),
                     'key'  => (string) $key,
                     'pass' => (string) $pass,
+                    'tenant' => self::slotTenant($i, $default),
                 ];
             }
         }
         return $out;
     }
 
-    /** Mirrors the .env slots into the table once per process. */
+    /** The tenant owning slot $i: the one VIRTUALIZOR_{i}_TENANT names (null when no tenant has that slug), else the default. */
+    private static function slotTenant(int $i, ?int &$default): ?int
+    {
+        $slug = trim((string) env("VIRTUALIZOR_{$i}_TENANT", ''));
+        if ($slug === '') {
+            return $default ??= Tenant::defaultIdOrNull();
+        }
+        $id = Database::scalar('SELECT id FROM tenants WHERE slug = ?', [$slug]);
+        return $id === null ? null : (int) $id;
+    }
+
+    /** Mirrors the current tenant's .env slots into the table once per process and tenant. */
     public static function syncEnv(bool $force = false): void
     {
-        if (self::$envSynced && !$force) {
+        $tenant = Tenant::id();
+        if (isset(self::$envSynced[$tenant]) && !$force) {
             return;
         }
-        self::$envSynced = true;
-        $slots = array_filter(self::envSlots(), static fn ($s) => $s['host'] !== null);
-        $rows = Database::all("SELECT id, env_slot, name, host FROM virtualizor_servers WHERE source = 'env'");
+        self::$envSynced[$tenant] = true;
+        $slots = array_filter(self::envSlots(), static fn ($s) => $s['host'] !== null && $s['tenant'] === $tenant);
+        $rows = Database::all("SELECT id, env_slot, name, host FROM virtualizor_servers WHERE tenant_id = @tenant AND source = 'env'");
         $kept = [];
         foreach ($rows as $row) {
             $slot = (int) $row['env_slot'];
             if (isset($slots[$slot]) && $slots[$slot]['host'] === $row['host'] && !isset($kept[$slot])) {
                 $kept[$slot] = (int) $row['id'];
                 if ($row['name'] !== $slots[$slot]['name']) {
-                    Database::run('UPDATE virtualizor_servers SET name = ? WHERE id = ?', [$slots[$slot]['name'], $row['id']]);
+                    Database::run('UPDATE virtualizor_servers SET name = ? WHERE id = ? AND tenant_id = @tenant', [$slots[$slot]['name'], $row['id']]);
                 }
                 continue;
             }
@@ -110,6 +127,7 @@ final class Servers
         }
         foreach ($slots as $slot => $s) {
             if (!isset($kept[$slot])) {
+                self::releaseSlot($slot, $tenant);
                 Database::run(
                     "INSERT INTO virtualizor_servers (tenant_id, source, env_slot, name, host) VALUES (@tenant, 'env', ?, ?, ?)",
                     [$slot, $s['name'], $s['host']]
@@ -118,19 +136,31 @@ final class Servers
         }
     }
 
+    /**
+     * env_slot is unique across tenants: when VIRTUALIZOR_{n}_TENANT moved a slot, its row in the
+     * previous tenant is removed (as that tenant's own sync would) before this tenant takes it.
+     */
+    private static function releaseSlot(int $slot, int $tenant): void
+    {
+        $row = Tenant::system(static fn () => Database::get('SELECT id, tenant_id FROM virtualizor_servers WHERE env_slot = ?', [$slot]));
+        if ($row && (int) $row['tenant_id'] !== $tenant) {
+            Tenant::run((int) $row['tenant_id'], static fn () => self::remove((int) $row['id']));
+        }
+    }
+
     /** Rows (no credentials), .env servers first. */
     public static function rows(): array
     {
         self::syncEnv();
         return Database::all(
-            "SELECT * FROM virtualizor_servers ORDER BY source = 'env' DESC, env_slot, name, id"
+            "SELECT * FROM virtualizor_servers WHERE tenant_id = @tenant ORDER BY source = 'env' DESC, env_slot, name, id"
         );
     }
 
     public static function row(int $id): ?array
     {
         self::syncEnv();
-        return Database::get('SELECT * FROM virtualizor_servers WHERE id = ?', [$id]);
+        return Database::get('SELECT * FROM virtualizor_servers WHERE id = ? AND tenant_id = @tenant', [$id]);
     }
 
     /** A row with `key`/`pass` attached, or `credential_problem` set when they cannot be had. */
@@ -140,7 +170,7 @@ final class Servers
         $row['pass'] = '';
         if ($row['source'] === 'env') {
             $slot = self::envSlots()[(int) $row['env_slot']] ?? null;
-            if ($slot === null) {
+            if ($slot === null || $slot['tenant'] !== (int) $row['tenant_id']) {
                 $row['credential_problem'] = 'the .env slot is no longer configured';
                 return $row;
             }
@@ -214,12 +244,12 @@ final class Servers
 
     public static function nameTaken(string $name, int $exceptId = 0): bool
     {
-        return (bool) Database::get('SELECT id FROM virtualizor_servers WHERE LOWER(name) = LOWER(?) AND id != ?', [$name, $exceptId]);
+        return (bool) Database::get('SELECT id FROM virtualizor_servers WHERE tenant_id = @tenant AND LOWER(name) = LOWER(?) AND id != ?', [$name, $exceptId]);
     }
 
     public static function hostTaken(string $host, int $exceptId = 0): bool
     {
-        return (bool) Database::get('SELECT id FROM virtualizor_servers WHERE host = ? AND id != ?', [$host, $exceptId]);
+        return (bool) Database::get('SELECT id FROM virtualizor_servers WHERE tenant_id = @tenant AND host = ? AND id != ?', [$host, $exceptId]);
     }
 
     public static function create(string $name, string $host, string $key, string $pass, ?int $userId): int
@@ -229,7 +259,7 @@ final class Servers
                 "INSERT INTO virtualizor_servers (tenant_id, source, name, host, created_by) VALUES (@tenant, 'ui', ?, ?, ?)",
                 [$name, $host, $userId]
             )->lastInsertRowid;
-            Database::run('UPDATE virtualizor_servers SET credentials = ? WHERE id = ?', [self::seal($id, $host, $key, $pass), $id]);
+            Database::run('UPDATE virtualizor_servers SET credentials = ? WHERE id = ? AND tenant_id = @tenant', [self::seal($id, $host, $key, $pass), $id]);
             return $id;
         });
     }
@@ -253,11 +283,11 @@ final class Servers
             $pass ??= $creds['pass'];
         }
         Database::run(
-            'UPDATE virtualizor_servers SET name = ?, host = ?, credentials = ?, updated_at = UTC_TIMESTAMP() WHERE id = ?',
+            'UPDATE virtualizor_servers SET name = ?, host = ?, credentials = ?, updated_at = UTC_TIMESTAMP() WHERE id = ? AND tenant_id = @tenant',
             [$name, $host, self::seal($id, $host, $key, $pass), $id]
         );
         if ($name !== $row['name']) {
-            Database::run('UPDATE ip_addresses SET vserver = ? WHERE virt_server_id = ?', [$name, $id]);
+            Database::run('UPDATE ip_addresses SET vserver = ? WHERE tenant_id = @tenant AND virt_server_id = ?', [$name, $id]);
         }
     }
 
@@ -265,9 +295,9 @@ final class Servers
     public static function remove(int $id): void
     {
         Database::transaction(static function () use ($id) {
-            Database::run('UPDATE ip_addresses SET virt_server_id = NULL WHERE virt_server_id = ?', [$id]);
-            Database::run('DELETE FROM virtualizor_vps WHERE server_id = ?', [$id]);
-            Database::run('DELETE FROM virtualizor_servers WHERE id = ?', [$id]);
+            Database::run('UPDATE ip_addresses SET virt_server_id = NULL WHERE tenant_id = @tenant AND virt_server_id = ?', [$id]);
+            Database::run('DELETE FROM virtualizor_vps WHERE tenant_id = @tenant AND server_id = ?', [$id]);
+            Database::run('DELETE FROM virtualizor_servers WHERE id = ? AND tenant_id = @tenant', [$id]);
         });
     }
 
@@ -294,7 +324,7 @@ final class Servers
         $assigned = 0;
         $rows = Database::all(
             "SELECT id, vserver, virtualizor_link FROM ip_addresses
-             WHERE virt_server_id IS NULL AND vmid IS NOT NULL AND vmid != ''"
+             WHERE tenant_id = @tenant AND virt_server_id IS NULL AND vmid IS NOT NULL AND vmid != ''"
         );
         foreach ($rows as $r) {
             $sid = null;
@@ -308,7 +338,7 @@ final class Servers
                 }
             }
             if ($sid !== null) {
-                Database::run('UPDATE ip_addresses SET virt_server_id = ? WHERE id = ? AND virt_server_id IS NULL', [$sid, $r['id']]);
+                Database::run('UPDATE ip_addresses SET virt_server_id = ? WHERE id = ? AND tenant_id = @tenant AND virt_server_id IS NULL', [$sid, $r['id']]);
                 $assigned++;
             }
         }

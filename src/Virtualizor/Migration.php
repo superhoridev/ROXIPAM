@@ -13,7 +13,7 @@ use App\Support\Tenant;
  */
 final class Migration
 {
-    /** $tenant: the default tenant, which owns the .env servers; null before one exists. */
+    /** $tenant: the default tenant, which owns the .env servers without a VIRTUALIZOR_{n}_TENANT; null before one exists. */
     public static function apply(callable $say, ?int $tenant): void
     {
         $columns = [
@@ -48,15 +48,22 @@ final class Migration
             $say('  virtualizor: no tenant yet, .env servers are added once the first admin exists');
             return;
         }
-        Tenant::run($tenant, static function () use ($say): void {
-            Servers::syncEnv();
-            $assigned = Servers::backfillLinks();
-            $unmatched = (int) Database::scalar(
-                "SELECT COUNT(*) FROM ip_addresses WHERE virt_server_id IS NULL AND vmid IS NOT NULL AND vmid != ''",
-                [],
-                0
-            );
-            $say("  virtualizor: {$assigned} linked IP(s) assigned to a server id" . ($unmatched ? ", {$unmatched} link(s) match no configured server" : ''));
-        });
+        $tenants = array_map('intval', array_column(Database::all('SELECT id FROM tenants ORDER BY id'), 'id'));
+        foreach ($tenants as $id) {
+            Tenant::run($id, static function () use ($say, $id, $tenant, $tenants): void {
+                Servers::syncEnv();
+                if ($id !== $tenant && !Servers::rows()) {
+                    return;
+                }
+                $assigned = Servers::backfillLinks();
+                $unmatched = (int) Database::scalar(
+                    "SELECT COUNT(*) FROM ip_addresses WHERE tenant_id = @tenant AND virt_server_id IS NULL AND vmid IS NOT NULL AND vmid != ''",
+                    [],
+                    0
+                );
+                $who = count($tenants) > 1 ? "tenant {$id}: " : '';
+                $say("  virtualizor: {$who}{$assigned} linked IP(s) assigned to a server id" . ($unmatched ? ", {$unmatched} link(s) match no configured server" : ''));
+            });
+        }
     }
 }

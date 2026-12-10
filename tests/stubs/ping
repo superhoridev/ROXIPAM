@@ -1,0 +1,46 @@
+#!/usr/bin/env php
+<?php
+/*
+ * Stub ping for tests: never touches the network. Point PING_PATH at this file.
+ *
+ * The last argument is the host; -c <count> is honoured, every other argument is ignored. By
+ * default every host answers, with output that bin/ping-monitor.php's pingOnce() and the
+ * scanner's ICMP check parse as reachable (`time=1.23 ms`), and exit code 0.
+ *
+ *   STUB_PING_HOSTS=10.0.0.1,10.0.0.2   only these hosts answer; any other host gets 100% loss
+ *                                        and exit code 1 (keeps a scan's ICMP layer from marking
+ *                                        every address in use)
+ *   STUB_PING_DOWN=10.0.0.7             these hosts never answer (applied after STUB_PING_HOSTS)
+ *   STUB_PING_LATENCY=1.23              the reported time in ms (default 1.23)
+ *
+ * Example: PING_PATH=$PWD/tests/stubs/ping php bin/ping-monitor.php --once
+ */
+
+$args = array_slice($argv, 1);
+$host = (string) end($args);
+$count = 1;
+foreach ($args as $i => $a) {
+    if ($a === '-c' && isset($args[$i + 1])) {
+        $count = max(1, (int) $args[$i + 1]);
+    }
+}
+$list = static fn (string $name): ?array => ($v = getenv($name)) !== false && trim($v) !== ''
+    ? array_values(array_filter(array_map('trim', explode(',', $v))))
+    : null;
+$only = $list('STUB_PING_HOSTS');
+$down = $list('STUB_PING_DOWN') ?? [];
+$up = ($only === null || in_array($host, $only, true)) && !in_array($host, $down, true);
+$latency = (string) (getenv('STUB_PING_LATENCY') ?: '1.23');
+
+echo "PING {$host} ({$host}) 56(84) bytes of data.\n";
+if ($up) {
+    for ($i = 1; $i <= $count; $i++) {
+        echo "64 bytes from {$host}: icmp_seq={$i} ttl=64 time={$latency} ms\n";
+    }
+}
+echo "\n--- {$host} ping statistics ---\n";
+echo "{$count} packets transmitted, " . ($up ? $count : 0) . ' received, ' . ($up ? '0' : '100') . "% packet loss, time 0ms\n";
+if ($up) {
+    echo "rtt min/avg/max/mdev = {$latency}/{$latency}/{$latency}/0.000 ms\n";
+}
+exit($up ? 0 : 1);

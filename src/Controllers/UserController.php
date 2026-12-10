@@ -7,6 +7,8 @@ use App\Support\Acl;
 use App\Support\Auth;
 use App\Support\Database;
 use App\Support\Http;
+use App\Support\Scoped;
+use App\Support\Tenant;
 
 final class UserController
 {
@@ -17,7 +19,8 @@ final class UserController
         Acl::require('users', 'read');
         Http::json(Database::all(
             'SELECT u.id, u.username, u.role, u.group_id, u.created_at, u.last_login_at, g.name AS group_name
-             FROM users u LEFT JOIN ip_groups g ON u.group_id = g.id ORDER BY u.id ASC'
+             FROM users u LEFT JOIN ip_groups g ON g.id = u.group_id AND g.tenant_id = u.tenant_id
+             WHERE u.tenant_id = @tenant ORDER BY u.id ASC'
         ));
     }
 
@@ -38,8 +41,11 @@ final class UserController
         if ($role && !in_array($role, self::ROLES, true)) {
             Http::error('Invalid role. Must be: admin, operator, viewer, or client', 400);
         }
-        if (Database::get('SELECT id FROM users WHERE username = ?', [$username])) {
+        if (Tenant::system(static fn () => Database::scalar('SELECT 1 FROM users WHERE username = ?', [$username])) !== null) {
             Http::error('Username already exists', 409);
+        }
+        if ($groupId) {
+            Scoped::findOr404('ip_groups', $groupId, 'Group', 'id');
         }
 
         $hash = password_hash($password, PASSWORD_BCRYPT);
@@ -47,56 +53,53 @@ final class UserController
             'INSERT INTO users (tenant_id, username, password_hash, role, group_id) VALUES (@tenant, ?, ?, ?, ?)',
             [$username, $hash, $role ?: 'viewer', $groupId ?: null]
         );
-        Audit::log(Auth::id(), $_SESSION['username'], 'user.create', $username, ['role' => $role ?: 'viewer']);
+        Audit::log(Auth::id(), Auth::username(), 'user.create', $username, ['role' => $role ?: 'viewer']);
         Http::json(['id' => $res->lastInsertRowid, 'username' => $username, 'role' => $role ?: 'viewer'], 201);
     }
 
     public function update(string $id): void
     {
         Acl::require('users', 'write');
-        $user = Database::get('SELECT * FROM users WHERE id = ?', [$id]);
-        if (!$user) {
-            Http::error('User not found', 404);
-        }
+        $user = Scoped::findOr404('users', $id, 'User');
         $role = Http::input('role');
         $password = Http::input('password');
         $groupId = Http::input('group_id');
+        if ($groupId) {
+            Scoped::findOr404('ip_groups', $groupId, 'Group', 'id');
+        }
 
         if ($role) {
             if (!in_array($role, self::ROLES, true)) {
                 Http::error('Invalid role', 400);
             }
-            Database::run('UPDATE users SET role = ? WHERE id = ?', [$role, $id]);
+            Database::run('UPDATE users SET role = ? WHERE id = ? AND tenant_id = @tenant', [$role, $id]);
         }
         if ($groupId !== null) {
-            Database::run('UPDATE users SET group_id = ? WHERE id = ?', [$groupId ?: null, $id]);
+            Database::run('UPDATE users SET group_id = ? WHERE id = ? AND tenant_id = @tenant', [$groupId ?: null, $id]);
         }
         if ($password) {
             if (strlen($password) < 6) {
                 Http::error('Password must be at least 6 characters', 400);
             }
-            Database::run('UPDATE users SET password_hash = ? WHERE id = ?', [password_hash($password, PASSWORD_BCRYPT), $id]);
+            Database::run('UPDATE users SET password_hash = ? WHERE id = ? AND tenant_id = @tenant', [password_hash($password, PASSWORD_BCRYPT), $id]);
         }
-        Audit::log(Auth::id(), $_SESSION['username'], 'user.update', $user['username'], ['role' => $role ?: $user['role'], 'passwordChanged' => (bool) $password]);
+        Audit::log(Auth::id(), Auth::username(), 'user.update', $user['username'], ['role' => $role ?: $user['role'], 'passwordChanged' => (bool) $password]);
         Http::json(['ok' => true]);
     }
 
     public function destroy(string $id): void
     {
         Acl::require('users', 'write');
-        $user = Database::get('SELECT * FROM users WHERE id = ?', [$id]);
-        if (!$user) {
-            Http::error('User not found', 404);
-        }
+        $user = Scoped::findOr404('users', $id, 'User');
         if ((int) $user['id'] === Auth::id()) {
             Http::error('Cannot delete yourself', 400);
         }
-        $adminCount = (int) Database::scalar("SELECT COUNT(*) FROM users WHERE role = 'admin'", [], 0);
+        $adminCount = (int) Database::scalar("SELECT COUNT(*) FROM users WHERE tenant_id = @tenant AND role = 'admin'", [], 0);
         if ($user['role'] === 'admin' && $adminCount <= 1) {
             Http::error('Cannot delete the last admin user', 400);
         }
-        Database::run('DELETE FROM users WHERE id = ?', [$id]);
-        Audit::log(Auth::id(), $_SESSION['username'], 'user.delete', $user['username']);
+        Database::run('DELETE FROM users WHERE id = ? AND tenant_id = @tenant', [$id]);
+        Audit::log(Auth::id(), Auth::username(), 'user.delete', $user['username']);
         Http::json(['ok' => true]);
     }
 }

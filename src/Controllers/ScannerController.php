@@ -107,7 +107,7 @@ final class ScannerController
 
     private function find(string $id): array
     {
-        $n = Database::get('SELECT * FROM scanner_nodes WHERE id = ? AND deleted_at IS NULL', [(int) $id]);
+        $n = Database::get('SELECT * FROM scanner_nodes WHERE id = ? AND tenant_id = @tenant AND deleted_at IS NULL', [(int) $id]);
         if (!$n) {
             Http::error('Scanner node not found', 404);
         }
@@ -119,13 +119,13 @@ final class ScannerController
         Acl::require('scanners', 'read');
         $rows = Database::all(
             "SELECT n.*,
-                (SELECT COUNT(*) FROM scan_assignments a WHERE a.node_id = n.id AND a.status IN ('pending','running')) AS active_assignments,
-                (SELECT COUNT(*) FROM scan_assignments a WHERE a.node_id = n.id) AS total_assignments,
+                (SELECT COUNT(*) FROM scan_assignments a WHERE a.tenant_id = n.tenant_id AND a.node_id = n.id AND a.status IN ('pending','running')) AS active_assignments,
+                (SELECT COUNT(*) FROM scan_assignments t WHERE t.tenant_id = n.tenant_id AND t.node_id = n.id) AS total_assignments,
                 d.id AS last_deploy_id, d.status AS last_deploy_status, d.step AS last_deploy_step, d.progress AS last_deploy_progress,
                 d.error AS last_deploy_error, COALESCE(d.finished_at, d.created_at) AS last_deploy_at
              FROM scanner_nodes n
-             LEFT JOIN scanner_deploys d ON d.id = (SELECT MAX(id) FROM scanner_deploys WHERE node_id = n.id)
-             WHERE n.deleted_at IS NULL ORDER BY n.is_local DESC, n.name"
+             LEFT JOIN scanner_deploys d ON d.id = (SELECT MAX(m.id) FROM scanner_deploys m WHERE m.tenant_id = n.tenant_id AND m.node_id = n.id) AND d.tenant_id = n.tenant_id
+             WHERE n.tenant_id = @tenant AND n.deleted_at IS NULL ORDER BY n.is_local DESC, n.name"
         );
         Http::json(array_map(fn ($n) => $this->present($n), $rows));
     }
@@ -167,7 +167,7 @@ final class ScannerController
     private function issueToken(int $nodeId): string
     {
         $token = 'rxa_' . bin2hex(random_bytes(24));
-        Database::run('UPDATE scanner_nodes SET token_hash = ? WHERE id = ?', [hash('sha256', $token), $nodeId]);
+        Database::run('UPDATE scanner_nodes SET token_hash = ? WHERE id = ? AND tenant_id = @tenant', [hash('sha256', $token), $nodeId]);
         return $token;
     }
 
@@ -211,14 +211,14 @@ final class ScannerController
         $allow = $this->parseAllowlist(Http::input('allowed_subnets', []));
         [$transport, $serverUrl] = $this->transportFields(Http::body());
         $privileged = filter_var(Http::input('privileged', false), FILTER_VALIDATE_BOOLEAN) ? 1 : 0;
-        $existing = Database::get('SELECT id, deleted_at FROM scanner_nodes WHERE name = ?', [$name]);
+        $existing = Database::get('SELECT id, deleted_at FROM scanner_nodes WHERE tenant_id = @tenant AND name = ?', [$name]);
         if ($existing && $existing['deleted_at'] === null) {
             Http::error('A scanner node with that name already exists', 409);
         }
         if ($existing) {
             $id = (int) $existing['id'];
             Database::run(
-                'UPDATE scanner_nodes SET kind = ?, public_addresses = ?, allowed_subnets = ?, transport = ?, server_url = ?, privileged_desired = ?, enabled = 1, deleted_at = NULL, capabilities = NULL, version = NULL, last_heartbeat_at = NULL, last_ip = NULL, reported_url = NULL, url_error = NULL, update_error = NULL WHERE id = ?',
+                'UPDATE scanner_nodes SET kind = ?, public_addresses = ?, allowed_subnets = ?, transport = ?, server_url = ?, privileged_desired = ?, enabled = 1, deleted_at = NULL, capabilities = NULL, version = NULL, last_heartbeat_at = NULL, last_ip = NULL, reported_url = NULL, url_error = NULL, update_error = NULL WHERE id = ? AND tenant_id = @tenant',
                 [$kind, $public ? json_encode($public) : null, json_encode($allow), $transport, $serverUrl, $privileged, $id]
             );
         } else {
@@ -228,8 +228,8 @@ final class ScannerController
             )->lastInsertRowid;
         }
         $token = $this->issueToken($id);
-        $node = Database::get('SELECT * FROM scanner_nodes WHERE id = ?', [$id]);
-        Audit::log(Auth::id(), $_SESSION['username'] ?? null, 'scanner.create', $name, ['kind' => $kind, 'public_addresses' => $public, 'allowed_subnets' => $allow, 'transport' => $transport, 'server_url' => $serverUrl, 'privileged' => (bool) $privileged]);
+        $node = Database::get('SELECT * FROM scanner_nodes WHERE id = ? AND tenant_id = @tenant', [$id]);
+        Audit::log(Auth::id(), Auth::username(), 'scanner.create', $name, ['kind' => $kind, 'public_addresses' => $public, 'allowed_subnets' => $allow, 'transport' => $transport, 'server_url' => $serverUrl, 'privileged' => (bool) $privileged]);
         Http::json(['node' => $this->present($node), 'token' => $token, 'install' => $this->install($node, $token)], 201);
     }
 
@@ -245,7 +245,7 @@ final class ScannerController
         $vals = [];
         if (array_key_exists('name', $body)) {
             $name = $this->validName((string) $body['name']);
-            if (Database::get('SELECT id FROM scanner_nodes WHERE name = ? AND id != ?', [$name, $node['id']])) {
+            if (Database::get('SELECT id FROM scanner_nodes WHERE tenant_id = @tenant AND name = ? AND id != ?', [$name, $node['id']])) {
                 Http::error('That name is used by another scanner node, or by a removed one (add it again to restore it)', 409);
             }
             $sets[] = 'name = ?';
@@ -290,12 +290,12 @@ final class ScannerController
         }
         if ($sets) {
             $vals[] = $node['id'];
-            Database::run('UPDATE scanner_nodes SET ' . implode(', ', $sets) . ' WHERE id = ?', $vals);
+            Database::run('UPDATE scanner_nodes SET ' . implode(', ', $sets) . ' WHERE id = ? AND tenant_id = @tenant', $vals);
         }
         if ($disabling) {
             FanOut::cancelForNode((int) $node['id'], 'Node disabled');
         }
-        Audit::log(Auth::id(), $_SESSION['username'] ?? null, 'scanner.update', $node['name'], array_intersect_key($body, array_flip(['name', 'kind', 'public_addresses', 'allowed_subnets', 'enabled', 'transport', 'server_url', 'privileged'])));
+        Audit::log(Auth::id(), Auth::username(), 'scanner.update', $node['name'], array_intersect_key($body, array_flip(['name', 'kind', 'public_addresses', 'allowed_subnets', 'enabled', 'transport', 'server_url', 'privileged'])));
         Http::json($this->present($this->find($id)));
     }
 
@@ -307,8 +307,8 @@ final class ScannerController
             Http::error('The built-in local node has no token', 400);
         }
         $token = $this->issueToken((int) $node['id']);
-        Database::run('UPDATE scanner_nodes SET enabled = 1 WHERE id = ?', [$node['id']]);
-        Audit::log(Auth::id(), $_SESSION['username'] ?? null, 'scanner.rotate_token', $node['name']);
+        Database::run('UPDATE scanner_nodes SET enabled = 1 WHERE id = ? AND tenant_id = @tenant', [$node['id']]);
+        Audit::log(Auth::id(), Auth::username(), 'scanner.rotate_token', $node['name']);
         $node = $this->find($id);
         Http::json(['node' => $this->present($node), 'token' => $token, 'install' => $this->install($node, $token)]);
     }
@@ -320,9 +320,9 @@ final class ScannerController
         if ((int) $node['is_local']) {
             Http::error('The built-in local node has no token', 400);
         }
-        Database::run('UPDATE scanner_nodes SET token_hash = NULL, pending_token_hash = NULL, enabled = 0 WHERE id = ?', [$node['id']]);
+        Database::run('UPDATE scanner_nodes SET token_hash = NULL, pending_token_hash = NULL, enabled = 0 WHERE id = ? AND tenant_id = @tenant', [$node['id']]);
         FanOut::cancelForNode((int) $node['id'], 'Token revoked');
-        Audit::log(Auth::id(), $_SESSION['username'] ?? null, 'scanner.revoke', $node['name']);
+        Audit::log(Auth::id(), Auth::username(), 'scanner.revoke', $node['name']);
         Http::json($this->present($this->find($id)));
     }
 
@@ -333,14 +333,14 @@ final class ScannerController
         if ((int) $node['is_local']) {
             Http::error('The built-in local node cannot be deleted', 400);
         }
-        $hasHistory = (int) Database::scalar('SELECT COUNT(*) FROM scan_assignments WHERE node_id = ?', [$node['id']], 0) > 0;
+        $hasHistory = (int) Database::scalar('SELECT COUNT(*) FROM scan_assignments WHERE tenant_id = @tenant AND node_id = ?', [$node['id']], 0) > 0;
         if ($hasHistory) {
             FanOut::cancelForNode((int) $node['id'], 'Node removed');
-            Database::run('UPDATE scanner_nodes SET token_hash = NULL, pending_token_hash = NULL, deploy_credentials = NULL, enabled = 0, deleted_at = UTC_TIMESTAMP() WHERE id = ?', [$node['id']]);
+            Database::run('UPDATE scanner_nodes SET token_hash = NULL, pending_token_hash = NULL, deploy_credentials = NULL, enabled = 0, deleted_at = UTC_TIMESTAMP() WHERE id = ? AND tenant_id = @tenant', [$node['id']]);
         } else {
-            Database::run('DELETE FROM scanner_nodes WHERE id = ?', [$node['id']]);
+            Database::run('DELETE FROM scanner_nodes WHERE id = ? AND tenant_id = @tenant', [$node['id']]);
         }
-        Audit::log(Auth::id(), $_SESSION['username'] ?? null, 'scanner.delete', $node['name'], ['kept_history' => $hasHistory]);
+        Audit::log(Auth::id(), Auth::username(), 'scanner.delete', $node['name'], ['kept_history' => $hasHistory]);
         Http::json(['ok' => true, 'kept_history' => $hasHistory]);
     }
 }

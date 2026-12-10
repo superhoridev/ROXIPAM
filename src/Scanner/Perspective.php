@@ -31,7 +31,7 @@ final class Perspective
     public static function overrides(int $subnetId): array
     {
         $out = [];
-        foreach (Database::all('SELECT node_id, perspective FROM scanner_perspectives WHERE subnet_id = ?', [$subnetId]) as $r) {
+        foreach (Database::all('SELECT node_id, perspective FROM scanner_perspectives WHERE tenant_id = @tenant AND subnet_id = ?', [$subnetId]) as $r) {
             $out[(int) $r['node_id']] = $r['perspective'];
         }
         return $out;
@@ -41,8 +41,8 @@ final class Perspective
     public static function ipOverrides(?string $ip = null): array
     {
         $rows = $ip === null
-            ? Database::all('SELECT node_id, ip, perspective FROM scanner_ip_perspectives')
-            : Database::all('SELECT node_id, ip, perspective FROM scanner_ip_perspectives WHERE ip = ?', [$ip]);
+            ? Database::all('SELECT node_id, ip, perspective FROM scanner_ip_perspectives WHERE tenant_id = @tenant')
+            : Database::all('SELECT node_id, ip, perspective FROM scanner_ip_perspectives WHERE tenant_id = @tenant AND ip = ?', [$ip]);
         $out = [];
         foreach ($rows as $r) {
             $out[$r['ip']][(int) $r['node_id']] = $r['perspective'];

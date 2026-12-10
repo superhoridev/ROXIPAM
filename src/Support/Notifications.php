@@ -22,7 +22,6 @@ final class Notifications
     public const ITEMS_LIMIT = 200;
 
     private const RANK_SQL = "CASE severity WHEN 'danger' THEN 3 WHEN 'warning' THEN 2 WHEN 'success' THEN 0 ELSE 1 END";
-    private const SUMMARY_COLUMNS = 'occurrence_id, tenant_id, group_key, head_id, items, events, unread, visible, first_at, last_at, max_rank, unread_rank, flaps, subjects, subject_min, subject_max';
     private const RANKS = [0 => 'success', 1 => 'info', 2 => 'warning', 3 => 'danger'];
 
     /** @return int|null the id of the row created, or of the row an identical repeat was folded into */
@@ -42,7 +41,7 @@ final class Notifications
         $subject = self::clampSubject($subject ?? $derivedSubject);
         $state ??= $groupKey === null ? $derivedState : null;
 
-        $lock = 'roxipam_notif_' . md5($key);
+        $lock = 'roxipam:notify:' . Tenant::id() . ':' . md5($key);
         Database::scalar('SELECT GET_LOCK(?, 5)', [$lock]);
         try {
             $now = $at ?? (string) Database::scalar('SELECT NOW()');
@@ -52,13 +51,13 @@ final class Notifications
             $minutes = $occurrence !== null ? self::dedupeMinutes($type) : 0;
             if ($minutes > 0) {
                 $dup = Database::scalar(
-                    'SELECT id FROM notifications WHERE occurrence_id = ? AND type = ? AND title = ? AND created_at >= ? - INTERVAL ? MINUTE
+                    'SELECT id FROM notifications WHERE tenant_id = @tenant AND occurrence_id = ? AND type = ? AND title = ? AND created_at >= ? - INTERVAL ? MINUTE
                      ORDER BY id DESC LIMIT 1',
                     [$occurrence, $type, $title, $now, $minutes]
                 );
                 $folded = $dup && self::write(static fn () => Database::run(
                     'UPDATE notifications SET repeats = repeats + 1, flaps = flaps + ?, last_event_at = GREATEST(last_event_at, ?), `read` = 0, dismissed = 0
-                     WHERE id = ?',
+                     WHERE id = ? AND tenant_id = @tenant',
                     [$flap, $now, $dup]
                 )->changes) > 0;
                 if ($folded) {
@@ -74,7 +73,7 @@ final class Notifications
                     [$type, $title, $message, $severity, $targetUrl, $key, $subject, $state, $flap, $occurrence, $now, $now]
                 )->lastInsertRowid;
                 if ($occurrence === null) {
-                    Database::run('UPDATE notifications SET occurrence_id = ? WHERE id = ?', [$id, $id]);
+                    Database::run('UPDATE notifications SET occurrence_id = ? WHERE id = ? AND tenant_id = @tenant', [$id, $id]);
                 }
                 return $id;
             };
@@ -113,13 +112,13 @@ final class Notifications
     /** @return array{0: ?int, 1: ?string} the group's current occurrence (null when a new one must start) and its current state */
     private static function currentOccurrence(string $key, string $now): array
     {
-        $last = Database::get('SELECT id, occurrence_id FROM notifications WHERE group_key = ? ORDER BY id DESC LIMIT 1', [$key]);
+        $last = Database::get('SELECT id, occurrence_id FROM notifications WHERE tenant_id = @tenant AND group_key = ? ORDER BY id DESC LIMIT 1', [$key]);
         if (!$last || $last['occurrence_id'] === null) {
             return [null, null];
         }
         $occurrence = (int) $last['occurrence_id'];
         $head = Database::get(
-            'SELECT last_event_at, state FROM notifications WHERE occurrence_id = ? ORDER BY last_event_at DESC, id DESC LIMIT 1',
+            'SELECT last_event_at, state FROM notifications WHERE tenant_id = @tenant AND occurrence_id = ? ORDER BY last_event_at DESC, id DESC LIMIT 1',
             [$occurrence]
         );
         if (!$head || !self::withinWindow((string) $head['last_event_at'], $now)) {
@@ -236,7 +235,7 @@ final class Notifications
     /** Every type the settings page should offer: the known producers plus any type present in the table. */
     public static function types(): array
     {
-        $types = array_merge(self::KNOWN_TYPES, array_column(Database::all('SELECT DISTINCT type FROM notifications'), 'type'));
+        $types = array_merge(self::KNOWN_TYPES, array_column(Database::all('SELECT DISTINCT type FROM notifications WHERE tenant_id = @tenant'), 'type'));
         $types = array_values(array_unique(array_map('strval', $types)));
         sort($types);
         return $types;
@@ -244,15 +243,17 @@ final class Notifications
 
     // ---- grouped view -------------------------------------------------------------------------------------
 
-    private static function aggregateSql(string $where): string
+    /** INSERT ... SELECT that rebuilds the current tenant's summary rows for the occurrences $where picks. */
+    private static function summarySql(string $where): string
     {
         $rank = self::RANK_SQL;
-        return "SELECT occurrence_id, MIN(tenant_id), MAX(group_key),
+        return "INSERT INTO notification_groups (occurrence_id, tenant_id, group_key, head_id, items, events, unread, visible, first_at, last_at, max_rank, unread_rank, flaps, subjects, subject_min, subject_max)
+             SELECT occurrence_id, MIN(tenant_id), MAX(group_key),
                 SUBSTRING(MAX(CONCAT(DATE_FORMAT(last_event_at, '%Y%m%d%H%i%s'), LPAD(id, 12, '0'))), 15) + 0,
                 COUNT(*), SUM(1 + repeats), SUM(`read` = 0), SUM(dismissed = 0), MIN(created_at), MAX(last_event_at),
                 MAX({$rank}), MAX(IF(`read` = 0, {$rank}, NULL)), SUM(flaps),
                 COUNT(DISTINCT subject), MIN(subject), MAX(subject)
-             FROM notifications WHERE {$where} GROUP BY occurrence_id";
+             FROM notifications WHERE tenant_id = @tenant AND {$where} GROUP BY occurrence_id";
     }
 
     /** Recomputes the summary row of each occurrence from its items (or drops it when no items are left). */
@@ -263,8 +264,8 @@ final class Notifications
             Database::scalar('SELECT GET_LOCK(?, 5)', [$lock]);
             try {
                 self::write(static function () use ($occurrence): void {
-                    Database::run('DELETE FROM notification_groups WHERE occurrence_id = ?', [$occurrence]);
-                    Database::run('INSERT INTO notification_groups (' . self::SUMMARY_COLUMNS . ') ' . self::aggregateSql('occurrence_id = ?'), [$occurrence]);
+                    Database::run('DELETE FROM notification_groups WHERE occurrence_id = ? AND tenant_id = @tenant', [$occurrence]);
+                    Database::run(self::summarySql('occurrence_id = ?'), [$occurrence]);
                 });
             } finally {
                 Database::scalar('SELECT RELEASE_LOCK(?)', [$lock]);
@@ -272,13 +273,20 @@ final class Notifications
         }
     }
 
-    /** Builds summaries for every occurrence that has none (first migration, imports, rows from an older process). */
+    /** Builds summaries for every occurrence that has none (first migration, imports, rows from an older process), tenant by tenant. */
     public static function rebuildMissing(): int
     {
-        return Database::run(
-            'INSERT INTO notification_groups (' . self::SUMMARY_COLUMNS . ') '
-            . self::aggregateSql('occurrence_id IS NOT NULL AND occurrence_id NOT IN (SELECT occurrence_id FROM notification_groups)')
-        )->changes;
+        $tenants = Tenant::system(static fn () => Database::all(
+            'SELECT DISTINCT tenant_id FROM notifications
+             WHERE occurrence_id IS NOT NULL AND occurrence_id NOT IN (SELECT occurrence_id FROM notification_groups)'
+        ));
+        $built = 0;
+        foreach (array_map('intval', array_column($tenants, 'tenant_id')) as $tenant) {
+            $built += Tenant::run($tenant, static fn (): int => Database::run(self::summarySql(
+                'occurrence_id IS NOT NULL AND occurrence_id NOT IN (SELECT occurrence_id FROM notification_groups WHERE tenant_id = @tenant)'
+            ))->changes);
+        }
+        return $built;
     }
 
     /**
@@ -307,11 +315,11 @@ final class Notifications
             array_push($params, $like, $like, $like);
         }
         if ($match) {
-            $where .= ' AND g.occurrence_id IN (SELECT occurrence_id FROM notifications WHERE ' . implode(' AND ', $match) . ')';
+            $where .= ' AND g.occurrence_id IN (SELECT occurrence_id FROM notifications WHERE tenant_id = @tenant AND ' . implode(' AND ', $match) . ')';
         }
-        $total = (int) Database::scalar("SELECT COUNT(*) FROM notification_groups g WHERE {$where}", $params, 0);
+        $total = (int) Database::scalar("SELECT COUNT(*) FROM notification_groups g WHERE g.tenant_id = @tenant AND {$where}", $params, 0);
         $rows = Database::all(
-            "SELECT g.* FROM notification_groups g WHERE {$where} ORDER BY g.last_at DESC, g.head_id DESC LIMIT ? OFFSET ?",
+            "SELECT g.* FROM notification_groups g WHERE g.tenant_id = @tenant AND {$where} ORDER BY g.last_at DESC, g.head_id DESC LIMIT ? OFFSET ?",
             [...$params, $limit, $offset]
         );
         return [self::decorate($rows), $total];
@@ -319,8 +327,14 @@ final class Notifications
 
     public static function group(int $occurrence): ?array
     {
-        $rows = Database::all('SELECT * FROM notification_groups WHERE occurrence_id = ?', [$occurrence]);
+        $rows = Database::all('SELECT * FROM notification_groups WHERE occurrence_id = ? AND tenant_id = @tenant', [$occurrence]);
         return $rows ? (self::decorate($rows)[0] ?? null) : null;
+    }
+
+    /** True when the occurrence has items in the current tenant. */
+    public static function hasGroup(int $occurrence): bool
+    {
+        return Database::scalar('SELECT 1 FROM notifications WHERE tenant_id = @tenant AND occurrence_id = ? LIMIT 1', [$occurrence]) !== null;
     }
 
     public static function items(int $occurrence, int $limit = self::ITEMS_LIMIT): array
@@ -332,7 +346,7 @@ final class Notifications
             return $r;
         }, Database::all(
             'SELECT id, type, title, message, severity, `read`, dismissed, target_url, group_key, subject, state, repeats, flaps, occurrence_id, created_at, last_event_at
-             FROM notifications WHERE occurrence_id = ? ORDER BY last_event_at DESC, id DESC LIMIT ?',
+             FROM notifications WHERE tenant_id = @tenant AND occurrence_id = ? ORDER BY last_event_at DESC, id DESC LIMIT ?',
             [$occurrence, $limit]
         ));
     }
@@ -341,7 +355,7 @@ final class Notifications
     public static function unreadCounts(): array
     {
         $counts = ['danger' => 0, 'warning' => 0, 'info' => 0, 'success' => 0];
-        foreach (Database::all('SELECT unread_rank, COUNT(*) AS n FROM notification_groups WHERE unread > 0 GROUP BY unread_rank') as $r) {
+        foreach (Database::all('SELECT unread_rank, COUNT(*) AS n FROM notification_groups WHERE tenant_id = @tenant AND unread > 0 GROUP BY unread_rank') as $r) {
             $counts[self::RANKS[(int) $r['unread_rank']] ?? 'info'] += (int) $r['n'];
         }
         return ['total' => array_sum($counts), 'severity' => $counts];
@@ -354,7 +368,7 @@ final class Notifications
         }
         $heads = [];
         foreach (Database::all(
-            'SELECT id, type, title, message, severity, target_url, group_key, subject, state FROM notifications WHERE id IN ('
+            'SELECT id, type, title, message, severity, target_url, group_key, subject, state FROM notifications WHERE tenant_id = @tenant AND id IN ('
                 . implode(',', array_fill(0, count($rows), '?')) . ')',
             array_map(static fn ($r) => (int) $r['head_id'], $rows)
         ) as $h) {
@@ -410,43 +424,43 @@ final class Notifications
 
     public static function markGroupRead(int $occurrence): int
     {
-        $n = self::write(static fn () => Database::run('UPDATE notifications SET `read` = 1 WHERE occurrence_id = ? AND `read` = 0', [$occurrence])->changes);
+        $n = self::write(static fn () => Database::run('UPDATE notifications SET `read` = 1 WHERE tenant_id = @tenant AND occurrence_id = ? AND `read` = 0', [$occurrence])->changes);
         self::refresh($occurrence);
         return $n;
     }
 
     public static function dismissGroup(int $occurrence): int
     {
-        $n = self::write(static fn () => Database::run('UPDATE notifications SET `read` = 1, dismissed = 1 WHERE occurrence_id = ?', [$occurrence])->changes);
+        $n = self::write(static fn () => Database::run('UPDATE notifications SET `read` = 1, dismissed = 1 WHERE tenant_id = @tenant AND occurrence_id = ?', [$occurrence])->changes);
         self::refresh($occurrence);
         return $n;
     }
 
     public static function deleteGroup(int $occurrence): int
     {
-        $n = self::write(static fn () => Database::run('DELETE FROM notifications WHERE occurrence_id = ?', [$occurrence])->changes);
+        $n = self::write(static fn () => Database::run('DELETE FROM notifications WHERE tenant_id = @tenant AND occurrence_id = ?', [$occurrence])->changes);
         self::refresh($occurrence);
         return $n;
     }
 
     public static function markRead(int $id): int
     {
-        return self::onItem($id, 'UPDATE notifications SET `read` = 1 WHERE id = ?');
+        return self::onItem($id, 'UPDATE notifications SET `read` = 1 WHERE id = ? AND tenant_id = @tenant');
     }
 
     public static function dismiss(int $id): int
     {
-        return self::onItem($id, 'UPDATE notifications SET `read` = 1, dismissed = 1 WHERE id = ?');
+        return self::onItem($id, 'UPDATE notifications SET `read` = 1, dismissed = 1 WHERE id = ? AND tenant_id = @tenant');
     }
 
     public static function delete(int $id): int
     {
-        return self::onItem($id, 'DELETE FROM notifications WHERE id = ?');
+        return self::onItem($id, 'DELETE FROM notifications WHERE id = ? AND tenant_id = @tenant');
     }
 
     private static function onItem(int $id, string $sql): int
     {
-        $occurrence = Database::scalar('SELECT occurrence_id FROM notifications WHERE id = ?', [$id]);
+        $occurrence = Database::scalar('SELECT occurrence_id FROM notifications WHERE id = ? AND tenant_id = @tenant', [$id]);
         $n = self::write(static fn () => Database::run($sql, [$id])->changes);
         if ($occurrence !== null) {
             self::refresh((int) $occurrence);
@@ -457,8 +471,8 @@ final class Notifications
     public static function markAllRead(): int
     {
         return self::write(static function (): int {
-            $n = Database::run('UPDATE notifications SET `read` = 1 WHERE `read` = 0')->changes;
-            Database::run('UPDATE notification_groups SET unread = 0, unread_rank = NULL WHERE unread > 0');
+            $n = Database::run('UPDATE notifications SET `read` = 1 WHERE tenant_id = @tenant AND `read` = 0')->changes;
+            Database::run('UPDATE notification_groups SET unread = 0, unread_rank = NULL WHERE tenant_id = @tenant AND unread > 0');
             return $n;
         });
     }
@@ -471,10 +485,10 @@ final class Notifications
     public static function clearRead(): int
     {
         $deleted = 0;
-        $candidates = array_map('intval', array_column(Database::all('SELECT occurrence_id FROM notification_groups WHERE unread = 0'), 'occurrence_id'));
+        $candidates = array_map('intval', array_column(Database::all('SELECT occurrence_id FROM notification_groups WHERE tenant_id = @tenant AND unread = 0'), 'occurrence_id'));
         foreach (array_chunk($candidates, 500) as $chunk) {
             $in = implode(',', array_fill(0, count($chunk), '?'));
-            $unread = array_map('intval', array_column(Database::all("SELECT DISTINCT occurrence_id FROM notifications WHERE occurrence_id IN ({$in}) AND `read` = 0", $chunk), 'occurrence_id'));
+            $unread = array_map('intval', array_column(Database::all("SELECT DISTINCT occurrence_id FROM notifications WHERE tenant_id = @tenant AND occurrence_id IN ({$in}) AND `read` = 0", $chunk), 'occurrence_id'));
             $chunk = array_values(array_diff($chunk, $unread));
             if ($unread) {
                 self::refresh(...$unread);
@@ -483,13 +497,13 @@ final class Notifications
                 continue;
             }
             $in = implode(',', array_fill(0, count($chunk), '?'));
-            $deleted += self::write(static fn () => Database::run("DELETE FROM notifications WHERE occurrence_id IN ({$in}) AND `read` = 1", $chunk)->changes);
+            $deleted += self::write(static fn () => Database::run("DELETE FROM notifications WHERE tenant_id = @tenant AND occurrence_id IN ({$in}) AND `read` = 1", $chunk)->changes);
             self::write(static fn () => Database::run(
-                "DELETE FROM notification_groups WHERE occurrence_id IN ({$in})
-                 AND NOT EXISTS (SELECT 1 FROM notifications n WHERE n.occurrence_id = notification_groups.occurrence_id)",
+                "DELETE FROM notification_groups WHERE tenant_id = @tenant AND occurrence_id IN ({$in})
+                 AND NOT EXISTS (SELECT 1 FROM notifications n WHERE n.occurrence_id = notification_groups.occurrence_id AND n.tenant_id = @tenant)",
                 $chunk
             ));
-            $left = array_map('intval', array_column(Database::all("SELECT occurrence_id FROM notification_groups WHERE occurrence_id IN ({$in})", $chunk), 'occurrence_id'));
+            $left = array_map('intval', array_column(Database::all("SELECT occurrence_id FROM notification_groups WHERE tenant_id = @tenant AND occurrence_id IN ({$in})", $chunk), 'occurrence_id'));
             if ($left) {
                 self::refresh(...$left);
             }
@@ -502,11 +516,31 @@ final class Notifications
     /**
      * Gives rows written before grouping (or by an older process during a deploy) a group key, subject, state and
      * occurrence, replaying the burst-window rule in id order. Idempotent: only rows without an occurrence are touched.
-     * $windowHours is the owning tenant's window when the caller runs outside a tenant (the migrator).
+     * Runs tenant by tenant, so the same key in two tenants never joins one occurrence, each with its own window;
+     * $windowHours overrides every tenant's window when given.
      */
     public static function backfill(?callable $log = null, ?int $windowHours = null): int
     {
-        Database::run('UPDATE notifications SET last_event_at = created_at WHERE last_event_at IS NULL');
+        $tenants = Tenant::system(static fn () => Database::all(
+            'SELECT DISTINCT tenant_id FROM notifications WHERE occurrence_id IS NULL OR last_event_at IS NULL'
+        ));
+        $done = 0;
+        foreach (array_map('intval', array_column($tenants, 'tenant_id')) as $tenant) {
+            $done += Tenant::run($tenant, static fn (): int => self::backfillTenant($windowHours));
+        }
+        $built = self::rebuildMissing();
+        if ($log && $done > 0) {
+            $log("  grouped {$done} existing notification" . ($done === 1 ? '' : 's'));
+        }
+        if ($log && $built > 0) {
+            $log("  built {$built} notification group summar" . ($built === 1 ? 'y' : 'ies'));
+        }
+        return $done;
+    }
+
+    private static function backfillTenant(?int $windowHours): int
+    {
+        Database::run('UPDATE notifications SET last_event_at = created_at WHERE tenant_id = @tenant AND last_event_at IS NULL');
         $window = ($windowHours ?? self::windowHours()) * 3600;
         $groups = [];
         $touched = [];
@@ -515,7 +549,7 @@ final class Notifications
         while (true) {
             $rows = Database::all(
                 'SELECT id, type, title, group_key, subject, state, created_at FROM notifications
-                 WHERE occurrence_id IS NULL AND id > ? ORDER BY id LIMIT 2000',
+                 WHERE tenant_id = @tenant AND occurrence_id IS NULL AND id > ? ORDER BY id LIMIT 2000',
                 [$after]
             );
             if (!$rows) {
@@ -531,11 +565,11 @@ final class Notifications
                     $state = $r['state'] ?? ($explicit ? null : $dState);
                     if (!array_key_exists($key, $groups)) {
                         $prev = Database::get(
-                            'SELECT occurrence_id FROM notifications WHERE group_key = ? AND occurrence_id IS NOT NULL AND id < ? ORDER BY id DESC LIMIT 1',
+                            'SELECT occurrence_id FROM notifications WHERE tenant_id = @tenant AND group_key = ? AND occurrence_id IS NOT NULL AND id < ? ORDER BY id DESC LIMIT 1',
                             [$key, $r['id']]
                         );
                         $head = $prev ? Database::get(
-                            'SELECT last_event_at, state FROM notifications WHERE occurrence_id = ? ORDER BY last_event_at DESC, id DESC LIMIT 1',
+                            'SELECT last_event_at, state FROM notifications WHERE tenant_id = @tenant AND occurrence_id = ? ORDER BY last_event_at DESC, id DESC LIMIT 1',
                             [$prev['occurrence_id']]
                         ) : null;
                         $groups[$key] = $head ? [(int) $prev['occurrence_id'], (string) $head['last_event_at'], $head['state']] : null;
@@ -545,7 +579,7 @@ final class Notifications
                     $occurrence = $join ? $g[0] : (int) $r['id'];
                     $flap = $join && $state !== null && $g[2] !== null && $g[2] !== $state ? 1 : 0;
                     Database::run(
-                        'UPDATE notifications SET group_key = ?, subject = ?, state = ?, occurrence_id = ?, flaps = ? WHERE id = ?',
+                        'UPDATE notifications SET group_key = ?, subject = ?, state = ?, occurrence_id = ?, flaps = ? WHERE id = ? AND tenant_id = @tenant',
                         [$key, $subject, $state, $occurrence, $flap, $r['id']]
                     );
                     $last = $join && strtotime($g[1]) > strtotime((string) $r['created_at']) ? $g[1] : (string) $r['created_at'];
@@ -555,17 +589,8 @@ final class Notifications
                 }
             });
         }
-        if ($touched) {
-            foreach (array_chunk(array_keys($touched), 1000) as $chunk) {
-                Database::run('DELETE FROM notification_groups WHERE occurrence_id IN (' . implode(',', array_fill(0, count($chunk), '?')) . ')', $chunk);
-            }
-        }
-        $built = self::rebuildMissing();
-        if ($log && $done > 0) {
-            $log("  grouped {$done} existing notification" . ($done === 1 ? '' : 's'));
-        }
-        if ($log && $built > 0) {
-            $log("  built {$built} notification group summar" . ($built === 1 ? 'y' : 'ies'));
+        foreach (array_chunk(array_keys($touched), 1000) as $chunk) {
+            Database::run('DELETE FROM notification_groups WHERE tenant_id = @tenant AND occurrence_id IN (' . implode(',', array_fill(0, count($chunk), '?')) . ')', $chunk);
         }
         return $done;
     }

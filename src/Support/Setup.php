@@ -192,10 +192,10 @@ final class Setup
     {
         self::connect();
         try {
-            $row = Database::connection()->query(
+            $row = Tenant::system(static fn () => Database::connection()->query(
                 "SELECT (SELECT value FROM schema_meta WHERE name = 'version') AS v,
                         EXISTS(SELECT 1 FROM users WHERE role = 'admin') AS a"
-            )->fetch(PDO::FETCH_ASSOC);
+            )->fetch(PDO::FETCH_ASSOC));
             return ['version' => (int) ($row['v'] ?? 0), 'admin' => (bool) ($row['a'] ?? false)];
         } catch (PDOException $e) {
             if ((int) ($e->errorInfo[1] ?? 0) === 1146) {

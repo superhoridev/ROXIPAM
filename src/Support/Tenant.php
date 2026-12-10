@@ -6,8 +6,9 @@ namespace App\Support;
 
 /**
  * The tenant the current request or job runs in. Database::connection() mirrors it into the
- * @tenant session variable, which every tenant-table INSERT writes and (from phase 2) every
- * query filters on. Phase 1: every request and daemon runs as the default tenant.
+ * @tenant session variable, which every tenant-table INSERT writes and every query filters on.
+ * Web requests run in the logged-in user's tenant (or the API key's), the default tenant when
+ * anonymous; daemons enter each job's or each tenant's context with run().
  */
 final class Tenant
 {
@@ -108,6 +109,19 @@ final class Tenant
         }
         self::set($id);
         return true;
+    }
+
+    /**
+     * Ids of the active tenants, for daemons that do per-tenant work.
+     *
+     * @return list<int>
+     */
+    public static function activeIds(): array
+    {
+        return array_map('intval', array_column(
+            self::system(static fn () => Database::all("SELECT id FROM tenants WHERE status = 'active' ORDER BY id")),
+            'id'
+        ));
     }
 
     private static function restore(?int $id, bool $system): void

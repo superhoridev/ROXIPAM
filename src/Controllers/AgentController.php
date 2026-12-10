@@ -11,6 +11,7 @@ use App\Support\Database;
 use App\Support\Http;
 use App\Support\IpUtils;
 use App\Support\RateLimiter;
+use App\Support\Tenant;
 
 final class AgentController
 {
@@ -45,10 +46,10 @@ final class AgentController
         $pending = false;
         if ($token !== null && strlen($token) >= 20 && strlen($token) <= 200) {
             $hash = hash('sha256', $token);
-            $node = Database::get(
+            $node = Tenant::system(static fn () => Database::get(
                 'SELECT * FROM scanner_nodes WHERE (token_hash = ? OR pending_token_hash = ?) AND is_local = 0 AND deleted_at IS NULL',
                 [$hash, $hash]
-            );
+            ));
             $pending = $node !== null && hash_equals((string) $node['pending_token_hash'], $hash);
         }
         if (!$node || (!(int) $node['enabled'] && !$pending)) {
@@ -56,6 +57,7 @@ final class AgentController
             Http::error($node ? 'Scanner node is disabled' : 'Invalid scanner token', $node ? 403 : 401);
         }
         RateLimiter::clear($lockKey);
+        Tenant::set((int) $node['tenant_id']);
 
         $this->throttle((int) $node['id']);
         if ((int) ($_SERVER['CONTENT_LENGTH'] ?? 0) > self::MAX_BODY_BYTES) {
@@ -66,15 +68,15 @@ final class AgentController
             $with = $this->promoteWith ? ($this->promoteWith)() : [];
             Database::run(
                 'UPDATE scanner_nodes SET token_hash = pending_token_hash, pending_token_hash = NULL, enabled = 1,'
-                . ' version = COALESCE(?, version), capabilities = COALESCE(?, capabilities) WHERE id = ? AND pending_token_hash = ?',
+                . ' version = COALESCE(?, version), capabilities = COALESCE(?, capabilities) WHERE id = ? AND tenant_id = @tenant AND pending_token_hash = ?',
                 [$with['version'] ?? null, $with['capabilities'] ?? null, $node['id'], $hash]
             );
-            $node = Database::get('SELECT * FROM scanner_nodes WHERE id = ?', [$node['id']]);
+            $node = Database::get('SELECT * FROM scanner_nodes WHERE id = ? AND tenant_id = @tenant', [$node['id']]);
             $pending = false;
         }
         if (!$pending) {
             Database::run(
-                'UPDATE scanner_nodes SET last_heartbeat_at = UTC_TIMESTAMP(), last_ip = ? WHERE id = ?',
+                'UPDATE scanner_nodes SET last_heartbeat_at = UTC_TIMESTAMP(), last_ip = ? WHERE id = ? AND tenant_id = @tenant',
                 [substr($ip, 0, 45), $node['id']]
             );
         }
@@ -164,7 +166,7 @@ final class AgentController
             array_push($vals, $text($agent['url'] ?? null, 255), $text($agent['url_error'] ?? null, 255), $text($agent['update_error'] ?? null, 255));
         }
         $vals[] = $node['id'];
-        Database::run("UPDATE scanner_nodes SET {$sets} WHERE id = ?", $vals);
+        Database::run("UPDATE scanner_nodes SET {$sets} WHERE id = ? AND tenant_id = @tenant", $vals);
         Http::json([
             'ok' => true,
             'node' => ['id' => (int) $node['id'], 'name' => $node['name'], 'kind' => $node['kind']],
@@ -189,7 +191,7 @@ final class AgentController
             'scan_params' => Scanner::customParams($job),
             'chunk_size' => max(1, (int) env('SCAN_CHUNK_SIZE', 16)),
             'context' => [
-                'customPorts' => Database::all('SELECT port, service, product FROM custom_ports'),
+                'customPorts' => Database::all('SELECT port, service, product FROM custom_ports WHERE tenant_id = @tenant'),
             ],
         ]]);
     }
@@ -197,7 +199,7 @@ final class AgentController
     private function assignment(array $node): array
     {
         $id = (int) Http::input('assignment_id', 0);
-        $a = $id > 0 ? Database::get('SELECT * FROM scan_assignments WHERE id = ?', [$id]) : null;
+        $a = $id > 0 ? Database::get('SELECT * FROM scan_assignments WHERE id = ? AND tenant_id = @tenant', [$id]) : null;
         if (!$a || (int) $a['node_id'] !== (int) $node['id']) {
             Http::error('Assignment not found for this node', 404);
         }
@@ -221,7 +223,7 @@ final class AgentController
     {
         $node = $this->node();
         $a = $this->assignment($node);
-        $job = Database::get('SELECT * FROM scan_jobs WHERE id = ?', [$a['job_id']]);
+        $job = Database::get('SELECT * FROM scan_jobs WHERE id = ? AND tenant_id = @tenant', [$a['job_id']]);
         $targetIps = array_flip(Scanner::resolveTarget($job['target'])['ips']);
         $allowed = FanOut::allowedSubnets($node);
 

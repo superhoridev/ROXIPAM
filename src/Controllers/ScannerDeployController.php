@@ -19,7 +19,7 @@ final class ScannerDeployController
 
     private function node(string $id): array
     {
-        $n = Database::get('SELECT * FROM scanner_nodes WHERE id = ? AND deleted_at IS NULL', [(int) $id]);
+        $n = Database::get('SELECT * FROM scanner_nodes WHERE id = ? AND tenant_id = @tenant AND deleted_at IS NULL', [(int) $id]);
         if (!$n) {
             Http::error('Scanner node not found', 404);
         }
@@ -140,9 +140,9 @@ final class ScannerDeployController
         }
 
         $deployId = Database::transaction(function () use ($node, $method, $host, $port, $user, $serverUrl, $remember): int {
-            Database::get('SELECT id FROM scanner_nodes WHERE id = ? FOR UPDATE', [$node['id']]);
+            Database::get('SELECT id FROM scanner_nodes WHERE id = ? AND tenant_id = @tenant FOR UPDATE', [$node['id']]);
             $active = Database::get(
-                "SELECT id FROM scanner_deploys WHERE node_id = ? AND status IN ('pending','running') LIMIT 1",
+                "SELECT id FROM scanner_deploys WHERE tenant_id = @tenant AND node_id = ? AND status IN ('pending','running') LIMIT 1",
                 [$node['id']]
             );
             if ($active) {
@@ -150,36 +150,36 @@ final class ScannerDeployController
             }
             return (int) Database::run(
                 'INSERT INTO scanner_deploys (tenant_id, node_id, method, host, port, username, server_url, remember, privileged, created_by, created_by_name) VALUES (@tenant, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
-                [$node['id'], $method, $host, $port, $user, $serverUrl, $remember ? 1 : 0, (int) $node['privileged_desired'], Auth::id(), $_SESSION['username'] ?? null]
+                [$node['id'], $method, $host, $port, $user, $serverUrl, $remember ? 1 : 0, (int) $node['privileged_desired'], Auth::id(), Auth::username()]
             )->lastInsertRowid;
         });
 
-        Audit::log(Auth::id(), $_SESSION['username'] ?? null, 'scanner.deploy_start', $node['name'], [
+        Audit::log(Auth::id(), Auth::username(), 'scanner.deploy_start', $node['name'], [
             'deploy_id' => $deployId, 'method' => $method, 'target' => "{$host}:{$port}", 'user' => $user,
             'server_url' => $serverUrl, 'remember' => $remember, 'used_saved_credentials' => $useSaved,
             'privileged' => (bool) (int) $node['privileged_desired'],
         ]);
         if (!Launcher::start($deployId, $secrets, $requireHostKey)) {
             Database::run(
-                "UPDATE scanner_deploys SET status = 'failed', error_code = 'spawn_failed', error = ?, finished_at = UTC_TIMESTAMP() WHERE id = ?",
+                "UPDATE scanner_deploys SET status = 'failed', error_code = 'spawn_failed', error = ?, finished_at = UTC_TIMESTAMP() WHERE id = ? AND tenant_id = @tenant",
                 ['Could not start bin/deploy.php (check PHP_CLI_PATH)', $deployId]
             );
         }
         unset($secrets, $body);
-        Http::json(['deploy' => self::present(Database::get('SELECT * FROM scanner_deploys WHERE id = ?', [$deployId]))], 202);
+        Http::json(['deploy' => self::present(Database::get('SELECT * FROM scanner_deploys WHERE id = ? AND tenant_id = @tenant', [$deployId]))], 202);
     }
 
     public function history(string $id): void
     {
         Acl::require('scanners', 'read');
         $node = $this->node($id);
-        $rows = Database::all('SELECT * FROM scanner_deploys WHERE node_id = ? ORDER BY id DESC LIMIT 20', [$node['id']]);
+        $rows = Database::all('SELECT * FROM scanner_deploys WHERE tenant_id = @tenant AND node_id = ? ORDER BY id DESC LIMIT 20', [$node['id']]);
         Http::json(array_map(static fn ($d) => self::present($d), $rows));
     }
 
     private function find(string $id): array
     {
-        $d = Database::get('SELECT * FROM scanner_deploys WHERE id = ?', [(int) $id]);
+        $d = Database::get('SELECT * FROM scanner_deploys WHERE id = ? AND tenant_id = @tenant', [(int) $id]);
         if (!$d) {
             Http::error('Deploy not found', 404);
         }
@@ -214,7 +214,7 @@ final class ScannerDeployController
         $start = time();
         $lastBeat = time();
         while (!connection_aborted() && (time() - $start) < 1800) {
-            $d = Database::get('SELECT * FROM scanner_deploys WHERE id = ?', [(int) $id]);
+            $d = Database::get('SELECT * FROM scanner_deploys WHERE id = ? AND tenant_id = @tenant', [(int) $id]);
             if (!$d) {
                 break;
             }
@@ -252,10 +252,10 @@ final class ScannerDeployController
         Acl::require('scanners', 'write');
         $node = $this->node($id);
         Database::run(
-            'UPDATE scanner_nodes SET host_key_target = NULL, host_key_type = NULL, host_key_fingerprint = NULL, deploy_credentials = NULL WHERE id = ?',
+            'UPDATE scanner_nodes SET host_key_target = NULL, host_key_type = NULL, host_key_fingerprint = NULL, deploy_credentials = NULL WHERE id = ? AND tenant_id = @tenant',
             [$node['id']]
         );
-        Audit::log(Auth::id(), $_SESSION['username'] ?? null, 'scanner.host_key_retrust', $node['name'], [
+        Audit::log(Auth::id(), Auth::username(), 'scanner.host_key_retrust', $node['name'], [
             'target' => $node['host_key_target'], 'old_fingerprint' => $node['host_key_fingerprint'],
             'forgot_saved_credentials' => !empty($node['deploy_credentials']),
         ]);
@@ -266,8 +266,8 @@ final class ScannerDeployController
     {
         Acl::require('scanners', 'write');
         $node = $this->node($id);
-        Database::run('UPDATE scanner_nodes SET deploy_credentials = NULL WHERE id = ?', [$node['id']]);
-        Audit::log(Auth::id(), $_SESSION['username'] ?? null, 'scanner.forget_credentials', $node['name']);
+        Database::run('UPDATE scanner_nodes SET deploy_credentials = NULL WHERE id = ? AND tenant_id = @tenant', [$node['id']]);
+        Audit::log(Auth::id(), Auth::username(), 'scanner.forget_credentials', $node['name']);
         Http::json(['ok' => true]);
     }
 

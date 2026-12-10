@@ -731,11 +731,20 @@ migration step.
   table, with `(tenant_id, parent_id)` foreign keys so a row can never point into
   another tenant). Tenant settings and branding live in `tenant_settings`; the
   `settings` table keeps only the install-wide keys (`App\Support\SystemSettings`).
-  For now every request and daemon runs as the one default tenant. Each connection
-  carries the tenant in the `@tenant` session variable, and `App\Support\TenantGuard`
-  writes every statement that is not tied to a tenant once to
-  `storage/logs/tenant-guard.log`; that log is the list of queries the next phase
-  scopes. Schema version 2 (tenants) can be reversed with
+  A web request runs in the logged-in user's tenant (an `X-Api-Key` request in the
+  key's tenant; anonymous pages in the default tenant). The worker and ping monitor
+  claim work across tenants and then run each job or target inside its own tenant;
+  an agent runs in its node's tenant. Each connection carries the tenant in the
+  `@tenant` session variable, every query filters on it, and `App\Support\TenantGuard`
+  refuses any statement that is not tied to a tenant with a `TenantScopeError`
+  (HTTP 500, written to the PHP error log and `storage/logs/tenant-guard.log`).
+  `TENANT_GUARD=log` in `.env` is the emergency switch back to logging those
+  statements and letting them run. `php tests/tenant-sql-lint.php` checks every SQL
+  statement in the code statically, and `scripts/check-tenant-isolation.sh` drives
+  every route as one tenant against another holding the same CIDRs. Tenants are
+  created and listed with `php bin/tenant.php create <slug> <name>` and
+  `php bin/tenant.php list`. Two tenants may hold the same CIDR and the same IPs.
+  Schema version 2 (tenants) can be reversed with
   `php database/migrate.php --down 1` while no other tenant owns rows: stop the web
   server and daemons first, and check out the previous release right after.
 - **Daemons.** The worker and ping monitor check the deployed code's schema
@@ -1694,6 +1703,10 @@ users, API keys, scanner nodes, and exposure.
 - You can create **custom roles** with the New Role button, set their permissions,
   and assign users to them from the Users page. A custom role cannot be deleted
   while users are still assigned to it.
+- The **client** role sees only the IPs of its group (its dashboard, IP pages and
+  notifications are narrowed to them). That narrowing only exists for IP addresses,
+  so a client can be granted IP permissions and nothing else: saving any other grant
+  for it is refused, and a stored one is ignored.
 - Permission changes take effect immediately (no restart). Enforcement happens
   server-side on every API call, so hiding a nav item is not the security
   boundary; the API check is.
@@ -1718,6 +1731,7 @@ All configuration is in `.env` (see `.env.example`). Key settings:
 - `SETUP_TOKEN` - optional; when set, the [first-run page](#automatic-setup-and-first-run) asks for this value before it creates the first admin.
 - `DB_HOST`, `DB_PORT`, `DB_DATABASE`, `DB_USERNAME`, `DB_PASSWORD`, `DB_CHARSET` - database connection.
 - `NMAP_PATH`, `MTR_PATH`, `PING_PATH` - tool locations for the worker.
+- `TENANT_GUARD` - `enforce` (default) refuses any SQL statement that is not tied to the current tenant; `log` is an emergency switch that only writes such statements to `storage/logs/tenant-guard.log` and lets them run. Restart PHP-FPM, the worker and the ping monitor after changing it.
 - `SCAN_CHUNK_SIZE` - IPs per nmap invocation.
 - `WORKER_POLL_SECONDS` - how often the worker checks the queue.
 - `STUCK_SCAN_TIMEOUT_MIN` - a running job older than this is auto-failed. For multi-node scans it applies per node: an assignment that is not claimed, or sends no progress, for this long is timed out.

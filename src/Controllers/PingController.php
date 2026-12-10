@@ -3,9 +3,10 @@
 namespace App\Controllers;
 
 use App\Support\Acl;
-use App\Support\Auth;
 use App\Support\Database;
 use App\Support\Http;
+use App\Support\Scope;
+use App\Support\Scoped;
 
 final class PingController
 {
@@ -15,14 +16,15 @@ final class PingController
         $targets = Database::all(
             'SELECT pt.*, ia.ip, ia.hostname, ia.status, s.name AS subnet_name
              FROM ping_targets pt
-             JOIN ip_addresses ia ON ia.id = pt.ip_id
-             JOIN subnets s ON s.id = ia.subnet_id
+             JOIN ip_addresses ia ON ia.id = pt.ip_id AND ia.tenant_id = pt.tenant_id
+             JOIN subnets s ON s.id = ia.subnet_id AND s.tenant_id = ia.tenant_id
+             WHERE pt.tenant_id = @tenant
              ORDER BY INET_ATON(ia.ip)'
         );
         $result = array_map(function ($t) {
-            $last = Database::get('SELECT latency, reachable, checked_at FROM ping_history WHERE ip_id = ? ORDER BY checked_at DESC LIMIT 1', [$t['ip_id']]);
+            $last = Database::get('SELECT latency, reachable, checked_at FROM ping_history WHERE tenant_id = @tenant AND ip_id = ? ORDER BY checked_at DESC LIMIT 1', [$t['ip_id']]);
             $uptime = Database::get(
-                "SELECT COUNT(*) AS total, SUM(reachable) AS up FROM ping_history WHERE ip_id = ? AND checked_at > DATE_SUB(UTC_TIMESTAMP(), INTERVAL 1 DAY)",
+                "SELECT COUNT(*) AS total, SUM(reachable) AS up FROM ping_history WHERE tenant_id = @tenant AND ip_id = ? AND checked_at > DATE_SUB(UTC_TIMESTAMP(), INTERVAL 1 DAY)",
                 [$t['ip_id']]
             );
             $t['last_check'] = $last ?: null;
@@ -39,6 +41,7 @@ final class PingController
         if (!$ipId) {
             Http::error('ip_id required', 400);
         }
+        Scoped::findOr404('ip_addresses', $ipId, 'IP', 'id');
         Database::run('INSERT IGNORE INTO ping_targets (tenant_id, ip_id) VALUES (@tenant, ?)', [$ipId]);
         Http::json(['ok' => true], 201);
     }
@@ -46,26 +49,23 @@ final class PingController
     public function removeTarget(string $ipId): void
     {
         Acl::require('ping', 'write');
-        Database::run('DELETE FROM ping_targets WHERE ip_id = ?', [$ipId]);
-        Database::run('DELETE FROM ping_history WHERE ip_id = ?', [$ipId]);
+        Scoped::findOr404('ip_addresses', $ipId, 'IP', 'id');
+        Database::run('DELETE FROM ping_targets WHERE tenant_id = @tenant AND ip_id = ?', [$ipId]);
+        Database::run('DELETE FROM ping_history WHERE tenant_id = @tenant AND ip_id = ?', [$ipId]);
         Http::json(['ok' => true]);
     }
 
     public function history(string $ipId): void
     {
         Acl::require('ping', 'read');
-        if (Auth::role() === 'client') {
-            if (!Auth::groupId()) {
-                Http::error('Access denied', 403);
-            }
-            if (!Database::get('SELECT 1 FROM ip_group_members WHERE ip_id = ? AND group_id = ?', [$ipId, Auth::groupId()])) {
-                Http::error('Access denied', 403);
-            }
+        if (!Scope::clientMayAccessIp((int) $ipId)) {
+            Http::error('Access denied', 403);
         }
+        Scoped::findOr404('ip_addresses', $ipId, 'IP', 'id');
         $hours = (int) Http::query('hours', 24);
         Http::json(Database::all(
             "SELECT latency, reachable, checked_at FROM ping_history
-             WHERE ip_id = ? AND checked_at > DATE_SUB(UTC_TIMESTAMP(), INTERVAL ? HOUR)
+             WHERE tenant_id = @tenant AND ip_id = ? AND checked_at > DATE_SUB(UTC_TIMESTAMP(), INTERVAL ? HOUR)
              ORDER BY checked_at ASC",
             [$ipId, $hours]
         ));

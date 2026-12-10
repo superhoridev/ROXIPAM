@@ -18,7 +18,7 @@ final class ToolController
             Http::error('Valid IPv4 address is required', 400);
         }
 
-        Audit::log(Auth::id(), $_SESSION['username'], 'tools.traceroute', $target, []);
+        Audit::log(Auth::id(), Auth::username(), 'tools.traceroute', $target, []);
 
         while (ob_get_level() > 0) {
             ob_end_flush();

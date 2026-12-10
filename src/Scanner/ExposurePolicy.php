@@ -55,14 +55,14 @@ final class ExposurePolicy
 
     public static function rules(): array
     {
-        return Database::all('SELECT * FROM exposure_rules ORDER BY FIELD(scope, \'global\', \'subnet\', \'ip\'), port_from, id');
+        return Database::all('SELECT * FROM exposure_rules WHERE tenant_id = @tenant ORDER BY FIELD(scope, \'global\', \'subnet\', \'ip\'), port_from, id');
     }
 
     /** custom_ports rows as [[from, to, name], ...] */
     public static function customPortNames(): array
     {
         $out = [];
-        foreach (Database::all('SELECT port, service, product FROM custom_ports') as $cp) {
+        foreach (Database::all('SELECT port, service, product FROM custom_ports WHERE tenant_id = @tenant') as $cp) {
             $spec = trim((string) $cp['port']);
             if (preg_match('/^(\d+)-(\d+)$/', $spec, $m)) {
                 [$from, $to] = [(int) $m[1], (int) $m[2]];

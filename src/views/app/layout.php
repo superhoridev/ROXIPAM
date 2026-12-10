@@ -11,7 +11,7 @@ $accent = $branding['accent_color'] ?: '#ff8a55';
 $initial = strtoupper(substr($user['username'] ?? 'U', 0, 1));
 $userGroupName = null;
 if (!empty($user['group_id'])) {
-    $ug = \App\Support\Database::get('SELECT name FROM ip_groups WHERE id = ?', [$user['group_id']]);
+    $ug = \App\Support\Database::get('SELECT name FROM ip_groups WHERE id = ? AND tenant_id = @tenant', [$user['group_id']]);
     $userGroupName = $ug['name'] ?? null;
 }
 

@@ -30,7 +30,8 @@ final class Acl
 
     private const SYSTEM_ROLES = ['admin', 'operator', 'viewer', 'client'];
 
-    private static ?array $cache = null;
+    /** @var array<int, array> permission matrix per tenant id */
+    private static array $cache = [];
 
     private static function defaults(): array
     {
@@ -71,28 +72,36 @@ final class Acl
 
     private static function load(): array
     {
-        if (self::$cache !== null) {
-            return self::$cache;
+        $tenant = Tenant::id();
+        if (isset(self::$cache[$tenant])) {
+            return self::$cache[$tenant];
         }
         $matrix = self::defaults();
-        if (Database::tableExists('role_permissions')) {
-            foreach (Database::all('SELECT role, resource, action, allowed FROM role_permissions') as $row) {
-                $matrix[$row['role']][$row['resource']][$row['action']] = (bool) $row['allowed'];
-            }
+        foreach (Database::all('SELECT role, resource, action, allowed FROM role_permissions WHERE tenant_id = @tenant') as $row) {
+            $matrix[$row['role']][$row['resource']][$row['action']] = (bool) $row['allowed'];
         }
-        self::$cache = $matrix;
+        self::$cache[$tenant] = $matrix;
         return $matrix;
     }
 
     public static function clearCache(): void
     {
-        self::$cache = null;
+        self::$cache = [];
+    }
+
+    /** The client role is narrowed to its IP group only on these resources, so it can be granted nothing else. */
+    public static function clientGrantable(string $resource): bool
+    {
+        return in_array($resource, Scope::CLIENT_RESOURCES, true);
     }
 
     public static function allows(string $role, string $resource, string $action): bool
     {
         if ($role === 'admin') {
             return true;
+        }
+        if ($role === 'client' && !self::clientGrantable($resource)) {
+            return false;
         }
         $matrix = self::load();
         return (bool) ($matrix[$role][$resource][$action] ?? false);
@@ -117,10 +126,8 @@ final class Acl
         foreach (self::SYSTEM_ROLES as $r) {
             $roles[$r] = ['name' => $r, 'label' => ucfirst($r), 'is_system' => true];
         }
-        if (Database::tableExists('roles')) {
-            foreach (Database::all('SELECT name, label, is_system FROM roles ORDER BY name') as $row) {
-                $roles[$row['name']] = ['name' => $row['name'], 'label' => $row['label'], 'is_system' => (bool) $row['is_system']];
-            }
+        foreach (Database::all('SELECT name, label, is_system FROM roles WHERE tenant_id = @tenant ORDER BY name') as $row) {
+            $roles[$row['name']] = ['name' => $row['name'], 'label' => $row['label'], 'is_system' => (bool) $row['is_system']];
         }
         return array_values($roles);
     }

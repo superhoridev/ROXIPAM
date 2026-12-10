@@ -1,0 +1,117 @@
+#!/usr/bin/env php
+<?php
+/*
+ * Stub nmap for tests: never touches the network. Point NMAP_PATH at this file.
+ *
+ * Reads only -oX <file>, -oN <file> and the target arguments (IPs or CIDRs, everything that is
+ * not an option or an option's value); every other argument is ignored. Writes nmap XML (the
+ * format Scanner::parseNmapXml reads) to the -oX file, or to stdout without -oX or with -oX -, and a short
+ * normal-output text to the -oN file.
+ *
+ * Up hosts: .1 and .2 of each target (an IP target is up when its last octet is 1 or 2; a CIDR
+ * target contributes network+1 and network+2), each with tcp/22 (OpenSSH, Ubuntu) and tcp/3306
+ * (MySQL) open. With no target at all it reports 10.20.30.1 and 10.20.30.2.
+ *
+ *   STUB_NMAP_HOSTS=10.0.0.5,10.0.0.9   up hosts instead: those listed that are among the
+ *                                        targets (inside a CIDR target or equal to an IP target)
+ *   STUB_NMAP_LOG=/path/file             append each invocation's arguments (one line per call)
+ *
+ * Example: NMAP_PATH=$PWD/tests/stubs/nmap PING_PATH=$PWD/tests/stubs/ping php bin/worker.php --once
+ */
+
+$args = array_slice($argv, 1);
+if (($log = getenv('STUB_NMAP_LOG')) !== false && $log !== '') {
+    file_put_contents($log, implode(' ', $args) . "\n", FILE_APPEND);
+}
+
+$withValue = ['-oX', '-oN', '-oG', '-oA', '-p', '-T', '--max-rate', '--min-rate', '--max-retries', '--host-timeout',
+    '--version-intensity', '--scan-delay', '--max-scan-delay', '-e', '-S', '--source-port', '-g', '--ttl',
+    '--min-hostgroup', '--max-hostgroup', '--min-parallelism', '--max-parallelism', '--script', '--script-args',
+    '--top-ports', '--exclude', '--dns-servers', '--data-length', '-D', '--mtu'];
+$xmlFile = null;
+$normalFile = null;
+$targets = [];
+for ($i = 0; $i < count($args); $i++) {
+    $a = $args[$i];
+    if ($a === '-oX') {
+        $xmlFile = $args[++$i] ?? null;
+    } elseif ($a === '-oN') {
+        $normalFile = $args[++$i] ?? null;
+    } elseif (in_array($a, $withValue, true)) {
+        $i++;
+    } elseif ($a !== '' && $a[0] !== '-' && preg_match('/^\d{1,3}(\.\d{1,3}){3}(\/\d{1,2})?$/', $a)) {
+        $targets[] = $a;
+    }
+}
+if ($targets === []) {
+    $targets = ['10.20.30.0/24'];
+}
+
+$toNum = static fn (string $ip): int => (int) sprintf('%u', ip2long($ip));
+$inTarget = static function (string $ip, string $target) use ($toNum): bool {
+    if (!str_contains($target, '/')) {
+        return $ip === $target;
+    }
+    [$net, $bits] = explode('/', $target);
+    $mask = (int) $bits === 0 ? 0 : ((~0 << (32 - (int) $bits)) & 0xFFFFFFFF);
+    return ($toNum($ip) & $mask) === ($toNum($net) & $mask);
+};
+
+$up = [];
+$override = getenv('STUB_NMAP_HOSTS');
+if ($override !== false && trim($override) !== '') {
+    foreach (array_filter(array_map('trim', explode(',', $override))) as $ip) {
+        foreach ($targets as $t) {
+            if ($inTarget($ip, $t)) {
+                $up[$ip] = true;
+            }
+        }
+    }
+} else {
+    foreach ($targets as $t) {
+        if (str_contains($t, '/')) {
+            [$net, $bits] = explode('/', $t);
+            $mask = (int) $bits === 0 ? 0 : ((~0 << (32 - (int) $bits)) & 0xFFFFFFFF);
+            $base = $toNum($net) & $mask;
+            foreach ([1, 2] as $k) {
+                $ip = long2ip($base + $k);
+                if ($inTarget($ip, $t)) {
+                    $up[$ip] = true;
+                }
+            }
+        } elseif (in_array((int) substr(strrchr($t, '.'), 1), [1, 2], true)) {
+            $up[$t] = true;
+        }
+    }
+}
+
+$now = time();
+$cmd = htmlspecialchars('nmap ' . implode(' ', $args), ENT_XML1 | ENT_QUOTES);
+$xml = "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<!DOCTYPE nmaprun>\n"
+    . "<nmaprun scanner=\"nmap\" args=\"{$cmd}\" start=\"{$now}\" version=\"7.94\" xmloutputversion=\"1.05\">\n";
+$normal = "# Nmap 7.94 scan initiated as: nmap " . implode(' ', $args) . "\n";
+foreach (array_keys($up) as $ip) {
+    $xml .= "<host starttime=\"{$now}\" endtime=\"{$now}\"><status state=\"up\" reason=\"syn-ack\" reason_ttl=\"0\"/>\n"
+        . "<address addr=\"{$ip}\" addrtype=\"ipv4\"/>\n<hostnames></hostnames>\n<ports>\n"
+        . "<port protocol=\"tcp\" portid=\"22\"><state state=\"open\" reason=\"syn-ack\" reason_ttl=\"0\"/>"
+        . "<service name=\"ssh\" product=\"OpenSSH\" version=\"9.6p1 Ubuntu 3ubuntu13\" extrainfo=\"Ubuntu Linux; protocol 2.0\" ostype=\"Linux\" method=\"probed\" conf=\"10\"/></port>\n"
+        . "<port protocol=\"tcp\" portid=\"3306\"><state state=\"open\" reason=\"syn-ack\" reason_ttl=\"0\"/>"
+        . "<service name=\"mysql\" product=\"MySQL\" version=\"8.0.36\" method=\"probed\" conf=\"10\"/></port>\n"
+        . "</ports>\n<times srtt=\"1200\" rttvar=\"500\" to=\"100000\"/>\n</host>\n";
+    $normal .= "Nmap scan report for {$ip}\nHost is up (0.0012s latency).\nPORT     STATE SERVICE VERSION\n"
+        . "22/tcp   open  ssh     OpenSSH 9.6p1 Ubuntu 3ubuntu13 (Ubuntu Linux; protocol 2.0)\n"
+        . "3306/tcp open  mysql   MySQL 8.0.36\n\n";
+}
+$count = count($up);
+$xml .= "<runstats><finished time=\"{$now}\" exit=\"success\"/><hosts up=\"{$count}\" down=\"0\" total=\"{$count}\"/></runstats>\n</nmaprun>\n";
+$normal .= "# Nmap done: {$count} hosts up\n";
+
+if ($xmlFile !== null && $xmlFile !== '-') {
+    file_put_contents($xmlFile, $xml);
+} else {
+    echo $xml;
+}
+if ($normalFile !== null) {
+    file_put_contents($normalFile, $normal);
+}
+exit(0);

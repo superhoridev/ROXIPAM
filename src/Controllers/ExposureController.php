@@ -14,21 +14,23 @@ use App\Support\Audit;
 use App\Support\Auth;
 use App\Support\Database;
 use App\Support\Http;
+use App\Support\Scoped;
 
 final class ExposureController
 {
     public const BULK_MAX = 500;
 
     private const SELECT = 'SELECT f.*, s.name AS subnet_name, s.cidr AS subnet_cidr, ua.username AS acked_by_name, uc.username AS accepted_by_name,
-            (SELECT i.id FROM ip_addresses i WHERE i.ip = f.ip ORDER BY i.id LIMIT 1) AS ip_id
+            (SELECT i.id FROM ip_addresses i WHERE i.ip = f.ip AND i.tenant_id = f.tenant_id ORDER BY i.id LIMIT 1) AS ip_id
         FROM exposure_findings f
-        LEFT JOIN subnets s ON s.id = f.subnet_id
-        LEFT JOIN users ua ON ua.id = f.acked_by
-        LEFT JOIN users uc ON uc.id = f.accepted_by';
+        LEFT JOIN subnets s ON s.id = f.subnet_id AND s.tenant_id = f.tenant_id
+        LEFT JOIN users ua ON ua.id = f.acked_by AND ua.tenant_id = f.tenant_id
+        LEFT JOIN users uc ON uc.id = f.accepted_by AND uc.tenant_id = f.tenant_id
+        WHERE f.tenant_id = @tenant';
 
     public static function counts(): array
     {
-        $rows = Database::all("SELECT state, severity, COUNT(*) AS n FROM exposure_findings WHERE state <> 'resolved' GROUP BY state, severity");
+        $rows = Database::all("SELECT state, severity, COUNT(*) AS n FROM exposure_findings WHERE tenant_id = @tenant AND state <> 'resolved' GROUP BY state, severity");
         $out = ['alert' => 0, 'warn' => 0, 'internal_only' => 0, 'accepted' => 0, 'handshake' => 0];
         foreach ($rows as $r) {
             if ($r['state'] === 'accepted') {
@@ -39,8 +41,8 @@ final class ExposureController
                 $out[$r['severity']] += (int) $r['n'];
             }
         }
-        $out['handshake'] = (int) Database::scalar("SELECT COUNT(*) FROM exposure_findings WHERE state = 'open' AND severity <> 'info' AND confidence = 'handshake'", [], 0);
-        $out['last_external_check'] = Database::scalar('SELECT MAX(last_external_scan_at) FROM subnets');
+        $out['handshake'] = (int) Database::scalar("SELECT COUNT(*) FROM exposure_findings WHERE tenant_id = @tenant AND state = 'open' AND severity <> 'info' AND confidence = 'handshake'", [], 0);
+        $out['last_external_check'] = Database::scalar('SELECT MAX(last_external_scan_at) FROM subnets WHERE tenant_id = @tenant');
         return $out;
     }
 
@@ -57,7 +59,7 @@ final class ExposureController
     public function index(): void
     {
         Acl::require('exposure', 'read');
-        $where = ['1=1'];
+        $where = [];
         $params = [];
         $state = (string) Http::query('state', 'active');
         if ($state === 'active') {
@@ -85,7 +87,7 @@ final class ExposureController
             $params[] = $ip;
         }
         $rows = Database::all(
-            self::SELECT . ' WHERE ' . implode(' AND ', $where) . "
+            self::SELECT . ($where ? ' AND ' . implode(' AND ', $where) : '') . "
              ORDER BY FIELD(f.state, 'open', 'accepted', 'resolved'), FIELD(f.severity, 'alert', 'warn', 'info'), f.last_seen DESC, INET_ATON(f.ip), f.port
              LIMIT 1000",
             $params
@@ -100,7 +102,7 @@ final class ExposureController
     public function show(string $id): void
     {
         Acl::require('exposure', 'read');
-        $f = Database::get(self::SELECT . ' WHERE f.id = ?', [$id]);
+        $f = Database::get(self::SELECT . ' AND f.id = ?', [$id]);
         if (!$f) {
             Http::error('Finding not found', 404);
         }
@@ -109,11 +111,7 @@ final class ExposureController
 
     private static function finding(string $id): array
     {
-        $f = Database::get('SELECT * FROM exposure_findings WHERE id = ?', [$id]);
-        if (!$f) {
-            Http::error('Finding not found', 404);
-        }
-        return $f;
+        return Scoped::findOr404('exposure_findings', $id, 'Finding');
     }
 
     private static function text(string $key, int $max): ?string
@@ -129,17 +127,17 @@ final class ExposureController
 
     private static function acknowledgeFinding(array $f, ?string $note, bool $bulk = false): void
     {
-        Database::run('UPDATE exposure_findings SET acked_by = ?, acked_at = UTC_TIMESTAMP(), ack_note = ? WHERE id = ?', [Auth::id(), $note, $f['id']]);
-        Audit::log(Auth::id(), $_SESSION['username'] ?? null, 'exposure.acknowledge', "{$f['ip']}:{$f['port']}", ['finding' => (int) $f['id'], 'kind' => $f['kind'], 'note' => $note, 'service' => $f['service'], 'service_fps' => self::fingerprints($f)] + ($bulk ? ['bulk' => true] : []));
+        Database::run('UPDATE exposure_findings SET acked_by = ?, acked_at = UTC_TIMESTAMP(), ack_note = ? WHERE id = ? AND tenant_id = @tenant', [Auth::id(), $note, $f['id']]);
+        Audit::log(Auth::id(), Auth::username(), 'exposure.acknowledge', "{$f['ip']}:{$f['port']}", ['finding' => (int) $f['id'], 'kind' => $f['kind'], 'note' => $note, 'service' => $f['service'], 'service_fps' => self::fingerprints($f)] + ($bulk ? ['bulk' => true] : []));
     }
 
     private static function acceptFinding(array $f, ?string $reason, bool $bulk = false): void
     {
         Database::run(
-            "UPDATE exposure_findings SET state = 'accepted', accepted_by = ?, accepted_at = UTC_TIMESTAMP(), accept_reason = ?, accepted_fps = service_fps WHERE id = ?",
+            "UPDATE exposure_findings SET state = 'accepted', accepted_by = ?, accepted_at = UTC_TIMESTAMP(), accept_reason = ?, accepted_fps = service_fps WHERE id = ? AND tenant_id = @tenant",
             [Auth::id(), $reason, $f['id']]
         );
-        Audit::log(Auth::id(), $_SESSION['username'] ?? null, 'exposure.accept', "{$f['ip']}:{$f['port']}", ['finding' => (int) $f['id'], 'kind' => $f['kind'], 'reason' => $reason, 'service' => $f['service'], 'service_fps' => self::fingerprints($f)] + ($bulk ? ['bulk' => true] : []));
+        Audit::log(Auth::id(), Auth::username(), 'exposure.accept', "{$f['ip']}:{$f['port']}", ['finding' => (int) $f['id'], 'kind' => $f['kind'], 'reason' => $reason, 'service' => $f['service'], 'service_fps' => self::fingerprints($f)] + ($bulk ? ['bulk' => true] : []));
     }
 
     public function acknowledge(string $id): void
@@ -205,7 +203,7 @@ final class ExposureController
         [$updated, $skipped] = Database::transaction(static function () use ($ids, $action, $text): array {
             $marks = implode(',', array_fill(0, count($ids), '?'));
             $byId = [];
-            foreach (Database::all("SELECT * FROM exposure_findings WHERE id IN ({$marks}) ORDER BY id FOR UPDATE", $ids) as $f) {
+            foreach (Database::all("SELECT * FROM exposure_findings WHERE tenant_id = @tenant AND id IN ({$marks}) ORDER BY id FOR UPDATE", $ids) as $f) {
                 $byId[(int) $f['id']] = $f;
             }
             $updated = [];
@@ -250,10 +248,10 @@ final class ExposureController
             Http::error('Only accepted findings can be reopened', 409);
         }
         Database::run(
-            "UPDATE exposure_findings SET state = 'open', accepted_by = NULL, accepted_at = NULL, accept_reason = NULL, accepted_fps = NULL WHERE id = ?",
+            "UPDATE exposure_findings SET state = 'open', accepted_by = NULL, accepted_at = NULL, accept_reason = NULL, accepted_fps = NULL WHERE id = ? AND tenant_id = @tenant",
             [$f['id']]
         );
-        Audit::log(Auth::id(), $_SESSION['username'] ?? null, 'exposure.reopen', "{$f['ip']}:{$f['port']}", ['finding' => (int) $f['id']]);
+        Audit::log(Auth::id(), Auth::username(), 'exposure.reopen', "{$f['ip']}:{$f['port']}", ['finding' => (int) $f['id']]);
         Http::json(['ok' => true]);
     }
 
@@ -262,7 +260,9 @@ final class ExposureController
         Acl::require('exposure', 'read');
         $names = ExposurePolicy::customPortNames();
         $rules = Database::all(
-            'SELECT r.*, s.name AS subnet_name, s.cidr AS subnet_cidr FROM exposure_rules r LEFT JOIN subnets s ON s.id = r.subnet_id
+            'SELECT r.*, s.name AS subnet_name, s.cidr AS subnet_cidr FROM exposure_rules r
+             LEFT JOIN subnets s ON s.id = r.subnet_id AND s.tenant_id = r.tenant_id
+             WHERE r.tenant_id = @tenant
              ORDER BY FIELD(r.scope, \'ip\', \'subnet\', \'global\'), r.port_from, r.id'
         );
         foreach ($rules as &$r) {
@@ -302,7 +302,7 @@ final class ExposureController
         $ip = null;
         if ($scope === 'subnet') {
             $subnetId = (int) Http::input('subnet_id', 0);
-            if (!Database::get('SELECT id FROM subnets WHERE id = ?', [$subnetId])) {
+            if (!Scoped::exists('subnets', $subnetId)) {
                 Http::error('Pick an existing subnet', 400);
             }
         } elseif ($scope === 'ip') {
@@ -327,34 +327,29 @@ final class ExposureController
             'INSERT INTO exposure_rules (tenant_id, scope, subnet_id, ip, port_from, port_to, action, severity, label, note, created_by) VALUES (@tenant, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
             [$r['scope'], $r['subnet_id'], $r['ip'], $r['port_from'], $r['port_to'], $r['action'], $r['severity'], $r['label'], $r['note'], Auth::id()]
         )->lastInsertRowid;
-        Audit::log(Auth::id(), $_SESSION['username'] ?? null, 'exposure.rule.create', (string) $id, $r);
+        Audit::log(Auth::id(), Auth::username(), 'exposure.rule.create', (string) $id, $r);
         Http::json(['ok' => true, 'id' => (int) $id], 201);
     }
 
     public function updateRule(string $id): void
     {
         Acl::require('exposure', 'write');
-        if (!Database::get('SELECT id FROM exposure_rules WHERE id = ?', [$id])) {
-            Http::error('Rule not found', 404);
-        }
+        Scoped::findOr404('exposure_rules', $id, 'Rule', 'id');
         $r = self::ruleInput();
         Database::run(
-            'UPDATE exposure_rules SET scope = ?, subnet_id = ?, ip = ?, port_from = ?, port_to = ?, action = ?, severity = ?, label = ?, note = ? WHERE id = ?',
+            'UPDATE exposure_rules SET scope = ?, subnet_id = ?, ip = ?, port_from = ?, port_to = ?, action = ?, severity = ?, label = ?, note = ? WHERE id = ? AND tenant_id = @tenant',
             [$r['scope'], $r['subnet_id'], $r['ip'], $r['port_from'], $r['port_to'], $r['action'], $r['severity'], $r['label'], $r['note'], $id]
         );
-        Audit::log(Auth::id(), $_SESSION['username'] ?? null, 'exposure.rule.update', $id, $r);
+        Audit::log(Auth::id(), Auth::username(), 'exposure.rule.update', $id, $r);
         Http::json(['ok' => true]);
     }
 
     public function destroyRule(string $id): void
     {
         Acl::require('exposure', 'write');
-        $rule = Database::get('SELECT * FROM exposure_rules WHERE id = ?', [$id]);
-        if (!$rule) {
-            Http::error('Rule not found', 404);
-        }
-        Database::run('DELETE FROM exposure_rules WHERE id = ?', [$id]);
-        Audit::log(Auth::id(), $_SESSION['username'] ?? null, 'exposure.rule.delete', $id, $rule);
+        $rule = Scoped::findOr404('exposure_rules', $id, 'Rule');
+        Database::run('DELETE FROM exposure_rules WHERE id = ? AND tenant_id = @tenant', [$id]);
+        Audit::log(Auth::id(), Auth::username(), 'exposure.rule.delete', $id, $rule);
         Http::json(['ok' => true]);
     }
 
@@ -362,11 +357,8 @@ final class ExposureController
     public function scanning(string $subnetId): void
     {
         Acl::require('subnets', 'read');
-        $subnet = Database::get('SELECT * FROM subnets WHERE id = ?', [$subnetId]);
-        if (!$subnet) {
-            Http::error('Subnet not found', 404);
-        }
-        $nodes = Database::all('SELECT * FROM scanner_nodes WHERE deleted_at IS NULL ORDER BY is_local DESC, name');
+        $subnet = Scoped::findOr404('subnets', $subnetId, 'Subnet');
+        $nodes = Database::all('SELECT * FROM scanner_nodes WHERE tenant_id = @tenant AND deleted_at IS NULL ORDER BY is_local DESC, name');
         $overrides = Perspective::overrides((int) $subnet['id']);
         $selected = AutoScan::selectedIds($subnet);
         $local = FanOut::localNodeId();
@@ -406,40 +398,37 @@ final class ExposureController
     public function updateAutoScan(string $subnetId): void
     {
         Acl::require('subnets', 'write');
-        $subnet = Database::get('SELECT * FROM subnets WHERE id = ?', [$subnetId]);
-        if (!$subnet) {
-            Http::error('Subnet not found', 404);
-        }
+        $subnet = Scoped::findOr404('subnets', $subnetId, 'Subnet');
         $ids = Http::input('nodes', []);
         if (!is_array($ids)) {
             Http::error('nodes must be a list of scanner node ids', 400);
         }
         $ids = array_values(array_unique(array_map('intval', $ids)));
         foreach ($ids as $nid) {
-            if (!Database::get('SELECT id FROM scanner_nodes WHERE id = ? AND deleted_at IS NULL', [$nid])) {
+            if (!Database::get('SELECT id FROM scanner_nodes WHERE id = ? AND tenant_id = @tenant AND deleted_at IS NULL', [$nid])) {
                 Http::error("Scanner node #{$nid} does not exist", 400);
             }
         }
         $local = FanOut::localNodeId();
         $stored = $ids === [] || $ids === [$local] ? null : json_encode($ids);
         $external = (bool) Http::input('include_external', false) ? 1 : 0;
-        Database::run('UPDATE subnets SET auto_scan_nodes = ?, auto_scan_external = ? WHERE id = ?', [$stored, $external, $subnet['id']]);
-        Audit::log(Auth::id(), $_SESSION['username'] ?? null, 'subnet.auto_scan_nodes', $subnet['cidr'], ['nodes' => $ids, 'include_external' => (bool) $external]);
+        Database::run('UPDATE subnets SET auto_scan_nodes = ?, auto_scan_external = ? WHERE id = ? AND tenant_id = @tenant', [$stored, $external, $subnet['id']]);
+        Audit::log(Auth::id(), Auth::username(), 'subnet.auto_scan_nodes', $subnet['cidr'], ['nodes' => $ids, 'include_external' => (bool) $external]);
         Http::json(['ok' => true]);
     }
 
     public function setPerspective(string $subnetId): void
     {
         Acl::require('exposure', 'write');
-        $subnet = Database::get('SELECT * FROM subnets WHERE id = ?', [$subnetId]);
+        $subnet = Scoped::find('subnets', $subnetId);
         $nodeId = (int) Http::input('node_id', 0);
-        $node = Database::get('SELECT id, name FROM scanner_nodes WHERE id = ? AND deleted_at IS NULL', [$nodeId]);
+        $node = Database::get('SELECT id, name FROM scanner_nodes WHERE id = ? AND tenant_id = @tenant AND deleted_at IS NULL', [$nodeId]);
         if (!$subnet || !$node) {
             Http::error('Subnet or scanner node not found', 404);
         }
         $value = (string) Http::input('perspective', '');
         if ($value === '') {
-            Database::run('DELETE FROM scanner_perspectives WHERE node_id = ? AND subnet_id = ?', [$nodeId, $subnet['id']]);
+            Database::run('DELETE FROM scanner_perspectives WHERE tenant_id = @tenant AND node_id = ? AND subnet_id = ?', [$nodeId, $subnet['id']]);
         } elseif (in_array($value, Perspective::VALUES, true)) {
             Database::run(
                 'INSERT INTO scanner_perspectives (tenant_id, node_id, subnet_id, perspective, updated_by, updated_at) VALUES (@tenant, ?, ?, ?, ?, UTC_TIMESTAMP())
@@ -449,7 +438,7 @@ final class ExposureController
         } else {
             Http::error('perspective must be internal, external or empty (derive)', 400);
         }
-        Audit::log(Auth::id(), $_SESSION['username'] ?? null, 'exposure.perspective', "{$node['name']} @ {$subnet['cidr']}", ['perspective' => $value ?: 'derived']);
+        Audit::log(Auth::id(), Auth::username(), 'exposure.perspective', "{$node['name']} @ {$subnet['cidr']}", ['perspective' => $value ?: 'derived']);
         Http::json(['ok' => true]);
     }
 
@@ -459,7 +448,7 @@ final class ExposureController
         Acl::require('exposure', 'read');
         $ip = $this->validIp((string) Http::query('ip', ''));
         $subnet = Scanner::resolveTarget($ip)['subnet'];
-        $nodes = Database::all('SELECT * FROM scanner_nodes WHERE deleted_at IS NULL ORDER BY is_local DESC, name');
+        $nodes = Database::all('SELECT * FROM scanner_nodes WHERE tenant_id = @tenant AND deleted_at IS NULL ORDER BY is_local DESC, name');
         $subnetOverrides = $subnet ? Perspective::overrides((int) $subnet['id']) : [];
         $ipOverrides = Perspective::ipOverrides($ip)[$ip] ?? [];
         $out = [];
@@ -488,13 +477,13 @@ final class ExposureController
         Acl::require('exposure', 'write');
         $ip = $this->validIp((string) Http::input('ip', ''));
         $nodeId = (int) Http::input('node_id', 0);
-        $node = Database::get('SELECT id, name FROM scanner_nodes WHERE id = ? AND deleted_at IS NULL', [$nodeId]);
+        $node = Database::get('SELECT id, name FROM scanner_nodes WHERE id = ? AND tenant_id = @tenant AND deleted_at IS NULL', [$nodeId]);
         if (!$node) {
             Http::error('Scanner node not found', 404);
         }
         $value = (string) Http::input('perspective', '');
         if ($value === '') {
-            Database::run('DELETE FROM scanner_ip_perspectives WHERE node_id = ? AND ip = ?', [$nodeId, $ip]);
+            Database::run('DELETE FROM scanner_ip_perspectives WHERE tenant_id = @tenant AND node_id = ? AND ip = ?', [$nodeId, $ip]);
         } elseif (in_array($value, Perspective::VALUES, true)) {
             Database::run(
                 'INSERT INTO scanner_ip_perspectives (tenant_id, node_id, ip, perspective, updated_by, updated_at) VALUES (@tenant, ?, ?, ?, ?, UTC_TIMESTAMP())
@@ -504,7 +493,7 @@ final class ExposureController
         } else {
             Http::error('perspective must be internal, external or empty (no IP override)', 400);
         }
-        Audit::log(Auth::id(), $_SESSION['username'] ?? null, 'exposure.perspective', "{$node['name']} @ {$ip}", ['perspective' => $value ?: 'no IP override']);
+        Audit::log(Auth::id(), Auth::username(), 'exposure.perspective', "{$node['name']} @ {$ip}", ['perspective' => $value ?: 'no IP override']);
         Http::json(['ok' => true]);
     }
 
@@ -521,19 +510,19 @@ final class ExposureController
     {
         Acl::require('exposure', 'read');
         $names = [];
-        foreach (Database::all('SELECT id, name FROM scanner_nodes WHERE deleted_at IS NULL') as $n) {
+        foreach (Database::all('SELECT id, name FROM scanner_nodes WHERE tenant_id = @tenant AND deleted_at IS NULL') as $n) {
             $names[(int) $n['id']] = $n['name'];
         }
         $local = FanOut::localNodeId();
         $out = [];
-        foreach (Database::all('SELECT * FROM subnets ORDER BY name') as $s) {
+        foreach (Database::all('SELECT * FROM subnets WHERE tenant_id = @tenant ORDER BY name') as $s) {
             $ids = AutoScan::selectedIds($s);
             $out[] = [
                 'id' => (int) $s['id'], 'name' => $s['name'], 'cidr' => $s['cidr'],
                 'last_scan_at' => $s['last_scan_at'], 'last_external_scan_at' => $s['last_external_scan_at'],
                 'auto_scan_nodes' => array_values(array_map(static fn (int $id): string => $names[$id] ?? "#{$id}", $ids === [] && $local !== null ? [$local] : $ids)),
                 'auto_scan_external' => (bool) (int) $s['auto_scan_external'],
-                'open' => (int) Database::scalar("SELECT COUNT(*) FROM exposure_findings WHERE subnet_id = ? AND state = 'open' AND severity <> 'info'", [$s['id']], 0),
+                'open' => (int) Database::scalar("SELECT COUNT(*) FROM exposure_findings WHERE tenant_id = @tenant AND subnet_id = ? AND state = 'open' AND severity <> 'info'", [$s['id']], 0),
             ];
         }
         Http::json([

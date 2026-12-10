@@ -6,6 +6,7 @@ use App\Support\Audit;
 use App\Support\Database;
 use App\Support\IpUtils;
 use App\Support\Settings;
+use App\Support\Tenant;
 use InvalidArgumentException;
 
 final class FanOut
@@ -16,12 +17,12 @@ final class FanOut
 
     public static function localNode(): ?array
     {
-        return Database::get('SELECT * FROM scanner_nodes WHERE is_local = 1 ORDER BY id LIMIT 1');
+        return Database::get('SELECT * FROM scanner_nodes WHERE tenant_id = @tenant AND is_local = 1 ORDER BY id LIMIT 1');
     }
 
     public static function localNodeId(): ?int
     {
-        $id = Database::scalar('SELECT id FROM scanner_nodes WHERE is_local = 1 ORDER BY id LIMIT 1');
+        $id = Database::scalar('SELECT id FROM scanner_nodes WHERE tenant_id = @tenant AND is_local = 1 ORDER BY id LIMIT 1');
         return $id === null ? null : (int) $id;
     }
 
@@ -72,6 +73,10 @@ final class FanOut
         if ($nodeIds === []) {
             throw new InvalidArgumentException('Select at least one scanner node');
         }
+        $policyError = Scanner::targetPolicyError($target);
+        if ($policyError !== null) {
+            throw new InvalidArgumentException($policyError);
+        }
         $resolved = Scanner::resolveTarget($target);
         if ($resolved['ips'] === []) {
             throw new InvalidArgumentException('Target has no IPs to scan');
@@ -80,7 +85,7 @@ final class FanOut
 
         $nodes = [];
         foreach ($nodeIds as $id) {
-            $node = Database::get('SELECT * FROM scanner_nodes WHERE id = ?', [$id]);
+            $node = Database::get('SELECT * FROM scanner_nodes WHERE id = ? AND tenant_id = @tenant', [$id]);
             if (!$node) {
                 throw new InvalidArgumentException("Scanner node #{$id} does not exist");
             }
@@ -111,20 +116,20 @@ final class FanOut
                     [$jobId, $node['id'], count($resolved['ips']), 'Waiting for node']
                 );
             }
-            return Database::get('SELECT * FROM scan_jobs WHERE id = ?', [$jobId]);
+            return Database::get('SELECT * FROM scan_jobs WHERE id = ? AND tenant_id = @tenant', [$jobId]);
         });
     }
 
     public static function claimFor(array $node): ?array
     {
         $candidates = Database::all(
-            "SELECT a.* FROM scan_assignments a JOIN scan_jobs j ON j.id = a.job_id
-             WHERE a.node_id = ? AND a.status IN ('pending','running') AND j.status IN ('pending','running')
+            "SELECT a.* FROM scan_assignments a JOIN scan_jobs j ON j.id = a.job_id AND j.tenant_id = a.tenant_id
+             WHERE a.tenant_id = @tenant AND a.node_id = ? AND a.status IN ('pending','running') AND j.status IN ('pending','running')
              ORDER BY (a.status = 'running') DESC, a.id ASC LIMIT 5",
             [$node['id']]
         );
         foreach ($candidates as $a) {
-            $job = Database::get('SELECT * FROM scan_jobs WHERE id = ?', [$a['job_id']]);
+            $job = Database::get('SELECT * FROM scan_jobs WHERE id = ? AND tenant_id = @tenant', [$a['job_id']]);
             $resolved = Scanner::resolveTarget($job['target']);
             if (!self::allowsIps($node, $resolved['ips'])) {
                 self::finishAssignment((int) $a['id'], 'failed', 'Target is outside this node\'s allowlist');
@@ -132,56 +137,56 @@ final class FanOut
             }
             if ($a['status'] === 'pending') {
                 $claimed = Database::run(
-                    "UPDATE scan_assignments SET status = 'running', started_at = UTC_TIMESTAMP(), updated_at = UTC_TIMESTAMP(), progress_text = 'Claimed' WHERE id = ? AND status = 'pending'",
+                    "UPDATE scan_assignments SET status = 'running', started_at = UTC_TIMESTAMP(), updated_at = UTC_TIMESTAMP(), progress_text = 'Claimed' WHERE id = ? AND tenant_id = @tenant AND status = 'pending'",
                     [$a['id']]
                 );
                 if ($claimed->changes !== 1) {
                     continue;
                 }
             } else {
-                Database::run("UPDATE scan_assignments SET progress = 0, ips_done = 0, updated_at = UTC_TIMESTAMP(), progress_text = 'Re-claimed after node restart' WHERE id = ?", [$a['id']]);
+                Database::run("UPDATE scan_assignments SET progress = 0, ips_done = 0, updated_at = UTC_TIMESTAMP(), progress_text = 'Re-claimed after node restart' WHERE id = ? AND tenant_id = @tenant", [$a['id']]);
             }
             self::refreshJob((int) $a['job_id']);
-            $a = Database::get('SELECT * FROM scan_assignments WHERE id = ?', [$a['id']]);
+            $a = Database::get('SELECT * FROM scan_assignments WHERE id = ? AND tenant_id = @tenant', [$a['id']]);
             return ['assignment' => $a, 'job' => $job, 'ips' => $resolved['ips']];
         }
         return null;
     }
 
+    /** The oldest pending assignment on the local node (of the node's own tenant), claimed; includes tenant_id. */
     public static function claimLocal(): ?array
     {
-        $node = self::localNode();
-        if (!$node) {
-            return null;
-        }
-        $a = Database::get(
-            "SELECT a.* FROM scan_assignments a JOIN scan_jobs j ON j.id = a.job_id
-             WHERE a.node_id = ? AND a.status = 'pending' AND j.status IN ('pending','running') ORDER BY a.id ASC LIMIT 1",
-            [$node['id']]
-        );
+        $a = Tenant::system(static fn () => Database::get(
+            "SELECT a.* FROM scan_assignments a
+             JOIN scanner_nodes n ON n.id = a.node_id AND n.tenant_id = a.tenant_id
+             JOIN scan_jobs j ON j.id = a.job_id AND j.tenant_id = a.tenant_id
+             WHERE n.is_local = 1 AND a.status = 'pending' AND j.status IN ('pending','running') ORDER BY a.id ASC LIMIT 1"
+        ));
         if (!$a) {
             return null;
         }
-        $claimed = Database::run(
-            "UPDATE scan_assignments SET status = 'running', started_at = UTC_TIMESTAMP(), updated_at = UTC_TIMESTAMP(), progress_text = 'Claimed by local worker' WHERE id = ? AND status = 'pending'",
-            [$a['id']]
-        );
-        if ($claimed->changes !== 1) {
-            return null;
-        }
-        self::refreshJob((int) $a['job_id']);
-        return $a;
+        return Tenant::run((int) $a['tenant_id'], static function () use ($a): ?array {
+            $claimed = Database::run(
+                "UPDATE scan_assignments SET status = 'running', started_at = UTC_TIMESTAMP(), updated_at = UTC_TIMESTAMP(), progress_text = 'Claimed by local worker' WHERE id = ? AND tenant_id = @tenant AND status = 'pending'",
+                [$a['id']]
+            );
+            if ($claimed->changes !== 1) {
+                return null;
+            }
+            self::refreshJob((int) $a['job_id']);
+            return $a;
+        });
     }
 
     public static function runLocalAssignment(int $assignmentId): void
     {
-        $a = Database::get('SELECT * FROM scan_assignments WHERE id = ?', [$assignmentId]);
+        $a = Database::get('SELECT * FROM scan_assignments WHERE id = ? AND tenant_id = @tenant', [$assignmentId]);
         if (!$a || $a['status'] !== 'running') {
             return;
         }
         $jobId = (int) $a['job_id'];
         try {
-            $job = Database::get('SELECT * FROM scan_jobs WHERE id = ?', [$jobId]);
+            $job = Database::get('SELECT * FROM scan_jobs WHERE id = ? AND tenant_id = @tenant', [$jobId]);
             $resolved = Scanner::resolveTarget($job['target']);
             if ($resolved['ips'] === []) {
                 throw new \RuntimeException('Target has no IPs to scan');
@@ -190,7 +195,7 @@ final class FanOut
             $aborted = false;
             Scanner::observeTargets($jobId, $resolved['ips'], $job['scan_type'], Scanner::customParams($job), Scanner::localContext(), $chunkSize,
                 function (array $chunk, array $observations, int $done, int $total) use ($a, &$aborted): bool {
-                    $status = Database::scalar('SELECT status FROM scan_assignments WHERE id = ?', [$a['id']]);
+                    $status = Database::scalar('SELECT status FROM scan_assignments WHERE id = ? AND tenant_id = @tenant', [$a['id']]);
                     if ($status !== 'running') {
                         $aborted = true;
                         return false;
@@ -213,7 +218,7 @@ final class FanOut
     {
         $pct = $total > 0 ? (int) floor(($done / $total) * 100) : 0;
         Database::run(
-            "UPDATE scan_assignments SET progress = ?, ips_done = ?, ips_total = ?, progress_text = ?, updated_at = UTC_TIMESTAMP() WHERE id = ? AND status = 'running'",
+            "UPDATE scan_assignments SET progress = ?, ips_done = ?, ips_total = ?, progress_text = ?, updated_at = UTC_TIMESTAMP() WHERE id = ? AND tenant_id = @tenant AND status = 'running'",
             [min(100, max(0, $pct)), max(0, $done), max(0, $total), substr($text, 0, 255), $a['id']]
         );
         self::refreshJob((int) $a['job_id']);
@@ -248,14 +253,14 @@ final class FanOut
             "UPDATE scan_assignments SET status = ?, error = ?, completed_at = UTC_TIMESTAMP(), updated_at = UTC_TIMESTAMP(),
                 progress = IF(? = 'completed', 100, progress), progress_text = ?,
                 nmap_output = COALESCE(?, nmap_output)
-             WHERE id = ? AND status IN ('pending','running')",
+             WHERE id = ? AND tenant_id = @tenant AND status IN ('pending','running')",
             [
                 $status, $error, $status, substr($status === 'completed' ? 'Completed' : ucfirst($status) . ($error ? ": {$error}" : ''), 0, 255),
                 $nmapOutput !== null && $nmapOutput !== '' ? substr($nmapOutput, 0, self::OUTPUT_CAP) : null,
                 $assignmentId,
             ]
         );
-        $jobId = Database::scalar('SELECT job_id FROM scan_assignments WHERE id = ?', [$assignmentId]);
+        $jobId = Database::scalar('SELECT job_id FROM scan_assignments WHERE id = ? AND tenant_id = @tenant', [$assignmentId]);
         if ($jobId !== null) {
             self::refreshJob((int) $jobId);
         }
@@ -264,7 +269,7 @@ final class FanOut
 
     public static function cancelForNode(int $nodeId, string $reason): void
     {
-        foreach (Database::all("SELECT id FROM scan_assignments WHERE node_id = ? AND status IN ('pending','running')", [$nodeId]) as $a) {
+        foreach (Database::all("SELECT id FROM scan_assignments WHERE tenant_id = @tenant AND node_id = ? AND status IN ('pending','running')", [$nodeId]) as $a) {
             self::finishAssignment((int) $a['id'], 'cancelled', $reason);
         }
     }
@@ -272,7 +277,7 @@ final class FanOut
     public static function refreshJob(int $jobId): void
     {
         $rows = Database::all(
-            'SELECT a.status, a.progress, n.name FROM scan_assignments a JOIN scanner_nodes n ON n.id = a.node_id WHERE a.job_id = ? ORDER BY a.id',
+            'SELECT a.status, a.progress, n.name FROM scan_assignments a JOIN scanner_nodes n ON n.id = a.node_id AND n.tenant_id = a.tenant_id WHERE a.tenant_id = @tenant AND a.job_id = ? ORDER BY a.id',
             [$jobId]
         );
         if ($rows === []) {
@@ -293,70 +298,72 @@ final class FanOut
         $text = substr("[{$done}/" . count($rows) . ' nodes done] ' . implode(', ', $parts), 0, 255);
         if ($started) {
             Database::run(
-                "UPDATE scan_jobs SET status = 'running', started_at = COALESCE(started_at, UTC_TIMESTAMP()), progress = ?, progress_text = ? WHERE id = ? AND status IN ('pending','running')",
+                "UPDATE scan_jobs SET status = 'running', started_at = COALESCE(started_at, UTC_TIMESTAMP()), progress = ?, progress_text = ? WHERE id = ? AND tenant_id = @tenant AND status IN ('pending','running')",
                 [$pct, $text, $jobId]
             );
         } else {
-            Database::run("UPDATE scan_jobs SET progress_text = ? WHERE id = ? AND status = 'pending'", [$text, $jobId]);
+            Database::run("UPDATE scan_jobs SET progress_text = ? WHERE id = ? AND tenant_id = @tenant AND status = 'pending'", [$text, $jobId]);
         }
     }
 
     public static function timeoutStale(int $timeoutMin): void
     {
-        $stale = Database::all(
-            "SELECT a.id, a.status, n.name FROM scan_assignments a JOIN scanner_nodes n ON n.id = a.node_id
+        $stale = Tenant::system(static fn () => Database::all(
+            "SELECT a.id, a.tenant_id, a.status, n.name FROM scan_assignments a JOIN scanner_nodes n ON n.id = a.node_id
              WHERE (a.status = 'pending' AND a.created_at < UTC_TIMESTAMP() - INTERVAL ? MINUTE)
                 OR (a.status = 'running' AND a.updated_at < UTC_TIMESTAMP() - INTERVAL ? MINUTE)",
             [$timeoutMin, $timeoutMin]
-        );
+        ));
         foreach ($stale as $a) {
             $why = $a['status'] === 'pending'
                 ? "Node '{$a['name']}' did not claim the assignment within {$timeoutMin} minutes"
                 : "Node '{$a['name']}' sent no progress for {$timeoutMin} minutes";
             echo "[FanOut] Timing out assignment #{$a['id']}: {$why}\n";
-            self::finishAssignment((int) $a['id'], 'timeout', $why);
+            Tenant::run((int) $a['tenant_id'], static fn () => self::finishAssignment((int) $a['id'], 'timeout', $why));
         }
     }
 
     public static function failLocalRunning(string $reason): void
     {
-        $local = self::localNodeId();
-        if ($local === null) {
-            return;
-        }
-        foreach (Database::all("SELECT id FROM scan_assignments WHERE node_id = ? AND status = 'running'", [$local]) as $a) {
-            self::finishAssignment((int) $a['id'], 'failed', $reason);
+        $running = Tenant::system(static fn () => Database::all(
+            "SELECT a.id, a.tenant_id FROM scan_assignments a JOIN scanner_nodes n ON n.id = a.node_id
+             WHERE n.is_local = 1 AND a.status = 'running'"
+        ));
+        foreach ($running as $a) {
+            Tenant::run((int) $a['tenant_id'], static fn () => self::finishAssignment((int) $a['id'], 'failed', $reason));
         }
     }
 
     public static function finalizeReady(): void
     {
-        $ready = Database::all(
-            "SELECT j.id FROM scan_jobs j
+        $ready = Tenant::system(static fn () => Database::all(
+            "SELECT j.id, j.tenant_id FROM scan_jobs j
              WHERE j.multi_node = 1 AND j.status IN ('pending','running')
                AND EXISTS (SELECT 1 FROM scan_assignments a WHERE a.job_id = j.id)
                AND NOT EXISTS (SELECT 1 FROM scan_assignments a WHERE a.job_id = j.id AND a.status IN ('pending','running'))"
-        );
+        ));
         foreach ($ready as $row) {
-            $claimed = Database::run("UPDATE scan_jobs SET status = 'reconciling', progress = 99, progress_text = 'Reconciling node results' WHERE id = ? AND status IN ('pending','running')", [$row['id']]);
-            if ($claimed->changes !== 1) {
-                continue;
-            }
-            try {
-                self::reconcile((int) $row['id']);
-            } catch (\Throwable $e) {
-                echo "[FanOut] reconcile of scan #{$row['id']} failed: {$e->getMessage()}\n";
-                Database::run(
-                    "UPDATE scan_jobs SET status = 'failed', completed_at = UTC_TIMESTAMP(), progress = 100, error_message = ? WHERE id = ?",
-                    ['Reconciliation failed: ' . $e->getMessage(), $row['id']]
-                );
-            }
+            Tenant::run((int) $row['tenant_id'], static function () use ($row): void {
+                $claimed = Database::run("UPDATE scan_jobs SET status = 'reconciling', progress = 99, progress_text = 'Reconciling node results' WHERE id = ? AND tenant_id = @tenant AND status IN ('pending','running')", [$row['id']]);
+                if ($claimed->changes !== 1) {
+                    return;
+                }
+                try {
+                    self::reconcile((int) $row['id']);
+                } catch (\Throwable $e) {
+                    echo "[FanOut] reconcile of scan #{$row['id']} failed: {$e->getMessage()}\n";
+                    Database::run(
+                        "UPDATE scan_jobs SET status = 'failed', completed_at = UTC_TIMESTAMP(), progress = 100, error_message = ? WHERE id = ? AND tenant_id = @tenant",
+                        ['Reconciliation failed: ' . $e->getMessage(), $row['id']]
+                    );
+                }
+            });
         }
     }
 
     public static function observationsByIp(int $jobId, ?array $assignmentIds = null): array
     {
-        $rows = Database::all('SELECT * FROM scan_observations WHERE job_id = ? ORDER BY id', [$jobId]);
+        $rows = Database::all('SELECT * FROM scan_observations WHERE tenant_id = @tenant AND job_id = ? ORDER BY id', [$jobId]);
         $byIp = [];
         foreach ($rows as $r) {
             if ($assignmentIds !== null && !in_array((int) $r['assignment_id'], $assignmentIds, true)) {
@@ -378,10 +385,10 @@ final class FanOut
 
     public static function reconcile(int $jobId): void
     {
-        $job = Database::get('SELECT * FROM scan_jobs WHERE id = ?', [$jobId]);
+        $job = Database::get('SELECT * FROM scan_jobs WHERE id = ? AND tenant_id = @tenant', [$jobId]);
         $mode = Consensus::normalizeMode($job['consensus'] ?? null);
         $assignments = Database::all(
-            'SELECT a.*, n.name AS node_name FROM scan_assignments a JOIN scanner_nodes n ON n.id = a.node_id WHERE a.job_id = ? ORDER BY a.id',
+            'SELECT a.*, n.name AS node_name FROM scan_assignments a JOIN scanner_nodes n ON n.id = a.node_id AND n.tenant_id = a.tenant_id WHERE a.tenant_id = @tenant AND a.job_id = ? ORDER BY a.id',
             [$jobId]
         );
         $completedIds = [];
@@ -402,7 +409,7 @@ final class FanOut
         $now = gmdate('Y-m-d H:i:s');
         if ($completedIds === []) {
             Database::run(
-                "UPDATE scan_jobs SET status = 'failed', completed_at = ?, progress = 100, progress_text = 'No scanner node completed', error_message = ? WHERE id = ?",
+                "UPDATE scan_jobs SET status = 'failed', completed_at = ?, progress = 100, progress_text = 'No scanner node completed', error_message = ? WHERE id = ? AND tenant_id = @tenant",
                 [$now, substr(implode('; ', $failures), 0, 60000), $jobId]
             );
             return;
@@ -420,7 +427,7 @@ final class FanOut
         $resetIps = [];
         $disagreements = 0;
         foreach ($byIp as $ip => $byNode) {
-            $rec = Database::get('SELECT id, ip, status, os FROM ip_addresses WHERE ip = ?', [$ip]);
+            $rec = Database::get('SELECT id, ip, status, os FROM ip_addresses WHERE tenant_id = @tenant AND ip = ?', [$ip]);
             if ($rec) {
                 $preScan[$rec['ip']] = $rec;
             }
@@ -456,13 +463,13 @@ final class FanOut
         $text = "[{$resolved['name']}] Multi-node scan complete: " . count($completedIds) . '/' . count($assignments)
             . " nodes, {$disagreements} disagreements, consensus {$mode}.";
         Database::run(
-            "UPDATE scan_jobs SET status = 'completed', completed_at = ?, progress = 100, progress_text = ?, result_summary = ?, error_message = ? WHERE id = ?",
+            "UPDATE scan_jobs SET status = 'completed', completed_at = ?, progress = 100, progress_text = ?, result_summary = ?, error_message = ? WHERE id = ? AND tenant_id = @tenant",
             [$now, substr($text, 0, 255), json_encode($summary), $failures ? implode('; ', $failures) : null, $jobId]
         );
         if ($resolved['subnet'] && !empty($resolved['subnet']['id'])) {
-            Database::run('UPDATE subnets SET last_scan_at = ? WHERE id = ?', [$now, $resolved['subnet']['id']]);
+            Database::run('UPDATE subnets SET last_scan_at = ? WHERE id = ? AND tenant_id = @tenant', [$now, $resolved['subnet']['id']]);
             if (!empty($summary['exposure']['evaluated'])) {
-                Database::run('UPDATE subnets SET last_external_scan_at = ? WHERE id = ?', [$now, $resolved['subnet']['id']]);
+                Database::run('UPDATE subnets SET last_external_scan_at = ? WHERE id = ? AND tenant_id = @tenant', [$now, $resolved['subnet']['id']]);
             }
         }
         $exposure = $summary['exposure'];
@@ -475,22 +482,22 @@ final class FanOut
 
     public static function comparison(int $jobId): array
     {
-        $job = Database::get('SELECT id, target, scan_type, status, consensus, multi_node FROM scan_jobs WHERE id = ?', [$jobId]);
+        $job = Database::get('SELECT id, target, scan_type, status, consensus, multi_node FROM scan_jobs WHERE id = ? AND tenant_id = @tenant', [$jobId]);
         $assignments = Database::all(
             'SELECT a.id, a.node_id, a.status, a.progress, a.progress_text, a.error, a.started_at, a.completed_at, a.ips_done, a.ips_total,
                     n.name, n.kind, n.is_local
-             FROM scan_assignments a JOIN scanner_nodes n ON n.id = a.node_id WHERE a.job_id = ? ORDER BY n.is_local DESC, n.name',
+             FROM scan_assignments a JOIN scanner_nodes n ON n.id = a.node_id AND n.tenant_id = a.tenant_id WHERE a.tenant_id = @tenant AND a.job_id = ? ORDER BY n.is_local DESC, n.name',
             [$jobId]
         );
         $mode = Consensus::normalizeMode($job['consensus'] ?? null);
         $finished = !in_array($job['status'], ['pending', 'running', 'reconciling'], true);
         $resolved = Scanner::resolveTarget($job['target']);
-        $stored = json_decode((string) Database::scalar('SELECT result_summary FROM scan_jobs WHERE id = ?', [$jobId]), true);
+        $stored = json_decode((string) Database::scalar('SELECT result_summary FROM scan_jobs WHERE id = ? AND tenant_id = @tenant', [$jobId]), true);
         $perspectives = $stored['exposure']['perspectives'] ?? null;
         if (!is_array($perspectives)) {
             $nodeRows = [];
             foreach ($assignments as $a) {
-                $row = Database::get('SELECT * FROM scanner_nodes WHERE id = ?', [$a['node_id']]);
+                $row = Database::get('SELECT * FROM scanner_nodes WHERE id = ? AND tenant_id = @tenant', [$a['node_id']]);
                 if ($row) {
                     $nodeRows[] = $row;
                 }

@@ -4,6 +4,7 @@ namespace App\Controllers;
 
 use App\Support\Auth;
 use App\Support\Branding;
+use App\Support\Scope;
 
 final class FrontendController
 {
@@ -13,7 +14,7 @@ final class FrontendController
             header('Location: /login');
             exit;
         }
-        $user = Auth::user() ?? ['username' => $_SESSION['username'] ?? 'user', 'role' => Auth::role()];
+        $user = Auth::user() ?? ['username' => Auth::username() ?? 'user', 'role' => Auth::role()];
         $branding = Branding::all();
         $payload = Branding::publicPayload();
         $payload['title'] = $title . ' - ' . $branding['site_name'];
@@ -41,7 +42,7 @@ final class FrontendController
 
     private function blockClient(): void
     {
-        if (Auth::role() === 'client') {
+        if (Scope::isClient()) {
             header('Location: /');
             exit;
         }

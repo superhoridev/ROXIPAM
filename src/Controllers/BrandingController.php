@@ -10,6 +10,7 @@ use App\Support\Database;
 use App\Support\Http;
 use App\Support\Provisioner;
 use App\Support\RateLimiter;
+use App\Support\Tenant;
 
 final class BrandingController
 {
@@ -47,7 +48,7 @@ final class BrandingController
             'branding' => Branding::all(null, $domain),
             'payload'  => Branding::publicPayload($domain),
             'domain'   => $domain,
-            'domains'  => $hasDomains ? Database::all('SELECT id, domain, is_primary FROM domains ORDER BY is_primary DESC, domain ASC') : [],
+            'domains'  => $hasDomains ? Database::all('SELECT id, domain, is_primary FROM domains WHERE tenant_id = @tenant ORDER BY is_primary DESC, domain ASC') : [],
             'domains_ready' => $hasDomains,
             'provision_enabled' => Provisioner::enabled(),
         ]);
@@ -57,6 +58,7 @@ final class BrandingController
     {
         Acl::require('branding', 'write');
         $domain = isset($_POST['domain']) ? Branding::normalizeDomain((string) $_POST['domain']) : null;
+        self::assertOwnDomain($domain);
         $fields = [
             'site_name'      => trim((string) ($_POST['site_name'] ?? '')),
             'tagline'        => trim((string) ($_POST['tagline'] ?? '')),
@@ -78,7 +80,7 @@ final class BrandingController
         }
         Branding::save($fields, $domain);
         try {
-            $prefix = $domain !== null && $domain !== '' ? $domain . '-' : '';
+            $prefix = self::uploadPrefix() . ($domain !== null && $domain !== '' ? $domain . '-' : '');
             if ($logo = $this->handleUpload('logo', $prefix . 'logo')) {
                 Branding::save(['logo_file' => $logo], $domain);
             }
@@ -88,7 +90,7 @@ final class BrandingController
         } catch (\RuntimeException $e) {
             Http::error($e->getMessage(), 400);
         }
-        Audit::log(Auth::id(), $_SESSION['username'], 'branding.update', ($domain ?: 'default') . ': ' . $fields['site_name']);
+        Audit::log(Auth::id(), Auth::username(), 'branding.update', ($domain ?: 'default') . ': ' . $fields['site_name']);
         Http::json(['ok' => true, 'branding' => Branding::all(null, $domain), 'payload' => Branding::publicPayload($domain), 'domain' => $domain]);
     }
 
@@ -96,21 +98,10 @@ final class BrandingController
     {
         Acl::require('branding', 'write');
         $domain = Http::input('domain') !== null ? Branding::normalizeDomain((string) Http::input('domain')) : null;
+        self::assertOwnDomain($domain);
         Branding::forget(array_keys(Branding::DEFAULTS), $domain);
-        if ($domain === null || $domain === '') {
-            foreach (glob(base_path(Branding::UPLOAD_DIR . '/*')) ?: [] as $file) {
-                if (is_file($file) && basename($file) !== '.gitkeep') {
-                    @unlink($file);
-                }
-            }
-        } else {
-            foreach (glob(base_path(Branding::UPLOAD_DIR . '/' . $domain . '-*')) ?: [] as $file) {
-                if (is_file($file)) {
-                    @unlink($file);
-                }
-            }
-        }
-        Audit::log(Auth::id(), $_SESSION['username'], 'branding.reset', $domain ?: 'defaults');
+        self::removeUploads($domain);
+        Audit::log(Auth::id(), Auth::username(), 'branding.reset', $domain ?: 'defaults');
         Http::json(['ok' => true, 'branding' => Branding::all(null, $domain), 'payload' => Branding::publicPayload($domain), 'domain' => $domain]);
     }
 
@@ -118,12 +109,13 @@ final class BrandingController
     {
         Acl::require('branding', 'write');
         $domain = Http::input('domain') !== null ? Branding::normalizeDomain((string) Http::input('domain')) : null;
+        self::assertOwnDomain($domain);
         $key = trim((string) (Http::input('key') ?? ''));
         if (!in_array($key, Branding::COLOR_KEYS, true)) {
             Http::error('Unknown color', 400);
         }
         Branding::forget([$key], $domain);
-        Audit::log(Auth::id(), $_SESSION['username'], 'branding.reset_color', ($domain ?: 'default') . ':' . $key);
+        Audit::log(Auth::id(), Auth::username(), 'branding.reset_color', ($domain ?: 'default') . ':' . $key);
         Http::json(['ok' => true, 'key' => $key, 'value' => Branding::get($key, $domain), 'branding' => Branding::all(null, $domain), 'payload' => Branding::publicPayload($domain)]);
     }
 
@@ -134,7 +126,7 @@ final class BrandingController
             Http::json(['domains' => [], 'domains_ready' => false]);
             return;
         }
-        Http::json(['domains' => Database::all('SELECT id, domain, is_primary, created_at FROM domains ORDER BY is_primary DESC, domain ASC')]);
+        Http::json(['domains' => Database::all('SELECT id, domain, is_primary, created_at FROM domains WHERE tenant_id = @tenant ORDER BY is_primary DESC, domain ASC')]);
     }
 
     public function domainAdd(): void
@@ -153,17 +145,17 @@ final class BrandingController
         $rawPrimary = Http::input('is_primary');
         $isPrimary = ($rawPrimary === true || $rawPrimary === 'true' || $rawPrimary === '1' || $rawPrimary === 1) ? 1 : 0;
         if ($isPrimary) {
-            Database::run('UPDATE domains SET is_primary = 0');
+            Database::run('UPDATE domains SET is_primary = 0 WHERE tenant_id = @tenant');
         }
         $res = Database::run('INSERT INTO domains (tenant_id, domain, is_primary) VALUES (@tenant, ?, ?)', [$domain, $isPrimary]);
-        Audit::log(Auth::id(), $_SESSION['username'], 'domain.add', $domain);
+        Audit::log(Auth::id(), Auth::username(), 'domain.add', $domain);
 
         $provision = null;
         $rawProv = Http::input('provision');
         $wantProvision = ($rawProv === true || $rawProv === 'true' || $rawProv === '1' || $rawProv === 1);
         if ($wantProvision && Provisioner::enabled()) {
             $provision = Provisioner::provision($domain);
-            Audit::log(Auth::id(), $_SESSION['username'], 'domain.provision', $domain, ['ok' => $provision['ok'] ?? false]);
+            Audit::log(Auth::id(), Auth::username(), 'domain.provision', $domain, ['ok' => $provision['ok'] ?? false]);
         }
         Http::json(['id' => $res->lastInsertRowid, 'domain' => $domain, 'is_primary' => $isPrimary, 'provision' => $provision], 201);
     }
@@ -171,7 +163,7 @@ final class BrandingController
     public function domainProvision(string $id): void
     {
         Acl::require('branding', 'execute');
-        $d = Database::get('SELECT * FROM domains WHERE id = ?', [$id]);
+        $d = Database::get('SELECT * FROM domains WHERE id = ? AND tenant_id = @tenant', [$id]);
         if (!$d) {
             Http::error('Domain not found', 404);
         }
@@ -179,7 +171,7 @@ final class BrandingController
             Http::error('Auto-provisioning is disabled. Set PROVISION_ENABLED=true and configure sudoers (see README).', 400);
         }
         $result = Provisioner::provision($d['domain']);
-        Audit::log(Auth::id(), $_SESSION['username'], 'domain.provision', $d['domain'], ['ok' => $result['ok'] ?? false]);
+        Audit::log(Auth::id(), Auth::username(), 'domain.provision', $d['domain'], ['ok' => $result['ok'] ?? false]);
         if (empty($result['ok'])) {
             Http::json(['ok' => false, 'error' => $result['error'] ?? 'Provisioning failed', 'output' => $result['output'] ?? ''], 200);
             return;
@@ -190,7 +182,7 @@ final class BrandingController
     public function domainRenewCert(string $id): void
     {
         Acl::require('branding', 'execute');
-        $d = Database::get('SELECT * FROM domains WHERE id = ?', [$id]);
+        $d = Database::get('SELECT * FROM domains WHERE id = ? AND tenant_id = @tenant', [$id]);
         if (!$d) {
             Http::error('Domain not found', 404);
         }
@@ -198,7 +190,7 @@ final class BrandingController
             Http::error('Auto-provisioning is disabled. Set PROVISION_ENABLED=true and configure sudoers (see README).', 400);
         }
         $result = Provisioner::renew($d['domain']);
-        Audit::log(Auth::id(), $_SESSION['username'], 'domain.renew_cert', $d['domain'], ['ok' => $result['ok'] ?? false]);
+        Audit::log(Auth::id(), Auth::username(), 'domain.renew_cert', $d['domain'], ['ok' => $result['ok'] ?? false]);
         if (empty($result['ok'])) {
             Http::json(['ok' => false, 'error' => $result['error'] ?? 'Renewal failed', 'output' => $result['output'] ?? ''], 200);
             return;
@@ -209,42 +201,38 @@ final class BrandingController
     public function domainDelete(string $id): void
     {
         Acl::require('branding', 'write');
-        $d = Database::get('SELECT * FROM domains WHERE id = ?', [$id]);
+        $d = Database::get('SELECT * FROM domains WHERE id = ? AND tenant_id = @tenant', [$id]);
         if (!$d) {
             Http::error('Domain not found', 404);
         }
         if (Provisioner::enabled()) {
             Provisioner::deprovision($d['domain']);
-            Audit::log(Auth::id(), $_SESSION['username'], 'domain.deprovision', $d['domain']);
+            Audit::log(Auth::id(), Auth::username(), 'domain.deprovision', $d['domain']);
         }
-        Database::run('DELETE FROM domains WHERE id = ?', [$id]);
+        Database::run('DELETE FROM domains WHERE id = ? AND tenant_id = @tenant', [$id]);
         Branding::forget(array_keys(Branding::DEFAULTS), $d['domain']);
-        foreach (glob(base_path(Branding::UPLOAD_DIR . '/' . $d['domain'] . '-*')) ?: [] as $file) {
-            if (is_file($file)) {
-                @unlink($file);
-            }
-        }
-        Audit::log(Auth::id(), $_SESSION['username'], 'domain.delete', $d['domain']);
+        self::removeUploads($d['domain']);
+        Audit::log(Auth::id(), Auth::username(), 'domain.delete', $d['domain']);
         Http::json(['ok' => true]);
     }
 
     public function domainPrimary(string $id): void
     {
         Acl::require('branding', 'write');
-        $d = Database::get('SELECT * FROM domains WHERE id = ?', [$id]);
+        $d = Database::get('SELECT * FROM domains WHERE id = ? AND tenant_id = @tenant', [$id]);
         if (!$d) {
             Http::error('Domain not found', 404);
         }
-        Database::run('UPDATE domains SET is_primary = 0');
-        Database::run('UPDATE domains SET is_primary = 1 WHERE id = ?', [$id]);
-        Audit::log(Auth::id(), $_SESSION['username'], 'domain.primary', $d['domain']);
+        Database::run('UPDATE domains SET is_primary = 0 WHERE tenant_id = @tenant');
+        Database::run('UPDATE domains SET is_primary = 1 WHERE id = ? AND tenant_id = @tenant', [$id]);
+        Audit::log(Auth::id(), Auth::username(), 'domain.primary', $d['domain']);
         Http::json(['ok' => true]);
     }
 
     public function nginxConfig(): void
     {
         Acl::require('branding', 'read');
-        $domains = Database::all('SELECT domain, is_primary FROM domains ORDER BY is_primary DESC, domain ASC');
+        $domains = Database::all('SELECT domain, is_primary FROM domains WHERE tenant_id = @tenant ORDER BY is_primary DESC, domain ASC');
         $root = trim((string) ($_GET['root'] ?? '/var/www/ipam/public'));
         $fpm = trim((string) ($_GET['fpm'] ?? 'unix:/run/php/php8.3-fpm.sock'));
         $email = trim((string) ($_GET['email'] ?? 'admin@example.com'));
@@ -364,7 +352,7 @@ final class BrandingController
             return;
         }
 
-        $user = Database::get('SELECT * FROM users WHERE username = ?', [$username]);
+        $user = Tenant::system(static fn () => Database::get('SELECT * FROM users WHERE username = ?', [$username]));
         if (!$user || !password_verify($password, $user['password_hash']) || $user['role'] !== 'admin') {
             RateLimiter::recordFailure('admin:' . $username);
             Audit::log(null, $username, 'branding.login_failed', $username, 'Admin panel');
@@ -374,7 +362,8 @@ final class BrandingController
 
         RateLimiter::clear('admin:' . $username);
         Auth::login($user);
-        Database::run('UPDATE users SET last_login_at = UTC_TIMESTAMP() WHERE id = ?', [$user['id']]);
+        Tenant::set((int) $user['tenant_id']);
+        Database::run('UPDATE users SET last_login_at = UTC_TIMESTAMP() WHERE id = ? AND tenant_id = @tenant', [$user['id']]);
         header('Location: /admin/branding');
         exit;
     }
@@ -417,10 +406,10 @@ final class BrandingController
         Branding::save($fields);
 
         try {
-            if ($logo = $this->handleUpload('logo', 'logo')) {
+            if ($logo = $this->handleUpload('logo', self::uploadPrefix() . 'logo')) {
                 Branding::save(['logo_file' => $logo]);
             }
-            if ($favicon = $this->handleUpload('favicon', 'favicon')) {
+            if ($favicon = $this->handleUpload('favicon', self::uploadPrefix() . 'favicon')) {
                 Branding::save(['favicon_file' => $favicon]);
             }
         } catch (\RuntimeException $e) {
@@ -428,7 +417,7 @@ final class BrandingController
             exit;
         }
 
-        Audit::log(Auth::id(), $_SESSION['username'], 'branding.update', $fields['site_name']);
+        Audit::log(Auth::id(), Auth::username(), 'branding.update', $fields['site_name']);
         header('Location: /admin/branding?saved=1');
         exit;
     }
@@ -437,15 +426,56 @@ final class BrandingController
     {
         $this->requireAdminHtml();
         Branding::forget(array_keys(Branding::DEFAULTS));
+        self::removeUploads(null);
+        Audit::log(Auth::id(), Auth::username(), 'branding.reset', 'defaults');
+        header('Location: /admin/branding?saved=1');
+        exit;
+    }
 
-        foreach (glob(base_path(Branding::UPLOAD_DIR . '/*')) ?: [] as $file) {
+    /** A domain-scoped branding write must name one of the current tenant's own domains. */
+    private static function assertOwnDomain(?string $domain): void
+    {
+        if ($domain === null || $domain === '') {
+            return;
+        }
+        if (!Database::get('SELECT id FROM domains WHERE tenant_id = @tenant AND domain = ?', [$domain])) {
+            Http::error('Domain not found', 404);
+        }
+    }
+
+    /**
+     * Uploads are named t<tenant>_<name> so tenants never overwrite or delete each other's files
+     * ("_" cannot occur in a domain, so the prefix never collides with a <domain>-<name> file).
+     * Unprefixed files predate tenancy and belong to the default tenant.
+     */
+    private static function uploadPrefix(): string
+    {
+        return 't' . Tenant::id() . '_';
+    }
+
+    private static function removeUploads(?string $domain): void
+    {
+        $dir = base_path(Branding::UPLOAD_DIR);
+        if ($domain !== null && $domain !== '') {
+            $files = array_merge(
+                glob($dir . '/' . self::uploadPrefix() . $domain . '-*') ?: [],
+                glob($dir . '/' . $domain . '-*') ?: []
+            );
+        } else {
+            $files = glob($dir . '/' . self::uploadPrefix() . '*') ?: [];
+            if (Tenant::id() === Tenant::defaultId()) {
+                foreach (glob($dir . '/*') ?: [] as $file) {
+                    if (!preg_match('/^t\d+_/', basename($file))) {
+                        $files[] = $file;
+                    }
+                }
+            }
+        }
+        foreach ($files as $file) {
             if (is_file($file) && basename($file) !== '.gitkeep') {
                 @unlink($file);
             }
         }
-        Audit::log(Auth::id(), $_SESSION['username'], 'branding.reset', 'defaults');
-        header('Location: /admin/branding?saved=1');
-        exit;
     }
 
     private function isAdmin(): bool

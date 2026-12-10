@@ -66,6 +66,10 @@ if ($requestPath !== '/' && !str_contains($requestPath, '..') && !str_starts_wit
 
 Setup::web($requestPath);
 
+if (!str_starts_with($requestPath, '/api/agent/')) {
+    Auth::enterSessionTenant();
+}
+
 $router = new Router();
 $router->setNamespace('App\\Controllers');
 

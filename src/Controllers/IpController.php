@@ -8,6 +8,8 @@ use App\Support\Auth;
 use App\Support\Database;
 use App\Support\Http;
 use App\Support\IpUtils;
+use App\Support\Scope;
+use App\Support\Scoped;
 
 final class IpController
 {
@@ -20,7 +22,7 @@ final class IpController
         $limit = min(200, max(1, (int) Http::query('limit', 50)));
         $offset = ($page - 1) * $limit;
 
-        $where = 'WHERE 1=1';
+        $where = '';
         $params = [];
 
         if ($status = Http::query('status')) {
@@ -36,13 +38,16 @@ final class IpController
             $like = "%{$search}%";
             $params = array_merge($params, [$like, $like, $like, $like, $like, $like, $like]);
         }
+        $client = Scope::clientIps('ia');
+        $where .= $client['sql'];
+        $params = [...$params, ...$client['params']];
 
-        $total = (int) Database::scalar("SELECT COUNT(*) FROM ip_addresses ia {$where}", $params, 0);
+        $total = (int) Database::scalar("SELECT COUNT(*) FROM ip_addresses ia WHERE ia.tenant_id = @tenant{$where}", $params, 0);
         $rows = Database::all(
             "SELECT ia.id, ia.ip, ia.hostname, ia.status, ia.os, ia.vmid, ia.vname, ia.vserver, s.name AS subnet_name
              FROM ip_addresses ia
-             LEFT JOIN subnets s ON s.id = ia.subnet_id
-             {$where}
+             LEFT JOIN subnets s ON s.id = ia.subnet_id AND s.tenant_id = ia.tenant_id
+             WHERE ia.tenant_id = @tenant{$where}
              ORDER BY INET_ATON(ia.ip) ASC LIMIT ? OFFSET ?",
             [...$params, $limit, $offset]
         );
@@ -56,49 +61,46 @@ final class IpController
     public function listForSubnet(string $subnetId): void
     {
         Auth::requireAuth();
-        if (Auth::role() === 'client') {
+        if (Scope::isClient()) {
             Http::error('Access denied', 403);
         }
         Acl::require('ips', 'read');
-        $subnet = Database::get('SELECT * FROM subnets WHERE id = ?', [$subnetId]);
-        if (!$subnet) {
-            Http::error('Subnet not found', 404);
-        }
+        $subnet = Scoped::findOr404('subnets', $subnetId, 'Subnet');
 
         $page = max(1, (int) Http::query('page', 1));
         $limit = max(1, (int) Http::query('limit', 50));
         $offset = ($page - 1) * $limit;
 
-        $where = 'WHERE subnet_id = ?';
+        $where = ' AND ia.subnet_id = ?';
         $params = [$subnetId];
 
         if ($status = Http::query('status')) {
-            $where .= ' AND status = ?';
+            $where .= ' AND ia.status = ?';
             $params[] = $status;
         }
         if ($os = Http::query('os')) {
-            $where .= ' AND os = ?';
+            $where .= ' AND ia.os = ?';
             $params[] = $os;
         }
         if ($search = Http::query('search')) {
-            $where .= ' AND (ip LIKE ? OR hostname LIKE ?)';
+            $where .= ' AND (ia.ip LIKE ? OR ia.hostname LIKE ?)';
             $params[] = "%{$search}%";
             $params[] = "%{$search}%";
         }
         if ($tag = Http::query('tag')) {
-            $where .= ' AND ip_addresses.id IN (SELECT ip_id FROM ip_tags WHERE tag_id = ?)';
+            $where .= ' AND ia.id IN (SELECT it.ip_id FROM ip_tags it WHERE it.tenant_id = @tenant AND it.tag_id = ?)';
             $params[] = $tag;
         }
 
-        $total = (int) Database::scalar("SELECT COUNT(*) FROM ip_addresses {$where}", $params, 0);
+        $total = (int) Database::scalar("SELECT COUNT(*) FROM ip_addresses ia WHERE ia.tenant_id = @tenant{$where}", $params, 0);
         $rows = Database::all(
-            "SELECT * FROM ip_addresses {$where} ORDER BY INET_ATON(ip) ASC LIMIT ? OFFSET ?",
+            "SELECT ia.* FROM ip_addresses ia WHERE ia.tenant_id = @tenant{$where} ORDER BY INET_ATON(ia.ip) ASC LIMIT ? OFFSET ?",
             [...$params, $limit, $offset]
         );
 
         $ips = array_map(function ($ip) {
-            $ip['tags'] = Database::all('SELECT t.* FROM tags t JOIN ip_tags it ON it.tag_id = t.id WHERE it.ip_id = ?', [$ip['id']]);
-            $ip['ping_monitored'] = (bool) Database::get('SELECT id FROM ping_targets WHERE ip_id = ?', [$ip['id']]);
+            $ip['tags'] = $this->tagsOf((int) $ip['id']);
+            $ip['ping_monitored'] = $this->pingMonitored((int) $ip['id']);
             return $ip;
         }, $rows);
 
@@ -112,26 +114,29 @@ final class IpController
     public function show(string $id): void
     {
         Auth::requireAuth();
-        if (Auth::role() !== 'client') {
+        if (!Scope::isClient()) {
             Acl::require('ips', 'read');
         }
         $ip = Database::get(
-            'SELECT ip_addresses.*, subnets.name AS subnet_name, subnets.cidr AS subnet_cidr
-             FROM ip_addresses JOIN subnets ON subnets.id = ip_addresses.subnet_id
-             WHERE ip_addresses.id = ?',
+            'SELECT ia.*, s.name AS subnet_name, s.cidr AS subnet_cidr
+             FROM ip_addresses ia JOIN subnets s ON s.id = ia.subnet_id AND s.tenant_id = ia.tenant_id
+             WHERE ia.id = ? AND ia.tenant_id = @tenant',
             [$id]
         );
         if (!$ip) {
             Http::error('IP not found', 404);
         }
 
-        if (Auth::role() === 'client') {
-            $this->assertClientOwnsIp((int) $ip['id']);
-        }
+        $this->assertClientOwnsIp((int) $ip['id']);
 
-        $ip['tags'] = Database::all('SELECT t.* FROM tags t JOIN ip_tags it ON it.tag_id = t.id WHERE it.ip_id = ?', [$ip['id']]);
-        $ip['groups'] = Database::all('SELECT g.id, g.name, g.color FROM ip_groups g JOIN ip_group_members m ON m.group_id = g.id WHERE m.ip_id = ?', [$ip['id']]);
-        $ip['ping_monitored'] = (bool) Database::get('SELECT id FROM ping_targets WHERE ip_id = ?', [$ip['id']]);
+        $ip['tags'] = $this->tagsOf((int) $ip['id']);
+        $ip['groups'] = Database::all(
+            'SELECT g.id, g.name, g.color FROM ip_groups g
+             JOIN ip_group_members m ON m.group_id = g.id AND m.tenant_id = g.tenant_id
+             WHERE g.tenant_id = @tenant AND m.ip_id = ?',
+            [$ip['id']]
+        );
+        $ip['ping_monitored'] = $this->pingMonitored((int) $ip['id']);
 
         Http::json($ip);
     }
@@ -146,44 +151,56 @@ final class IpController
             Http::error('ids array is required', 400);
         }
 
-        $placeholders = implode(',', array_fill(0, count($ids), '?'));
-        Database::transaction(function () use ($ids, $status, $notes, $placeholders) {
+        $targetIds = array_values(array_unique(array_map('intval', $ids)));
+        $placeholders = implode(',', array_fill(0, count($targetIds), '?'));
+        $rows = Database::all("SELECT * FROM ip_addresses WHERE tenant_id = @tenant AND id IN ({$placeholders})", $targetIds);
+        if (count($rows) !== count($targetIds)) {
+            Http::error('IP not found', 404);
+        }
+        $client = Scope::clientIps('ia');
+        if ($client['sql'] !== '') {
+            $visible = (int) Database::scalar(
+                "SELECT COUNT(*) FROM ip_addresses ia WHERE ia.tenant_id = @tenant AND ia.id IN ({$placeholders})" . $client['sql'],
+                [...$targetIds, ...$client['params']],
+                0
+            );
+            if ($visible !== count($targetIds)) {
+                Http::error('Access denied (not your IP)', 403);
+            }
+        }
+        Database::transaction(function () use ($rows, $targetIds, $status, $notes, $placeholders) {
             if ($status) {
-                $rows = Database::all("SELECT * FROM ip_addresses WHERE id IN ({$placeholders})", $ids);
                 foreach ($rows as $ip) {
                     if ($ip['status'] !== $status) {
-                        Audit::logIpChange((int) $ip['id'], $ip['status'], $status, null, null, $_SESSION['username'], 'Bulk update');
+                        Audit::logIpChange((int) $ip['id'], $ip['status'], $status, null, null, Auth::username(), 'Bulk update');
                     }
                 }
-                Database::run("UPDATE ip_addresses SET status = ? WHERE id IN ({$placeholders})", [$status, ...$ids]);
+                Database::run("UPDATE ip_addresses SET status = ? WHERE tenant_id = @tenant AND id IN ({$placeholders})", [$status, ...$targetIds]);
             }
             if ($notes !== null) {
-                Database::run("UPDATE ip_addresses SET notes = ? WHERE id IN ({$placeholders})", [$notes, ...$ids]);
+                Database::run("UPDATE ip_addresses SET notes = ? WHERE tenant_id = @tenant AND id IN ({$placeholders})", [$notes, ...$targetIds]);
             }
         });
 
-        Audit::log(Auth::id(), $_SESSION['username'], 'ip.bulk_update', count($ids) . ' IPs', ['status' => $status, 'notes' => $notes !== null]);
+        Audit::log(Auth::id(), Auth::username(), 'ip.bulk_update', count($ids) . ' IPs', ['status' => $status, 'notes' => $notes !== null]);
         Http::json(['ok' => true, 'updated' => count($ids)]);
     }
 
     public function update(string $id): void
     {
         Auth::requireAuth();
-        $ip = Database::get('SELECT * FROM ip_addresses WHERE id = ?', [$id]);
-        if (!$ip) {
-            Http::error('IP not found', 404);
-        }
+        $ip = Scoped::findOr404('ip_addresses', $id, 'IP');
 
-        if (Auth::role() === 'client') {
+        if (Scope::isClient()) {
             $this->assertClientOwnsIp((int) $ip['id'], 'Access denied (not your IP)');
             $hostname = Http::input('hostname');
             $notes = Http::input('notes');
             Database::run(
-                'UPDATE ip_addresses SET hostname = ?, notes = ? WHERE id = ?',
+                'UPDATE ip_addresses SET hostname = ?, notes = ? WHERE id = ? AND tenant_id = @tenant',
                 [$hostname !== null ? $hostname : $ip['hostname'], $notes !== null ? $notes : $ip['notes'], $ip['id']]
             );
-            Audit::log(Auth::id(), $_SESSION['username'], 'ip.client_update', $ip['ip'], ['hostname' => $hostname, 'notes' => $notes]);
-            Http::json(Database::get('SELECT * FROM ip_addresses WHERE id = ?', [$ip['id']]));
+            Audit::log(Auth::id(), Auth::username(), 'ip.client_update', $ip['ip'], ['hostname' => $hostname, 'notes' => $notes]);
+            Http::json(Scoped::find('ip_addresses', $ip['id']));
         }
 
         if (!Acl::can('ips', 'write')) {
@@ -198,11 +215,11 @@ final class IpController
         $newOs = $os ?: $ip['os'];
 
         if ($ip['status'] !== $newStatus || $ip['os'] !== $newOs) {
-            Audit::logIpChange((int) $ip['id'], $ip['status'], $newStatus, $ip['os'], $newOs, $_SESSION['username'], 'Manual edit');
+            Audit::logIpChange((int) $ip['id'], $ip['status'], $newStatus, $ip['os'], $newOs, Auth::username(), 'Manual edit');
         }
 
         Database::run(
-            'UPDATE ip_addresses SET hostname = ?, status = ?, notes = ?, os = ? WHERE id = ?',
+            'UPDATE ip_addresses SET hostname = ?, status = ?, notes = ?, os = ? WHERE id = ? AND tenant_id = @tenant',
             [
                 $hostname !== null ? $hostname : $ip['hostname'],
                 $newStatus,
@@ -211,8 +228,8 @@ final class IpController
                 $id,
             ]
         );
-        Audit::log(Auth::id(), $_SESSION['username'], 'ip.update', $ip['ip'], ['hostname' => $hostname, 'status' => $newStatus, 'os' => $newOs]);
-        Http::json(Database::get('SELECT * FROM ip_addresses WHERE id = ?', [$id]));
+        Audit::log(Auth::id(), Auth::username(), 'ip.update', $ip['ip'], ['hostname' => $hostname, 'status' => $newStatus, 'os' => $newOs]);
+        Http::json(Scoped::find('ip_addresses', $id));
     }
 
     public function store(): void
@@ -228,14 +245,11 @@ final class IpController
         if (!IpUtils::isValidIPv4($ip)) {
             Http::error('Invalid IPv4 address', 400);
         }
-        $subnet = Database::get('SELECT * FROM subnets WHERE id = ?', [$subnetId]);
-        if (!$subnet) {
-            Http::error('Subnet not found', 404);
-        }
+        $subnet = Scoped::findOr404('subnets', $subnetId, 'Subnet');
         if (!str_starts_with($subnet['cidr'], 'custom:') && !IpUtils::ipInSubnet($ip, $subnet['cidr'])) {
             Http::error('IP address is outside the subnet CIDR range', 400);
         }
-        if (Database::get('SELECT id FROM ip_addresses WHERE subnet_id = ? AND ip = ?', [$subnetId, $ip])) {
+        if (Database::get('SELECT id FROM ip_addresses WHERE tenant_id = @tenant AND subnet_id = ? AND ip = ?', [$subnetId, $ip])) {
             Http::error('IP already exists in this subnet/pool', 409);
         }
 
@@ -243,19 +257,17 @@ final class IpController
             'INSERT INTO ip_addresses (tenant_id, subnet_id, ip, hostname, notes) VALUES (@tenant, ?, ?, ?, ?)',
             [$subnetId, $ip, $hostname ?: '', $notes ?: '']
         );
-        Audit::log(Auth::id(), $_SESSION['username'], 'ip.create', $ip, ['subnet' => $subnet['name']]);
-        Http::json(Database::get('SELECT * FROM ip_addresses WHERE id = ?', [$res->lastInsertRowid]), 201);
+        Audit::log(Auth::id(), Auth::username(), 'ip.create', $ip, ['subnet' => $subnet['name']]);
+        Http::json(Scoped::find('ip_addresses', $res->lastInsertRowid), 201);
     }
 
     public function destroy(string $id): void
     {
         Acl::require('ips', 'write');
-        $ip = Database::get('SELECT * FROM ip_addresses WHERE id = ?', [$id]);
-        if (!$ip) {
-            Http::error('IP not found', 404);
-        }
-        Database::run('DELETE FROM ip_addresses WHERE id = ?', [$id]);
-        Audit::log(Auth::id(), $_SESSION['username'], 'ip.delete', $ip['ip']);
+        $ip = Scoped::findOr404('ip_addresses', $id, 'IP');
+        $this->assertClientOwnsIp((int) $ip['id'], 'Access denied (not your IP)');
+        Database::run('DELETE FROM ip_addresses WHERE id = ? AND tenant_id = @tenant', [$id]);
+        Audit::log(Auth::id(), Auth::username(), 'ip.delete', $ip['ip']);
         Http::json(['ok' => true]);
     }
 
@@ -267,6 +279,7 @@ final class IpController
         if (!$subnetId || !is_array($ips)) {
             Http::error('subnet_id and ips array required', 400);
         }
+        Scoped::findOr404('subnets', $subnetId, 'Subnet');
 
         $imported = 0;
         Database::transaction(function () use ($ips, $subnetId, &$imported) {
@@ -289,18 +302,27 @@ final class IpController
             }
         });
 
-        Audit::log(Auth::id(), $_SESSION['username'], 'ip.import', "{$imported} IPs", ['subnet_id' => $subnetId]);
+        Audit::log(Auth::id(), Auth::username(), 'ip.import', "{$imported} IPs", ['subnet_id' => $subnetId]);
         Http::json(['ok' => true, 'imported' => $imported]);
     }
 
     private function assertClientOwnsIp(int $ipId, string $message = 'Access denied'): void
     {
-        if (!Auth::groupId()) {
+        if (!Scope::clientMayAccessIp($ipId)) {
             Http::error($message, 403);
         }
-        $member = Database::get('SELECT 1 FROM ip_group_members WHERE ip_id = ? AND group_id = ?', [$ipId, Auth::groupId()]);
-        if (!$member) {
-            Http::error($message, 403);
-        }
+    }
+
+    private function tagsOf(int $ipId): array
+    {
+        return Database::all(
+            'SELECT t.* FROM tags t JOIN ip_tags it ON it.tag_id = t.id AND it.tenant_id = t.tenant_id WHERE t.tenant_id = @tenant AND it.ip_id = ?',
+            [$ipId]
+        );
+    }
+
+    private function pingMonitored(int $ipId): bool
+    {
+        return (bool) Database::get('SELECT id FROM ping_targets WHERE tenant_id = @tenant AND ip_id = ?', [$ipId]);
     }
 }

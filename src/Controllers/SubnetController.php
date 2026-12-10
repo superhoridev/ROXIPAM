@@ -8,19 +8,20 @@ use App\Support\Auth;
 use App\Support\Database;
 use App\Support\Http;
 use App\Support\IpUtils;
+use App\Support\Scoped;
 
 final class SubnetController
 {
     public function index(): void
     {
         Acl::require('subnets', 'read');
-        $subnets = Database::all('SELECT * FROM subnets ORDER BY name');
+        $subnets = Database::all('SELECT * FROM subnets WHERE tenant_id = @tenant ORDER BY name');
         $result = [];
         foreach ($subnets as $s) {
-            $used = (int) Database::scalar("SELECT COUNT(*) FROM ip_addresses WHERE subnet_id = ? AND status = 'in_use'", [$s['id']], 0);
-            $reserved = (int) Database::scalar("SELECT COUNT(*) FROM ip_addresses WHERE subnet_id = ? AND status = 'reserved'", [$s['id']], 0);
+            $used = (int) Database::scalar("SELECT COUNT(*) FROM ip_addresses WHERE tenant_id = @tenant AND subnet_id = ? AND status = 'in_use'", [$s['id']], 0);
+            $reserved = (int) Database::scalar("SELECT COUNT(*) FROM ip_addresses WHERE tenant_id = @tenant AND subnet_id = ? AND status = 'reserved'", [$s['id']], 0);
             if (str_starts_with($s['cidr'], 'custom:')) {
-                $total = (int) Database::scalar('SELECT COUNT(*) FROM ip_addresses WHERE subnet_id = ?', [$s['id']], 0);
+                $total = (int) Database::scalar('SELECT COUNT(*) FROM ip_addresses WHERE tenant_id = @tenant AND subnet_id = ?', [$s['id']], 0);
             } else {
                 $total = IpUtils::getHostCount($s['cidr']);
             }
@@ -32,11 +33,7 @@ final class SubnetController
     public function show(string $id): void
     {
         Acl::require('subnets', 'read');
-        $subnet = Database::get('SELECT * FROM subnets WHERE id = ?', [$id]);
-        if (!$subnet) {
-            Http::error('Subnet not found', 404);
-        }
-        Http::json($subnet);
+        Http::json(Scoped::findOr404('subnets', $id, 'Subnet'));
     }
 
     public function store(): void
@@ -54,7 +51,7 @@ final class SubnetController
             Http::error('Invalid CIDR notation', 400);
         }
 
-        if (Database::get('SELECT id FROM subnets WHERE cidr = ?', [$cidr])) {
+        if (Database::get('SELECT id FROM subnets WHERE tenant_id = @tenant AND cidr = ?', [$cidr])) {
             Http::error('CIDR already exists', 409);
         }
 
@@ -74,8 +71,8 @@ final class SubnetController
                 });
             }
 
-            Audit::log(Auth::id(), $_SESSION['username'], 'subnet.create', $name, ['cidr' => $cidr, 'vlan_id' => $vlanId]);
-            Http::json(Database::get('SELECT * FROM subnets WHERE id = ?', [$newId]), 201);
+            Audit::log(Auth::id(), Auth::username(), 'subnet.create', $name, ['cidr' => $cidr, 'vlan_id' => $vlanId]);
+            Http::json(Scoped::find('subnets', $newId), 201);
         } catch (\Throwable $e) {
             Http::error($e->getMessage(), 500);
         }
@@ -84,16 +81,13 @@ final class SubnetController
     public function update(string $id): void
     {
         Acl::require('subnets', 'write');
-        $subnet = Database::get('SELECT * FROM subnets WHERE id = ?', [$id]);
-        if (!$subnet) {
-            Http::error('Subnet not found', 404);
-        }
+        $subnet = Scoped::findOr404('subnets', $id, 'Subnet');
         $name = Http::input('name');
         $description = Http::input('description');
         $vlanId = Http::input('vlan_id');
 
         Database::run(
-            'UPDATE subnets SET name = ?, description = ?, vlan_id = ? WHERE id = ?',
+            'UPDATE subnets SET name = ?, description = ?, vlan_id = ? WHERE id = ? AND tenant_id = @tenant',
             [
                 $name ?: $subnet['name'],
                 $description !== null ? $description : $subnet['description'],
@@ -101,19 +95,16 @@ final class SubnetController
                 $id,
             ]
         );
-        Audit::log(Auth::id(), $_SESSION['username'], 'subnet.update', $name ?: $subnet['name']);
-        Http::json(Database::get('SELECT * FROM subnets WHERE id = ?', [$id]));
+        Audit::log(Auth::id(), Auth::username(), 'subnet.update', $name ?: $subnet['name']);
+        Http::json(Scoped::find('subnets', $id));
     }
 
     public function destroy(string $id): void
     {
         Acl::require('subnets', 'write');
-        $subnet = Database::get('SELECT * FROM subnets WHERE id = ?', [$id]);
-        if (!$subnet) {
-            Http::error('Subnet not found', 404);
-        }
-        Database::run('DELETE FROM subnets WHERE id = ?', [$id]);
-        Audit::log(Auth::id(), $_SESSION['username'], 'subnet.delete', $subnet['name']);
+        $subnet = Scoped::findOr404('subnets', $id, 'Subnet');
+        Database::run('DELETE FROM subnets WHERE id = ? AND tenant_id = @tenant', [$id]);
+        Audit::log(Auth::id(), Auth::username(), 'subnet.delete', $subnet['name']);
         Http::json(['ok' => true]);
     }
 }

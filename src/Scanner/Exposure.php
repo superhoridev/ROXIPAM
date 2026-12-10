@@ -37,13 +37,13 @@ final class Exposure
         $nodeIds = array_values(array_unique(array_map(static fn (array $a): int => (int) $a['node_id'], $assignments)));
         $nodes = [];
         foreach ($nodeIds as $id) {
-            $row = Database::get('SELECT * FROM scanner_nodes WHERE id = ?', [$id]);
+            $row = Database::get('SELECT * FROM scanner_nodes WHERE id = ? AND tenant_id = @tenant', [$id]);
             if ($row) {
                 $nodes[$id] = $row;
             }
         }
         $live = [];
-        foreach (Database::all('SELECT * FROM scanner_nodes WHERE deleted_at IS NULL AND enabled = 1') as $row) {
+        foreach (Database::all('SELECT * FROM scanner_nodes WHERE tenant_id = @tenant AND deleted_at IS NULL AND enabled = 1') as $row) {
             $live[(int) $row['id']] = $row;
         }
         $map = new PerspectiveMap(array_values($nodes + $live), $subnet);
@@ -148,14 +148,14 @@ final class Exposure
             }
         }
         $existing = [];
-        foreach (Database::all("SELECT * FROM exposure_findings WHERE ip = ? AND proto = 'tcp'", [$ip]) as $row) {
+        foreach (Database::all("SELECT * FROM exposure_findings WHERE tenant_id = @tenant AND ip = ? AND proto = 'tcp'", [$ip]) as $row) {
             $existing[(int) $row['port']][$row['kind']] = $row;
         }
         $states = [];
-        foreach (Database::all("SELECT port, ext_open, ext_nodes, checked_at FROM exposure_ports WHERE ip = ? AND proto = 'tcp'", [$ip]) as $row) {
+        foreach (Database::all("SELECT port, ext_open, ext_nodes, checked_at FROM exposure_ports WHERE tenant_id = @tenant AND ip = ? AND proto = 'tcp'", [$ip]) as $row) {
             $states[(int) $row['port']] = $row;
         }
-        $host = Database::get('SELECT * FROM exposure_hosts WHERE ip = ?', [$ip]);
+        $host = Database::get('SELECT * FROM exposure_hosts WHERE tenant_id = @tenant AND ip = ?', [$ip]);
         $prevCovered = $host ? ScanProfile::parseRanges((string) $host['covered']) : [];
 
         $observedExt = array_filter(array_intersect_key($byNode, $ctx['ext']), [self::class, 'portScanned']);
@@ -197,7 +197,7 @@ final class Exposure
             $extNodes = array_values(array_unique(array_merge(array_keys($extOpen), $unrefuted)));
             sort($extNodes);
             if ($extOpen === [] && ($unrefuted !== [] || $observedExt === [])) {
-                Database::run("UPDATE exposure_ports SET ext_nodes = ? WHERE ip = ? AND proto = 'tcp' AND port = ?", [$extNodes === [] ? null : json_encode($extNodes), $ip, $port]);
+                Database::run("UPDATE exposure_ports SET ext_nodes = ? WHERE tenant_id = @tenant AND ip = ? AND proto = 'tcp' AND port = ?", [$extNodes === [] ? null : json_encode($extNodes), $ip, $port]);
                 $ctx['counts']['indeterminate']++;
                 continue;
             }
@@ -388,12 +388,12 @@ final class Exposure
                 $notify = 'changed';
             }
             $assign = implode(', ', array_map(static fn (string $k): string => "{$k} = ?", array_keys($sets)));
-            Database::run("UPDATE exposure_findings SET {$assign} WHERE id = ?", [...array_values($sets), $row['id']]);
+            Database::run("UPDATE exposure_findings SET {$assign} WHERE id = ? AND tenant_id = @tenant", [...array_values($sets), $row['id']]);
         }
 
         if ($notify !== null && $kind !== 'internal_only') {
             self::notify((int) $row['id'], $ip, $port, $kind, $severity, $confidence, $fields, $openOn, $evidence, $notify, $ctx);
-            Database::run('UPDATE exposure_findings SET notified_at = ? WHERE id = ?', [$now, $row['id']]);
+            Database::run('UPDATE exposure_findings SET notified_at = ? WHERE id = ? AND tenant_id = @tenant', [$now, $row['id']]);
             $ctx['counts']['notified']++;
         }
     }
@@ -404,7 +404,7 @@ final class Exposure
             return;
         }
         Database::run(
-            "UPDATE exposure_findings SET state = 'resolved', resolved_at = ?, last_job_id = ?, evidence = ? WHERE id = ?",
+            "UPDATE exposure_findings SET state = 'resolved', resolved_at = ?, last_job_id = ?, evidence = ? WHERE id = ? AND tenant_id = @tenant",
             [$now, $jobId, json_encode($evidence, JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE), $row['id']]
         );
         $ctx['counts']['resolved']++;

@@ -9,6 +9,7 @@ use App\Support\Audit;
 use App\Support\Auth;
 use App\Support\Database;
 use App\Support\Http;
+use App\Support\Scope;
 
 final class AclController
 {
@@ -37,6 +38,19 @@ final class AclController
         if (!is_array($perms)) {
             Http::error('Invalid permissions payload', 400);
         }
+        if ($role === 'client') {
+            $refused = [];
+            foreach ($perms as $resource => $actions) {
+                if (isset(Acl::RESOURCES[$resource]) && is_array($actions) && !Acl::clientGrantable($resource)
+                    && array_filter(Acl::ACTIONS, static fn (string $a) => !empty($actions[$a]))) {
+                    $refused[] = $resource;
+                }
+            }
+            if ($refused) {
+                Http::error('The client role is limited to its IP group, which only applies to: '
+                    . implode(', ', Scope::CLIENT_RESOURCES) . '. It cannot be granted: ' . implode(', ', $refused) . '.', 400);
+            }
+        }
 
         Database::transaction(function () use ($role, $perms) {
             foreach ($perms as $resource => $actions) {
@@ -55,7 +69,7 @@ final class AclController
         });
 
         Acl::clearCache();
-        Audit::log(Auth::id(), $_SESSION['username'], 'acl.update', $role);
+        Audit::log(Auth::id(), Auth::username(), 'acl.update', $role);
         Http::json(['ok' => true, 'matrix' => Acl::matrix()]);
     }
 
@@ -85,7 +99,7 @@ final class AclController
             }
         }
         Acl::clearCache();
-        Audit::log(Auth::id(), $_SESSION['username'], 'acl.role_create', $name);
+        Audit::log(Auth::id(), Auth::username(), 'acl.role_create', $name);
         Http::json(['ok' => true, 'name' => $name, 'label' => $label, 'roles' => Acl::roles(), 'matrix' => Acl::matrix()]);
     }
 
@@ -98,14 +112,14 @@ final class AclController
         if (!Database::tableExists('roles')) {
             Http::error('Unknown role', 404);
         }
-        $inUse = (int) Database::scalar('SELECT COUNT(*) FROM users WHERE role = ?', [$name], 0);
+        $inUse = (int) Database::scalar('SELECT COUNT(*) FROM users WHERE role = ? AND tenant_id = @tenant', [$name], 0);
         if ($inUse > 0) {
             Http::error('This role is assigned to ' . $inUse . ' user(s). Reassign them first.', 400);
         }
-        Database::run('DELETE FROM roles WHERE name = ? AND is_system = 0', [$name]);
-        Database::run('DELETE FROM role_permissions WHERE role = ?', [$name]);
+        Database::run('DELETE FROM roles WHERE name = ? AND is_system = 0 AND tenant_id = @tenant', [$name]);
+        Database::run('DELETE FROM role_permissions WHERE role = ? AND tenant_id = @tenant', [$name]);
         Acl::clearCache();
-        Audit::log(Auth::id(), $_SESSION['username'], 'acl.role_delete', $name);
+        Audit::log(Auth::id(), Auth::username(), 'acl.role_delete', $name);
         Http::json(['ok' => true, 'roles' => Acl::roles(), 'matrix' => Acl::matrix()]);
     }
 }

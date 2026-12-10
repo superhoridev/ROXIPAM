@@ -3,16 +3,16 @@
 namespace App\Controllers;
 
 use App\Support\Acl;
-use App\Support\Auth;
 use App\Support\Database;
 use App\Support\Http;
+use App\Support\Scope;
 
 final class AuditController
 {
     public function index(): void
     {
         Acl::require('audit', 'read');
-        if (Auth::role() === 'client') {
+        if (Scope::isClient()) {
             Http::error('Access denied', 403);
         }
         $page = max(1, (int) Http::query('page', 1));
@@ -42,9 +42,9 @@ final class AuditController
             $params[] = $to;
         }
 
-        $total = (int) Database::scalar("SELECT COUNT(*) FROM audit_log WHERE {$where}", $params, 0);
+        $total = (int) Database::scalar("SELECT COUNT(*) FROM audit_log WHERE tenant_id = @tenant AND {$where}", $params, 0);
         $logs = Database::all(
-            "SELECT * FROM audit_log WHERE {$where} ORDER BY created_at DESC LIMIT ? OFFSET ?",
+            "SELECT * FROM audit_log WHERE tenant_id = @tenant AND {$where} ORDER BY created_at DESC LIMIT ? OFFSET ?",
             [...$params, $limit, $offset]
         );
 
@@ -57,39 +57,42 @@ final class AuditController
     public function stats(): void
     {
         Acl::require('audit', 'read');
-        if (Auth::role() === 'client') {
+        if (Scope::isClient()) {
             Http::error('Access denied', 403);
         }
         Http::json([
             'counts' => [
-                'today' => (int) Database::scalar("SELECT COUNT(*) FROM audit_log WHERE created_at >= UTC_DATE()", [], 0),
-                'this_week' => (int) Database::scalar("SELECT COUNT(*) FROM audit_log WHERE created_at >= DATE_SUB(UTC_DATE(), INTERVAL 7 DAY)", [], 0),
-                'this_month' => (int) Database::scalar("SELECT COUNT(*) FROM audit_log WHERE created_at >= DATE_SUB(UTC_DATE(), INTERVAL 30 DAY)", [], 0),
-                'total' => (int) Database::scalar('SELECT COUNT(*) FROM audit_log', [], 0),
+                'today' => (int) Database::scalar("SELECT COUNT(*) FROM audit_log WHERE tenant_id = @tenant AND created_at >= UTC_DATE()", [], 0),
+                'this_week' => (int) Database::scalar("SELECT COUNT(*) FROM audit_log WHERE tenant_id = @tenant AND created_at >= DATE_SUB(UTC_DATE(), INTERVAL 7 DAY)", [], 0),
+                'this_month' => (int) Database::scalar("SELECT COUNT(*) FROM audit_log WHERE tenant_id = @tenant AND created_at >= DATE_SUB(UTC_DATE(), INTERVAL 30 DAY)", [], 0),
+                'total' => (int) Database::scalar('SELECT COUNT(*) FROM audit_log WHERE tenant_id = @tenant', [], 0),
             ],
             'actions_per_day' => Database::all(
                 "SELECT DATE(created_at) AS day, COUNT(*) AS count FROM audit_log
-                 WHERE created_at >= DATE_SUB(UTC_DATE(), INTERVAL 30 DAY)
+                 WHERE tenant_id = @tenant AND created_at >= DATE_SUB(UTC_DATE(), INTERVAL 30 DAY)
                  GROUP BY DATE(created_at) ORDER BY day ASC"
             ),
             'top_users' => Database::all(
                 "SELECT username, COUNT(*) AS action_count FROM audit_log
-                 WHERE created_at >= DATE_SUB(UTC_DATE(), INTERVAL 30 DAY)
+                 WHERE tenant_id = @tenant AND created_at >= DATE_SUB(UTC_DATE(), INTERVAL 30 DAY)
                  GROUP BY username ORDER BY action_count DESC LIMIT 10"
             ),
             'top_actions' => Database::all(
                 "SELECT action, COUNT(*) AS count FROM audit_log
-                 WHERE created_at >= DATE_SUB(UTC_DATE(), INTERVAL 30 DAY)
+                 WHERE tenant_id = @tenant AND created_at >= DATE_SUB(UTC_DATE(), INTERVAL 30 DAY)
                  GROUP BY action ORDER BY count DESC LIMIT 15"
             ),
-            'action_types' => array_column(Database::all('SELECT DISTINCT action FROM audit_log ORDER BY action ASC'), 'action'),
-            'usernames' => array_column(Database::all('SELECT DISTINCT username FROM audit_log ORDER BY username ASC'), 'username'),
+            'action_types' => array_column(Database::all('SELECT DISTINCT action FROM audit_log WHERE tenant_id = @tenant ORDER BY action ASC'), 'action'),
+            'usernames' => array_column(Database::all('SELECT DISTINCT username FROM audit_log WHERE tenant_id = @tenant ORDER BY username ASC'), 'username'),
         ]);
     }
 
     public function export(): void
     {
         Acl::require('audit', 'read');
+        if (Scope::isClient()) {
+            Http::error('Access denied', 403);
+        }
         $format = Http::query('format', 'csv');
         $days = (int) Http::query('days', 30);
 
@@ -104,7 +107,7 @@ final class AuditController
             $params[] = "%{$u}%";
         }
 
-        $logs = Database::all("SELECT * FROM audit_log WHERE {$where} ORDER BY created_at DESC", $params);
+        $logs = Database::all("SELECT * FROM audit_log WHERE tenant_id = @tenant AND {$where} ORDER BY created_at DESC", $params);
 
         if ($format === 'json') {
             Http::send(json_encode($logs, JSON_UNESCAPED_SLASHES), 'application/json', ['Content-Disposition' => 'attachment; filename="audit-export.json"']);

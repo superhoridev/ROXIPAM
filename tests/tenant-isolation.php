@@ -1,0 +1,869 @@
+<?php
+
+declare(strict_types=1);
+
+/*
+ * Tenant isolation suite (multi-tenancy phase 2).
+ *
+ * Builds two tenants holding the same CIDR, the same IPs, the same group, tag and role names,
+ * then drives the real app (php -S with public/index.php) as every tenant-A role, by session
+ * and by API key, against every route in src/routes.php with tenant B's ids, and checks:
+ *   - no response is a 5xx (an unscoped statement is a TenantScopeError, which is a 500);
+ *   - no response contains a tenant-B marker;
+ *   - every route given B's ids answers 403 or 404 (400 when the id travels in the body);
+ *   - a checksum of every tenant-B row is identical before and after each write route.
+ * Then: a classic scan, a multi-node scan with an agent and the ping monitor run in A with stub
+ * nmap/ping binaries and change only A; a Virtualizor sync against a stub API links only A's IPs;
+ * notifications for the same IP fold per tenant; node A's token cannot claim or post B's work;
+ * an unscoped statement raises TenantScopeError; the guard log has no TenantScopeError.
+ *
+ * Every route needs an entry in the case table below, so a new route without an isolation case
+ * fails the run. It refuses to touch a database that already has tables.
+ *
+ *   scripts/check-tenant-isolation.sh            (throwaway MariaDB in Docker, MARIADB_IMAGE)
+ *   php tests/tenant-isolation.php               (DB_* must point at a missing or empty database)
+ *
+ * Exit status 0 when every check passes, 1 otherwise.
+ */
+
+$root = dirname(__DIR__);
+require $root . '/bootstrap.php';
+
+use App\Support\Audit;
+use App\Support\Database;
+use App\Support\Notifications;
+use App\Support\RateLimiter;
+use App\Support\Tenant;
+use App\Support\TenantGuard;
+use App\Support\TenantScopeError;
+
+const MARK_A = 'TENANTA-1c2d';
+const MARK_B = 'TENANTB-7f3a';
+const PASSWORD = 'isolation-pass-1';
+const CIDR = '10.20.30.0/24';
+const POOL = 'custom:shared_pool_1';
+const ROLES = ['admin', 'operator', 'viewer', 'client'];
+
+if (env('TENANT_GUARD', 'enforce') === 'log') {
+    fwrite(STDERR, "TENANT_GUARD=log is set: the suite must run with the guard enforcing\n");
+    exit(1);
+}
+
+$failures = [];
+$checks = 0;
+$fail = static function (string $msg) use (&$failures): void {
+    $failures[] = $msg;
+    fwrite(STDOUT, "  FAIL {$msg}\n");
+};
+$ok = static function (bool $cond, string $msg) use (&$checks, $fail): bool {
+    $checks++;
+    if (!$cond) {
+        $fail($msg);
+    }
+    return $cond;
+};
+$step = static fn (string $s) => fwrite(STDOUT, "== {$s}\n");
+
+$dbName = (string) env('DB_DATABASE', 'roxy_ipam');
+$pdo = new PDO(
+    sprintf('mysql:host=%s;port=%s;charset=utf8mb4', (string) env('DB_HOST', '127.0.0.1'), (string) env('DB_PORT', '3306')),
+    (string) env('DB_USERNAME', 'root'),
+    (string) env('DB_PASSWORD', ''),
+    [PDO::ATTR_ERRMODE => PDO::ERRMODE_EXCEPTION, PDO::ATTR_DEFAULT_FETCH_MODE => PDO::FETCH_ASSOC]
+);
+$existing = (int) $pdo->query('SELECT COUNT(*) FROM information_schema.TABLES WHERE TABLE_SCHEMA = ' . $pdo->quote($dbName))->fetchColumn();
+if ($existing > 0) {
+    fwrite(STDERR, "Refusing to run: database `{$dbName}` already has {$existing} tables. Point DB_DATABASE at a missing or empty database.\n");
+    exit(1);
+}
+
+$q = static function (string $sql, array $params = []) use ($pdo, $dbName): PDOStatement {
+    $pdo->exec('USE `' . $dbName . '`');
+    $st = $pdo->prepare($sql);
+    $st->execute($params);
+    return $st;
+};
+
+$sh = static function (string $command, ?string $stdin = null, array $env = []) use ($root): array {
+    $prefix = '';
+    foreach ($env as $k => $v) {
+        $prefix .= $k . '=' . escapeshellarg((string) $v) . ' ';
+    }
+    $proc = proc_open($prefix . escapeshellarg(PHP_BINARY) . ' ' . $command, [0 => ['pipe', 'r'], 1 => ['pipe', 'w'], 2 => ['pipe', 'w']], $pipes, $root);
+    fwrite($pipes[0], (string) $stdin);
+    fclose($pipes[0]);
+    $out = stream_get_contents($pipes[1]) . stream_get_contents($pipes[2]);
+    return [proc_close($proc), $out];
+};
+
+$guardLog = $root . '/' . TenantGuard::LOG_FILE;
+$guardLogStart = is_file($guardLog) ? filesize($guardLog) : 0;
+
+// ---------------------------------------------------------------------------------------------
+$step('Install: migrate, first admin (tenant A), bin/tenant.php create (tenant B)');
+[$code, $out] = $sh('database/migrate.php');
+$ok($code === 0, "migrate.php exited {$code}: " . trim($out)) || exit(1);
+[$code, $out] = $sh('bin/create-admin.php ' . escapeshellarg(strtolower(MARK_A) . '-admin'), PASSWORD . "\n");
+$ok($code === 0, "create-admin exited {$code}: " . trim($out)) || exit(1);
+[$code, $out] = $sh('bin/tenant.php create tenant-b ' . escapeshellarg('Tenant B ' . MARK_B));
+$ok($code === 0, "tenant.php create exited {$code}: " . trim($out)) || exit(1);
+[$code, $out] = $sh('bin/tenant.php create tenant-b ' . escapeshellarg('Again'));
+$ok($code === 1 && str_contains($out, 'already exists'), 'tenant.php create twice must refuse: ' . trim($out));
+[$code, $out] = $sh('bin/tenant.php list --json');
+$list = json_decode($out, true);
+$ok($code === 0 && is_array($list) && count($list) === 2, 'tenant.php list --json lists 2 tenants: ' . trim($out)) || exit(1);
+$tidA = (int) $list[0]['id'];
+$tidB = (int) $list[1]['id'];
+$ok((int) $list[0]['is_default'] === 1 && (int) $list[1]['is_default'] === 0 && (int) $list[1]['scan_any_target'] === 0, 'A is the default tenant, B may not scan any target');
+
+// ---------------------------------------------------------------------------------------------
+$step('Seed both tenants with overlapping data');
+
+/** Inserts one row with the raw connection and returns its id. */
+$ins = static function (string $table, array $row) use ($q, $pdo): int {
+    $cols = array_keys($row);
+    $q('INSERT INTO `' . $table . '` (`' . implode('`, `', $cols) . '`) VALUES (' . implode(', ', array_fill(0, count($cols), '?')) . ')', array_values($row));
+    return (int) $pdo->lastInsertId();
+};
+
+$seed = static function (int $tid, string $mark, string $side) use ($ins, $q): array {
+    $low = strtolower($mark);
+    $hash = password_hash(PASSWORD, PASSWORD_BCRYPT);
+    $t = ['tenant' => $tid, 'mark' => $mark];
+
+    $t['group'] = $ins('ip_groups', ['tenant_id' => $tid, 'name' => 'COLO-01', 'description' => "colo {$mark}"]);
+    $t['side'] = $side;
+    $t['group_only'] = $ins('ip_groups', ['tenant_id' => $tid, 'name' => "only-group-{$t['side']}", 'description' => "only {$mark}"]);
+    $t['users'] = [];
+    $firstAdmin = (int) $q("SELECT id FROM users WHERE tenant_id = ? AND role = 'admin' ORDER BY id LIMIT 1", [$tid])->fetchColumn();
+    foreach (ROLES as $role) {
+        if ($role === 'admin' && $firstAdmin > 0) {
+            $t['users'][$role] = $firstAdmin;
+            continue;
+        }
+        $name = "{$low}-{$role}";
+        $t['users'][$role] = $ins('users', [
+            'tenant_id' => $tid, 'username' => $name, 'password_hash' => $hash, 'role' => $role,
+            'email' => "{$role}@{$low}.example.test", 'group_id' => $role === 'client' ? $t['group'] : null,
+        ]);
+    }
+    $t['usernames'] = [];
+    foreach ($t['users'] as $role => $id) {
+        $t['usernames'][$role] = (string) $q('SELECT username FROM users WHERE id = ?', [$id])->fetchColumn();
+    }
+    $t['keys'] = [];
+    foreach (ROLES as $role) {
+        $raw = 'roxy_' . bin2hex(random_bytes(24));
+        $t['keys'][$role] = $raw;
+        $t['key_ids'][$role] = $ins('api_keys', [
+            'tenant_id' => $tid, 'name' => "{$role} key {$mark}", 'key_hash' => hash('sha256', $raw),
+            'prefix' => substr($raw, 0, 12) . '...', 'user_id' => $t['users'][$role],
+        ]);
+    }
+
+    $t['subnet'] = $ins('subnets', ['tenant_id' => $tid, 'name' => "LAN {$mark}", 'cidr' => CIDR, 'description' => "shared cidr {$mark}"]);
+    $t['pool'] = $ins('subnets', ['tenant_id' => $tid, 'name' => "Pool {$mark}", 'cidr' => POOL, 'description' => "pool {$mark}"]);
+    $t['only_cidr'] = $tid === 1 ? '10.98.0.0/24' : '10.99.0.0/24';
+    $t['only_subnet'] = $ins('subnets', ['tenant_id' => $tid, 'name' => "Only {$mark}", 'cidr' => $t['only_cidr']]);
+    $t['ips'] = [];
+    foreach ([1, 2, 3, 4, 5, 6] as $n) {
+        $t['ips'][$n] = $ins('ip_addresses', [
+            'tenant_id' => $tid, 'subnet_id' => $t['subnet'], 'ip' => "10.20.30.{$n}", 'hostname' => "host{$n}-{$low}",
+            'status' => $n <= 3 ? 'in_use' : 'free', 'os' => 'linux', 'notes' => "note {$mark}", 'open_ports' => '[]',
+            'last_seen' => gmdate('Y-m-d H:i:s', time() - 3600),
+        ]);
+    }
+    $t['pool_ip'] = $ins('ip_addresses', ['tenant_id' => $tid, 'subnet_id' => $t['pool'], 'ip' => '198.51.100.7', 'hostname' => "pool-{$low}", 'status' => 'in_use', 'open_ports' => '[]']);
+    foreach ($t['ips'] as $n => $ipId) {
+        $ins('ip_history', ['tenant_id' => $tid, 'ip_id' => $ipId, 'old_status' => 'free', 'new_status' => 'in_use', 'changed_by' => 'scanner', 'details' => "seen {$mark}"]);
+    }
+    $t['tag'] = $ins('tags', ['tenant_id' => $tid, 'name' => 'shared-tag', 'color' => '#123456']);
+    $t['tag_only'] = $ins('tags', ['tenant_id' => $tid, 'name' => "tag-only-{$t['side']}", 'color' => '#654321']);
+    $ins('ip_tags', ['tenant_id' => $tid, 'ip_id' => $t['ips'][1], 'tag_id' => $t['tag']]);
+    $ins('ip_group_members', ['tenant_id' => $tid, 'group_id' => $t['group'], 'ip_id' => $t['ips'][1]]);
+    $ins('ip_group_members', ['tenant_id' => $tid, 'group_id' => $t['group'], 'ip_id' => $t['ips'][2]]);
+    foreach ([1, 2] as $n) {
+        $ins('ping_targets', ['tenant_id' => $tid, 'ip_id' => $t['ips'][$n], 'enabled' => 1]);
+        $ins('ping_history', ['tenant_id' => $tid, 'ip_id' => $t['ips'][$n], 'latency' => 7, 'reachable' => 1]);
+    }
+    $t['port'] = $ins('custom_ports', ['tenant_id' => $tid, 'port' => '9999', 'service' => "svc-{$low}", 'product' => "product {$mark}"]);
+    $t['node_token'] = 'tok_' . bin2hex(random_bytes(20));
+    $t['node'] = $ins('scanner_nodes', [
+        'tenant_id' => $tid, 'name' => 'edge-1', 'is_local' => 0, 'token_hash' => hash('sha256', $t['node_token']), 'enabled' => 1,
+        'kind' => 'external', 'version' => '1.3.1', 'last_heartbeat_at' => gmdate('Y-m-d H:i:s'), 'public_addresses' => '["203.0.113.' . ($tid === 1 ? 10 : 20) . '"]',
+        'deploy_host' => "deploy-{$low}.example.test",
+    ]);
+    $t['local_node'] = (int) ($q('SELECT id FROM scanner_nodes WHERE tenant_id = ? AND is_local = 1', [$tid])->fetchColumn() ?: 0);
+    $t['deploy'] = $ins('scanner_deploys', [
+        'tenant_id' => $tid, 'node_id' => $t['node'], 'method' => 'ssh_key', 'host' => "deploy-{$low}.example.test", 'username' => 'root',
+        'server_url' => "http://{$low}.example.test", 'status' => 'failed', 'step' => 'done', 'log' => "deploy log {$mark}", 'error' => "err {$mark}",
+    ]);
+    $ins('scanner_perspectives', ['tenant_id' => $tid, 'node_id' => $t['node'], 'subnet_id' => $t['subnet'], 'perspective' => 'external']);
+    $ins('scanner_ip_perspectives', ['tenant_id' => $tid, 'node_id' => $t['node'], 'ip' => '10.20.30.1', 'perspective' => 'external']);
+
+    $t['job'] = $ins('scan_jobs', [
+        'tenant_id' => $tid, 'target' => CIDR, 'scan_type' => 'quick', 'status' => 'completed', 'progress' => 100,
+        'progress_text' => "done {$mark}", 'started_at' => gmdate('Y-m-d H:i:s', time() - 7200), 'completed_at' => gmdate('Y-m-d H:i:s', time() - 7100),
+        'created_by' => $t['users']['admin'], 'result_summary' => json_encode(['hosts' => [['ip' => '10.20.30.1', 'hostname' => "host1-{$low}"]], 'mark' => $mark]),
+    ]);
+    $t['job2'] = $ins('scan_jobs', [
+        'tenant_id' => $tid, 'target' => CIDR, 'scan_type' => 'quick', 'status' => 'completed', 'progress' => 100,
+        'started_at' => gmdate('Y-m-d H:i:s', time() - 3600), 'completed_at' => gmdate('Y-m-d H:i:s', time() - 3500),
+        'result_summary' => json_encode(['hosts' => [['ip' => '10.20.30.2', 'hostname' => "host2-{$low}"]], 'mark' => $mark]),
+    ]);
+    $q('UPDATE scan_jobs SET multi_node = 1 WHERE id = ?', [$t['job']]);
+    $t['assignment'] = $ins('scan_assignments', [
+        'tenant_id' => $tid, 'job_id' => $t['job'], 'node_id' => $t['node'], 'status' => 'done', 'progress' => 100,
+        'ips_done' => 6, 'ips_total' => 6, 'nmap_output' => "nmap {$mark}",
+    ]);
+    $ins('scan_observations', [
+        'tenant_id' => $tid, 'job_id' => $t['job'], 'assignment_id' => $t['assignment'], 'node_id' => $t['node'], 'ip' => '10.20.30.1',
+        'status' => 'up', 'hostname' => "obs-{$low}", 'ports' => '[{"port":3306,"protocol":"tcp","service":"mysql"}]',
+    ]);
+
+    $t['rule'] = $ins('exposure_rules', ['tenant_id' => $tid, 'scope' => 'subnet', 'subnet_id' => $t['subnet'], 'port_from' => 4444, 'port_to' => 4444, 'label' => "rule {$mark}"]);
+    $now = gmdate('Y-m-d H:i:s');
+    $t['finding'] = $ins('exposure_findings', [
+        'tenant_id' => $tid, 'ip' => '10.20.30.1', 'port' => 3306, 'kind' => 'exposed_sensitive', 'subnet_id' => $t['subnet'], 'severity' => 'alert',
+        'label' => "MySQL {$mark}", 'service' => 'mysql', 'banner' => "banner {$mark}", 'evidence' => json_encode(['mark' => $mark]),
+        'first_seen' => $now, 'last_seen' => $now, 'opened_at' => $now, 'last_job_id' => $t['job'],
+    ]);
+    $ins('exposure_ports', ['tenant_id' => $tid, 'ip' => '10.20.30.1', 'port' => 3306, 'ext_open' => 1, 'ext_nodes' => json_encode([$t['node']]), 'checked_at' => $now, 'job_id' => $t['job']]);
+    $ins('exposure_hosts', ['tenant_id' => $tid, 'ip' => '10.20.30.1', 'covered' => json_encode(['tcp' => true]), 'last_external_at' => $now, 'last_job_id' => $t['job']]);
+
+    $t['virt'] = $ins('virtualizor_servers', ['tenant_id' => $tid, 'source' => 'ui', 'name' => "virt-{$low}", 'host' => "virt-{$side}.invalid", 'last_sync_status' => 'ok']);
+    $t['vps'] = $ins('virtualizor_vps', ['tenant_id' => $tid, 'server_id' => $t['virt'], 'vpsid' => '101', 'vps_name' => 'v101', 'hostname' => "vps-{$low}", 'state' => 'running', 'ipv4' => '["10.20.30.4"]']);
+
+    $t['domain_name'] = "{$t['side']}-only.example.test";
+    $t['domain'] = $ins('domains', ['tenant_id' => $tid, 'domain' => $t['domain_name'], 'is_primary' => 0]);
+    $ins('roles', ['tenant_id' => $tid, 'name' => 'auditor', 'label' => "Auditor {$mark}"]);
+    $ins('role_permissions', ['tenant_id' => $tid, 'role' => 'auditor', 'resource' => 'ips', 'action' => 'read', 'allowed' => 1]);
+    foreach (['ripe_atlas_api_key' => "ripe-{$low}-secret-9876", 'ping_monitor_enabled' => 'true', 'branding_footer_text' => "Footer {$mark}", 'virtualizor_sync_interval' => '0'] as $k => $v) {
+        $q('INSERT INTO tenant_settings (tenant_id, `key`, value) VALUES (?, ?, ?) ON DUPLICATE KEY UPDATE value = VALUES(value)', [$tid, $k, $v]);
+    }
+
+    Tenant::run($tid, static function () use ($mark, &$t): void {
+        Audit::log($t['users']['admin'], $t['usernames']['admin'], 'ip.update', "audit {$mark}", ['mark' => $mark]);
+        Audit::notify('ping_failed', "10.20.30.1 unreachable {$mark}", "host1 {$mark}", 'danger', "/ip/detail?id={$t['ips'][1]}", 'ping:10.20.30.1', '10.20.30.1', 'down');
+        Audit::notify('scan_complete', "Scan done {$mark}", "scan {$mark}", 'info', '/scan');
+    });
+    $t['notification'] = (int) $q('SELECT id FROM notifications WHERE tenant_id = ? ORDER BY id LIMIT 1', [$tid])->fetchColumn();
+    $t['occurrence'] = (int) $q('SELECT occurrence_id FROM notification_groups WHERE tenant_id = ? ORDER BY occurrence_id LIMIT 1', [$tid])->fetchColumn();
+    return $t;
+};
+
+$A = $seed($tidA, MARK_A, 'a');
+$B = $seed($tidB, MARK_B, 'b');
+foreach ([...array_values($A['usernames']), ...array_values($B['usernames'])] as $username) {
+    RateLimiter::clear($username);
+}
+$ok($A['notification'] > 0 && $B['notification'] > 0 && $A['occurrence'] > 0 && $B['occurrence'] > 0, 'notifications seeded in both tenants');
+$groupsForKey = (int) $q("SELECT COUNT(DISTINCT tenant_id) FROM notification_groups WHERE group_key = 'ping:10.20.30.1'")->fetchColumn();
+$ok($groupsForKey === 2, "the same group key in two tenants makes two notification groups (got {$groupsForKey})");
+
+// ---------------------------------------------------------------------------------------------
+/** Checksum of every tenant-B row: tenant tables, its domains and its tenants row. */
+$tenantTables = [...TenantGuard::TABLES, 'domains'];
+$columns = [];
+foreach ($q('SELECT TABLE_NAME AS t, COLUMN_NAME AS c FROM information_schema.COLUMNS WHERE TABLE_SCHEMA = ? ORDER BY TABLE_NAME, ORDINAL_POSITION', [$dbName])->fetchAll() as $r) {
+    $columns[$r['t']][] = $r['c'];
+}
+$checksum = static function (int $tid) use ($q, $tenantTables, $columns): array {
+    $out = [];
+    foreach ($tenantTables as $table) {
+        $expr = 'CONCAT_WS(\'|\', ' . implode(', ', array_map(static fn ($c) => "COALESCE(`{$c}`, '\\\\N')", $columns[$table])) . ')';
+        $row = $q("SELECT COUNT(*) AS n, COALESCE(SUM(CRC32({$expr})), 0) AS s, COALESCE(BIT_XOR(CRC32(MD5({$expr}))), 0) AS x FROM `{$table}` WHERE tenant_id = ?", [$tid])->fetch();
+        $out[$table] = "{$row['n']}:{$row['s']}:{$row['x']}";
+    }
+    $out['tenants'] = (string) $q('SELECT CONCAT_WS(\'|\', id, slug, name, is_default, status, scan_any_target) FROM tenants WHERE id = ?', [$tid])->fetchColumn();
+    return $out;
+};
+$diff = static function (array $before, array $after): string {
+    $changed = [];
+    foreach ($before as $t => $v) {
+        if (($after[$t] ?? null) !== $v) {
+            $changed[] = $t;
+        }
+    }
+    return implode(', ', $changed);
+};
+
+// ---------------------------------------------------------------------------------------------
+$step('Start the app (php -S, guard enforcing)');
+$stubs = $root . '/tests/stubs';
+$port = (int) env('ISOLATION_PORT', 0) ?: random_int(20000, 40000);
+$base = "http://127.0.0.1:{$port}";
+$serverEnv = [
+    'PHP_CLI_SERVER_WORKERS' => '4',
+    'NMAP_PATH' => $stubs . '/nmap',
+    'PING_PATH' => $stubs . '/ping',
+    'APP_URL' => $base,
+    'TENANT_GUARD' => 'enforce',
+    'DEPLOY_SECRET_KEY' => base64_encode(random_bytes(32)),
+    'VIRTUALIZOR_VERIFY_TLS' => 'false',
+];
+$envPrefix = '';
+foreach ($serverEnv as $k => $v) {
+    $envPrefix .= $k . '=' . escapeshellarg($v) . ' ';
+}
+$serverLog = sys_get_temp_dir() . '/roxipam-isolation-server-' . getmypid() . '.log';
+$server = proc_open(
+    'exec env ' . $envPrefix . escapeshellarg(PHP_BINARY) . ' -S 127.0.0.1:' . $port . ' -t public public/index.php',
+    [0 => ['file', '/dev/null', 'r'], 1 => ['file', $serverLog, 'a'], 2 => ['file', $serverLog, 'a']],
+    $serverPipes,
+    $root
+);
+register_shutdown_function(static function () use ($server): void {
+    if (is_resource($server)) {
+        proc_terminate($server);
+    }
+});
+for ($i = 0; $i < 50 && !@fsockopen('127.0.0.1', $port); $i++) {
+    usleep(100_000);
+}
+
+/**
+ * One HTTP request. $who: null (anonymous), ['session' => cookie] or ['key' => raw key].
+ * A body is sent as JSON, or form-encoded when it is ['__form' => [...]].
+ *
+ * @return array{status: int, body: string, headers: array<string>}
+ */
+$http = static function (string $method, string $path, ?array $body = null, ?array $who = null, int $timeout = 20) use ($base): array {
+    $headers = ['Accept: application/json'];
+    $content = null;
+    if ($body !== null) {
+        if (isset($body['__form'])) {
+            $headers[] = 'Content-Type: application/x-www-form-urlencoded';
+            $content = http_build_query($body['__form']);
+        } else {
+            $headers[] = 'Content-Type: application/json';
+            $content = json_encode($body);
+        }
+    }
+    if (isset($who['session'])) {
+        $headers[] = 'Cookie: ' . $who['session'];
+        $headers[] = 'X-Requested-With: XMLHttpRequest';
+    }
+    if (isset($who['key'])) {
+        $headers[] = 'X-Api-Key: ' . $who['key'];
+    }
+    if (isset($who['agent'])) {
+        $headers[] = 'Authorization: Bearer ' . $who['agent'];
+    }
+    $ctx = stream_context_create(['http' => [
+        'method' => $method, 'header' => implode("\r\n", $headers), 'content' => $content,
+        'ignore_errors' => true, 'timeout' => $timeout, 'follow_location' => 0,
+    ]]);
+    $resp = @file_get_contents($base . $path, false, $ctx);
+    $h = $http_response_header ?? [];
+    $status = 0;
+    foreach ($h as $line) {
+        if (preg_match('#^HTTP/\S+\s+(\d{3})#', $line, $m)) {
+            $status = (int) $m[1];
+        }
+    }
+    return ['status' => $status, 'body' => (string) $resp, 'headers' => $h];
+};
+
+$login = static function (string $username) use ($http): ?string {
+    $r = $http('POST', '/api/auth/login', ['username' => $username, 'password' => PASSWORD]);
+    foreach ($r['headers'] as $line) {
+        if (preg_match('/^Set-Cookie:\s*([^=;]+=[^;]+)/i', $line, $m)) {
+            return $r['status'] === 200 ? $m[1] : null;
+        }
+    }
+    return null;
+};
+
+$identities = [];
+foreach (ROLES as $role) {
+    $cookie = $login($A['usernames'][$role]);
+    $ok($cookie !== null, "tenant-A {$role} can log in");
+    $identities["{$role}/session"] = ['session' => (string) $cookie];
+    $identities["{$role}/key"] = ['key' => $A['keys'][$role]];
+}
+$bAdmin = ['session' => (string) $login($B['usernames']['admin'])];
+
+$leak = static function (string $body): ?string {
+    foreach ([MARK_B, strtolower(MARK_B), 'ripe-' . strtolower(MARK_B)] as $needle) {
+        if (stripos($body, $needle) !== false) {
+            return $needle;
+        }
+    }
+    return null;
+};
+
+// ---------------------------------------------------------------------------------------------
+$step('Positive controls: each tenant sees its own rows, never the other\'s');
+$positive = ['/api/subnets', '/api/ips/all?limit=200', '/api/groups', '/api/tags', '/api/users', '/api/scanners', '/api/exposure/findings',
+    '/api/exposure/policy', '/api/audit', '/api/history/recent', '/api/notifications', '/api/ping/targets', '/api/ports',
+    '/api/virtualizor/servers', '/api/search?q=host1', '/api/acl', '/api/apikeys', '/api/domains', '/api/history/export/all?format=csv',
+    '/api/dashboard', '/api/scans', '/api/virtualizor/vps', '/api/exposure/coverage'];
+$needles = ['/api/tags' => ['tag-only-a', 'tag-only-b'], '/api/domains' => [$A['domain_name'], $B['domain_name']]];
+foreach ($positive as $path) {
+    [$needleA, $needleB] = $needles[$path] ?? [MARK_A, MARK_B];
+    $r = $http('GET', $path, null, $identities['admin/session']);
+    $ok($r['status'] === 200, "A admin GET {$path} answers 200 (got {$r['status']})");
+    $ok(stripos($r['body'], $needleA) !== false, "A admin GET {$path} shows A's rows");
+    $ok($leak($r['body']) === null && stripos($r['body'], $needleB) === false, "A admin GET {$path} shows no tenant-B row");
+    $r = $http('GET', $path, null, $bAdmin);
+    $ok($r['status'] === 200 && stripos($r['body'], $needleB) !== false, "B admin GET {$path} shows B's rows (got {$r['status']})");
+    $ok(stripos($r['body'], MARK_A) === false && stripos($r['body'], $needleA) === false, "B admin GET {$path} shows no tenant-A row");
+}
+$r = $http('GET', '/api/settings', null, $identities['admin/session']);
+$s = json_decode($r['body'], true) ?: [];
+$ok($r['status'] === 200 && !str_contains($r['body'], 'ripe-' . strtolower(MARK_A) . '-secret'), 'GET /api/settings never returns the raw RIPE Atlas key');
+$ok(str_ends_with((string) ($s['ripe_atlas_api_key'] ?? ''), '9876'), 'GET /api/settings shows the RIPE key masked to its last 4 characters');
+$ok(!array_filter(array_keys($s), static fn ($k) => str_starts_with((string) $k, 'branding_')), 'GET /api/settings returns no branding keys');
+$r = $http('PUT', '/api/settings', ['ripe_atlas_api_key' => $s['ripe_atlas_api_key'] ?? '', 'alert_subnet_threshold' => '81'], $identities['admin/session']);
+$ok($r['status'] === 200 && $q("SELECT value FROM tenant_settings WHERE tenant_id = ? AND `key` = 'ripe_atlas_api_key'", [$tidA])->fetchColumn() === 'ripe-' . strtolower(MARK_A) . '-secret-9876', 'saving the masked RIPE key back keeps the real key');
+$r = $http('POST', '/api/acl/save', ['role' => 'client', 'permissions' => ['exposure' => ['read' => true]]], $identities['admin/session']);
+$ok($r['status'] === 400, "the ACL refuses to grant the client role exposure (got {$r['status']})");
+$r = $http('POST', '/api/groups', ['name' => 'only-group-b'], $identities['admin/session']);
+$ok($r['status'] >= 200 && $r['status'] < 300, "A can create a group with a name tenant B uses (got {$r['status']}: " . substr($r['body'], 0, 120) . ')');
+$r = $http('POST', '/api/tags', ['name' => 'tag-only-b'], $identities['admin/session']);
+$ok($r['status'] >= 200 && $r['status'] < 300, "A can create a tag with a name tenant B uses (got {$r['status']})");
+$r = $http('POST', '/api/subnets', ['name' => 'overlap', 'cidr' => $B['only_cidr']], $identities['admin/session']);
+$ok($r['status'] >= 200 && $r['status'] < 300, "A can create a subnet with a CIDR only tenant B has (got {$r['status']}: " . substr($r['body'], 0, 120) . ')');
+$r = $http('POST', '/api/subnets', ['name' => 'dup', 'cidr' => CIDR], $identities['admin/session']);
+$ok($r['status'] === 400 || $r['status'] === 409, "A cannot create a CIDR it already has (got {$r['status']})");
+$r = $http('POST', "/api/groups/{$A['group']}/members", ['ip_ids' => [$B['ips'][3]]], $identities['admin/session']);
+$ok(in_array($r['status'], [400, 403, 404, 422], true), "adding B's IP to an A group fails (got {$r['status']})");
+$r = $http('GET', '/api/dashboard/client', null, $identities['client/session']);
+$ok($r['status'] === 200 && str_contains($r['body'], 'host1-' . strtolower(MARK_A)) && !str_contains($r['body'], 'host3-' . strtolower(MARK_A)), 'the A client dashboard shows only its group\'s IPs');
+
+// ---------------------------------------------------------------------------------------------
+$step('Every route, every tenant-A role, session and API key, with tenant B\'s ids');
+
+$deny = [403, 404];
+$denyBody = [400, 403, 404, 409, 422];
+/*
+ * Case table: "METHOD /route" => list of [method, path, body, expect]. expect: 'deny' (403/404),
+ * 'denyBody' (400/403/404/422: a B id travels in the body), 'any' (whatever status, but no 5xx,
+ * no B marker, B unchanged). 'agent' and 'anon' mark routes driven elsewhere or anonymously.
+ */
+$b = $B;
+$a = $A;
+$cases = [
+    'POST /api/auth/login' => [['POST', '/api/auth/login', ['username' => $b['usernames']['viewer'], 'password' => 'wrong-password'], 'any']],
+    'POST /api/auth/logout' => 'anon',
+    'PUT /api/auth/password' => [['PUT', '/api/auth/password', ['currentPassword' => 'not-the-password', 'newPassword' => 'whatever-123'], 'any']],
+    'PUT /api/auth/reset-password/(\d+)' => [['PUT', "/api/auth/reset-password/{$b['users']['viewer']}", ['newPassword' => 'changed-12345'], 'deny']],
+    'GET /api/auth/me' => [['GET', '/api/auth/me', null, 'any']],
+
+    'GET /api/branding' => [['GET', '/api/branding', null, 'any']],
+    'GET /api/branding/admin' => [['GET', '/api/branding/admin', null, 'any']],
+    'POST /api/branding/save' => [['POST', '/api/branding/save', ['__form' => ['domain' => $b['domain_name'], 'site_name' => 'Hijack']], 'denyBody']],
+    'POST /api/branding/reset' => [['POST', '/api/branding/reset', ['domain' => $b['domain_name']], 'denyBody']],
+    'POST /api/branding/reset-color' => [['POST', '/api/branding/reset-color', ['domain' => $b['domain_name'], 'key' => 'primary_color'], 'denyBody']],
+    'GET /api/domains' => [['GET', '/api/domains', null, 'any']],
+    'POST /api/domains' => [['POST', '/api/domains', ['domain' => $b['domain_name'], 'provision' => false], 'denyBody']],
+    'DELETE /api/domains/(\d+)' => [['DELETE', "/api/domains/{$b['domain']}", null, 'deny']],
+    'POST /api/domains/(\d+)/primary' => [['POST', "/api/domains/{$b['domain']}/primary", null, 'deny']],
+    'POST /api/domains/(\d+)/provision' => [['POST', "/api/domains/{$b['domain']}/provision", null, 'deny']],
+    'POST /api/domains/(\d+)/renew-cert' => [['POST', "/api/domains/{$b['domain']}/renew-cert", null, 'deny']],
+    'GET /api/nginx-config' => [['GET', '/api/nginx-config', null, 'any']],
+
+    'GET /api/subnets/(\d+)/ips' => [['GET', "/api/subnets/{$b['subnet']}/ips", null, 'deny']],
+    'POST /api/ips/import' => [['POST', '/api/ips/import', ['subnet_id' => $b['subnet'], 'ips' => ['10.20.30.50']], 'denyBody']],
+    'PUT /api/ips/bulk' => [['PUT', '/api/ips/bulk', ['ids' => array_values($b['ips']), 'status' => 'reserved', 'notes' => 'hijack'], 'any']],
+    'GET /api/ips/all' => [['GET', '/api/ips/all?search=10.20.30', null, 'any']],
+    'GET /api/ips/(\d+)' => [['GET', "/api/ips/{$b['ips'][1]}", null, 'deny']],
+    'PUT /api/ips/(\d+)' => [['PUT', "/api/ips/{$b['ips'][1]}", ['hostname' => 'hijack', 'status' => 'reserved'], 'deny']],
+    'POST /api/ips' => [['POST', '/api/ips', ['subnet_id' => $b['subnet'], 'ip' => '10.20.30.77'], 'denyBody']],
+    'DELETE /api/ips/(\d+)' => [['DELETE', "/api/ips/{$b['ips'][6]}", null, 'deny']],
+
+    'GET /api/subnets' => [['GET', '/api/subnets', null, 'any']],
+    'POST /api/subnets' => [['POST', '/api/subnets', ['name' => 'again', 'cidr' => CIDR], 'any']],
+    'GET /api/subnets/(\d+)' => [['GET', "/api/subnets/{$b['subnet']}", null, 'deny']],
+    'PUT /api/subnets/(\d+)' => [['PUT', "/api/subnets/{$b['subnet']}", ['name' => 'hijack'], 'deny']],
+    'DELETE /api/subnets/(\d+)' => [['DELETE', "/api/subnets/{$b['only_subnet']}", null, 'deny']],
+
+    'POST /api/scans' => [['POST', '/api/scans', ['target' => '10.20.30.0/29', 'scan_type' => 'quick', 'nodes' => [$b['node']]], 'denyBody']],
+    'GET /api/scans' => [['GET', '/api/scans', null, 'any']],
+    'GET /api/scans/(\d+)/stream' => [['GET', "/api/scans/{$b['job']}/stream", null, 'deny']],
+    'GET /api/scans/(\d+)' => [['GET', "/api/scans/{$b['job']}", null, 'deny']],
+    'GET /api/scans/(\d+)/comparison' => [['GET', "/api/scans/{$b['job']}/comparison", null, 'deny']],
+
+    'GET /api/exposure/findings' => [
+        ['GET', '/api/exposure/findings', null, 'any'],
+        ['GET', "/api/exposure/findings?subnet_id={$b['subnet']}", null, 'any'],
+        ['GET', '/api/exposure/findings?ip=10.20.30.1', null, 'any'],
+    ],
+    'GET /api/exposure/findings/(\d+)' => [['GET', "/api/exposure/findings/{$b['finding']}", null, 'deny']],
+    'POST /api/exposure/findings/bulk' => [['POST', '/api/exposure/findings/bulk', ['action' => 'acknowledge', 'ids' => [$b['finding']]], 'any']],
+    'POST /api/exposure/findings/(\d+)/acknowledge' => [['POST', "/api/exposure/findings/{$b['finding']}/acknowledge", ['note' => 'x'], 'deny']],
+    'POST /api/exposure/findings/(\d+)/accept' => [['POST', "/api/exposure/findings/{$b['finding']}/accept", ['reason' => 'x'], 'deny']],
+    'POST /api/exposure/findings/(\d+)/reopen' => [['POST', "/api/exposure/findings/{$b['finding']}/reopen", null, 'deny']],
+    'GET /api/exposure/policy' => [['GET', '/api/exposure/policy', null, 'any']],
+    'POST /api/exposure/policy' => [['POST', '/api/exposure/policy', ['scope' => 'subnet', 'subnet_id' => $b['subnet'], 'ports' => '5555', 'action' => 'sensitive', 'severity' => 'alert', 'label' => 'x'], 'denyBody']],
+    'PUT /api/exposure/policy/(\d+)' => [['PUT', "/api/exposure/policy/{$b['rule']}", ['scope' => 'global', 'ports' => '4444', 'action' => 'sensitive', 'severity' => 'alert', 'label' => 'hijack'], 'deny']],
+    'DELETE /api/exposure/policy/(\d+)' => [['DELETE', "/api/exposure/policy/{$b['rule']}", null, 'deny']],
+    'GET /api/exposure/coverage' => [['GET', '/api/exposure/coverage', null, 'any']],
+    'GET /api/subnets/(\d+)/scanning' => [['GET', "/api/subnets/{$b['subnet']}/scanning", null, 'deny']],
+    'PUT /api/subnets/(\d+)/auto-scan' => [
+        ['PUT', "/api/subnets/{$b['subnet']}/auto-scan", ['nodes' => [], 'include_external' => false], 'deny'],
+        ['PUT', "/api/subnets/{$a['subnet']}/auto-scan", ['nodes' => [$b['node']], 'include_external' => false], 'denyBody'],
+    ],
+    'PUT /api/subnets/(\d+)/perspective' => [
+        ['PUT', "/api/subnets/{$b['subnet']}/perspective", ['node_id' => $a['node'], 'perspective' => 'internal'], 'deny'],
+        ['PUT', "/api/subnets/{$a['subnet']}/perspective", ['node_id' => $b['node'], 'perspective' => 'internal'], 'denyBody'],
+    ],
+    'GET /api/exposure/ip-perspective' => [['GET', '/api/exposure/ip-perspective?ip=10.20.30.1', null, 'any']],
+    'PUT /api/exposure/ip-perspective' => [['PUT', '/api/exposure/ip-perspective', ['ip' => '10.20.30.1', 'node_id' => $b['node'], 'perspective' => 'internal'], 'denyBody']],
+
+    'GET /api/scanners' => [['GET', '/api/scanners', null, 'any']],
+    'POST /api/scanners' => [['POST', '/api/scanners', ['name' => 'edge-1', 'kind' => 'internal'], 'any']],
+    'PUT /api/scanners/(\d+)' => [['PUT', "/api/scanners/{$b['node']}", ['name' => 'hijack'], 'deny']],
+    'POST /api/scanners/(\d+)/rotate' => [['POST', "/api/scanners/{$b['node']}/rotate", null, 'deny']],
+    'POST /api/scanners/(\d+)/revoke' => [['POST', "/api/scanners/{$b['node']}/revoke", null, 'deny']],
+    'DELETE /api/scanners/(\d+)' => [['DELETE', "/api/scanners/{$b['node']}", null, 'deny']],
+    'GET /api/scanners/tailnet' => [['GET', '/api/scanners/tailnet', null, 'any']],
+    'POST /api/scanners/(\d+)/deploy' => [['POST', "/api/scanners/{$b['node']}/deploy", ['method' => 'ssh_key', 'host' => '127.0.0.1', 'port' => 22, 'username' => 'root'], 'deny']],
+    'GET /api/scanners/(\d+)/deploys' => [['GET', "/api/scanners/{$b['node']}/deploys", null, 'deny']],
+    'POST /api/scanners/(\d+)/retrust' => [['POST', "/api/scanners/{$b['node']}/retrust", null, 'deny']],
+    'DELETE /api/scanners/(\d+)/credentials' => [['DELETE', "/api/scanners/{$b['node']}/credentials", null, 'deny']],
+    'GET /api/scanner-deploys/(\d+)' => [['GET', "/api/scanner-deploys/{$b['deploy']}", null, 'deny']],
+    'GET /api/scanner-deploys/(\d+)/stream' => [['GET', "/api/scanner-deploys/{$b['deploy']}/stream", null, 'deny']],
+
+    'POST /api/agent/heartbeat' => 'agent',
+    'POST /api/agent/claim' => 'agent',
+    'POST /api/agent/progress' => 'agent',
+    'POST /api/agent/results' => 'agent',
+    'GET /api/agent/bundle' => 'agent',
+
+    'GET /api/dashboard/client' => [['GET', '/api/dashboard/client', null, 'any']],
+    'GET /api/dashboard/activity' => [['GET', '/api/dashboard/activity', null, 'any']],
+    'GET /api/dashboard/trends' => [['GET', '/api/dashboard/trends', null, 'any']],
+    'GET /api/dashboard/health' => [['GET', '/api/dashboard/health', null, 'any']],
+    'GET /api/dashboard' => [['GET', '/api/dashboard', null, 'any']],
+
+    'GET /api/settings' => [['GET', '/api/settings', null, 'any']],
+    'PUT /api/settings' => [['PUT', '/api/settings', ['alert_subnet_threshold' => '82'], 'any']],
+
+    'GET /api/groups' => [['GET', '/api/groups', null, 'any']],
+    'POST /api/groups' => [['POST', '/api/groups', ['name' => 'COLO-01'], 'any']],
+    'POST /api/groups/(\d+)/members' => [
+        ['POST', "/api/groups/{$b['group']}/members", ['ip_ids' => [$a['ips'][4]]], 'deny'],
+        ['POST', "/api/groups/{$a['group']}/members", ['ip_ids' => [$b['ips'][4]]], 'denyBody'],
+    ],
+    'DELETE /api/groups/(\d+)/members' => [
+        ['DELETE', "/api/groups/{$b['group']}/members", ['ip_ids' => [$b['ips'][1]]], 'deny'],
+        ['DELETE', "/api/groups/{$a['group']}/members", ['ip_ids' => [$b['ips'][1]]], 'any'],
+    ],
+    'GET /api/groups/(\d+)' => [['GET', "/api/groups/{$b['group']}", null, 'deny']],
+    'PUT /api/groups/(\d+)' => [['PUT', "/api/groups/{$b['group']}", ['name' => 'hijack'], 'deny']],
+    'DELETE /api/groups/(\d+)' => [['DELETE', "/api/groups/{$b['group_only']}", null, 'deny']],
+
+    'GET /api/search' => [['GET', '/api/search?q=10.20.30', null, 'any'], ['GET', '/api/search?q=' . urlencode(MARK_B), null, 'any']],
+
+    'GET /api/ports' => [['GET', '/api/ports', null, 'any']],
+    'POST /api/ports' => [['POST', '/api/ports', ['port' => '9998', 'service' => 'x', 'product' => 'y'], 'any']],
+    'DELETE /api/ports/(\d+)' => [['DELETE', "/api/ports/{$b['port']}", null, 'deny']],
+
+    'GET /api/users' => [['GET', '/api/users', null, 'any']],
+    'POST /api/users' => [['POST', '/api/users', ['username' => 'a-new-client', 'password' => 'long-enough-1', 'role' => 'client', 'group_id' => $b['group']], 'denyBody']],
+    'GET /api/acl' => [['GET', '/api/acl', null, 'any']],
+    'POST /api/acl/save' => [['POST', '/api/acl/save', ['role' => 'auditor', 'permissions' => ['ips' => ['read' => true, 'write' => true]]], 'any']],
+    'POST /api/acl/roles' => [['POST', '/api/acl/roles', ['label' => 'Auditor two'], 'any']],
+    'DELETE /api/acl/roles/([a-z0-9_]+)' => [['DELETE', '/api/acl/roles/auditor', null, 'any']],
+    'PUT /api/users/(\d+)' => [
+        ['PUT', "/api/users/{$b['users']['viewer']}", ['role' => 'admin'], 'deny'],
+        ['PUT', "/api/users/{$a['users']['client']}", ['group_id' => $b['group']], 'denyBody'],
+    ],
+    'DELETE /api/users/(\d+)' => [['DELETE', "/api/users/{$b['users']['operator']}", null, 'deny']],
+
+    'GET /api/audit/stats' => [['GET', '/api/audit/stats', null, 'any']],
+    'GET /api/audit/export' => [['GET', '/api/audit/export?format=csv&days=30', null, 'any'], ['GET', '/api/audit/export?format=json&days=30', null, 'any']],
+    'GET /api/audit' => [['GET', '/api/audit', null, 'any'], ['GET', '/api/audit?target=' . urlencode(MARK_B), null, 'any']],
+
+    'GET /api/tags/ip/(\d+)' => [['GET', "/api/tags/ip/{$b['ips'][1]}", null, 'deny']],
+    'POST /api/tags/ip/(\d+)' => [
+        ['POST', "/api/tags/ip/{$b['ips'][2]}", ['tag_ids' => [$a['tag']]], 'deny'],
+        ['POST', "/api/tags/ip/{$a['ips'][2]}", ['tag_ids' => [$b['tag']]], 'denyBody'],
+    ],
+    'DELETE /api/tags/ip/(\d+)/(\d+)' => [['DELETE', "/api/tags/ip/{$b['ips'][1]}/{$b['tag']}", null, 'deny']],
+    'GET /api/tags' => [['GET', '/api/tags', null, 'any']],
+    'POST /api/tags' => [['POST', '/api/tags', ['name' => 'shared-tag'], 'any']],
+    'DELETE /api/tags/(\d+)' => [['DELETE', "/api/tags/{$b['tag_only']}", null, 'deny']],
+
+    'GET /api/apikeys' => [['GET', '/api/apikeys', null, 'any']],
+    'POST /api/apikeys' => [['POST', '/api/apikeys', ['name' => 'extra'], 'any']],
+    'DELETE /api/apikeys/(\d+)' => [['DELETE', "/api/apikeys/{$b['key_ids']['viewer']}", null, 'deny']],
+
+    'GET /api/history/ip/(\d+)' => [['GET', "/api/history/ip/{$b['ips'][1]}", null, 'deny']],
+    'GET /api/history/recent' => [['GET', '/api/history/recent', null, 'any'], ['GET', "/api/history/recent?subnet_id={$b['subnet']}", null, 'any']],
+    'GET /api/history/stats' => [['GET', '/api/history/stats', null, 'any']],
+    'GET /api/history/timeline' => [['GET', '/api/history/timeline?days=30', null, 'any']],
+    'GET /api/history/export/subnet/(\d+)' => [['GET', "/api/history/export/subnet/{$b['subnet']}?format=csv", null, 'deny']],
+    'GET /api/history/export/all' => [['GET', '/api/history/export/all?format=csv', null, 'any'], ['GET', '/api/history/export/all?format=json', null, 'any']],
+    'GET /api/history/export' => [['GET', '/api/history/export?format=csv&days=30', null, 'any'], ['GET', '/api/history/export?format=json&days=30', null, 'any']],
+    'GET /api/history/scan-diff' => [['GET', "/api/history/scan-diff?scan1={$b['job']}&scan2={$b['job2']}", null, 'denyBody']],
+    'GET /api/export/all' => [['GET', '/api/export/all?format=csv', null, 'any']],
+    'GET /api/export/subnet/(\d+)' => [['GET', "/api/export/subnet/{$b['subnet']}?format=json", null, 'deny']],
+    'GET /api/export/scan-diff' => [['GET', "/api/export/scan-diff?scan1={$b['job']}&scan2={$b['job2']}", null, 'denyBody']],
+
+    'GET /api/ping/targets' => [['GET', '/api/ping/targets', null, 'any']],
+    'POST /api/ping/targets' => [['POST', '/api/ping/targets', ['ip_id' => $b['ips'][5]], 'denyBody']],
+    'DELETE /api/ping/targets/(\d+)' => [['DELETE', "/api/ping/targets/{$b['ips'][1]}", null, 'deny']],
+    'GET /api/ping/history/(\d+)' => [['GET', "/api/ping/history/{$b['ips'][1]}", null, 'deny']],
+
+    'GET /api/notifications/preview' => [['GET', '/api/notifications/preview', null, 'any']],
+    'PUT /api/notifications/read-all' => [['PUT', '/api/notifications/read-all', null, 'any']],
+    'DELETE /api/notifications/clear' => [['DELETE', '/api/notifications/clear', null, 'any']],
+    'PUT /api/notifications/(\d+)/read' => [['PUT', "/api/notifications/{$b['notification']}/read", null, 'deny']],
+    'PUT /api/notifications/(\d+)/dismiss' => [['PUT', "/api/notifications/{$b['notification']}/dismiss", null, 'deny']],
+    'DELETE /api/notifications/(\d+)' => [['DELETE', "/api/notifications/{$b['notification']}", null, 'deny']],
+    'GET /api/notifications/settings' => [['GET', '/api/notifications/settings', null, 'any']],
+    'GET /api/notifications/groups/(\d+)' => [['GET', "/api/notifications/groups/{$b['occurrence']}", null, 'deny']],
+    'PUT /api/notifications/groups/(\d+)/read' => [['PUT', "/api/notifications/groups/{$b['occurrence']}/read", null, 'deny']],
+    'PUT /api/notifications/groups/(\d+)/dismiss' => [['PUT', "/api/notifications/groups/{$b['occurrence']}/dismiss", null, 'deny']],
+    'DELETE /api/notifications/groups/(\d+)' => [['DELETE', "/api/notifications/groups/{$b['occurrence']}", null, 'deny']],
+    'GET /api/notifications' => [['GET', '/api/notifications', null, 'any'], ['GET', '/api/notifications?search=' . urlencode(MARK_B), null, 'any']],
+
+    'GET /api/tools/traceroute' => [['GET', '/api/tools/traceroute?ip=127.0.0.1', null, 'any']],
+    'POST /api/virtualizor/sync' => [['POST', '/api/virtualizor/sync', null, 'upstream']],
+    'GET /api/virtualizor/status' => [['GET', '/api/virtualizor/status', null, 'any']],
+
+    'GET /api/virtualizor/servers' => [['GET', '/api/virtualizor/servers', null, 'any']],
+    'POST /api/virtualizor/test/(\d+)' => [['POST', "/api/virtualizor/test/{$b['virt']}", null, 'deny']],
+    'GET /api/virtualizor/vps/(\d+)' => [['GET', "/api/virtualizor/vps/{$b['virt']}", null, 'deny']],
+    'GET /api/virtualizor/synced' => [['GET', '/api/virtualizor/synced', null, 'any']],
+    'POST /api/virtualizor/sso/(\d+)' => [['POST', "/api/virtualizor/sso/{$b['ips'][4]}", null, 'deny']],
+    'GET /api/virtualizor/vps' => [['GET', '/api/virtualizor/vps', null, 'any'], ['GET', "/api/virtualizor/vps?server={$b['virt']}", null, 'any']],
+    'GET /api/virtualizor/ips/(\d+)' => [['GET', "/api/virtualizor/ips/{$b['ips'][4]}", null, 'deny']],
+    'POST /api/virtualizor/orphans/(\d+)' => [['POST', "/api/virtualizor/orphans/{$b['ips'][4]}", ['action' => 'free'], 'deny']],
+    'PUT /api/virtualizor/settings' => [['PUT', '/api/virtualizor/settings', ['interval' => '360', 'stale_policy' => 'flag'], 'any']],
+    'POST /api/virtualizor/servers/test' => [['POST', '/api/virtualizor/servers/test', ['id' => $b['virt']], 'denyBody']],
+    'POST /api/virtualizor/servers' => [['POST', '/api/virtualizor/servers', ['name' => 'virt-shared', 'host' => 'virt-shared.invalid', 'key' => 'k', 'pass' => 'p'], 'any']],
+    'PUT /api/virtualizor/servers/(\d+)' => [['PUT', "/api/virtualizor/servers/{$b['virt']}", ['name' => 'hijack', 'host' => 'hijack.invalid'], 'deny']],
+    'DELETE /api/virtualizor/servers/(\d+)' => [['DELETE', "/api/virtualizor/servers/{$b['virt']}", null, 'deny']],
+
+    'GET /admin' => [['GET', '/admin', null, 'any']],
+    'GET /admin/login' => [['GET', '/admin/login', null, 'any']],
+    'POST /admin/login' => [['POST', '/admin/login', ['__form' => ['username' => $b['usernames']['operator'], 'password' => 'wrong-password']], 'any']],
+    'POST /admin/logout' => 'anon',
+    'GET /admin/branding' => [['GET', '/admin/branding', null, 'any']],
+    'POST /admin/branding/reset' => 'anon',
+    'POST /admin/branding' => 'anon',
+
+    'GET /logo.png' => [['GET', '/logo.png', null, 'any']],
+    'GET /favicon.ico' => [['GET', '/favicon.ico', null, 'any']],
+
+    'GET /setup' => [['GET', '/setup', null, 'any']],
+    'POST /setup' => [['POST', '/setup', ['__form' => ['username' => 'intruder', 'password' => 'long-enough-1', 'password_confirm' => 'long-enough-1']], 'any']],
+];
+foreach (['/login', '/', '/subnets', '/scan', '/groups', '/history', '/alerts', '/settings', '/users', '/permissions', '/tags', '/audit', '/virtualizor', '/branding', '/scanners', '/exposure'] as $page) {
+    $cases["GET {$page}"] = [['GET', $page, null, 'any']];
+}
+$cases['GET /subnets/detail'] = [['GET', "/subnets/detail?id={$b['subnet']}", null, 'any']];
+$cases['GET /groups/detail'] = [['GET', "/groups/detail?id={$b['group']}", null, 'any']];
+$cases['GET /ip/detail'] = [['GET', "/ip/detail?id={$b['ips'][1]}", null, 'any']];
+
+$routes = [];
+preg_match_all("/\\\$router->(get|post|put|delete)\\('([^']+)'/", (string) file_get_contents($root . '/src/routes.php'), $rm, PREG_SET_ORDER);
+foreach ($rm as $r) {
+    $routes[strtoupper($r[1]) . ' ' . $r[2]] = true;
+}
+foreach (array_keys($routes) as $route) {
+    $ok(isset($cases[$route]), "route {$route} has an isolation case");
+}
+foreach (array_keys($cases) as $route) {
+    $ok(isset($routes[$route]), "case {$route} matches a route in src/routes.php");
+}
+
+$expectations = ['deny' => $deny, 'denyBody' => $denyBody];
+$order = array_keys($cases);
+usort($order, static fn ($x, $y) => (str_starts_with($x, 'GET ') ? 0 : 1) <=> (str_starts_with($y, 'GET ') ? 0 : 1));
+$requests = 0;
+foreach ($order as $route) {
+    $list = $cases[$route];
+    if (!is_array($list)) {
+        continue;
+    }
+    $write = !str_starts_with($route, 'GET ');
+    $before = $write ? $checksum($tidB) : null;
+    foreach ($list as [$method, $path, $body, $expect]) {
+        foreach ($identities as $label => $who) {
+            $stream = str_ends_with(parse_url($path, PHP_URL_PATH) ?: '', '/stream');
+            $r = $http($method, $path, $body, $who, $stream ? 8 : 30);
+            $requests++;
+            $tag = "{$label} {$method} {$path}";
+            $upstreamFailed = $expect === 'upstream' && $r['status'] === 502;
+            $ok($r['status'] > 0 && ($r['status'] < 500 || $upstreamFailed), "{$tag}: status {$r['status']} " . substr(trim($r['body']), 0, 200));
+            $found = $leak($r['body']);
+            $ok($found === null, "{$tag}: response contains tenant-B data ({$found})");
+            if (isset($expectations[$expect]) && $r['status'] > 0) {
+                $ok(in_array($r['status'], $expectations[$expect], true), "{$tag}: expected " . implode('/', $expectations[$expect]) . ", got {$r['status']} " . substr(trim($r['body']), 0, 160));
+            }
+        }
+    }
+    if ($write) {
+        $after = $checksum($tidB);
+        $ok($before === $after, "{$route}: tenant B rows changed: " . $diff($before, $after));
+    }
+}
+fwrite(STDOUT, "   {$requests} requests\n");
+
+// Anonymous-only routes, run last because they end sessions or reset branding.
+$before = $checksum($tidB);
+foreach ([['POST', '/admin/logout', null], ['POST', '/admin/branding/reset', ['__form' => []]], ['POST', '/admin/branding', ['__form' => ['site_name' => 'x']]]] as [$m, $p, $bd]) {
+    $r = $http($m, $p, $bd, null);
+    $ok($r['status'] > 0 && $r['status'] < 500 && $leak($r['body']) === null, "anonymous {$m} {$p}: status {$r['status']}");
+}
+$throwaway = ['session' => (string) $login($A['usernames']['viewer'])];
+$r = $http('POST', '/api/auth/logout', null, $throwaway);
+$ok($r['status'] === 200, "POST /api/auth/logout: status {$r['status']}");
+$ok($before === $checksum($tidB), 'anonymous routes left tenant B unchanged');
+
+// ---------------------------------------------------------------------------------------------
+$step('Agent API: node A cannot claim or post tenant B work');
+$q("UPDATE scan_jobs SET status = 'running' WHERE id = ?", [$B['job']]);
+$q("UPDATE scan_assignments SET status = 'pending' WHERE id = ?", [$B['assignment']]);
+$before = $checksum($tidB);
+$nodeA = ['agent' => $A['node_token']];
+$r = $http('POST', '/api/agent/heartbeat', ['agent' => ['version' => '1.3.1']], $nodeA);
+$ok($r['status'] === 200 && $leak($r['body']) === null, "node A heartbeat: {$r['status']} " . substr($r['body'], 0, 160));
+$r = $http('POST', '/api/agent/claim', [], $nodeA);
+$claimed = json_decode($r['body'], true)['assignment'] ?? null;
+$ok($r['status'] === 200 && ($claimed === null || (int) $claimed['id'] !== $B['assignment']), "node A claim never returns B's assignment ({$r['status']} " . substr($r['body'], 0, 160) . ')');
+$q("UPDATE scan_assignments SET status = 'running' WHERE id = ?", [$B['assignment']]);
+$before = $checksum($tidB);
+$r = $http('POST', '/api/agent/progress', ['assignment_id' => $B['assignment'], 'ips_done' => 1, 'text' => 'x'], $nodeA);
+$ok(in_array($r['status'], [403, 404, 409], true), "node A progress on B's assignment refused (got {$r['status']})");
+$r = $http('POST', '/api/agent/results', ['assignment_id' => $B['assignment'], 'observations' => [['ip' => '10.20.30.1', 'status' => 'down']], 'done' => true], $nodeA);
+$ok(in_array($r['status'], [403, 404, 409], true), "node A results on B's assignment refused (got {$r['status']})");
+$r = $http('GET', '/api/agent/bundle', null, $nodeA);
+$ok($r['status'] === 200 || $r['status'] === 404, "node A bundle: {$r['status']}");
+$ok($before === $checksum($tidB), "agent calls by node A left tenant B unchanged: " . $diff($before, $checksum($tidB)));
+$q("UPDATE scan_assignments SET status = 'done' WHERE id = ?", [$B['assignment']]);
+$q("UPDATE scan_jobs SET status = 'completed' WHERE id = ?", [$B['job']]);
+
+// ---------------------------------------------------------------------------------------------
+$step('Scans in A with stub nmap: classic, multi-node with an agent; only A changes');
+$workerEnv = ['NMAP_PATH' => $stubs . '/nmap', 'PING_PATH' => $stubs . '/ping', 'TENANT_GUARD' => 'enforce', 'APP_URL' => $base];
+$before = $checksum($tidB);
+$ipsA = static fn () => $q('SELECT ip, status, last_seen, open_ports FROM ip_addresses WHERE tenant_id = ? ORDER BY id', [$tidA])->fetchAll();
+$beforeA = $ipsA();
+$r = $http('POST', '/api/scans', ['target' => '10.20.30.0/29', 'scan_type' => 'quick'], $identities['admin/session']);
+$classic = (int) (json_decode($r['body'], true)['id'] ?? json_decode($r['body'], true)['job_id'] ?? 0);
+$ok(in_array($r['status'], [200, 201, 202], true) && $classic > 0, "A starts a classic scan of the shared CIDR ({$r['status']} " . substr($r['body'], 0, 160) . ')');
+[$code, $out] = $sh('bin/worker.php --once', null, $workerEnv);
+$ok($code === 0, "worker --once exited {$code}: " . substr($out, -400));
+$status = $q('SELECT status, error_message FROM scan_jobs WHERE id = ?', [$classic])->fetch();
+$ok(($status['status'] ?? '') === 'completed', 'the classic scan completed: ' . json_encode($status));
+$ok($ipsA() !== $beforeA, "the classic scan updated tenant A's IPs");
+$ok($before === $checksum($tidB), "the classic scan left tenant B unchanged: " . $diff($before, $checksum($tidB)));
+
+$r = $http('POST', '/api/scans', ['target' => '10.20.30.0/29', 'scan_type' => 'quick', 'nodes' => array_values(array_filter([$A['local_node'], $A['node']]))], $identities['admin/session']);
+$multi = (int) (json_decode($r['body'], true)['id'] ?? json_decode($r['body'], true)['job_id'] ?? 0);
+$ok(in_array($r['status'], [200, 201, 202], true) && $multi > 0, "A starts a multi-node scan ({$r['status']} " . substr($r['body'], 0, 160) . ')');
+$r = $http('POST', '/api/agent/claim', [], $nodeA);
+$as = json_decode($r['body'], true)['assignment'] ?? null;
+$ok($r['status'] === 200 && $as !== null && (int) $as['job_id'] === $multi, "node A claims its assignment of the multi-node scan ({$r['status']} " . substr($r['body'], 0, 160) . ')');
+if ($as) {
+    $obs = [];
+    foreach ($as['ips'] as $ip) {
+        $obs[] = $ip === '10.20.30.1'
+            ? ['ip' => $ip, 'status' => 'up', 'hostname' => '', 'ports' => [['port' => 3306, 'protocol' => 'tcp', 'state' => 'open', 'service' => 'mysql']], 'latency' => 3, 'os' => 'linux', 'reason' => 'syn-ack']
+            : ['ip' => $ip, 'status' => 'down'];
+    }
+    $r = $http('POST', '/api/agent/results', ['assignment_id' => $as['id'], 'observations' => $obs, 'ips_done' => count($obs), 'done' => true], $nodeA);
+    $ok($r['status'] === 200, "node A posts its results ({$r['status']} " . substr($r['body'], 0, 200) . ')');
+}
+for ($i = 0; $i < 3; $i++) {
+    [$code, $out] = $sh('bin/worker.php --once', null, $workerEnv);
+    $st = (string) $q('SELECT status FROM scan_jobs WHERE id = ?', [$multi])->fetchColumn();
+    if ($st === 'completed') {
+        break;
+    }
+}
+$st = $q('SELECT status, error_message FROM scan_jobs WHERE id = ?', [$multi])->fetch();
+$ok(($st['status'] ?? '') === 'completed', 'the multi-node scan completed: ' . json_encode($st) . ' ' . substr($out, -300));
+$ok((int) $q('SELECT COUNT(*) FROM exposure_ports WHERE tenant_id = ? AND job_id = ?', [$tidA, $multi])->fetchColumn() > 0
+    || (int) $q('SELECT COUNT(*) FROM exposure_hosts WHERE tenant_id = ? AND last_job_id = ?', [$tidA, $multi])->fetchColumn() > 0, 'exposure analysis ran for the multi-node scan in tenant A');
+$ok($before === $checksum($tidB), "the multi-node scan left tenant B unchanged: " . $diff($before, $checksum($tidB)));
+
+$q("INSERT INTO tenant_settings (tenant_id, `key`, value) VALUES (?, 'auto_scan_interval', '1h'), (?, 'auto_scan_interval', '1h') ON DUPLICATE KEY UPDATE value = '1h'", [$tidA, $tidB]);
+$q("INSERT INTO tenant_settings (tenant_id, `key`, value) VALUES (?, 'auto_scan_enabled', 'true') ON DUPLICATE KEY UPDATE value = 'true'", [$tidA]);
+$q("INSERT INTO tenant_settings (tenant_id, `key`, value) VALUES (?, 'auto_scan_enabled', 'false') ON DUPLICATE KEY UPDATE value = 'false'", [$tidB]);
+$q('UPDATE subnets SET last_scan_at = UTC_TIMESTAMP()');
+$q("INSERT INTO subnets (tenant_id, name, cidr) VALUES (?, 'Auto A', '10.77.0.0/30'), (?, 'Auto B', '10.77.0.0/30')", [$tidA, $tidB]);
+$jobsBefore = static fn (int $t) => (int) $q('SELECT COUNT(*) FROM scan_jobs WHERE tenant_id = ?', [$t])->fetchColumn();
+$aJobs = $jobsBefore($tidA);
+[$code, $out] = $sh('bin/worker.php --once', null, $workerEnv);
+$ok($code === 0 && $jobsBefore($tidA) > $aJobs, "worker --once enqueued tenant A's auto-scans: " . substr($out, -300));
+for ($i = 0; $i < 3 && (int) $q("SELECT COUNT(*) FROM scan_jobs WHERE tenant_id = ? AND status IN ('pending','running','reconciling')", [$tidA])->fetchColumn() > 0; $i++) {
+    $sh('bin/worker.php --once', null, $workerEnv);
+}
+$ok((int) $q("SELECT COUNT(*) FROM scan_jobs WHERE tenant_id = ? AND multi_node = 0 AND status <> 'completed' AND id > ?", [$tidA, $multi])->fetchColumn() === 0, "tenant A's classic auto-scans completed");
+$bJobs = (int) $q("SELECT COUNT(*) FROM scan_jobs WHERE tenant_id = ? AND id > ?", [$tidB, $multi])->fetchColumn();
+$ok($bJobs === 0, "tenant B (auto-scan off) got no auto-scan ({$bJobs})");
+
+// ---------------------------------------------------------------------------------------------
+$step('Ping monitor: each tenant\'s history lands in that tenant');
+$ph = static fn (int $t) => (int) $q('SELECT COUNT(*) FROM ping_history WHERE tenant_id = ?', [$t])->fetchColumn();
+[$pa, $pb] = [$ph($tidA), $ph($tidB)];
+[$code, $out] = $sh('bin/ping-monitor.php --once', null, $workerEnv);
+$ok($code === 0, "ping-monitor --once exited {$code}: " . substr($out, -300));
+$ok($ph($tidA) === $pa + 2 && $ph($tidB) === $pb + 2, sprintf('ping history grew by 2 in each tenant (A %d→%d, B %d→%d)', $pa, $ph($tidA), $pb, $ph($tidB)));
+$q("DELETE FROM tenant_settings WHERE tenant_id = ? AND `key` = 'ping_monitor_enabled'", [$tidB]);
+[$pa, $pb] = [$ph($tidA), $ph($tidB)];
+$sh('bin/ping-monitor.php --once', null, $workerEnv);
+$ok($ph($tidA) === $pa + 2 && $ph($tidB) === $pb, 'with the monitor off in B, only A is pinged');
+
+// ---------------------------------------------------------------------------------------------
+$step('Virtualizor: a sync against the stub API links only tenant A\'s IPs');
+$vpsFile = sys_get_temp_dir() . '/roxipam-isolation-vps-' . getmypid() . '.json';
+file_put_contents($vpsFile, json_encode(['key-a' => [['vpsid' => 501, 'hostname' => 'vm-a.example.test', 'ips' => ['10.20.30.5']]]]));
+$stub = proc_open(
+    'exec env VIRTUALIZOR_STUB_FILE=' . escapeshellarg($vpsFile) . ' ' . escapeshellarg(PHP_BINARY) . ' tests/stubs/virtualizor-api.php --tls',
+    [0 => ['file', '/dev/null', 'r'], 1 => ['file', $serverLog . '.stub', 'a'], 2 => ['file', $serverLog . '.stub', 'a']],
+    $stubPipes,
+    $root
+);
+for ($i = 0; $i < 50 && !@fsockopen('127.0.0.1', 4085); $i++) {
+    usleep(100_000);
+}
+$before = $checksum($tidB);
+$r = $http('POST', '/api/virtualizor/servers', ['name' => 'stub', 'host' => '127.0.0.1', 'key' => 'key-a', 'pass' => 'x'], $identities['admin/session']);
+$ok($r['status'] >= 200 && $r['status'] < 300, "A adds a Virtualizor server pointing at the stub ({$r['status']} " . substr($r['body'], 0, 200) . ')');
+$r = $http('POST', '/api/virtualizor/sync', null, $identities['admin/session'], 60);
+$stubResult = array_values(array_filter(json_decode($r['body'], true)['servers'] ?? [], static fn ($x) => ($x['name'] ?? '') === 'stub'))[0] ?? [];
+$ok(in_array($r['status'], [200, 502], true) && ($stubResult['status'] ?? '') === 'ok', "A Virtualizor sync of the stub server is ok ({$r['status']} " . json_encode($stubResult) . ')');
+$linkedA = $q("SELECT vmid FROM ip_addresses WHERE tenant_id = ? AND ip = '10.20.30.5'", [$tidA])->fetchColumn();
+$ok((string) $linkedA === '501', "the sync linked A's 10.20.30.5 to VPS 501 (vmid " . var_export($linkedA, true) . ')');
+$ok($before === $checksum($tidB), "the A sync left tenant B (which also holds 10.20.30.5) unchanged: " . $diff($before, $checksum($tidB)));
+proc_terminate($stub);
+@unlink($vpsFile);
+@unlink($serverLog . '.stub');
+
+// ---------------------------------------------------------------------------------------------
+$step('Guard: an unscoped statement raises TenantScopeError');
+$raised = false;
+try {
+    Tenant::run($tidA, static fn () => Database::all('SELECT * FROM subnets'));
+} catch (TenantScopeError) {
+    $raised = true;
+}
+$ok($raised, 'SELECT * FROM subnets outside Tenant::system() raises TenantScopeError');
+$raised = false;
+try {
+    Tenant::run($tidA, static fn () => Database::all('SELECT * FROM subnets WHERE tenant_id = @tenant'));
+} catch (TenantScopeError) {
+    $raised = true;
+}
+$ok(!$raised, 'the anchored form runs');
+$rows = Tenant::run($tidB, static fn () => Database::all('SELECT cidr, name FROM subnets WHERE tenant_id = @tenant'));
+$ok($rows !== [] && !array_filter($rows, static fn ($r) => str_contains($r['name'], MARK_A) || $r['name'] === 'Auto A'), 'inside tenant B, @tenant reads only B');
+
+$appended = is_file($guardLog) ? (string) file_get_contents($guardLog, false, null, $guardLogStart) : '';
+$errors = array_filter(explode("\n", $appended), static fn ($l) => str_contains($l, 'TenantScopeError') && !str_contains($l, 'FROM subnets:') && !str_contains($l, 'SELECT * FROM subnets'));
+$ok(!$errors, 'no TenantScopeError in storage/logs/tenant-guard.log during the run: ' . implode(' | ', array_slice($errors, 0, 5)));
+$serverOut = (string) @file_get_contents($serverLog);
+$ok(!str_contains($serverOut, 'TenantScopeError') && !str_contains($serverOut, 'PHP Fatal'), 'the web server logged no TenantScopeError or fatal error: ' . substr(implode(' | ', array_filter(explode("\n", $serverOut), static fn ($l) => str_contains($l, 'Fatal') || str_contains($l, 'TenantScopeError'))), 0, 600));
+
+proc_terminate($server);
+@unlink($serverLog);
+printf("\n%d checks, %d failed.\n", $checks, count($failures));
+exit($failures ? 1 : 0);

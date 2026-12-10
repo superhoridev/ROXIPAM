@@ -37,10 +37,10 @@ final class AutoScan
 
         $rows = [];
         foreach ($selected as $id) {
-            $rows[$id] = ['explicit' => true, 'row' => Database::get('SELECT * FROM scanner_nodes WHERE id = ?', [$id])];
+            $rows[$id] = ['explicit' => true, 'row' => Database::get('SELECT * FROM scanner_nodes WHERE id = ? AND tenant_id = @tenant', [$id])];
         }
         if ($includeExternal) {
-            foreach (Database::all('SELECT * FROM scanner_nodes WHERE is_local = 0 AND deleted_at IS NULL AND enabled = 1 ORDER BY name') as $row) {
+            foreach (Database::all('SELECT * FROM scanner_nodes WHERE tenant_id = @tenant AND is_local = 0 AND deleted_at IS NULL AND enabled = 1 ORDER BY name') as $row) {
                 $rows[(int) $row['id']] ??= ['explicit' => false, 'row' => $row];
             }
         }

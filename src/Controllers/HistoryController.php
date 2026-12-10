@@ -3,9 +3,10 @@
 namespace App\Controllers;
 
 use App\Support\Acl;
-use App\Support\Auth;
 use App\Support\Database;
 use App\Support\Http;
+use App\Support\Scope;
+use App\Support\Scoped;
 
 final class HistoryController
 {
@@ -13,12 +14,13 @@ final class HistoryController
     public function forIp(string $ipId): void
     {
         Acl::require('history', 'read');
-        if (Auth::role() === 'client') {
-            $this->assertClientOwnsIp((int) $ipId);
+        if (Scope::isClient() && !Scope::clientMayAccessIp((int) $ipId)) {
+            Http::error('Access denied', 403);
         }
+        Scoped::findOr404('ip_addresses', $ipId, 'IP', 'id');
         $limit = (int) Http::query('limit', 50);
         Http::json(Database::all(
-            'SELECT * FROM ip_history WHERE ip_id = ? ORDER BY created_at DESC LIMIT ?',
+            'SELECT * FROM ip_history WHERE tenant_id = @tenant AND ip_id = ? ORDER BY created_at DESC LIMIT ?',
             [$ipId, $limit]
         ));
     }
@@ -26,7 +28,7 @@ final class HistoryController
     public function recent(): void
     {
         Acl::require('history', 'read');
-        if (Auth::role() === 'client') {
+        if (Scope::isClient()) {
             Http::error('Access denied', 403);
         }
         $page = max(1, (int) Http::query('page', 1));
@@ -64,16 +66,19 @@ final class HistoryController
         }
 
         $total = (int) Database::scalar(
-            "SELECT COUNT(*) FROM ip_history ih JOIN ip_addresses ia ON ia.id = ih.ip_id JOIN subnets s ON s.id = ia.subnet_id WHERE {$where}",
+            "SELECT COUNT(*) FROM ip_history ih
+             JOIN ip_addresses ia ON ia.id = ih.ip_id AND ia.tenant_id = ih.tenant_id
+             JOIN subnets s ON s.id = ia.subnet_id AND s.tenant_id = ia.tenant_id
+             WHERE ih.tenant_id = @tenant AND {$where}",
             $params,
             0
         );
         $history = Database::all(
             "SELECT ih.*, ia.ip, ia.hostname, s.name AS subnet_name, s.id AS subnet_id, s.cidr AS subnet_cidr
              FROM ip_history ih
-             JOIN ip_addresses ia ON ia.id = ih.ip_id
-             JOIN subnets s ON s.id = ia.subnet_id
-             WHERE {$where} ORDER BY ih.created_at DESC LIMIT ? OFFSET ?",
+             JOIN ip_addresses ia ON ia.id = ih.ip_id AND ia.tenant_id = ih.tenant_id
+             JOIN subnets s ON s.id = ia.subnet_id AND s.tenant_id = ia.tenant_id
+             WHERE ih.tenant_id = @tenant AND {$where} ORDER BY ih.created_at DESC LIMIT ? OFFSET ?",
             [...$params, $limit, $offset]
         );
 
@@ -86,31 +91,33 @@ final class HistoryController
     public function stats(): void
     {
         Acl::require('history', 'read');
-        if (Auth::role() === 'client') {
+        if (Scope::isClient()) {
             Http::error('Access denied', 403);
         }
         Http::json([
             'counts' => [
-                'today' => (int) Database::scalar("SELECT COUNT(*) FROM ip_history WHERE created_at >= UTC_DATE()", [], 0),
-                'this_week' => (int) Database::scalar("SELECT COUNT(*) FROM ip_history WHERE created_at >= DATE_SUB(UTC_DATE(), INTERVAL 7 DAY)", [], 0),
-                'this_month' => (int) Database::scalar("SELECT COUNT(*) FROM ip_history WHERE created_at >= DATE_SUB(UTC_DATE(), INTERVAL 30 DAY)", [], 0),
-                'total' => (int) Database::scalar('SELECT COUNT(*) FROM ip_history', [], 0),
+                'today' => (int) Database::scalar("SELECT COUNT(*) FROM ip_history WHERE tenant_id = @tenant AND created_at >= UTC_DATE()", [], 0),
+                'this_week' => (int) Database::scalar("SELECT COUNT(*) FROM ip_history WHERE tenant_id = @tenant AND created_at >= DATE_SUB(UTC_DATE(), INTERVAL 7 DAY)", [], 0),
+                'this_month' => (int) Database::scalar("SELECT COUNT(*) FROM ip_history WHERE tenant_id = @tenant AND created_at >= DATE_SUB(UTC_DATE(), INTERVAL 30 DAY)", [], 0),
+                'total' => (int) Database::scalar('SELECT COUNT(*) FROM ip_history WHERE tenant_id = @tenant', [], 0),
             ],
             'top_ips' => Database::all(
                 "SELECT ia.id AS ip_id, ia.ip, ia.hostname, s.name AS subnet_name, COUNT(*) AS change_count
-                 FROM ip_history ih JOIN ip_addresses ia ON ia.id = ih.ip_id JOIN subnets s ON s.id = ia.subnet_id
-                 WHERE ih.created_at >= DATE_SUB(UTC_DATE(), INTERVAL 30 DAY)
+                 FROM ip_history ih
+                 JOIN ip_addresses ia ON ia.id = ih.ip_id AND ia.tenant_id = ih.tenant_id
+                 JOIN subnets s ON s.id = ia.subnet_id AND s.tenant_id = ia.tenant_id
+                 WHERE ih.tenant_id = @tenant AND ih.created_at >= DATE_SUB(UTC_DATE(), INTERVAL 30 DAY)
                  GROUP BY ih.ip_id ORDER BY change_count DESC LIMIT 10"
             ),
             'breakdown' => [
-                'status_changes' => (int) Database::scalar("SELECT COUNT(*) FROM ip_history WHERE old_status != new_status AND created_at >= DATE_SUB(UTC_DATE(), INTERVAL 30 DAY)", [], 0),
-                'os_changes' => (int) Database::scalar("SELECT COUNT(*) FROM ip_history WHERE old_os IS NOT NULL AND new_os IS NOT NULL AND old_os != new_os AND created_at >= DATE_SUB(UTC_DATE(), INTERVAL 30 DAY)", [], 0),
-                'manual' => (int) Database::scalar("SELECT COUNT(*) FROM ip_history WHERE changed_by != 'scanner' AND created_at >= DATE_SUB(UTC_DATE(), INTERVAL 30 DAY)", [], 0),
-                'scanner' => (int) Database::scalar("SELECT COUNT(*) FROM ip_history WHERE changed_by = 'scanner' AND created_at >= DATE_SUB(UTC_DATE(), INTERVAL 30 DAY)", [], 0),
+                'status_changes' => (int) Database::scalar("SELECT COUNT(*) FROM ip_history WHERE tenant_id = @tenant AND old_status != new_status AND created_at >= DATE_SUB(UTC_DATE(), INTERVAL 30 DAY)", [], 0),
+                'os_changes' => (int) Database::scalar("SELECT COUNT(*) FROM ip_history WHERE tenant_id = @tenant AND old_os IS NOT NULL AND new_os IS NOT NULL AND old_os != new_os AND created_at >= DATE_SUB(UTC_DATE(), INTERVAL 30 DAY)", [], 0),
+                'manual' => (int) Database::scalar("SELECT COUNT(*) FROM ip_history WHERE tenant_id = @tenant AND changed_by != 'scanner' AND created_at >= DATE_SUB(UTC_DATE(), INTERVAL 30 DAY)", [], 0),
+                'scanner' => (int) Database::scalar("SELECT COUNT(*) FROM ip_history WHERE tenant_id = @tenant AND changed_by = 'scanner' AND created_at >= DATE_SUB(UTC_DATE(), INTERVAL 30 DAY)", [], 0),
             ],
             'changers' => Database::all(
                 "SELECT changed_by, COUNT(*) AS cnt FROM ip_history
-                 WHERE created_at >= DATE_SUB(UTC_DATE(), INTERVAL 30 DAY)
+                 WHERE tenant_id = @tenant AND created_at >= DATE_SUB(UTC_DATE(), INTERVAL 30 DAY)
                  GROUP BY changed_by ORDER BY cnt DESC"
             ),
         ]);
@@ -119,7 +126,7 @@ final class HistoryController
     public function timeline(): void
     {
         Acl::require('history', 'read');
-        if (Auth::role() === 'client') {
+        if (Scope::isClient()) {
             Http::error('Access denied', 403);
         }
         $days = (int) Http::query('days', 30);
@@ -129,7 +136,7 @@ final class HistoryController
                     SUM(CASE WHEN old_os IS NOT NULL AND new_os IS NOT NULL AND old_os != new_os THEN 1 ELSE 0 END) AS os_changes,
                     COUNT(*) AS total
              FROM ip_history
-             WHERE created_at >= DATE_SUB(UTC_DATE(), INTERVAL ? DAY)
+             WHERE tenant_id = @tenant AND created_at >= DATE_SUB(UTC_DATE(), INTERVAL ? DAY)
              GROUP BY DATE(created_at) ORDER BY day ASC",
             [$days]
         ));
@@ -140,13 +147,16 @@ final class HistoryController
         Acl::require('history', 'read');
         $format = Http::query('format', 'csv');
         $days = (int) Http::query('days', 30);
+        $client = Scope::clientIps('ia');
 
         $history = Database::all(
             "SELECT ih.*, ia.ip, ia.hostname, s.name AS subnet_name
-             FROM ip_history ih JOIN ip_addresses ia ON ia.id = ih.ip_id JOIN subnets s ON s.id = ia.subnet_id
-             WHERE ih.created_at >= DATE_SUB(UTC_DATE(), INTERVAL ? DAY)
+             FROM ip_history ih
+             JOIN ip_addresses ia ON ia.id = ih.ip_id AND ia.tenant_id = ih.tenant_id
+             JOIN subnets s ON s.id = ia.subnet_id AND s.tenant_id = ia.tenant_id
+             WHERE ih.tenant_id = @tenant AND ih.created_at >= DATE_SUB(UTC_DATE(), INTERVAL ? DAY){$client['sql']}
              ORDER BY ih.created_at DESC",
-            [$days]
+            [$days, ...$client['params']]
         );
 
         if ($format === 'json') {
@@ -170,11 +180,12 @@ final class HistoryController
     public function exportSubnet(string $id): void
     {
         Acl::require('history', 'read');
-        $subnet = Database::get('SELECT * FROM subnets WHERE id = ?', [$id]);
-        if (!$subnet) {
-            Http::error('Subnet not found', 404);
-        }
-        $ips = Database::all('SELECT * FROM ip_addresses WHERE subnet_id = ? ORDER BY INET_ATON(ip)', [$id]);
+        $subnet = Scoped::findOr404('subnets', $id, 'Subnet');
+        $client = Scope::clientIps('ia');
+        $ips = Database::all(
+            'SELECT ia.* FROM ip_addresses ia WHERE ia.tenant_id = @tenant AND ia.subnet_id = ?' . $client['sql'] . ' ORDER BY INET_ATON(ia.ip)',
+            [$subnet['id'], ...$client['params']]
+        );
 
         if (Http::query('format', 'csv') === 'json') {
             Http::send(
@@ -205,11 +216,18 @@ final class HistoryController
     public function exportAll(): void
     {
         Acl::require('history', 'read');
-        $subnets = Database::all('SELECT * FROM subnets ORDER BY name');
-        $allData = array_map(function ($s) {
-            $s['ips'] = Database::all('SELECT * FROM ip_addresses WHERE subnet_id = ? ORDER BY INET_ATON(ip)', [$s['id']]);
+        $subnets = Database::all('SELECT * FROM subnets WHERE tenant_id = @tenant ORDER BY name');
+        $client = Scope::clientIps('ia');
+        $allData = array_map(static function ($s) use ($client) {
+            $s['ips'] = Database::all(
+                'SELECT ia.* FROM ip_addresses ia WHERE ia.tenant_id = @tenant AND ia.subnet_id = ?' . $client['sql'] . ' ORDER BY INET_ATON(ia.ip)',
+                [$s['id'], ...$client['params']]
+            );
             return $s;
         }, $subnets);
+        if (Scope::isClient()) {
+            $allData = array_values(array_filter($allData, static fn ($s) => $s['ips'] !== []));
+        }
 
         if (Http::query('format', 'json') === 'csv') {
             $rows = ['Subnet,CIDR,IP,Hostname,Status,OS,Last Seen,Notes'];
@@ -232,7 +250,7 @@ final class HistoryController
     public function scanDiff(): void
     {
         Acl::require('history', 'read');
-        if (Auth::role() === 'client') {
+        if (Scope::isClient()) {
             Http::error('Access denied', 403);
         }
         $scan1 = Http::query('scan1');
@@ -240,16 +258,16 @@ final class HistoryController
         if (!$scan1 || !$scan2) {
             Http::error('scan1 and scan2 IDs required', 400);
         }
-        $job1 = Database::get('SELECT * FROM scan_jobs WHERE id = ?', [$scan1]);
-        $job2 = Database::get('SELECT * FROM scan_jobs WHERE id = ?', [$scan2]);
+        $job1 = Scoped::find('scan_jobs', $scan1);
+        $job2 = Scoped::find('scan_jobs', $scan2);
         if (!$job1 || !$job2) {
             Http::error('Scan job not found', 404);
         }
 
         $changes = Database::all(
             "SELECT ih.*, ia.ip, ia.hostname FROM ip_history ih
-             JOIN ip_addresses ia ON ia.id = ih.ip_id
-             WHERE ih.created_at BETWEEN ? AND ? ORDER BY ih.created_at ASC",
+             JOIN ip_addresses ia ON ia.id = ih.ip_id AND ia.tenant_id = ih.tenant_id
+             WHERE ih.tenant_id = @tenant AND ih.created_at BETWEEN ? AND ? ORDER BY ih.created_at ASC",
             [$job1['completed_at'] ?? $job1['started_at'], $job2['completed_at'] ?? $job2['started_at']]
         );
 
@@ -265,15 +283,5 @@ final class HistoryController
                 'os_changes' => $filter(fn ($c) => $c['old_os'] && $c['new_os'] && $c['old_os'] !== $c['new_os']),
             ],
         ]);
-    }
-
-    private function assertClientOwnsIp(int $ipId): void
-    {
-        if (!Auth::groupId()) {
-            Http::error('Access denied', 403);
-        }
-        if (!Database::get('SELECT 1 FROM ip_group_members WHERE ip_id = ? AND group_id = ?', [$ipId, Auth::groupId()])) {
-            Http::error('Access denied', 403);
-        }
     }
 }

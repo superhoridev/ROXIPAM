@@ -5,6 +5,7 @@ namespace App\Scanner;
 use App\Support\Audit;
 use App\Support\Database;
 use App\Support\IpUtils;
+use App\Support\Tenant;
 
 final class Scanner
 {
@@ -503,11 +504,11 @@ final class Scanner
     public static function localContext(): array
     {
         return [
-            'customPorts' => Database::all('SELECT port, service, product FROM custom_ports'),
+            'customPorts' => Database::all('SELECT port, service, product FROM custom_ports WHERE tenant_id = @tenant'),
             'previousState' => static function (array $chunk): array {
                 $preScan = [];
                 foreach ($chunk as $ip) {
-                    $rec = Database::get('SELECT id, ip, status, os FROM ip_addresses WHERE ip = ?', [$ip]);
+                    $rec = Database::get('SELECT id, ip, status, os FROM ip_addresses WHERE tenant_id = @tenant AND ip = ?', [$ip]);
                     if ($rec) {
                         $preScan[$rec['ip']] = $rec;
                     }
@@ -741,22 +742,22 @@ final class Scanner
 
         foreach ($chunk as $ip) {
             Database::run(
-                "UPDATE ip_addresses SET status = 'free', open_ports = '[]', latency = NULL, scan_reason = NULL WHERE ip = ? AND status != 'reserved'",
+                "UPDATE ip_addresses SET status = 'free', open_ports = '[]', latency = NULL, scan_reason = NULL WHERE tenant_id = @tenant AND ip = ? AND status != 'reserved'",
                 [$ip]
             );
         }
 
-        $subnets = Database::all('SELECT * FROM subnets');
+        $subnets = Database::all('SELECT * FROM subnets WHERE tenant_id = @tenant');
 
         foreach ($hosts as $host) {
             $subnetId = null;
             if ($isCustomPool && $targetSubnet) {
-                if (Database::get('SELECT id FROM ip_addresses WHERE subnet_id = ? AND ip = ?', [$targetSubnet['id'], $host['ip']])) {
+                if (Database::get('SELECT id FROM ip_addresses WHERE tenant_id = @tenant AND subnet_id = ? AND ip = ?', [$targetSubnet['id'], $host['ip']])) {
                     $subnetId = (int) $targetSubnet['id'];
                 }
             }
             if (!$subnetId) {
-                $any = Database::get('SELECT subnet_id FROM ip_addresses WHERE ip = ?', [$host['ip']]);
+                $any = Database::get('SELECT subnet_id FROM ip_addresses WHERE tenant_id = @tenant AND ip = ?', [$host['ip']]);
                 if ($any) {
                     $subnetId = (int) $any['subnet_id'];
                 }
@@ -773,7 +774,7 @@ final class Scanner
                 continue;
             }
 
-            $existing = Database::get('SELECT * FROM ip_addresses WHERE subnet_id = ? AND ip = ?', [$subnetId, $host['ip']]);
+            $existing = Database::get('SELECT * FROM ip_addresses WHERE tenant_id = @tenant AND subnet_id = ? AND ip = ?', [$subnetId, $host['ip']]);
             if ($existing) {
                 $pre = $preScan[$host['ip']] ?? null;
                 $oldStatus = $pre['status'] ?? $existing['status'];
@@ -798,7 +799,7 @@ final class Scanner
                     $vals[] = $host['os'];
                 }
                 $vals[] = $existing['id'];
-                Database::run('UPDATE ip_addresses SET ' . implode(', ', $sets) . ' WHERE id = ?', $vals);
+                Database::run('UPDATE ip_addresses SET ' . implode(', ', $sets) . ' WHERE id = ? AND tenant_id = @tenant', $vals);
             } else {
                 Database::run(
                     'INSERT INTO ip_addresses (tenant_id, subnet_id, ip, hostname, status, os, last_seen, open_ports, latency, scan_reason) VALUES (@tenant, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
@@ -807,11 +808,11 @@ final class Scanner
             }
 
             if ($host['os'] !== 'unknown') {
-                $ipRec = Database::get('SELECT id FROM ip_addresses WHERE subnet_id = ? AND ip = ?', [$subnetId, $host['ip']]);
+                $ipRec = Database::get('SELECT id FROM ip_addresses WHERE tenant_id = @tenant AND subnet_id = ? AND ip = ?', [$subnetId, $host['ip']]);
                 if ($ipRec) {
-                    $hasTag = Database::get('SELECT 1 FROM tags t JOIN ip_tags it ON t.id = it.tag_id WHERE it.ip_id = ? AND t.name = ?', [$ipRec['id'], $host['os']]);
+                    $hasTag = Database::get('SELECT 1 FROM tags t JOIN ip_tags it ON t.id = it.tag_id AND it.tenant_id = t.tenant_id WHERE t.tenant_id = @tenant AND it.ip_id = ? AND t.name = ?', [$ipRec['id'], $host['os']]);
                     if (!$hasTag) {
-                        $tag = Database::get('SELECT id FROM tags WHERE name = ?', [$host['os']]);
+                        $tag = Database::get('SELECT id FROM tags WHERE tenant_id = @tenant AND name = ?', [$host['os']]);
                         $tagId = $tag['id'] ?? Database::run('INSERT INTO tags (tenant_id, name, color) VALUES (@tenant, ?, ?)', [$host['os'], '#10b981'])->lastInsertRowid;
                         Database::run('INSERT IGNORE INTO ip_tags (tenant_id, ip_id, tag_id) VALUES (@tenant, ?, ?)', [$ipRec['id'], $tagId]);
                     }
@@ -828,23 +829,64 @@ final class Scanner
         $isCustomPool = str_starts_with($target, 'custom:');
 
         if ($isCustomPool) {
-            $targetSubnet = Database::get('SELECT * FROM subnets WHERE cidr = ?', [$target]);
+            $targetSubnet = Database::get('SELECT * FROM subnets WHERE tenant_id = @tenant AND cidr = ?', [$target]);
             if ($targetSubnet) {
                 $targetName = "Pool '{$targetSubnet['name']}'";
-                $targetIps = array_column(Database::all('SELECT ip FROM ip_addresses WHERE subnet_id = ?', [$targetSubnet['id']]), 'ip');
+                $targetIps = array_column(Database::all('SELECT ip FROM ip_addresses WHERE tenant_id = @tenant AND subnet_id = ?', [$targetSubnet['id']]), 'ip');
             }
         } elseif (str_contains($target, '/')) {
-            $targetSubnet = Database::get('SELECT * FROM subnets WHERE cidr = ?', [$target]);
+            $targetSubnet = Database::get('SELECT * FROM subnets WHERE tenant_id = @tenant AND cidr = ?', [$target]);
             if ($targetSubnet) {
                 $targetName = "Subnet '{$targetSubnet['name']}'";
             }
             $targetIps = IpUtils::expandCidr($target);
         } else {
             $targetIps = [$target];
-            $targetSubnet = Database::get('SELECT * FROM subnets WHERE id = (SELECT subnet_id FROM ip_addresses WHERE ip = ? LIMIT 1)', [$target]);
+            $targetSubnet = Database::get('SELECT * FROM subnets s WHERE s.tenant_id = @tenant AND s.id = (SELECT ia.subnet_id FROM ip_addresses ia WHERE ia.tenant_id = @tenant AND ia.ip = ? LIMIT 1)', [$target]);
         }
 
         return ['ips' => $targetIps, 'name' => $targetName, 'subnet' => $targetSubnet, 'isCustomPool' => $isCustomPool];
+    }
+
+    /**
+     * Null when the current tenant may scan $target, else why not. A tenant without scan_any_target
+     * may only scan inside its own subnets: a CIDR within one of them, an IP inside one of them or
+     * listed in one of its custom pools, or one of its custom pools.
+     */
+    public static function targetPolicyError(string $target): ?string
+    {
+        if ((int) Database::scalar('SELECT scan_any_target FROM tenants WHERE id = ?', [Tenant::id()], 0) === 1) {
+            return null;
+        }
+        $subnets = Database::all('SELECT cidr FROM subnets WHERE tenant_id = @tenant');
+        if (str_starts_with($target, 'custom:')) {
+            if (in_array($target, array_column($subnets, 'cidr'), true)) {
+                return null;
+            }
+        } elseif (str_contains($target, '/')) {
+            $t = IpUtils::parseCidr($target);
+            foreach ($subnets as $s) {
+                if (!str_starts_with($s['cidr'], 'custom:') && $t['prefix'] >= IpUtils::parseCidr($s['cidr'])['prefix']
+                    && IpUtils::ipInSubnet(IpUtils::numToIp($t['network']), $s['cidr'])) {
+                    return null;
+                }
+            }
+        } else {
+            foreach ($subnets as $s) {
+                if (IpUtils::ipInSubnet($target, $s['cidr'])) {
+                    return null;
+                }
+            }
+            $inPool = Database::scalar(
+                "SELECT 1 FROM ip_addresses ia JOIN subnets s ON s.id = ia.subnet_id AND s.tenant_id = ia.tenant_id
+                 WHERE ia.tenant_id = @tenant AND ia.ip = ? AND s.cidr LIKE 'custom:%' LIMIT 1",
+                [$target]
+            );
+            if ($inPool) {
+                return null;
+            }
+        }
+        return "Target {$target} is outside your subnets: this account can only scan its own subnets";
     }
 
     public static function customParams(array $job): ?array
@@ -860,7 +902,7 @@ final class Scanner
 
     public static function runScan(int $jobId): void
     {
-        $job = Database::get('SELECT * FROM scan_jobs WHERE id = ?', [$jobId]);
+        $job = Database::get('SELECT * FROM scan_jobs WHERE id = ? AND tenant_id = @tenant', [$jobId]);
         if (!$job) {
             return;
         }
@@ -876,13 +918,13 @@ final class Scanner
 
         if (empty($targetIps)) {
             Database::run(
-                'UPDATE scan_jobs SET status = ?, completed_at = ?, progress = 100, error_message = ?, progress_text = ? WHERE id = ?',
+                'UPDATE scan_jobs SET status = ?, completed_at = ?, progress = 100, error_message = ?, progress_text = ? WHERE id = ? AND tenant_id = @tenant',
                 ['failed', $now, 'Target has no IPs to scan.', 'Scan aborted: No targets available', $jobId]
             );
             return;
         }
 
-        Database::run('UPDATE scan_jobs SET status = ?, started_at = ?, progress_text = ? WHERE id = ?', ['running', $now, "[{$targetName}] Starting scan...", $jobId]);
+        Database::run('UPDATE scan_jobs SET status = ?, started_at = ?, progress_text = ? WHERE id = ? AND tenant_id = @tenant', ['running', $now, "[{$targetName}] Starting scan...", $jobId]);
 
         $chunkSize = (int) env('SCAN_CHUNK_SIZE', 16);
         $chunks = array_chunk($targetIps, max(1, $chunkSize));
@@ -891,7 +933,7 @@ final class Scanner
 
         try {
             foreach ($chunks as $chunk) {
-                $current = Database::get('SELECT status FROM scan_jobs WHERE id = ?', [$jobId]);
+                $current = Database::get('SELECT status FROM scan_jobs WHERE id = ? AND tenant_id = @tenant', [$jobId]);
                 if (!$current || $current['status'] !== 'running') {
                     echo "[Scan {$jobId}] Aborted mid-scan (status changed)\n";
                     break;
@@ -899,27 +941,27 @@ final class Scanner
                 $pct = $totalChunks > 1 ? (int) round(($completed / $totalChunks) * 100) : 0;
                 $text = "[{$targetName}] {$pct}% done";
                 $text .= count($chunk) === 1 ? " (scanning {$chunk[0]})" : " (scanning {$chunk[0]} - " . end($chunk) . ')';
-                Database::run('UPDATE scan_jobs SET progress = ?, progress_text = ? WHERE id = ?', [$pct, $text, $jobId]);
+                Database::run('UPDATE scan_jobs SET progress = ?, progress_text = ? WHERE id = ? AND tenant_id = @tenant', [$pct, $text, $jobId]);
 
                 self::executeChunk($jobId, $chunk, $job['scan_type'], $targetSubnet, $isCustomPool, $customParams);
                 $completed++;
             }
 
-            $final = Database::get('SELECT status FROM scan_jobs WHERE id = ?', [$jobId]);
+            $final = Database::get('SELECT status FROM scan_jobs WHERE id = ? AND tenant_id = @tenant', [$jobId]);
             if ($final && $final['status'] === 'running') {
                 $completedAt = gmdate('Y-m-d H:i:s');
                 $summary = self::buildResultSummary($targetIps, $targetName, $jobId);
                 Database::run(
-                    'UPDATE scan_jobs SET status = ?, completed_at = ?, progress = 100, progress_text = ?, result_summary = ? WHERE id = ?',
+                    'UPDATE scan_jobs SET status = ?, completed_at = ?, progress = 100, progress_text = ?, result_summary = ? WHERE id = ? AND tenant_id = @tenant',
                     ['completed', $completedAt, "[{$targetName}] Scan complete. Checked " . count($targetIps) . ' IPs.', json_encode($summary), $jobId]
                 );
                 if ($targetSubnet && !empty($targetSubnet['id'])) {
-                    Database::run('UPDATE subnets SET last_scan_at = ? WHERE id = ?', [$completedAt, $targetSubnet['id']]);
+                    Database::run('UPDATE subnets SET last_scan_at = ? WHERE id = ? AND tenant_id = @tenant', [$completedAt, $targetSubnet['id']]);
                 }
             }
         } catch (\Throwable $e) {
             echo "[Scan {$jobId}] Fatal error: {$e->getMessage()}\n";
-            Database::run('UPDATE scan_jobs SET status = ?, completed_at = ?, error_message = ? WHERE id = ?', ['failed', gmdate('Y-m-d H:i:s'), $e->getMessage(), $jobId]);
+            Database::run('UPDATE scan_jobs SET status = ?, completed_at = ?, error_message = ? WHERE id = ? AND tenant_id = @tenant', ['failed', gmdate('Y-m-d H:i:s'), $e->getMessage(), $jobId]);
         }
     }
 
@@ -934,7 +976,7 @@ final class Scanner
         }
 
         foreach ($targetIps as $ip) {
-            $rec = Database::get('SELECT id, ip, hostname, status, os, open_ports, latency, scan_reason, last_seen FROM ip_addresses WHERE ip = ?', [$ip]);
+            $rec = Database::get('SELECT id, ip, hostname, status, os, open_ports, latency, scan_reason, last_seen FROM ip_addresses WHERE tenant_id = @tenant AND ip = ?', [$ip]);
             if (!$rec) {
                 continue;
             }

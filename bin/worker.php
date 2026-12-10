@@ -20,6 +20,7 @@ use App\Support\Tenant;
 $poll = max(2, (int) env('WORKER_POLL_SECONDS', 5));
 $stuckTimeoutMin = max(1, (int) env('STUCK_SCAN_TIMEOUT_MIN', 30));
 $canFork = function_exists('pcntl_fork') && function_exists('pcntl_waitpid');
+$once = in_array('--once', array_slice($argv, 1), true);
 
 $children = [];
 
@@ -29,12 +30,13 @@ echo "  poll={$poll}s  stuck_timeout={$stuckTimeoutMin}m  fork=" . ($canFork ? '
 echo "================================================\n";
 
 Setup::cli('worker');
+Tenant::clear();
 
-Database::run(
+Tenant::system(static fn () => Database::run(
     "UPDATE scan_jobs SET status = 'failed', error_message = 'Scan interrupted (worker restarted)', completed_at = UTC_TIMESTAMP() WHERE status = 'running' AND multi_node = 0"
-);
+));
 FanOut::failLocalRunning('Local scan interrupted (worker restarted)');
-Database::run("UPDATE scan_jobs SET status = 'running' WHERE status = 'reconciling' AND multi_node = 1");
+Tenant::system(static fn () => Database::run("UPDATE scan_jobs SET status = 'running' WHERE status = 'reconciling' AND multi_node = 1"));
 $localCapabilities = json_encode(NodeInfo::capabilities(), JSON_UNESCAPED_SLASHES);
 
 $running = true;
@@ -54,7 +56,6 @@ while ($running) {
         break;
     }
     try {
-        Tenant::enterDefault();
         reapChildren($children, $canFork);
         heartbeatLocalNode($localCapabilities);
         recoverStuckScans($stuckTimeoutMin, $children);
@@ -66,6 +67,18 @@ while ($running) {
         \App\Virtualizor\Scheduler::tick($canFork);
     } catch (\Throwable $e) {
         echo '[Worker] Loop error: ' . $e->getMessage() . "\n";
+    }
+    if ($once) {
+        while (!empty($children) && $canFork) {
+            reapChildren($children, $canFork);
+            usleep(200_000);
+        }
+        try {
+            FanOut::finalizeReady();
+        } catch (\Throwable $e) {
+            echo '[Worker] Loop error: ' . $e->getMessage() . "\n";
+        }
+        break;
     }
     sleep($poll);
 }
@@ -91,30 +104,42 @@ function reapChildren(array &$children, bool $canFork): void
 
 function recoverStuckScans(int $timeoutMin, array $children): void
 {
-    $stuck = Database::all("SELECT * FROM scan_jobs WHERE status IN ('pending','running') AND multi_node = 0");
+    $stuck = Tenant::system(static fn () => Database::all("SELECT * FROM scan_jobs WHERE status IN ('pending','running') AND multi_node = 0"));
     foreach ($stuck as $job) {
         $ref = $job['started_at'] ?: $job['created_at'] ?? gmdate('Y-m-d H:i:s');
         $elapsedMin = (time() - strtotime($ref . ' UTC')) / 60;
 
         if ($elapsedMin > $timeoutMin && !in_array((int) $job['id'], $children, true)) {
             echo "[Worker] Recovering stuck scan #{$job['id']} ({$job['target']}), stuck ~" . round($elapsedMin) . "m\n";
-            Database::run(
-                "UPDATE scan_jobs SET status = 'failed', completed_at = UTC_TIMESTAMP(), progress = 100, error_message = ? WHERE id = ?",
+            Tenant::run((int) $job['tenant_id'], static fn () => Database::run(
+                "UPDATE scan_jobs SET status = 'failed', completed_at = UTC_TIMESTAMP(), progress = 100, error_message = ? WHERE id = ? AND tenant_id = @tenant",
                 ['Scan timed out after ' . round($elapsedMin) . ' minutes (auto-recovered)', $job['id']]
-            );
+            ));
         }
     }
 }
 
 function heartbeatLocalNode(string $capabilities): void
 {
-    Database::run(
+    $network = json_encode(NodeInfo::network(), JSON_UNESCAPED_SLASHES);
+    Tenant::system(static fn () => Database::run(
         'UPDATE scanner_nodes SET last_heartbeat_at = UTC_TIMESTAMP(), version = ?, capabilities = ?, network = ?, network_at = UTC_TIMESTAMP() WHERE is_local = 1',
-        [NodeInfo::VERSION, $capabilities, json_encode(NodeInfo::network(), JSON_UNESCAPED_SLASHES)]
-    );
+        [NodeInfo::VERSION, $capabilities, $network]
+    ));
 }
 
 function enqueueAutoScans(): void
+{
+    foreach (Tenant::activeIds() as $tenantId) {
+        try {
+            Tenant::run($tenantId, static fn () => enqueueTenantAutoScans());
+        } catch (\Throwable $e) {
+            echo "[Worker] Auto-scan of tenant #{$tenantId} failed: {$e->getMessage()}\n";
+        }
+    }
+}
+
+function enqueueTenantAutoScans(): void
 {
     $settings = Settings::all();
     if (($settings['auto_scan_enabled'] ?? '') !== 'true') {
@@ -131,7 +156,7 @@ function enqueueAutoScans(): void
     $intervalSec = $hours * 3600;
     $now = time();
 
-    foreach (Database::all('SELECT * FROM subnets') as $subnet) {
+    foreach (Database::all('SELECT * FROM subnets WHERE tenant_id = @tenant') as $subnet) {
         $shouldScan = false;
         if (empty($subnet['last_scan_at'])) {
             $shouldScan = true;
@@ -150,7 +175,7 @@ function enqueueAutoScans(): void
         if (!$shouldScan) {
             continue;
         }
-        $exists = Database::get("SELECT id FROM scan_jobs WHERE target = ? AND status IN ('pending','running','reconciling')", [$subnet['cidr']]);
+        $exists = Database::get("SELECT id FROM scan_jobs WHERE tenant_id = @tenant AND target = ? AND status IN ('pending','running','reconciling')", [$subnet['cidr']]);
         if ($exists) {
             continue;
         }
@@ -188,9 +213,9 @@ function processQueue(array &$children, bool $canFork): void
                 $pid = pcntl_fork();
                 if ($pid === -1) {
                     echo "[Worker] fork() failed; running assignment #{$assignment['id']} inline\n";
-                    FanOut::runLocalAssignment((int) $assignment['id']);
+                    runLocalAssignment($assignment);
                 } elseif ($pid === 0) {
-                    FanOut::runLocalAssignment((int) $assignment['id']);
+                    runLocalAssignment($assignment);
                     exit(0);
                 } else {
                     $children[$pid] = (int) $assignment['job_id'];
@@ -206,10 +231,10 @@ function processQueue(array &$children, bool $canFork): void
             $pid = pcntl_fork();
             if ($pid === -1) {
                 echo "[Worker] fork() failed; running scan #{$job['id']} inline\n";
-                runScanSafely((int) $job['id']);
+                runScanSafely($job);
             } elseif ($pid === 0) {
                 try {
-                    Scanner::runScan((int) $job['id']);
+                    Tenant::run((int) $job['tenant_id'], static fn () => Scanner::runScan((int) $job['id']));
                 } catch (\Throwable $e) {
                     echo "[Worker] child scan #{$job['id']} failed: {$e->getMessage()}\n";
                 }
@@ -221,46 +246,55 @@ function processQueue(array &$children, bool $canFork): void
         }
     } else {
 
-        $running = (int) Database::scalar("SELECT COUNT(*) FROM scan_jobs WHERE status = 'running' AND multi_node = 0", [], 0);
+        $running = (int) Tenant::system(static fn () => Database::scalar("SELECT COUNT(*) FROM scan_jobs WHERE status = 'running' AND multi_node = 0", [], 0));
         if ($running >= $maxConcurrent) {
             return;
         }
         $assignment = FanOut::claimLocal();
         if ($assignment) {
             echo "[Worker] Running local assignment #{$assignment['id']} of multi-node scan #{$assignment['job_id']} synchronously\n";
-            FanOut::runLocalAssignment((int) $assignment['id']);
+            runLocalAssignment($assignment);
             return;
         }
         $job = claimNextPending();
         if ($job) {
             echo "[Worker] Running scan #{$job['id']} ({$job['target']}) synchronously\n";
-            runScanSafely((int) $job['id']);
+            runScanSafely($job);
         }
     }
 }
 
+/** The oldest pending classic scan of any tenant, claimed (first in, first out across tenants); includes tenant_id. */
 function claimNextPending(): ?array
 {
-    $job = Database::get("SELECT * FROM scan_jobs WHERE status = 'pending' AND multi_node = 0 ORDER BY id ASC LIMIT 1");
+    $job = Tenant::system(static fn () => Database::get("SELECT * FROM scan_jobs WHERE status = 'pending' AND multi_node = 0 ORDER BY id ASC LIMIT 1"));
     if (!$job) {
         return null;
     }
-    $claimed = Database::run(
+    $claimed = Tenant::system(static fn () => Database::run(
         "UPDATE scan_jobs SET status = 'running', started_at = UTC_TIMESTAMP() WHERE id = ? AND status = 'pending'",
         [$job['id']]
-    );
+    ));
     return $claimed->changes === 1 ? $job : null;
 }
 
-function runScanSafely(int $jobId): void
+function runLocalAssignment(array $assignment): void
 {
-    try {
-        Scanner::runScan($jobId);
-    } catch (\Throwable $e) {
-        echo "[Worker] scan #{$jobId} failed: {$e->getMessage()}\n";
-        Database::run(
-            "UPDATE scan_jobs SET status = 'failed', completed_at = UTC_TIMESTAMP(), error_message = ? WHERE id = ?",
-            [$e->getMessage(), $jobId]
-        );
-    }
+    Tenant::run((int) $assignment['tenant_id'], static fn () => FanOut::runLocalAssignment((int) $assignment['id']));
+}
+
+function runScanSafely(array $job): void
+{
+    $jobId = (int) $job['id'];
+    Tenant::run((int) $job['tenant_id'], static function () use ($jobId): void {
+        try {
+            Scanner::runScan($jobId);
+        } catch (\Throwable $e) {
+            echo "[Worker] scan #{$jobId} failed: {$e->getMessage()}\n";
+            Database::run(
+                "UPDATE scan_jobs SET status = 'failed', completed_at = UTC_TIMESTAMP(), error_message = ? WHERE id = ? AND tenant_id = @tenant",
+                [$e->getMessage(), $jobId]
+            );
+        }
+    });
 }

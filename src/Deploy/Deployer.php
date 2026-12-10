@@ -5,6 +5,7 @@ namespace App\Deploy;
 use App\Scanner\NodeInfo;
 use App\Support\Audit;
 use App\Support\Database;
+use App\Support\Tenant;
 
 /**
  * Runs one scanner_deploys row to completion. Lives in bin/deploy.php, never in a web request.
@@ -48,10 +49,10 @@ final class Deployer
     /** Fails deploys whose runner never started or died, so a node is never stuck "deploying". Called by the worker. */
     public static function sweepStale(): int
     {
-        $rows = Database::all(
-            "SELECT id, node_id, status, pid, TIMESTAMPDIFF(SECOND, updated_at, UTC_TIMESTAMP()) AS idle
+        $rows = Tenant::system(static fn () => Database::all(
+            "SELECT id, tenant_id, node_id, status, pid, TIMESTAMPDIFF(SECOND, updated_at, UTC_TIMESTAMP()) AS idle
              FROM scanner_deploys WHERE status IN ('pending','running')"
-        );
+        ));
         $failed = 0;
         foreach ($rows as $d) {
             $idle = (int) $d['idle'];
@@ -70,33 +71,35 @@ final class Deployer
             if ($reason === null) {
                 continue;
             }
-            $n = Database::run(
-                "UPDATE scanner_deploys SET status = 'failed', error_code = 'abandoned', error = ?, step = 'Failed', finished_at = UTC_TIMESTAMP(), updated_at = UTC_TIMESTAMP() WHERE id = ? AND status IN ('pending','running')",
-                [$reason, $d['id']]
-            )->changes;
-            if ($n) {
-                Database::run('UPDATE scanner_nodes SET pending_token_hash = NULL WHERE id = ?', [$d['node_id']]);
-                $failed++;
-            }
+            $failed += Tenant::run((int) $d['tenant_id'], static function () use ($d, $reason): int {
+                $n = Database::run(
+                    "UPDATE scanner_deploys SET status = 'failed', error_code = 'abandoned', error = ?, step = 'Failed', finished_at = UTC_TIMESTAMP(), updated_at = UTC_TIMESTAMP() WHERE id = ? AND tenant_id = @tenant AND status IN ('pending','running')",
+                    [$reason, $d['id']]
+                )->changes;
+                if ($n) {
+                    Database::run('UPDATE scanner_nodes SET pending_token_hash = NULL WHERE id = ? AND tenant_id = @tenant', [$d['node_id']]);
+                }
+                return $n ? 1 : 0;
+            });
         }
         return $failed;
     }
 
     public function run(): bool
     {
-        $deploy = Database::get('SELECT * FROM scanner_deploys WHERE id = ?', [$this->deployId]);
+        $deploy = Database::get('SELECT * FROM scanner_deploys WHERE id = ? AND tenant_id = @tenant', [$this->deployId]);
         if (!$deploy || $deploy['status'] !== 'pending') {
             return false;
         }
         $this->deploy = $deploy;
-        $node = Database::get('SELECT * FROM scanner_nodes WHERE id = ? AND deleted_at IS NULL', [$deploy['node_id']]);
+        $node = Database::get('SELECT * FROM scanner_nodes WHERE id = ? AND tenant_id = @tenant AND deleted_at IS NULL', [$deploy['node_id']]);
         if (!$node) {
             $this->finish('failed', 'node_missing', 'The scanner node was removed');
             return false;
         }
         $this->node = $node;
         Database::run(
-            "UPDATE scanner_deploys SET status = 'running', pid = ?, started_at = UTC_TIMESTAMP(), updated_at = UTC_TIMESTAMP() WHERE id = ?",
+            "UPDATE scanner_deploys SET status = 'running', pid = ?, started_at = UTC_TIMESTAMP(), updated_at = UTC_TIMESTAMP() WHERE id = ? AND tenant_id = @tenant",
             [getmypid(), $this->deployId]
         );
 
@@ -114,7 +117,7 @@ final class Deployer
             $this->progress(2, 'Connecting to ' . $target . ($method === 'tailscale' ? ' through tailscale nc' : ''));
             $session = SshSession::connect($method, $host, $port);
             $key = $session->hostKey();
-            Database::run('UPDATE scanner_deploys SET host_key_type = ?, host_key_fingerprint = ? WHERE id = ?', [$key['type'], $key['fingerprint'], $this->deployId]);
+            Database::run('UPDATE scanner_deploys SET host_key_type = ?, host_key_fingerprint = ? WHERE id = ? AND tenant_id = @tenant', [$key['type'], $key['fingerprint'], $this->deployId]);
             $this->line("Host key: {$key['type']} {$key['fingerprint']}");
             if ($this->requireHostKey !== null && !hash_equals($this->requireHostKey, $key['fingerprint'])) {
                 throw new DeployError(
@@ -142,7 +145,7 @@ final class Deployer
             $session->login($user, $this->secrets);
             if ($node['host_key_target'] !== $target || !$node['host_key_fingerprint']) {
                 Database::run(
-                    'UPDATE scanner_nodes SET host_key_target = ?, host_key_type = ?, host_key_fingerprint = ? WHERE id = ?',
+                    'UPDATE scanner_nodes SET host_key_target = ?, host_key_type = ?, host_key_fingerprint = ? WHERE id = ? AND tenant_id = @tenant',
                     [$target, $key['type'], $key['fingerprint'], $node['id']]
                 );
                 $this->line("Pinned host key {$key['fingerprint']} for {$target}");
@@ -150,7 +153,7 @@ final class Deployer
             $privilege = $session->resolvePrivilege($user);
             $this->line('Logged in; running as root via ' . ['root' => 'the root account', 'sudo-nopasswd' => 'passwordless sudo', 'sudo-password' => 'sudo with the password'][$privilege]);
 
-            Database::run('UPDATE scanner_nodes SET pending_token_hash = ? WHERE id = ?', [$tokenHash, $node['id']]);
+            Database::run('UPDATE scanner_nodes SET pending_token_hash = ? WHERE id = ? AND tenant_id = @tenant', [$tokenHash, $node['id']]);
             $privileged = (bool) (int) ($deploy['privileged'] ?? $node['privileged_desired'] ?? 0);
             $this->line('Privileged scans: ' . ($privileged
                 ? 'on (raw-socket nmap through file capabilities, for roxipam-agent only)'
@@ -169,7 +172,7 @@ final class Deployer
             $deadline = time() + self::heartbeatTimeout();
             $connected = false;
             while (time() < $deadline) {
-                $row = Database::get('SELECT token_hash FROM scanner_nodes WHERE id = ?', [$node['id']]);
+                $row = Database::get('SELECT token_hash FROM scanner_nodes WHERE id = ? AND tenant_id = @tenant', [$node['id']]);
                 if ($row && $row['token_hash'] === $tokenHash) {
                     $connected = true;
                     break;
@@ -190,8 +193,8 @@ final class Deployer
                     . 's. Check that the node can reach that Server URL (firewall, DNS, tailnet listener), then deploy again.'
                 );
             }
-            $last = Database::get('SELECT last_ip, version, capabilities FROM scanner_nodes WHERE id = ?', [$node['id']]);
-            $this->line('First heartbeat received from ' . ($last['last_ip'] ?? '?') . ', agent ' . ($last['version'] ?? '?'));
+            $last = Database::get('SELECT last_ip, version, capabilities FROM scanner_nodes WHERE id = ? AND tenant_id = @tenant', [$node['id']]);
+            $this->line(sprintf('First heartbeat received from %s, agent %s', $last['last_ip'] ?? '?', $last['version'] ?? '?'));
             $caps = json_decode((string) ($last['capabilities'] ?? ''), true);
             $reported = is_array($caps) && !empty($caps['privileged']);
             $via = is_array($caps) && is_string($caps['privilege'] ?? null) ? $caps['privilege'] : null;
@@ -219,7 +222,7 @@ final class Deployer
                 }
             }
             $vals[] = $node['id'];
-            Database::run("UPDATE scanner_nodes SET {$sets} WHERE id = ?", $vals);
+            Database::run("UPDATE scanner_nodes SET {$sets} WHERE id = ? AND tenant_id = @tenant", $vals);
             $this->finish('succeeded', null, null, 100, 'Deployed: agent connected');
             Audit::log($deploy['created_by'] ? (int) $deploy['created_by'] : null, $deploy['created_by_name'], 'scanner.deploy', $node['name'], [
                 'deploy_id' => $this->deployId, 'method' => $method, 'target' => $target, 'user' => $user,
@@ -229,7 +232,7 @@ final class Deployer
             return true;
         } catch (\Throwable $e) {
             $reason = $e instanceof DeployError ? $e->reason : 'internal';
-            Database::run('UPDATE scanner_nodes SET pending_token_hash = NULL WHERE id = ? AND pending_token_hash = ?', [$node['id'], $tokenHash]);
+            Database::run('UPDATE scanner_nodes SET pending_token_hash = NULL WHERE id = ? AND tenant_id = @tenant AND pending_token_hash = ?', [$node['id'], $tokenHash]);
             $this->finish('failed', $reason, $this->scrub($e->getMessage()));
             Audit::log($deploy['created_by'] ? (int) $deploy['created_by'] : null, $deploy['created_by_name'], 'scanner.deploy_failed', $node['name'], [
                 'deploy_id' => $this->deployId, 'method' => $method, 'target' => $target, 'user' => $user, 'reason' => $reason,
@@ -288,7 +291,7 @@ final class Deployer
     private function progress(int $percent, string $step): void
     {
         $this->line('== ' . $step);
-        Database::run('UPDATE scanner_deploys SET progress = ?, step = ?, updated_at = UTC_TIMESTAMP() WHERE id = ?', [$percent, mb_substr($this->scrub($step), 0, 191), $this->deployId]);
+        Database::run('UPDATE scanner_deploys SET progress = ?, step = ?, updated_at = UTC_TIMESTAMP() WHERE id = ? AND tenant_id = @tenant', [$percent, mb_substr($this->scrub($step), 0, 191), $this->deployId]);
         $this->flush();
     }
 
@@ -300,7 +303,7 @@ final class Deployer
     private function flush(): void
     {
         $this->lastFlush = microtime(true);
-        Database::run('UPDATE scanner_deploys SET log = ?, updated_at = UTC_TIMESTAMP() WHERE id = ?', [$this->log, $this->deployId]);
+        Database::run('UPDATE scanner_deploys SET log = ?, updated_at = UTC_TIMESTAMP() WHERE id = ? AND tenant_id = @tenant', [$this->log, $this->deployId]);
     }
 
     private function finish(string $status, ?string $reason, ?string $error, ?int $progress = null, ?string $step = null): void
@@ -311,7 +314,7 @@ final class Deployer
             $this->line('== ' . $step);
         }
         Database::run(
-            'UPDATE scanner_deploys SET status = ?, error_code = ?, error = ?, progress = COALESCE(?, progress), step = COALESCE(?, step), log = ?, finished_at = UTC_TIMESTAMP(), updated_at = UTC_TIMESTAMP() WHERE id = ?',
+            'UPDATE scanner_deploys SET status = ?, error_code = ?, error = ?, progress = COALESCE(?, progress), step = COALESCE(?, step), log = ?, finished_at = UTC_TIMESTAMP(), updated_at = UTC_TIMESTAMP() WHERE id = ? AND tenant_id = @tenant',
             [$status, $reason, $error, $progress, $step !== null ? mb_substr($step, 0, 191) : ($status === 'failed' ? 'Failed' : null), $this->log, $this->deployId]
         );
     }

@@ -22,10 +22,13 @@ final class SettingsController
         'notify_group_window_hours', 'notify_dedupe_minutes',
     ];
 
+    /** Tenant secrets: write-only in the API, shown masked to their last 4 characters. */
+    private const SECRETS = ['ripe_atlas_api_key'];
+
     public function index(): void
     {
         Acl::require('settings', 'read');
-        Http::json(self::merged());
+        Http::json(self::visible());
     }
 
     public function update(): void
@@ -58,28 +61,62 @@ final class SettingsController
             }
             $body['notify_dedupe_minutes'] = json_encode((object) $clean);
         }
-        Database::transaction(function () use ($body) {
+        $superAdmin = Auth::isSuperAdmin();
+        foreach (self::SECRETS as $key) {
+            if (array_key_exists($key, $body) && (string) $body[$key] !== '' && (string) $body[$key] === self::mask((string) Settings::get($key, ''))) {
+                unset($body[$key]);
+            }
+        }
+        Database::transaction(function () use ($body, $superAdmin) {
             foreach ($body as $key => $value) {
-                if (in_array($key, self::ALLOWED, true)) {
-                    $value = is_bool($value) ? ($value ? 'true' : 'false') : (string) $value;
-                    SystemSettings::isSystem($key) ? SystemSettings::set($key, $value) : Settings::set($key, $value);
+                if (!in_array($key, self::ALLOWED, true) || (SystemSettings::isSystem($key) && !$superAdmin)) {
+                    continue;
                 }
+                $value = is_bool($value) ? ($value ? 'true' : 'false') : (string) $value;
+                SystemSettings::isSystem($key) ? SystemSettings::set($key, $value) : Settings::set($key, $value);
             }
         });
-        Audit::log(Auth::id(), $_SESSION['username'], 'settings.update', 'Global Settings', $body);
-        Http::json(self::merged());
+        foreach (self::SECRETS as $key) {
+            if (array_key_exists($key, $body)) {
+                $body[$key] = (string) $body[$key] === '' ? '' : '(changed)';
+            }
+        }
+        Audit::log(Auth::id(), Auth::username(), 'settings.update', 'Global Settings', $body);
+        Http::json(self::visible());
     }
 
-    /** The system settings and the current tenant's settings in one object, ordered by key as before the split. */
-    private static function merged(): array
+    /**
+     * The current tenant's declared settings (never branding, sync state or another tenant's keys),
+     * with secrets masked. The install-wide keys this page edits are added for super-admins only,
+     * because they change the box for every tenant.
+     */
+    private static function visible(): array
     {
+        $declared = array_values(array_unique([
+            ...array_keys(Settings::TENANT_DEFAULTS),
+            ...array_filter(self::ALLOWED, static fn (string $k) => !SystemSettings::isSystem($k)),
+        ]));
+        $stored = Settings::all();
+        if (Auth::isSuperAdmin()) {
+            $declared = [...$declared, ...array_keys(SystemSettings::DEFAULTS)];
+            $stored += SystemSettings::all();
+        }
+        sort($declared);
         $out = [];
-        $rows = Database::all(
-            'SELECT `key`, value FROM settings UNION ALL SELECT `key`, value FROM tenant_settings WHERE tenant_id = @tenant ORDER BY `key`'
-        );
-        foreach ($rows as $row) {
-            $out[$row['key']] = $row['value'];
+        foreach ($declared as $key) {
+            if (array_key_exists($key, $stored)) {
+                $out[$key] = in_array($key, self::SECRETS, true) ? self::mask((string) $stored[$key]) : $stored[$key];
+            }
         }
         return $out;
+    }
+
+    /** Bullets plus the last 4 characters, or '' when the secret is not set. */
+    private static function mask(string $secret): string
+    {
+        if ($secret === '') {
+            return '';
+        }
+        return str_repeat('•', 8) . (strlen($secret) > 8 ? substr($secret, -4) : '');
     }
 }
