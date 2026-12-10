@@ -1,0 +1,229 @@
+# Testing
+
+This page lists every check in the repository: what each one proves, what it needs, how long it takes and how to tell when it fails. Run the relevant ones before every pull request (see [Contributing](contributing.md#before-you-open-a-pull-request)).
+
+ROXIPAM has no unit-test framework. Its tests are end-to-end checks: each one builds a real database in a throwaway Docker container, drives the real code (often through the real web app on `php -S`), and asserts on what ends up in the database and in the HTTP answers.
+
+## At a glance
+
+| Check | Proves | Needs | Time* |
+|---|---|---|---|
+| `php tests/tenant-sql-lint.php` | Every SQL statement in the code is tied to the current tenant | PHP, `composer install` | under 1 s |
+| `scripts/check-fresh-install.sh` | A new install starts empty; the first admin creates exactly one tenant and its defaults | Docker, PHP, `composer install` | 7-10 s |
+| `scripts/check-tenancy-migration.sh` | Schema upgrades and downgrades are lossless and repeatable; `schema.sql` matches the migrated schema | same | 22-25 s |
+| `scripts/check-tenancy-migration.sh --scale=live` | The same at production size, with timings | same | about 27 s |
+| `scripts/check-acme-split.sh` | The tenant split runbook works end to end, forwards and backwards | same | about 26 s |
+| `scripts/check-tenant-isolation.sh` | No route, role, daemon or API key can read or change another tenant's data | same | about 60 s |
+| Syntax lint (`php -l`, `node --check`, `bash -n`, `shellcheck`) | Nothing is syntactically broken | PHP, Node.js, ShellCheck | a few seconds |
+
+\*Measured on a 4-core cloud VM with the MariaDB images already pulled. The first run also downloads `mariadb:10.6` and `mariadb:11` (a few hundred MB). Times include starting the database container.
+
+All the scripts in `scripts/` start their own MariaDB container on a random local port with a random root password, and remove it when they exit, even on failure. They never touch your development database or anything your `.env` points at: they pass their own `DB_*` variables, which win over `.env`.
+
+Every check exits with status 0 on success and non-zero on failure, so they work in CI and in `&&` chains.
+
+## Prerequisites for all checks
+
+```bash
+composer install          # every check loads vendor/autoload.php
+docker info >/dev/null    # the scripts in scripts/ need a working Docker
+php -m | grep pdo_mysql   # PHP 8.1+ with pdo_mysql
+```
+
+Run every command from the repository root. The scripts `cd` there themselves, so `scripts/check-fresh-install.sh` also works from elsewhere.
+
+`MARIADB_IMAGE` picks the database image for any of the four scripts, for example `MARIADB_IMAGE=mariadb:11 scripts/check-tenancy-migration.sh`. Defaults: `mariadb:11` for the fresh-install check, `mariadb:10.6` (the version production installs run) for the other three. All four pass on both.
+
+## SQL lint
+
+```bash
+php tests/tenant-sql-lint.php
+php tests/tenant-sql-lint.php --stats    # also prints counts per file
+```
+
+**What it proves.** Every SQL statement written in PHP under `src/`, `bin/`, `public/` and `database/` passes the same rule that the [tenant guard](tenant-guard.md) enforces at run time: each tenant table it touches is anchored to `@tenant`, and each `INSERT` into a tenant table names `tenant_id`. It reads the source code only, so it catches a bad query even on a code path no test exercises.
+
+**Prerequisites.** PHP and `composer install`. No database.
+
+**Time.** Under a second.
+
+**Success:**
+
+```text
+751 SQL statements checked in 118 files, 0 unanchored.
+```
+
+**Failure** lists each offending statement with its file and line, then exits 1:
+
+```text
+src/Controllers/WidgetController.php:42 unscoped widgets: SELECT * FROM widgets WHERE id = ?
+1 SQL statements checked in 119 files, 1 unanchored.
+```
+
+How to fix each kind of message is explained in [Tenant guard](tenant-guard.md#the-rule-and-how-to-satisfy-it).
+
+## Fresh-install check
+
+```bash
+scripts/check-fresh-install.sh
+MARIADB_IMAGE=mariadb:10.6 scripts/check-fresh-install.sh
+```
+
+Runs `tests/fresh-install-check.php` against a new, empty MariaDB.
+
+**What it proves.**
+
+1. `php database/migrate.php` on an empty database creates the schema and nothing else: every table is empty apart from the install-wide settings and the schema version. No leftover sample data, users or tenants.
+2. Creating the first admin (what `/setup` does) adds exactly one default tenant, one super-admin, that tenant's default settings, tags and sensitive-port rules, and the `local` scanner node. Running `migrate.php` again changes nothing.
+3. The same holds for the installer's way of doing it: `migrate.php --schema-only`, then `bin/create-admin.php` with the password on stdin, then `migrate.php`.
+4. The real `/setup` form (through `php -S`) refuses an empty organisation name, uses the name entered for the tenant, signs the admin in, and locks itself afterwards.
+
+**Time.** 7-10 seconds.
+
+**Success** ends with:
+
+```text
+PASS: fresh install holds no data (only the system settings and the schema version); the first admin, from /setup or install.sh, adds exactly one default tenant ...
+```
+
+**Failure** prints a table of row counts with `FAIL` next to each wrong table, or a line naming what differs (for example `expected one active default tenant ...`), and exits 1. You can also run `php tests/fresh-install-check.php` directly with `DB_*` pointing at a server where `DB_DATABASE` is missing or empty; it refuses to touch a database that already has tables.
+
+## Tenancy migration check
+
+```bash
+scripts/check-tenancy-migration.sh
+scripts/check-tenancy-migration.sh --scale=live
+MARIADB_IMAGE=mariadb:11 scripts/check-tenancy-migration.sh
+```
+
+Loads `tests/fixtures/v1-sample.sql`, a synthetic database at schema version 1 (before tenants), then runs `tests/tenancy-migration-check.php`. Extra arguments are passed on to the PHP check.
+
+**What it proves.** It snapshots every table (`SHOW CREATE TABLE`, row count, and a checksum of every row) and then runs `php database/migrate.php` through the whole version history:
+
+| Step | Expectation |
+|---|---|
+| up (1 -> 3) | Row counts and all original columns unchanged; every row now belongs to the one default tenant; settings split into install-wide keys and per-tenant `tenant_settings` |
+| re-run | Nothing changes at all |
+| `--down 2` | Only version 3 (shared scanner nodes) is removed; going up again equals the first up |
+| `--down 1` | Refused while another tenant owns rows; otherwise every table is identical to the original version 1 database |
+| up again | Identical to the first up |
+
+It also checks that a fresh install from `database/schema.sql` ends with exactly the same columns, keys and foreign keys as the migrated database, and that the `schema.sql` of every older commit in git history upgrades to that same structure. This is the check that catches "I changed `schema.sql` but forgot the migration step" (or the other way round). See [Migrations](migrations.md).
+
+`--scale=live` first grows the fixture to the size of a busy production install (about 60,000 ping history rows and 1,633 scan jobs with 27 MB of result summaries) and reports how long each migration took. Use it when your change touches big tables.
+
+**Time.** 22-25 seconds; about 27 seconds with `--scale=live`.
+
+**Success** ends with a line like:
+
+```text
+PASS: v1 -> v3 -> re-run -> v2 -> v3 -> v1 -> v3 on MariaDB 10.6.28-MariaDB-ubu2204
+```
+
+**Failure** prints `FAIL <what>` lines as it goes (for example a table whose checksum changed, or a key present in `schema.sql` but not in the migrated database), then `FAIL: N check(s) failed`, and exits 1.
+
+## Tenant split check
+
+```bash
+scripts/check-acme-split.sh
+```
+
+Runs `tests/acme-split-check.php`, which rehearses the tenant split runbook (`docs/acme-split.md` with its plan `docs/acme-split.plan.json`) on the synthetic fixture. The fixture has no real data, so the check maps the plan's names onto the fixture's stand-ins first.
+
+**What it proves.**
+
+1. `bin/tenant.php apply-plan` stops on conflicts it cannot resolve by itself (for example a Virtualizor `.env` slot without `VIRTUALIZOR_n_TENANT`); `--dry-run` prints exact counts and changes nothing; applying works; a second apply is a no-op.
+2. Row totals are unchanged apart from the new tenant's defaults, every moved row keeps its id and content and only changes `tenant_id`, and everything else stays where it was.
+3. `apply-plan --reverse` restores every row exactly, and the plan applies cleanly again afterwards.
+4. With the app running (`php -S`, guard enforcing): logins per host, the client role's narrowing, super-admin switching, a multi-node scan through the agent API, a classic scan, ping, notifications, exposure and a Virtualizor sync against the stub all land in the right tenant, and nothing raises `TenantScopeError`.
+
+**Time.** About 26 seconds.
+
+**Success** ends with `N checks, 0 failed.` **Failure** prints `FAIL <what>` lines and ends with a non-zero failed count.
+
+## Tenant isolation suite
+
+```bash
+scripts/check-tenant-isolation.sh
+```
+
+Runs `tests/tenant-isolation.php`, the most important check for anything that touches routes, queries or daemons.
+
+**What it proves.** It builds two tenants that deliberately look alike (the same CIDR, the same IPs, the same group, tag and role names), starts the app with the tenant guard enforcing, then:
+
+- calls **every route in `src/routes.php`** as every tenant-A role (`admin`, `operator`, `viewer`, `client`), both with a session and with an API key, using tenant B's ids, and checks that no answer is a 5xx, no answer contains tenant B's marker text, every route given B's ids answers 403 or 404 (400/409/422 when the id travels in the request body), and a checksum of every tenant-B row is unchanged after every write;
+- fails if a route has no entry in its case table, so **a new route without an isolation case fails the run** (see [Tenant guard](tenant-guard.md#5-register-the-route-in-the-isolation-suite));
+- runs a classic scan, a multi-node scan with an agent, the ping monitor and a Virtualizor sync in tenant A with the stubs, and checks that only A changes;
+- checks the agent API (node A's token cannot claim or post B's work), shared nodes (B's scans on A's shared node land in B), notification grouping per tenant, host-based tenant selection, wrong-domain logins, session and API-key behaviour across hosts, super-admin switching, suspended tenants, and every platform (super-admin) endpoint;
+- proves that an unscoped statement really raises `TenantScopeError`, and that the guard log has no unexpected errors.
+
+**Time.** About 60 seconds (about 1,700 HTTP requests and 5,000 checks).
+
+**Success** ends with:
+
+```text
+5191 checks, 0 failed.
+```
+
+One `TenantScopeError: unscoped subnets at tests/tenant-isolation.php:...` line in the output is expected: it is the check that the guard fires.
+
+**Failure** prints `FAIL <what>` lines (for example `FAIL the classic scan left tenant B unchanged: ...` followed by the rows that differ) and ends with a non-zero failed count. The `php -S` server log is written to the system temp directory as `roxipam-isolation-server-<pid>.log`; look there for the PHP error behind a 500.
+
+It refuses to run with `TENANT_GUARD=log` and refuses to touch a database that already has tables. `ISOLATION_PORT` fixes the port of the app server if the random one clashes.
+
+## Syntax lint
+
+No build step means a typo only shows up when that file is loaded. These catch it first.
+
+```bash
+# PHP: every file outside vendor/ (about 3 s)
+find . -path ./vendor -prune -o -name '*.php' -print0 | xargs -0 -n1 php -l | grep -v '^No syntax errors'
+
+# The PHP stubs have no .php extension
+php -l tests/stubs/nmap && php -l tests/stubs/ping
+
+# Page scripts (about 1 s)
+for f in public/assets/*.js public/assets/pages/*.js; do node --check "$f" || echo "FAIL $f"; done
+
+# Shell scripts: syntax only
+for f in install.sh bin/provision-domain.sh scripts/*.sh; do bash -n "$f" || echo "FAIL $f"; done
+
+# Shell scripts: ShellCheck (about 2 s)
+shellcheck install.sh scripts/*.sh bin/provision-domain.sh
+```
+
+Each prints nothing (or only the PHP "No syntax errors" lines, filtered out above) when everything is fine. A failure names the file and line.
+
+ShellCheck is clean on `install.sh` and `scripts/*.sh`. On `bin/provision-domain.sh` it currently reports two SC2046 warnings (an unquoted `$(email_args)`, which splits into several certbot arguments on purpose) and two SC2015 notes. Do not add new findings; if a finding is intended, add a `# shellcheck disable=SCxxxx` line with a short reason.
+
+Do not run `bash -n` or ShellCheck on `tests/stubs/nmap` and `tests/stubs/ping`: they are PHP scripts.
+
+## Which checks to run
+
+| You changed | Run at least |
+|---|---|
+| Any SQL, a controller, a daemon | Tenant SQL lint, tenant isolation suite |
+| A route in `src/routes.php` | Tenant isolation suite (and add the case) |
+| `database/schema.sql`, `Migrator`, `TenancyMigration` | Fresh-install check, tenancy migration check (also `--scale=live` for big tables), tenant isolation suite |
+| `bin/tenant.php`, `TenantMover` | Tenant split check, tenant isolation suite |
+| `install.sh`, `bin/create-admin.php`, setup pages | Fresh-install check, `bash -n` and ShellCheck |
+| Only `public/assets/*.js` | `node --check`, then try the page in a browser |
+| Only docs | Nothing, but check your links |
+
+When in doubt, run all of them: together they take about three minutes.
+
+```bash
+php tests/tenant-sql-lint.php \
+  && scripts/check-fresh-install.sh \
+  && scripts/check-tenancy-migration.sh \
+  && scripts/check-acme-split.sh \
+  && scripts/check-tenant-isolation.sh
+```
+
+## Troubleshooting the checks
+
+- **`MariaDB did not become ready`**: the container did not start within about three minutes. The script prints the last 30 lines of its log. Usually Docker is out of disk space or memory.
+- **`Cannot connect to the Docker daemon`**: Docker is not running, or your user is not in the `docker` group.
+- **`Class "..." not found` or `vendor/autoload.php` missing**: run `composer install`.
+- **`could not find driver`**: PHP has no `pdo_mysql`; install `php8.3-mysql` (or your version's package).
+- **Leftover containers after a killed run** (`kill -9`, closed terminal): `docker ps -a --filter name=roxipam- ` and remove them with `docker rm -f`.

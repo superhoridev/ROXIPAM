@@ -1,0 +1,66 @@
+# Users, roles and permissions
+
+Invite your team, give each person the right amount of access, and give customers a view of just their own addresses.
+
+## Users
+
+Administration → **Users** (needs `users` read to see, write to change; admins by default).
+
+![The Users page](../assets/users.png)
+
+- **Add User:** a username, a password (at least 6 characters), a **role**, and optionally a **group** (used for client accounts, below).
+- **Edit:** change the role or group, or set a **New Password** for someone who forgot theirs.
+- **Delete:** removes the account. The last admin of a tenant and the last super-admin on the install cannot be deleted.
+- Users belong to the tenant you are in. To add someone to another tenant, a super-admin switches to it first (see [Tenants](tenants.md)).
+
+Passkeys, two-factor codes and password managers are covered in [Account security](account-security.md).
+
+## Roles
+
+Every user has one role. The four built-in roles:
+
+| Role | Meant for | In short |
+|---|---|---|
+| **admin** | owners of the tenant | Everything, including users, permissions, branding and settings. Cannot be restricted. |
+| **operator** | the people doing the network work | Manage subnets, IPs, scans, groups, tags, exposure; scan on several nodes. No users, API keys, branding, settings or Virtualizor. |
+| **viewer** | read-only colleagues, auditors | Look at subnets, IPs, scans, history, scanners and exposure. Change nothing. |
+| **client** | your customers | See **only the addresses of their group**, and edit hostnames and notes on them. |
+
+The full default matrix is in the [permissions reference](../reference/permissions.md).
+
+### The client role
+
+A client user is tied to one **group** (Groups page). They get a reduced dashboard, IP pages and notifications that only show the addresses in that group, and they can edit only the hostname and notes of those addresses. The rest of the sidebar is hidden. Because that narrowing exists only for IP addresses, a client can only be given IP permissions: saving any other permission for the client role is refused.
+
+## Permissions
+
+Administration → **Permissions** (admins only) shows a grid of resources × roles with three levels each:
+
+- **Read:** view it.
+- **Write:** create, edit, delete.
+- **Execute:** run actions: scans, traceroutes, Virtualizor SSO and sync, node deploys.
+
+Resources: subnets, IP addresses, scans, groups, tags, history, audit log, ping monitor, network tools, custom ports, Virtualizor, settings, branding, users, API keys, scanner nodes, exposure.
+
+![The Permissions page](../assets/permissions.png)
+
+- The **admin** role always has full access; it is locked in the page and refused by the server.
+- Change any tick for **operator**, **viewer** and **client** and press **Save**. Changes apply immediately, no restart.
+- **New Role** creates a custom role with everything off; set its permissions and save. A custom role cannot be deleted while users have it.
+- Permissions are per tenant: each organisation can tune its own.
+
+> **Known gap:** the Users page and the users API currently only offer the four built-in roles, so a custom role cannot be given to anyone yet. Until that is fixed, adjust the built-in operator, viewer and client roles instead.
+
+Enforcement happens on the server for every API call. Hiding a menu item is cosmetic; the API check is the real boundary.
+
+## API keys
+
+An API key lets a script act as you without your password. Send it in the `X-Api-Key` header. Keys are personal, belong to your own tenant, have your permissions, and are shown **once** when created (only a SHA-256 hash is stored). There is no page for keys yet; create, list and delete them through the API (`POST /api/apikeys` with `{"name": "..."}` while signed in, `GET /api/apikeys`, `DELETE /api/apikeys/{id}`). See [API reference → Authentication](../reference/api.md).
+
+## Super-admins
+
+A super-admin is a user with platform rights across every tenant. See [Tenants and super-admins](tenants.md#super-admins).
+
+## For developers
+
+Roles and grants live in the `roles` and `role_permissions` tables, per tenant. Until a tenant has rows there, the built-in defaults in `src/Support/Acl.php` apply, so nothing breaks on an upgrade. Use `Acl::require('<resource>', '<action>')` at the top of every controller action; see [Tenant guard](../developers/tenant-guard.md) for the rest of the checklist.

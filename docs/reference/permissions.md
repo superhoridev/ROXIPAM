@@ -1,0 +1,112 @@
+# Permissions reference
+
+This page lists every permission ROXIPAM checks, what each built-in role can do out of the box, and how the client role, super-admins and custom roles work.
+
+ROXIPAM uses role-based access control (ACL): every user has one **role** in their tenant, and each role has a yes/no switch for three **actions** on each **resource**:
+
+- **Read (R)**: see it.
+- **Write (W)**: create, change, delete.
+- **Execute (X)**: run something (a scan, a traceroute, a deploy, a Virtualizor sync).
+
+An admin edits the switches on the **Permissions** page (Administration menu). Changes apply to the next request, no restart. Every API call checks them on the server, so hiding a menu item is not the security boundary; the API check is. The guide [Users, roles and ACL](../guides/users-roles-acl.md) walks through it with screenshots. Permissions are stored per tenant: each tenant has its own matrix.
+
+## Built-in roles
+
+| Role | Meant for |
+|---|---|
+| `admin` | Full control of the tenant. Always has every permission; it cannot be edited (the UI locks it and the API refuses). |
+| `operator` | Day-to-day network staff: manage subnets and IPs, run scans, but no users, keys, branding, settings or Virtualizor. |
+| `viewer` | Read-only staff. |
+| `client` | A customer who should only see the IPs in one group (for example their own VPS addresses). |
+
+## Default grants
+
+`R`, `W`, `X` = read, write, execute allowed; `-` = not allowed. These are the defaults before anyone edits the matrix.
+
+| Resource | Label in UI | admin | operator | viewer | client |
+|---|---|---|---|---|---|
+| `subnets` | Subnets | RWX | RWX | R-- | --- |
+| `ips` | IP Addresses | RWX | RWX | R-- | R-- |
+| `scans` | Scans | RWX | RWX | R-- | --- |
+| `groups` | Groups | RWX | RWX | --- | --- |
+| `tags` | Tags | RWX | RWX | --- | --- |
+| `history` | History | RWX | RWX | R-- | --- |
+| `audit` | Audit Log | RWX | RWX | --- | --- |
+| `ping` | Ping Monitor | RWX | RWX | R-- | --- |
+| `tools` | Network Tools | RWX | RWX | R-- | --- |
+| `ports` | Custom Ports | RWX | RWX | --- | --- |
+| `virtualizor` | Virtualizor | RWX | --- | --- | --- |
+| `settings` | Settings | RWX | --- | --- | --- |
+| `branding` | Branding | RWX | --- | --- | --- |
+| `users` | Users | RWX | --- | --- | --- |
+| `apikeys` | API Keys | RWX | --- | --- | --- |
+| `scanners` | Scanner Nodes | RWX | R-X | R-- | --- |
+| `exposure` | Exposure | RWX | RWX | R-- | --- |
+
+A new tenant starts with these defaults too. Saved changes override them per role, resource and action.
+
+## What each permission unlocks
+
+Actions not listed for a resource are not checked anywhere, so switching them on or off has no effect (for example `scans` write, `tools` read).
+
+| Resource | Read | Write | Execute |
+|---|---|---|---|
+| `subnets` | Subnets pages and list, a subnet's scanning setup | Create, edit, delete subnets and pools; choose the nodes automatic scans use | - |
+| `ips` | IP lists and IP detail | Add, edit, bulk-edit, import, delete IPs | - |
+| `scans` | Scan page, scan list and results | - | Start scans, live progress stream, see custom nmap parameters and raw nmap output |
+| `groups` | Groups pages | Create, edit, delete groups and their members | - |
+| `tags` | Tags page, tags on an IP | Create and delete tags, tag IPs | - |
+| `history` | History page, IP history, scan diff, CSV/JSON exports | - | - |
+| `audit` | Audit log, stats, export | - | - |
+| `ping` | Ping targets and ping history | Add and remove ping targets | - |
+| `tools` | - | - | Traceroute (`mtr`) |
+| `ports` | Custom port labels | Add and delete custom port labels | - |
+| `virtualizor` | Virtualizor page, servers, VPS, links | Add/edit/delete UI servers, sync settings, resolve orphans | Sync now, test a server, single sign-on into a VPS |
+| `settings` | Settings page (tenant settings) | Change tenant settings | - |
+| `branding` | Branding page, the tenant's domain list | Change branding, logos, colours | - |
+| `users` | Users page | Create, edit, delete users | - |
+| `apikeys` | API key list | Create and revoke API keys | - |
+| `scanners` | Scanners page, deploy history, multi-node comparison (with `scans` read) | Add, edit, rotate, revoke, remove nodes; re-trust host keys; forget saved credentials | Scans on more than the `local` node, deploy over SSH, view deploy logs |
+| `exposure` | Exposure page, IP badge, dashboard tile | Acknowledge/accept/reopen findings, edit policy, set perspective overrides | - |
+
+A few things are not on the matrix at all:
+
+| Needs | What |
+|---|---|
+| Role `admin` | Permissions page and ACL API (`/api/acl*`), resetting another user's password |
+| Super-admin | Tenants, domain mapping and provisioning, the nginx config generator, sharing scanner nodes, install-wide system settings, promoting super-admins |
+| Any logged-in non-client | Dashboard, alerts and notifications |
+
+Full per-endpoint detail is in the [API reference](api.md).
+
+## The client role
+
+A client user is linked to one IP **group** (set on the Users page). On top of the tenant boundary every query already has, a client only ever sees the IPs that are members of that group:
+
+- It gets its own client dashboard (`/api/dashboard/client`) instead of the normal one; the normal dashboard, alerts and notifications are refused (403).
+- It can see its IPs and edit their **hostname and notes**, even without `ips` write. Other IP fields stay read-only.
+- A client without a group sees nothing.
+
+Because the group narrowing only exists for IP addresses, the client role can be granted **`ips` permissions only**. Saving any other grant for `client` is refused with an error, and a stored one is ignored. (The code also lists `dashboard` and `notifications` as client-narrowed areas, but those are not ACL resources and cannot be switched on the matrix.)
+
+## Super-admin
+
+Super-admin is a flag on a user, not a role. A super-admin:
+
+- acts as `admin` (every permission) in whichever tenant they are working in: the one they switched to in the UI (or with `X-Tenant` on an API key), else the tenant of the domain they are on, else their own;
+- can log in on any tenant's domain (normal users only on their own tenant's domains);
+- can use the platform pages: Tenants, Domains, Super-admins, System settings.
+
+The first admin created at `/setup`, by the installer or by `bin/create-admin.php` is a super-admin. Promote or demote others on the **Super-admins** page or with `php bin/tenant.php super-admin add|remove <username>`. The last super-admin cannot be removed, and only a super-admin can edit, reset or delete a super-admin's account. See [Tenants](../guides/tenants.md).
+
+## Custom roles
+
+On the Permissions page, **New Role** creates a custom role in the tenant. Its name is derived from the label (lower-case, non-alphanumerics become `_`, max 64 characters). It starts with **every permission off**; tick what it needs and save. A custom role cannot be deleted while users have it.
+
+Limitation in the current code: the Users page and the users API only accept the four built-in roles (`admin`, `operator`, `viewer`, `client`), so there is currently no supported way to assign a custom role to a user.
+
+## Advanced
+
+- The defaults live in `src/Support/Acl.php` (`defaults()`); saved changes are rows in `role_permissions` (`tenant_id, role, resource, action, allowed`), custom roles in `roles`.
+- API keys carry the permissions of the user who created them, evaluated on every request.
+- Adding a new resource: see [Tenant guard and adding routes](../developers/tenant-guard.md).

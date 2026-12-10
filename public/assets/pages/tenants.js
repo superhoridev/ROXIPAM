@@ -50,8 +50,8 @@
           <button class="btn btn-sm btn-ghost" data-rename="${t.id}" title="Rename"><i class="fa-solid fa-pen"></i><span class="hide-d"> Rename</span></button>
           <button class="btn btn-sm btn-ghost" data-move-from="${t.id}" title="Move subnets out of this tenant"><i class="fa-solid fa-right-left"></i><span class="hide-d"> Move</span></button>
           ${t.is_default ? '' : (suspended
-            ? `<button class="btn btn-sm btn-ghost" data-resume="${t.id}"><i class="fa-solid fa-play"></i> Resume</button>`
-            : `<button class="btn btn-sm btn-danger" data-suspend="${t.id}"><i class="fa-solid fa-pause"></i> Suspend</button>`)}
+            ? `<button class="btn btn-sm btn-ghost" data-resume="${t.id}" title="Resume"><i class="fa-solid fa-play"></i><span class="hide-d"> Resume</span></button>`
+            : `<button class="btn btn-sm btn-danger" data-suspend="${t.id}" title="Suspend"><i class="fa-solid fa-pause"></i><span class="hide-d"> Suspend</span></button>`)}
         </div></td>
       </tr>`;
     }).join('');
@@ -97,7 +97,7 @@
 
   g('tn-new').onclick = () => {
     const m = Modal.open('New tenant', `
-      <div class="field"><label>Name <span class="req">*</span></label><input class="input" id="nt-name" maxlength="191" placeholder="Acme Hostings"></div>
+      <div class="field"><label>Name <span class="req">*</span></label><input class="input" id="nt-name" maxlength="191" placeholder="Acme Hosting"></div>
       <div class="field"><label>Slug</label><input class="input mono" id="nt-slug" maxlength="64" placeholder="acme"><small>Lowercase letters, digits and dashes. Used by bin/tenant.php and X-Tenant.</small></div>
       <div class="field"><label>First domain</label><input class="input mono" id="nt-domain" placeholder="ipam.example.com"><small>Optional. Visitors on it land in this tenant. More on the Domains page.</small></div>
       <div class="field"><label class="check-opt"><input type="checkbox" id="nt-any"> May scan any target</label><small>Off: scans stay inside the tenant's own subnets and pools.</small></div>

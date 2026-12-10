@@ -1,0 +1,219 @@
+# Migrations
+
+This page explains how ROXIPAM keeps its database schema up to date by itself, and what you must do when you change the schema: where the change goes, how to make it reversible, and how to prove it works.
+
+If you are upgrading an install rather than writing code, see [Upgrading](../operations/upgrading.md) instead.
+
+## Automatic setup on boot
+
+ROXIPAM sets up and maintains its own database. There is no import step and, in normal operation, no manual migration step.
+
+- **The database.** If the database named in `DB_DATABASE` does not exist and the database user may create it, it is created (`utf8mb4`, `utf8mb4_unicode_ci`). If the user may not, or the login is refused, every page shows a setup page with the exact SQL to run as the MySQL root user (`CREATE DATABASE`, `CREATE USER`, `GRANT`), and API routes answer `503` with the same SQL in JSON. The password is never shown.
+- **The schema version.** The code carries a schema version, `App\Support\Migrator::VERSION` (currently **4**). The database stores the version it was last migrated to in the `schema_meta` table (row `name = 'version'`). A missing table counts as version 0.
+- **Who migrates.** When the stored version is missing or lower than the code's, the first web request, or `bin/worker.php` or `bin/ping-monitor.php` starting up, runs the same idempotent steps as `php database/migrate.php` (listed [below](#what-a-migration-run-does)). When the version is current, this costs one small query per request.
+- **Only one at a time.** A MySQL named lock (`GET_LOCK`) makes sure exactly one process migrates. The others wait up to **10 seconds** (web requests) or **5 minutes** (daemons and `migrate.php`). A web request still waiting after that gets a `503` "upgrading" page, or JSON on `/api/*`, with a `Retry-After: 5` header. A daemon that gives up exits with status 1 and is restarted by systemd or Docker. Once a process gets the lock it checks the version again, so the processes that waited do not migrate a second time.
+- **The log.** Every run is written to `storage/logs/schema.log`, one timestamped line per step:
+
+  ```text
+  [2026-12-10 09:32:23] ping-monitor pid 21579: migrating schema v3 -> v4
+  [2026-12-10 09:32:23]   → Applying schema...
+  [2026-12-10 09:32:23]     schema OK (39 statements applied)
+  [2026-12-10 09:32:23]   ✓ Migration complete (schema version 4).
+  [2026-12-10 09:32:23] ping-monitor pid 21579: migration done in 0.17s
+  ```
+
+  A failed run logs `migration FAILED: <error>`. The web page then says "Database setup failed" and points at this log; run `php database/migrate.php` on the server to see the error directly.
+- **The first admin.** Migrations never create a user. Until an admin or super-admin exists, pages redirect to `/setup` and API calls answer `503`. `/setup` (or `bin/create-admin.php`, which the installer uses) creates the default tenant, its defaults and the first admin in one transaction. See [First login](../getting-started/first-login.md).
+- **Daemons and new code.** On every loop the worker and the ping monitor compare the `VERSION` in `src/Support/Migrator.php` *on disk* (`Migrator::diskVersion()`) with the version they were started with. When a deploy brings a newer one, they stop taking new work (the worker lets its running scans finish) and exit cleanly with status 0:
+
+  ```text
+  [Worker] Deployed code is at schema v5 (this process runs v4); finishing running scans, then exiting for a restart
+  ```
+
+  systemd (`Restart=always` in the units the installer writes) or Docker (`restart: unless-stopped`) starts them again on the new code, which migrates if nobody has yet. If you run the daemons by hand in development, start them again yourself.
+- **Fresh installs start empty.** A new install holds no data at all until the first admin exists: every table is empty apart from the install-wide settings and the schema version. `scripts/check-fresh-install.sh` proves it (see [Testing](testing.md#fresh-install-check)).
+- **Coming from the Node.js version?** Its SQLite database cannot be loaded by this release. The SQLite importer (`database/import_sqlite.php`) was removed after commit `6c07d1f`: check out that commit (or an earlier one), import with it as its README describes, then update to the current release, whose automatic setup upgrades the imported database.
+
+## Schema versions so far
+
+| Version | What it added | Code | Reversed by |
+|---|---|---|---|
+| 1 | The original single-organisation schema | `database/schema.sql` at the time | (no earlier version) |
+| 2 | Tenants: `tenants`, `tenant_settings`, `tenant_id` and composite `(tenant_id, parent_id)` foreign keys on every data table, per-tenant unique keys; all existing rows moved into one default tenant | `App\Support\TenancyMigration` | `--down 1` |
+| 3 | Shared scanner nodes: `scanner_nodes.is_shared` | `Migrator::COLUMNS` | `--down 2` |
+
+Smaller column and index additions listed in `Migrator::COLUMNS` and `Migrator::INDEXES` have no version number of their own: every run applies whichever are missing (see below).
+
+## `database/schema.sql` and the Migrator
+
+There are two descriptions of the schema, and they must always agree:
+
+- **`database/schema.sql`** is the complete, current schema, written as `CREATE TABLE IF NOT EXISTS ...`. A fresh install is built from it.
+- **`App\Support\Migrator`** (with `TenancyMigration` and `Virtualizor\Migration`) contains the steps that bring an *older* database to the same shape.
+
+`scripts/check-tenancy-migration.sh` compares the two: a database built fresh from `schema.sql` must have exactly the same columns, keys and foreign keys as one migrated up from version 1, and the `schema.sql` of every older commit in git history must upgrade to that same shape. So when you change one, you change the other.
+
+### What a migration run does
+
+`Migrator::run()` always runs every step, inside `Tenant::system()` (the tenant guard is off for the whole run). Each step checks `INFORMATION_SCHEMA` before it acts, so a run that is interrupted or repeated picks up where it stopped and a second run changes nothing:
+
+1. **Apply `schema.sql`.** Every statement is executed. Existing tables are left alone (`IF NOT EXISTS`); tables the database lacks are created. If a new table has a foreign key to a table that still has an older shape (no `tenant_id` yet, for example), that foreign key is left out and added in step 5. "Already exists", "Duplicate column", "Duplicate key name" and "Multiple primary key" errors are ignored.
+2. **Add missing columns** from `Migrator::COLUMNS` (`[table, column, definition]`), and drop the ones in `DROPPED_COLUMNS`.
+3. **Add missing indexes** from `Migrator::INDEXES`.
+4. **`TenancyMigration::up()`**: the version 2 conversion (a no-op once done).
+5. **Add the deferred foreign keys** from step 1.
+6. **Data backfills**: notification groups (`Notifications::backfill()`), Virtualizor server ids (`Virtualizor\Migration::apply()`).
+7. **Seeds** (skipped with `--schema-only`): missing install-wide settings (`SystemSettings::DEFAULTS`, `INSERT IGNORE`), and for each tenant its missing default settings, tags and sensitive-port rules, plus the `local` scanner node for the default tenant.
+8. **Stamp** `schema_meta.version = Migrator::VERSION`. Only a complete run with seeds stamps the version.
+
+### Where a change goes
+
+| Change | `database/schema.sql` | Migrator | Bump `VERSION` |
+|---|---|---|---|
+| New table | Add the `CREATE TABLE IF NOT EXISTS` | Nothing (step 1 creates it) | Yes |
+| New column | Add it to the table | Add `[table, column, definition]` to `COLUMNS` | Yes |
+| Drop a column | Remove it | Add `[table, column]` to `DROPPED_COLUMNS` | Yes |
+| New index | Add it to the table | Add `[table, name, definition]` to `INDEXES` | Yes |
+| Change a column type, rename, move data | Change it | A new idempotent step in `Migrator::apply()` that checks `INFORMATION_SCHEMA` first | Yes |
+| New default setting | No | `SystemSettings::DEFAULTS` or `Settings::TENANT_DEFAULTS` | Yes, so existing installs seed it |
+
+**Bump `Migrator::VERSION` with every change to `database/schema.sql` or to the migration code.** Existing installs only migrate when their stored version is lower than the code's; without the bump they never pick your change up. Keep the line exactly `public const VERSION = N;`, because `Migrator::diskVersion()` reads it with a regular expression.
+
+New tenant tables also need everything on the [tenant guard checklist](tenant-guard.md#checklist): `tenant_id`, composite foreign keys, an entry in `TenantGuard::TABLES`.
+
+## Running migrations by hand
+
+```bash
+php database/migrate.php                # create the database if allowed, migrate, seed
+php database/migrate.php --schema-only  # migrate without seeding; the version is not stamped
+php database/migrate.php --down 3       # reverse version 4 (sign-in factors)
+php database/migrate.php --down 2       # reverse version 3 (shared scanner nodes)
+php database/migrate.php --down 1       # reverse to version 1 (also undoes version 2)
+php database/migrate.php --help
+```
+
+It takes the same lock as the app (waiting up to 5 minutes), prints every step, and exits 0 on success and 1 on failure. It is safe to re-run. The installer runs it during upgrades before it restarts the services; see [CLI reference](../reference/cli.md).
+
+## Going back down: `--down N`
+
+A downgrade takes the schema back to version `N` so that an older release can run on it. It is meant for a bad upgrade, not for everyday use.
+
+How to use it:
+
+1. Stop the web server, the worker and the ping monitor. Anything still running new code would migrate straight back up.
+2. Take a backup ([Backups](../operations/backups.md)).
+3. Run `php database/migrate.php --down N`.
+4. Check out a release of schema version `N` **right away**, before anything serves a request.
+
+What exists today:
+
+- **`--down 3`** removes version 4 (sign-in factors): every authenticator-app enrolment, recovery code and passkey, and the sign-in throttle. Users sign in with a password only.
+- **`--down 2`** removes version 3. Every shared node is unshared first, which fails other tenants' queued or running scans on it, then `scanner_nodes.is_shared` is dropped and the version is stamped 2.
+- **`--down 1`** also removes version 2 (tenants). It **refuses** while any tenant other than the default owns a row (`TenancyMigration::assertReversible()`), because there would be nowhere to put that data. Move or delete the other tenants first (`bin/tenant.php`).
+
+Rules for writing a down step:
+
+- **Restore exactly the old shape.** After `up` then `down`, `SHOW CREATE TABLE` and a checksum of every row must equal the database before `up`. The tenancy migration check tests exactly this.
+- **Refuse rather than lose data.** If the old schema cannot hold what is there now, stop with a clear message before changing anything.
+- **Undo newest first.** `Migrator::down()` peels versions off one at a time, from the newest down to the target, stamping each version as it goes, so an interrupted downgrade can be resumed.
+- **Be idempotent.** Check `INFORMATION_SCHEMA` (`Database::tableExists()`, `columnExists()`) before each step, like `up` does.
+- **Run under the lock and in system context.** `Setup::migrateDownCli()` takes the schema lock, and `Migrator::down()` wraps everything in `Tenant::system()`; put your step inside it.
+- **Extend the accepted targets.** `Migrator::down()` refuses targets it does not know. When you add version 4, `--down 3` must become valid.
+
+## Locks
+
+| Lock | Held by | Wait |
+|---|---|---|
+| `roxipam:schema:<hash>` | Web upgrades, daemon start-up upgrades, `migrate.php`, `migrate.php --down` | 10 s web, 300 s CLI and daemons |
+| `roxipam:setup:<hash>` | Creating the first admin | 10 s |
+
+`<hash>` is the first 24 hex characters of the SHA-1 of `DB_HOST/DB_DATABASE`, so two installs sharing one MariaDB server do not block each other. Named locks belong to a connection and are released automatically if the process dies.
+
+## Proving a migration works
+
+The [tenancy migration check](testing.md#tenancy-migration-check) is the test for schema work:
+
+```bash
+scripts/check-tenancy-migration.sh                 # MariaDB 10.6, about 25 s
+MARIADB_IMAGE=mariadb:11 scripts/check-tenancy-migration.sh
+scripts/check-tenancy-migration.sh --scale=live    # production-sized data, with timings
+```
+
+It loads a synthetic version 1 database (`tests/fixtures/v1-sample.sql`) and runs up, re-run, `--down 2`, up, a refused `--down 1`, `--down 1`, up, comparing structure and row checksums at every step, then compares a fresh `schema.sql` install with the migrated database. Run the [fresh-install check](testing.md#fresh-install-check) too, and the [tenant isolation suite](testing.md#tenant-isolation-suite) if you added a tenant table.
+
+Use `--scale=live` when your change touches large tables (`ping_history`, `scan_jobs`, `ip_history`, `audit_log`): the web request that happens to run the upgrade holds every other request for up to 10 seconds, so a slow `ALTER TABLE` turns into 503 pages. The current migrations take under two seconds at that size.
+
+## Worked example: a contacts table
+
+This continues the example from [Tenant guard](tenant-guard.md#worked-example-contacts-on-an-ip-address), which adds a table of contact people per IP address. Version 3 becomes version 4.
+
+**1. `database/schema.sql`**: add the `CREATE TABLE IF NOT EXISTS ip_contacts (...)` with its composite foreign key to `ip_addresses(tenant_id, id)`.
+
+**2. `src/Support/Migrator.php`**: bump the version.
+
+```php
+public const VERSION = 4;
+```
+
+Nothing else is needed for `up`: step 1 of every run creates missing tables.
+
+**3. The down step.** Without one, the tenancy migration check fails, because `--down 1` cannot remove the tenant keys while the new table's foreign key still uses them:
+
+```text
+  FAIL down exited with 1
+  FAIL down vs original v1: unexpected table ip_contacts
+  FAIL down vs original v1: unexpected table tenants
+```
+
+So `Migrator::down()` learns to reverse version 4 first, and to accept `--down 3`:
+
+```php
+if ($target < 1 || $target > 3) {
+    throw new RuntimeException("Only --down 3, --down 2 or --down 1 is supported (schema version {$target} requested)");
+}
+Tenant::system(static function () use ($say, $target): void {
+    if ($target === 1 && Database::tableExists('tenants')) {
+        TenancyMigration::assertReversible($say);
+    }
+    if (Database::tableExists('ip_contacts')) {
+        $say('→ Reversing schema version 4 (IP contacts)...');
+        Database::exec('DROP TABLE ip_contacts');
+        $say('  dropped table ip_contacts');
+        self::stamp(3);
+        $say('✓ Schema is at version 3.');
+    }
+    if ($target === 3) {
+        $say('Check out a release of schema version 3 now.');
+        return;
+    }
+    // ... the existing version 3 and version 2 steps follow unchanged
+```
+
+Note the order: the refusal check for `--down 1` still runs before anything is dropped. Also update the `--help` text in `database/migrate.php` and the check's description if the steps change.
+
+**4. Run the checks.**
+
+```text
+$ scripts/check-tenancy-migration.sh
+     |   added foreign key ip_contacts.fk_contact_ip_t
+     | ✓ Migration complete (schema version 4).
+     | → Reversing schema version 4 (IP contacts)...
+     |   dropped table ip_contacts
+PASS: v1 -> v3 -> re-run -> v2 -> v3 -> v1 -> v3 on MariaDB 10.6.28-MariaDB-ubu2204
+```
+
+(The "added foreign key" line is step 5 at work: when upgrading from version 1, `ip_addresses` has no `(tenant_id, id)` key yet when the new table is created, so its foreign key is added after the tenancy conversion. The `PASS` line's version labels are fixed text in the check.)
+
+`scripts/check-fresh-install.sh` and `scripts/check-tenant-isolation.sh` pass as well.
+
+## Checklist for a schema change
+
+- [ ] `database/schema.sql` updated (the fresh-install shape).
+- [ ] Matching Migrator step (`COLUMNS`, `DROPPED_COLUMNS`, `INDEXES`, or an idempotent step in `apply()`), unless it is a new table.
+- [ ] `Migrator::VERSION` bumped, line format unchanged.
+- [ ] Down step in `Migrator::down()` that restores the previous version exactly (or refuses), and the new `--down` target accepted.
+- [ ] New tenant table: `tenant_id`, composite foreign keys, `TenantGuard::TABLES` ([Tenant guard](tenant-guard.md#checklist)).
+- [ ] `scripts/check-tenancy-migration.sh` passes on `mariadb:10.6` and `mariadb:11`; `--scale=live` for big tables.
+- [ ] `scripts/check-fresh-install.sh` passes.
+- [ ] `scripts/check-tenant-isolation.sh` passes if routes or tenant tables changed.
+- [ ] Upgrade notes for operators if the migration is slow or the downgrade loses something ([Upgrading](../operations/upgrading.md)).

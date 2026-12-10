@@ -31,6 +31,7 @@ $nav = [
     ['id' => 'history', 'label' => 'History', 'icon' => 'fa-clock-rotate-left', 'href' => '/history', 'show' => !$isClient && $can('history')],
     ['id' => 'alerts', 'label' => 'Alerts', 'icon' => 'fa-bell', 'href' => '/alerts', 'show' => !$isClient],
     ['id' => 'settings', 'label' => 'Settings', 'icon' => 'fa-gear', 'href' => '/settings', 'show' => $can('settings')],
+    ['id' => 'help', 'label' => 'Help', 'icon' => 'fa-circle-question', 'href' => '/help', 'show' => true],
 ];
 $adminNav = [
     ['id' => 'users', 'label' => 'Users', 'icon' => 'fa-users', 'href' => '/users', 'show' => $can('users')],

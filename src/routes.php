@@ -240,6 +240,10 @@ $router->get('/tenants', 'FrontendController@tenants');
 $router->get('/domains', 'FrontendController@domains');
 $router->get('/super-admins', 'FrontendController@superAdmins');
 $router->get('/system', 'FrontendController@system');
+$router->get('/help', 'FrontendController@help');
+$router->get('/help/search-index.json', 'HelpController@searchIndex');
+$router->get('/help/assets/(.+)', 'HelpController@asset');
+$router->get('/help/(.+)', 'FrontendController@help');
 
 $router->set404(function () {
     $path = parse_url($_SERVER['REQUEST_URI'] ?? '/', PHP_URL_PATH) ?: '/';

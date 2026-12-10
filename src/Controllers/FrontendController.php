@@ -4,6 +4,7 @@ namespace App\Controllers;
 
 use App\Support\Auth;
 use App\Support\Branding;
+use App\Support\Docs;
 use App\Support\Csrf;
 use App\Support\Login;
 use App\Support\Passkeys;
@@ -12,7 +13,7 @@ use App\Support\Throttle;
 
 final class FrontendController
 {
-    private function shell(string $view, string $title, string $activeNav, ?string $script): void
+    private function shell(string $view, string $title, string $activeNav, ?string $script, array $data = []): void
     {
         if (!Auth::check()) {
             header('Location: /login');
@@ -23,7 +24,7 @@ final class FrontendController
         $payload = Branding::publicPayload();
         $payload['title'] = $title . ' - ' . $branding['site_name'];
 
-        $content = render('app/' . $view, []);
+        $content = render('app/' . $view, $data);
         echo render('app/layout', [
             'pageTitle' => $title,
             'activeNav' => $activeNav,
@@ -207,4 +208,30 @@ final class FrontendController
     public function domains(): void { $this->requireSuperAdmin(); $this->shell('domains', 'Domains', 'domains', 'domains'); }
     public function superAdmins(): void { $this->requireSuperAdmin(); $this->shell('super-admins', 'Super-admins', 'super-admins', 'super-admins'); }
     public function system(): void { $this->requireSuperAdmin(); $this->shell('system', 'System Settings', 'system', 'system'); }
+
+    public function help(string $path = ''): void
+    {
+        if (!Auth::check()) {
+            header('Location: /login');
+            exit;
+        }
+        $path = trim($path, '/');
+        if (preg_match('#^([A-Za-z0-9_/-]*)\.md$#', $path, $m)) {
+            $slug = preg_replace('#(^|/)index$#', '', $m[1]);
+            header('Location: ' . Docs::url(trim((string) $slug, '/')), true, 301);
+            exit;
+        }
+        $docs = Docs::make();
+        $page = $docs->resolve($path);
+        $nav = $docs->nav();
+        $doc = $page !== null ? $docs->render($page) : null;
+        if ($doc === null) {
+            http_response_code(404);
+        }
+        $this->shell('help', $doc !== null ? $doc['title'] : 'Help', 'help', 'help', [
+            'docNav'  => $nav,
+            'docPage' => $page,
+            'doc'     => $doc,
+        ]);
+    }
 }

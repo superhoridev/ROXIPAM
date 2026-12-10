@@ -1,0 +1,136 @@
+# Troubleshooting
+
+Fixes for the problems people hit most, where the logs are, and the emergency switch for tenant-guard errors. Start with [Where to look](#where-to-look) if your problem is not listed.
+
+## Where to look
+
+| What | Command or file |
+|---|---|
+| Scan worker | `journalctl -u ipam-worker -f` (Docker: `docker compose logs -f worker`) |
+| Ping monitor | `journalctl -u ipam-ping-monitor -f` |
+| Web app errors | the PHP-FPM log (`/var/log/php8.3-fpm.log`) and nginx's `/var/log/nginx/ipam.app-error.log` |
+| Database upgrades | `storage/logs/schema.log` in the install folder |
+| Tenant guard | `storage/logs/tenant-guard.log` |
+| A scanner node | on the node: `journalctl -u roxipam-agent -f`; in the app: the Scanners page (Transport, Version, errors) |
+| A node deploy | the deploy dialog's log (Scanners → Deploy) |
+| Who did what | Administration → Audit Log |
+
+Check that the services run:
+
+```bash
+systemctl status ipam-worker ipam-ping-monitor php8.3-fpm nginx mariadb
+```
+
+For more detail in error responses while debugging, set `APP_DEBUG=true` in `.env` and restart PHP-FPM. Turn it off again afterwards.
+
+## Installing and signing in
+
+**Every page shows a setup page with SQL on it.** The app could not create its database (the database user lacks the right). Run the SQL it shows as the MySQL root user (`sudo mysql`), then reload. The password is never shown on that page.
+
+**"The database is being upgraded; retry in a few seconds" / 503.** Another process is migrating the schema after an update. Wait; it normally takes seconds. If it lasts, look at `storage/logs/schema.log` and run `sudo -u www-data php database/migrate.php` to see the error.
+
+**"Invalid credentials" with the right password.** You are probably on another tenant's address: users can only sign in at their own tenant's domains (or, for the default tenant, the server's IP). Try your tenant's domain. See [Tenants](../guides/tenants.md).
+
+**"Too many attempts. Try again in N minute(s)."** Five wrong passwords for one username from one address, or 30 from one address for any usernames, within 15 minutes pause sign-in there for 15 minutes; other addresses are not affected. Two-factor codes and passkeys have their own limits (5 per user and address, 20 per address). See [Account security](../guides/account-security.md).
+
+**"This organisation is suspended."** A super-admin suspended your tenant (Platform → Tenants → Resume).
+
+**Lost the only admin password.** See [First login → Locked out](../getting-started/first-login.md#locked-out).
+
+## Scans
+
+### Scans stay *Pending*
+
+Scans are run by the worker service, not the web page.
+
+1. `systemctl status ipam-worker`. If it is not running: `sudo systemctl enable --now ipam-worker` and read `journalctl -u ipam-worker`.
+2. Docker with the worker on the host network: it cannot reach the database as `db`; see [Docker Compose](docker-compose.md#scanning-your-lan-from-a-container).
+3. The worker runs a limited number of scans at once (3 by default, Platform → System). Others wait their turn.
+4. A multi-node scan waits for every node. Offline nodes time out after `STUCK_SCAN_TIMEOUT_MIN` (30 minutes).
+
+### "No scanner available: ask an administrator to share a node"
+
+This tenant has no usable scanner node (its `local` node is missing or was moved). A super-admin can share a node with every tenant (see [Shared nodes](../guides/scanner-nodes.md#shared-nodes-several-tenants)).
+
+### "Target ... is outside your subnets"
+
+The tenant may only scan its own subnets and pools. Add the range as a subnet first, or have a super-admin turn on **May scan any target** for the tenant.
+
+### "You are not root" / custom scans fail
+
+The custom scan uses a raw-socket option (SYN/ACK/FIN/Null/Xmas, OS detection, ICMP or TCP ping discovery). Give the worker those rights: [Privileged scans](manual-install.md#privileged-scans-syn-os-detection-icmp-ping). On a remote node, use the node's **Privileged scans** switch.
+
+### "nmap exited with code 127" on every scan
+
+The worker's systemd unit gives nmap fewer capabilities than nmap's file capabilities need. `CapabilityBoundingSet` must include every capability set on nmap (`CAP_NET_RAW CAP_NET_ADMIN CAP_NET_BIND_SERVICE`).
+
+### "sudo: unable to change to root gid" / "error initializing audit plugin sudoers_audit"
+
+You use sudo mode (`NMAP_SUDO=true`) but the worker unit still has `AmbientCapabilities`, which forces `NoNewPrivileges`. Remove the `AmbientCapabilities` and `CapabilityBoundingSet` lines, `daemon-reload` and restart the worker.
+
+### Automatic scans do not run
+
+Both **Enable automatic scans** and an **Auto-scan Interval** other than *Disabled* must be set (Settings → Automation). The daily time is in UTC.
+
+### Everything shows Free after a scan, but hosts are up
+
+The server cannot reach the range (routing, firewall), or the hosts drop everything from it. Try a Traceroute from an IP's page, scan from a [scanner node](../guides/scanner-nodes.md) in another place, or enable RIPE Atlas for a third opinion.
+
+## Scanner nodes
+
+**Node stays offline.** On the node: `systemctl status roxipam-agent` and `journalctl -u roxipam-agent -n 50`. Common causes: the node cannot reach its Server URL (test with `curl -I <url>/login` from the node), a firewall, a wrong or rotated token (redeploy), or five bad tokens from its IP locked it out for 15 minutes.
+
+**"Cannot reach <url>" in red under Transport.** The node tried a new Server URL and it did not answer. It keeps using the old one and retries every ten minutes. Fix the URL or the listener (for a tailnet URL, the [tailnet listener](../guides/scanner-nodes.md#server-url-and-private-transport-tailnet)).
+
+**Deploy fails with `host_key_changed`.** The node's SSH host key differs from the pinned one. If you reinstalled the node, press **Re-trust** and deploy again. If you did not, find out why before trusting it.
+
+**Deploy fails with `tailscale_policy`.** The tailnet policy does not let the main server SSH to the node with action `accept`. The error says what to add.
+
+**Deploy dies halfway.** PHP-FPM was restarted during the deploy (this kills it), or the script ran past `DEPLOY_SCRIPT_TIMEOUT`. Deploy again.
+
+**Version column shows an update error.** The self-update failed and the old version keeps running; it retries after an hour. Details in the node's journal. A redeploy always works.
+
+## Ping monitor and alerts
+
+**No ping alerts.** Check Settings → Ping Monitor is enabled for the tenant, the IP's Ping Monitor switch is on, and `systemctl status ipam-ping-monitor`.
+
+## Branding and domains
+
+**Logo or favicon does not change.** Your nginx config serves `/logo.png` or `/favicon.ico` as static files. Remove that alias; those paths must go through PHP. Then hard-refresh the browser.
+
+**Wrong branding or tenant on a domain.** The real `Host` header is not reaching PHP. Keep `fastcgi_param HTTP_HOST $host;` (nginx) or `ProxyPreserveHost On` (Apache proxies).
+
+**Provision fails to get a certificate.** DNS must already point at this server and port 80 must be reachable. The domain still works over HTTP; press Provision again once DNS has propagated.
+
+## Virtualizor
+
+**Test or sync fails.** Check the API key's IP restriction includes this server, that the key has the `vs` permission, and that port 4085 is reachable. For a self-signed panel certificate set `VIRTUALIZOR_VERIFY_TLS=false`. **Incomplete** means the page cap was hit (raise `VIRTUALIZOR_MAX_PAGES`). See [Virtualizor](../guides/virtualizor.md#troubleshooting).
+
+## Tenant guard errors
+
+ROXIPAM checks every database statement for the current tenant before it runs (see [Tenant guard](../developers/tenant-guard.md)). If a statement is not tied to a tenant, it is refused with a `TenantScopeError`: the request fails with HTTP 500, and the error is written to the PHP error log and to `storage/logs/tenant-guard.log`:
+
+```text
+[2026-12-10 05:54:12] TenantScopeError: unscoped subnets at src/Controllers/ExampleController.php:42: SELECT * FROM subnets WHERE id = ?
+```
+
+That is a bug in ROXIPAM (or in a local change). Please report it with that line.
+
+### The emergency switch: `TENANT_GUARD=log`
+
+If such an error blocks something you need right now, you can switch the guard from refusing to only logging:
+
+```bash
+echo 'TENANT_GUARD=log' | sudo tee -a /var/www/ipam/.env    # check the file ends with a newline first: tail -c1 .env | xxd
+sudo systemctl restart php8.3-fpm ipam-worker ipam-ping-monitor
+```
+
+In `log` mode the statements run as before, and each distinct statement is written **once** to `storage/logs/tenant-guard.log`:
+
+```text
+[2026-12-10 05:54:12] src/Controllers/ExampleController.php:42 unscoped subnets: SELECT * FROM subnets WHERE id = ?
+```
+
+(Each statement is logged once per call site; delete `storage/cache/tenant-guard/` to log them again.)
+
+This weakens the protection between tenants, so treat it as temporary: report the logged lines, update to a fixed release, then remove the line from `.env` (or set `TENANT_GUARD=enforce`) and restart the same three services.

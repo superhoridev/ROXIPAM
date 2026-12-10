@@ -759,12 +759,15 @@ $cases = [
     'GET /setup' => [['GET', '/setup', null, 'any']],
     'POST /setup' => [['POST', '/setup', ['__form' => ['username' => 'intruder', 'password' => 'long-enough-1', 'password_confirm' => 'long-enough-1']], 'any']],
 ];
-foreach (['/login', '/', '/subnets', '/scan', '/groups', '/history', '/alerts', '/settings', '/users', '/permissions', '/tags', '/audit', '/virtualizor', '/branding', '/scanners', '/exposure', '/tenants', '/domains', '/super-admins', '/system', '/security'] as $page) {
+foreach (['/login', '/', '/subnets', '/scan', '/groups', '/history', '/alerts', '/settings', '/users', '/permissions', '/tags', '/audit', '/virtualizor', '/branding', '/scanners', '/exposure', '/tenants', '/domains', '/super-admins', '/system', '/security', '/help'] as $page) {
     $cases["GET {$page}"] = [['GET', $page, null, 'any']];
 }
 $cases['GET /subnets/detail'] = [['GET', "/subnets/detail?id={$b['subnet']}", null, 'any']];
 $cases['GET /groups/detail'] = [['GET', "/groups/detail?id={$b['group']}", null, 'any']];
 $cases['GET /ip/detail'] = [['GET', "/ip/detail?id={$b['ips'][1]}", null, 'any']];
+$cases['GET /help/(.+)'] = [['GET', '/help/getting-started/install', null, 'any'], ['GET', '/help/..%2f..%2f.env', null, 'any'], ['GET', '/help/guides/tenants.md', null, 'any']];
+$cases['GET /help/search-index.json'] = [['GET', '/help/search-index.json', null, 'any']];
+$cases['GET /help/assets/(.+)'] = [['GET', '/help/assets/..%2f..%2f..%2f.env', null, 'any'], ['GET', '/help/assets/missing.png', null, 'any']];
 
 $routes = [];
 preg_match_all("/\\\$router->(get|post|put|delete)\\('([^']+)'/", (string) file_get_contents($root . '/src/routes.php'), $rm, PREG_SET_ORDER);

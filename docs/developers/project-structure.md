@@ -1,0 +1,158 @@
+# Project structure
+
+This page is a map of the repository: every directory and the important files in it, with one line on what each is for. Use it to find where something lives before you change it. How the parts work together is in [Architecture](architecture.md).
+
+The repository root is also the deployable root: `composer.json` autoloads the `App\` namespace from `src/`, and `public/` is the only directory the web server serves.
+
+## Tree
+
+```text
+roxipam/
+├── public/                         the web root: the only directory served to browsers
+│   ├── index.php                   front controller: bootstrap, session, headers, static files, setup, tenant, router
+│   ├── .htaccess                   Apache: send every request that is not a file to index.php
+│   ├── assets/
+│   │   ├── app.css                 the app's styles (brand colours, layout, components)
+│   │   ├── app.js                  shared browser code: API helper, toasts, modals, search, notifications bell, tenant switcher, sidebar
+│   │   ├── brand/                  default logo.png, logo.gif and favicon.ico
+│   │   ├── pages/                  one script per page (dashboard.js, subnets.js, scan.js, exposure.js, help.js, ...)
+│   │   └── vendor/mermaid/         pinned Mermaid build for diagrams in /help
+│   └── uploads/branding/           logos and favicons uploaded on the Branding page (not in git)
+├── src/                            PHP code, namespace App\
+│   ├── routes.php                  the route table: every URL, mapped to Controller@method
+│   ├── Controllers/                one class per area of the API and UI
+│   │   ├── AgentController.php     /api/agent/*: what scanner agents call (heartbeat, claim, progress, results, bundle)
+│   │   ├── FrontendController.php  renders the HTML pages, including /help
+│   │   ├── HelpController.php      /help search index and documentation images
+│   │   ├── PlatformController.php  super-admin: domains, users, super-admins, install-wide settings
+│   │   ├── TenantController.php    super-admin: tenants, switching, suspend/resume, moves, platform audit
+│   │   ├── ScannerController.php   scanner node admin (tokens, sharing, allowed subnets)
+│   │   ├── ScannerDeployController.php  SSH deploys of scanner nodes
+│   │   ├── SetupController.php     the /setup first-admin page
+│   │   └── ...                     Acl, ApiKey, Audit, Auth, Branding, Dashboard, Exposure, Group, History, Ip,
+│   │                               Notification, Ping, Port, Scan, Search, Settings, Subnet, Tag, Tool, User, Virtualizor
+│   ├── Support/                    shared plumbing
+│   │   ├── Database.php            PDO wrapper; runs TenantGuard on every statement
+│   │   ├── Tenant.php              the current tenant and @tenant; run(), system(), boot()
+│   │   ├── TenantGuard.php         refuses SQL not tied to the current tenant; the list of tenant tables
+│   │   ├── Scoped.php              find / findOr404 / exists by id inside the current tenant
+│   │   ├── Scope.php               the client role's narrowing to its group's IPs
+│   │   ├── Auth.php                sessions, API keys, roles, super-admins, which tenant a request acts in
+│   │   ├── Acl.php                 role permissions (resource x read/write/execute)
+│   │   ├── Setup.php               automatic database creation and schema upgrade, the first admin
+│   │   ├── Migrator.php            schema version and migration steps (up and --down)
+│   │   ├── TenancyMigration.php    schema version 2: adds tenants to an older database, and reverses it
+│   │   ├── TenantMover.php         moves users, nodes, groups, subnets between tenants (bin/tenant.php)
+│   │   ├── Tenants.php             creating and seeding tenants
+│   │   ├── Settings.php            per-tenant settings (tenant_settings)
+│   │   ├── SystemSettings.php      install-wide settings (settings)
+│   │   ├── Branding.php            names, colours, logos, per-domain branding
+│   │   ├── Notifications.php       notifications and their grouping
+│   │   ├── Audit.php               audit log entries and the notify() shortcut
+│   │   ├── Docs.php                renders docs/*.md for /help (path checks, link rewriting, cache, nav, search)
+│   │   ├── Provisioner.php         one-click domain provisioning (nginx + certbot through bin/provision-domain.sh)
+│   │   ├── Http.php                JSON responses, input, headers, client IP
+│   │   ├── IpUtils.php             IPv4 and CIDR helpers
+│   │   ├── RateLimiter.php         login and agent-auth lockouts
+│   │   ├── helpers.php             env(), base_path(), render(), e()
+│   │   └── ...                     RunResult, SetupError, TenantScopeError
+│   ├── Scanner/                    scanning
+│   │   ├── Scanner.php             one scan: nmap, TCP and ping checks, scoring, saving results
+│   │   ├── FanOut.php              multi-node scans: assignments, claims, timeouts, reconciliation
+│   │   ├── Consensus.php           deciding per IP when nodes disagree
+│   │   ├── Exposure.php            inside-versus-outside findings
+│   │   ├── ExposurePolicy.php      which ports must not be public (exposure_rules)
+│   │   ├── Perspective.php         is a node inside or outside a target
+│   │   ├── PerspectiveMap.php      perspectives of all nodes for one scan target
+│   │   ├── Nodes.php               which nodes a tenant may use (own and shared)
+│   │   ├── NodeInfo.php            the local machine's capabilities and network
+│   │   ├── AutoScan.php            which nodes run a subnet's scheduled scan
+│   │   ├── ScanProfile.php         custom scan options
+│   │   ├── UdpScanner.php          UDP game-server probes
+│   │   └── RipeAtlas.php           optional external checks through RIPE Atlas
+│   ├── Deploy/                     installing the agent on a node over SSH
+│   │   ├── Launcher.php            starts bin/deploy.php detached
+│   │   ├── Deployer.php            runs one deploy
+│   │   ├── SshSession.php          SSH connection (phpseclib), including through Tailscale
+│   │   ├── RemoteScript.php        the script run on the node
+│   │   ├── Credentials.php         optional encrypted credentials for redeploys
+│   │   ├── ServerUrl.php           the URL a node uses to reach this server
+│   │   ├── Tailnet.php             this server's tailnet identity
+│   │   └── DeployError.php
+│   ├── Virtualizor/                Virtualizor integration
+│   │   ├── Client.php              Admin API transport
+│   │   ├── Parser.php              normalising API answers
+│   │   ├── Sync.php                linking VPS records to IP addresses
+│   │   ├── Scheduler.php           when each tenant's sync runs (called by the worker)
+│   │   ├── Servers.php             the server list (.env slots and UI-added servers)
+│   │   └── Migration.php           its part of the schema upgrade
+│   └── views/
+│       ├── app/                    page shell (layout.php), login, and one view per page
+│       └── setup/                  admin.php (the /setup form), status.php (database problems, upgrading)
+├── bin/                            command-line programs
+│   ├── worker.php                  scan worker daemon (--once for one pass)
+│   ├── ping-monitor.php            ping monitor daemon (--once for one pass)
+│   ├── agent.php                   scanner node agent (runs on other hosts; no database, no Composer)
+│   ├── deploy.php                  runs one scanner node deploy (started by the web app)
+│   ├── create-admin.php            creates or resets an admin; password on stdin
+│   ├── tenant.php                  tenant administration: create, map domains, share nodes, move data, apply-plan
+│   └── provision-domain.sh         root helper for one-click domain provisioning (nginx + certbot)
+├── database/
+│   ├── schema.sql                  the complete current schema (fresh installs)
+│   └── migrate.php                 run the migration by hand; --schema-only, --down N
+├── deploy/
+│   ├── ipam-provision.sudoers      sudoers rule letting the web user run only provision-domain.sh
+│   └── roxipam-agent.service       systemd unit for a scanner node agent
+├── docs/                           this documentation (also shown in the app under /help)
+│   ├── index.md                    the documentation home page
+│   ├── getting-started/ guides/ operations/ reference/ developers/
+│   ├── assets/                     screenshots and GIFs (regenerated by scripts/docs/regenerate.sh)
+│   ├── acme-split.md                the tenant split runbook
+│   └── acme-split.plan.json         its machine-readable plan for bin/tenant.php apply-plan
+├── scripts/
+│   ├── check-fresh-install.sh      fresh-install check in a throwaway MariaDB
+│   ├── check-tenancy-migration.sh  schema up / down / up check on the version 1 fixture
+│   ├── check-acme-split.sh          tenant split runbook rehearsal
+│   ├── check-tenant-isolation.sh   tenant isolation suite
+│   ├── docs/                       demo data, screenshot/GIF capture and the docs link checker
+│   └── brand/                      make-logo.py and sheen.json: regenerate the default logo and favicon
+├── tests/
+│   ├── fresh-install-check.php     run by check-fresh-install.sh
+│   ├── tenancy-migration-check.php run by check-tenancy-migration.sh
+│   ├── acme-split-check.php         run by check-acme-split.sh
+│   ├── tenant-isolation.php        run by check-tenant-isolation.sh; holds the per-route case table
+│   ├── tenant-sql-lint.php         static tenant check of every SQL statement (no database)
+│   ├── help-docs-check.php         /help path guards, link rewriting and cache (no database)
+│   ├── fixtures/
+│   │   ├── v1-sample.sql           synthetic schema-version-1 database (documentation IP ranges, made-up names)
+│   │   └── make-v1-sample.php      how that fixture was generated
+│   └── stubs/
+│       ├── nmap                    fake nmap (PHP script)
+│       ├── ping                    fake ping (PHP script)
+│       └── virtualizor-api.php     fake Virtualizor Admin API (TLS server or php -S router)
+├── storage/                        writable by the app (contents not in git)
+│   ├── cache/                      rate-limit counters, tenant guard markers, staged nginx configs
+│   └── logs/                       schema.log, tenant-guard.log
+├── vendor/                         Composer packages (not in git; run composer install)
+├── install.sh                      one-command installer and upgrader
+├── bootstrap.php                   Composer autoload, .env loading, error settings, storage directories
+├── composer.json / composer.lock   PHP dependencies: bramus/router, vlucas/phpdotenv, phpseclib, league/commonmark
+├── .env.example                    every setting, with defaults; copy to .env
+├── Dockerfile                      PHP 8.3 + Apache image with nmap, mtr and ping
+├── docker-compose.yml              MariaDB 11, the app, the worker and the ping monitor
+├── .dockerignore / .gitignore
+└── README.md                       the original single-file documentation
+```
+
+## Where to look when you want to...
+
+| You want to | Look in |
+|---|---|
+| Add or change an API endpoint | `src/routes.php`, then the controller in `src/Controllers/`; add an isolation case in `tests/tenant-isolation.php` ([Tenant guard](tenant-guard.md)) |
+| Change a page | `src/views/app/<page>.php` and `public/assets/pages/<page>.js`; the menu is in `src/views/app/layout.php` |
+| Change the database | `database/schema.sql` and `src/Support/Migrator.php` ([Migrations](migrations.md)) |
+| Change how scans run | `src/Scanner/Scanner.php` (single node), `src/Scanner/FanOut.php` and `Consensus.php` (multi-node), `bin/worker.php` (the loop) |
+| Change exposure findings | `src/Scanner/Exposure.php`, `ExposurePolicy.php`, `Perspective.php`; the UI is `src/Controllers/ExposureController.php` and `public/assets/pages/exposure.js` |
+| Change what an agent does | `bin/agent.php` and `src/Controllers/AgentController.php` |
+| Add a setting | `src/Support/Settings.php` (per tenant) or `SystemSettings.php` (install-wide), plus `.env.example` if it is an environment variable |
+| Add a permission | `Acl::RESOURCES` in `src/Support/Acl.php` |

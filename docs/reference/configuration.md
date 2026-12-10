@@ -1,0 +1,160 @@
+# Configuration (.env reference)
+
+This page lists every environment setting ROXIPAM reads, what it does, which part of ROXIPAM reads it, and what you have to restart after changing it.
+
+ROXIPAM keeps its install-wide configuration in a file called `.env` in the install directory (for example `/var/www/ipam/.env`). Each line is `NAME=value`. The installer writes it for you (see [installer reference](installer.md)); `.env.example` in the repository is the template. Settings you change in the web UI (scan defaults, RIPE Atlas key, ping monitor on/off and so on) are not here: they live in the database and are described in [Settings](settings.md).
+
+A few things to know before you edit `.env`:
+
+- **Real environment variables win.** The app loads `.env` with "immutable" rules: if a variable is already set in the process environment (Docker `environment:`, a systemd `Environment=` line, a PHP-FPM pool `env[...]`), the value in `.env` is ignored.
+- **Empty means default.** A setting that is missing or set to an empty string uses the default shown below. `true`/`false` (any case) are read as booleans.
+- **Who reads it** matters for restarts:
+  - **web**: the PHP app behind nginx/Apache (PHP-FPM). On a bare-metal install `.env` is re-read on every request, so a change applies to the next page load. In Docker, `.env` is passed in as container environment at creation time, so run `docker compose up -d` (which recreates changed containers) after editing it.
+  - **worker**: `bin/worker.php` (the scan queue daemon, `ipam-worker` service). Reads its settings once at start: restart it.
+  - **ping monitor**: `bin/ping-monitor.php` (`ipam-ping-monitor` service). Restart it.
+  - **deploy runner**: `bin/deploy.php`, started by the web app for each "Deploy node over SSH". It inherits the web app's environment, so a change applies to the next deploy.
+  - **agent**: `bin/agent.php` on a remote scanner node. Reads `/etc/roxipam-agent.env`, not the server's `.env`. Restart with `sudo systemctl restart roxipam-agent`.
+
+Restart commands on a bare-metal install are usually `sudo systemctl restart php8.3-fpm ipam-worker ipam-ping-monitor` (service names depend on how you installed; see [Upgrading](../operations/upgrading.md)).
+
+## Application
+
+| Name | Default (in code) | What it does | Read by | Restart needed |
+|---|---|---|---|---|
+| `APP_URL` | empty | The public base URL of the app, for example `https://ipam.example.com`. When it starts with `https://` the session cookie gets the `Secure` flag and the app sends an HSTS header. It is also the URL scanner nodes are told to call (`AGENT_URL`) for the "public" transport, and the host the `local` node's public address is learned from for [exposure analysis](../guides/exposure.md). | web, worker | web: next request; worker: restart |
+| `APP_DEBUG` | `false` | `true` turns on PHP `display_errors` and adds the raw database error text to the "Database setup failed" page. Leave `false` in production. | web, worker, ping monitor, CLI | per process |
+| `CORS_ORIGINS` | empty (no cross-origin access) | Comma-separated list of browser origins allowed to call the API with cookies (for a separately hosted frontend in development). The installer sets it to the app's own URL. | web | next request |
+| `TRUSTED_PROXIES` | empty (the connection's own address is the client) | Comma-separated addresses or CIDRs (IPv4 or IPv6) of reverse proxies in front of ROXIPAM. Only from these is `X-Forwarded-For` read (right to left, skipping trusted hops) and `X-Forwarded-Host` accepted. Leave it empty when nginx or Apache on the same host serves PHP; never list addresses you do not control. The client address is what the audit log records and what sign-in throttling and the agent lockout count. | web | next request |
+| `TENANT_GUARD` | `enforce` | Safety net for multi-tenancy. `enforce` refuses any SQL statement that is not tied to the current tenant and logs it to `storage/logs/tenant-guard.log`. `log` only logs and lets the statement run: an emergency switch, not a normal setting. Any other value means `enforce`. See [Tenant guard](../developers/tenant-guard.md). | web, worker, ping monitor, CLI | web, worker and ping monitor |
+
+## Sessions and first-run setup
+
+| Name | Default | What it does | Read by | Restart needed |
+|---|---|---|---|---|
+| `APP_KEY` | empty; `database/migrate.php` and the installer generate it when missing | 32 random bytes, base64 (a `base64:` prefix is accepted). Encrypts users' authenticator-app (TOTP) secrets at rest. Back it up with the database and never change it: without it TOTP codes stop working (recovery codes and passkeys still do). Without a key, setting up an authenticator app answers 503. See [Account security](../guides/account-security.md). | web, CLI | next request |
+| `SESSION_LIFETIME` | `86400` (24 h) | Lifetime of the login cookie in seconds. It only sets the cookie's expiry; how long PHP keeps session files on the server is PHP's own `session.gc_maxlifetime`. | web | next request |
+| `SESSION_COOKIE` | `roxy_ipam_sid` | Name of the session cookie. Changing it logs everyone out. | web | next request |
+| `SETUP_TOKEN` | empty | When set, the first-run page `/setup` asks for this value before it creates the first admin. Useful when the server is reachable from the internet before you have logged in. Has no effect once an admin exists. See [First login](../getting-started/first-login.md). | web | next request |
+
+## Database
+
+| Name | Default | What it does | Read by | Restart needed |
+|---|---|---|---|---|
+| `DB_HOST` | `127.0.0.1` | MySQL/MariaDB host. Docker Compose overrides it to `db`. | web, worker, ping monitor, CLI | all |
+| `DB_PORT` | `3306` | Database port. Docker Compose overrides it to `3306`. | same | all |
+| `DB_DATABASE` | `roxy_ipam` | Database name. Created automatically on first start if the database user is allowed to. | same | all |
+| `DB_USERNAME` | `root` | Database user. The code default is `root`; `.env.example` and the installer use a dedicated `roxy_ipam` user. | same | all |
+| `DB_PASSWORD` | empty | Database password. | same | all |
+| `DB_CHARSET` | `utf8mb4` | Connection character set. Leave it alone. | same | all |
+
+## Scanner tools (main server)
+
+| Name | Default | What it does | Read by | Restart needed |
+|---|---|---|---|---|
+| `NMAP_PATH` | `/usr/bin/nmap` | Path to `nmap`. | worker, agent | worker / agent |
+| `NMAP_SUDO` | `false` | `true` runs nmap as `sudo -n <NMAP_PATH> ...` (sudo mode for privileged scans). Leave `false` when nmap has file capabilities instead. See [Scan types](scan-types.md#what-needs-privileged-nmap). | worker, agent | worker / agent |
+| `SUDO_PATH` | `/usr/bin/sudo` | Path to `sudo`, used by `NMAP_SUDO` and by domain auto-provisioning. | worker, agent, web | as above |
+| `PING_PATH` | `/bin/ping` | Path to `ping`, used for the scanner's ICMP check and by the ping monitor. | worker, agent, ping monitor | each |
+| `MTR_PATH` | `/usr/bin/mtr` | Path to `mtr`, used by the traceroute network tool. | web | next request |
+| `NMAP_SERVICES` | empty | Optional path to nmap's `nmap-services` file. Only used to work out which ports a "Top 100"/"Top 1000" custom scan covered (for exposure "closed from outside" logic). If empty, ROXIPAM looks next to `NMAP_PATH`, then in `/usr/share/nmap/` and `/usr/local/share/nmap/`. | worker, web | each |
+| `SCAN_CHUNK_SIZE` | `16` | How many IPs go into one nmap run. Also sent to scanner nodes with each assignment (the node uses the server's value, not its own). | worker, web | worker restart; web next request |
+| `WORKER_POLL_SECONDS` | `5` (minimum 2) | How often the worker checks the scan queue. | worker | worker |
+| `STUCK_SCAN_TIMEOUT_MIN` | `30` (minimum 1) | A single-node scan still pending or running after this many minutes is marked failed. For multi-node scans it applies per node: an assignment that is not claimed, or sends no progress, for this long is timed out. | worker | worker |
+| `AGENT_ONLINE_SECONDS` | `90` (minimum 30) | A scanner node shows as online on the Scanners page if it sent a heartbeat within this many seconds. (Automatic scans use a separate fixed 10-minute window.) | web | next request |
+
+## Scanner node deploys over SSH
+
+Used by **Scanners > Deploy**. See [Scanner nodes](../guides/scanner-nodes.md).
+
+| Name | Default | What it does | Read by | Restart needed |
+|---|---|---|---|---|
+| `DEPLOY_SECRET_KEY` | empty | 32 random bytes, base64. Encrypts SSH credentials you choose to "Remember for redeploys" and the API credentials of Virtualizor servers added in the UI. Empty (or not exactly 32 bytes) means those features are off. Generate one with `php -r 'echo base64_encode(random_bytes(32)), PHP_EOL;'`. Back it up separately from database dumps: losing it makes stored credentials unreadable. Needs the PHP `sodium` extension. | web, deploy runner, worker | web: next request; worker restart |
+| `PHP_CLI_PATH` | auto | PHP command-line binary used to start `bin/deploy.php` from the web app. When empty: the running PHP if it is the CLI, else `php` next to it, `/usr/bin/php`, `/usr/local/bin/php`. | web | next request |
+| `TAILSCALE_PATH` | auto | `tailscale` binary for tailnet address detection and Tailscale SSH deploys. When empty it is searched in `PATH`, `/usr/bin`, `/usr/local/bin`, `/usr/sbin`. | web, deploy runner | next request |
+| `DEPLOY_HEARTBEAT_TIMEOUT` | `120` (minimum 30) | Seconds a deploy waits for the newly installed agent's first heartbeat. | deploy runner | next deploy |
+| `DEPLOY_SCRIPT_TIMEOUT` | `900` (minimum 120) | Seconds the remote install script may run. | deploy runner | next deploy |
+
+## Virtualizor
+
+See [Virtualizor guide](../guides/virtualizor.md). Servers can be defined here (read-only "from .env" servers) or added in the UI (needs `DEPLOY_SECRET_KEY`).
+
+| Name | Default | What it does | Read by | Restart needed |
+|---|---|---|---|---|
+| `VIRTUALIZOR_n_NAME` | `SERVERn` | Display name of slot `n` (1 to 10). | web, worker | web next request; worker restart |
+| `VIRTUALIZOR_n_IP` | empty | Panel hostname or IP (`https://` and `:4085` are stripped). A slot is used only when `_IP`, `_KEY` and `_PASS` are all set. | web, worker | as above |
+| `VIRTUALIZOR_n_KEY` | empty | Admin API key. | web, worker | as above |
+| `VIRTUALIZOR_n_PASS` | empty | Admin API password. | web, worker | as above |
+| `VIRTUALIZOR_n_TENANT` | empty (default tenant) | Slug of the tenant that owns slot `n`, for example `acme`. If the slug does not exist the slot is ignored. Moving such a server with `bin/tenant.php move-virtualizor` requires updating this first. | web, worker, CLI | as above |
+| `VIRTUALIZOR_VERIFY_TLS` | `true` | Verify the panel's TLS certificate. Only `false` turns it off (for Virtualizor's stock self-signed certificate). | web, worker | as above |
+| `VIRTUALIZOR_VPS_ACT` | `managevps` | Virtualizor action name used in "manage VPS" links. Lowercase letters and `_` only; anything else falls back to the default. | web | next request |
+| `VIRTUALIZOR_PAGE_SIZE` | `50` (clamped 5 to 500) | VPS per Admin API page during sync. | web, worker | as above |
+| `VIRTUALIZOR_MAX_PAGES` | `100` (clamped 1 to 1000) | Page cap per server per sync. Hitting it marks that server's sync incomplete so stale links are not reconciled. | web, worker | as above |
+
+## Domain auto-provisioning
+
+One-click nginx + Let's Encrypt for tenant domains. See [Branding and domains](../guides/branding-and-domains.md).
+
+| Name | Default | What it does | Read by | Restart needed |
+|---|---|---|---|---|
+| `PROVISION_ENABLED` | `false` | Master switch. Only the value `true` enables it. | web | next request |
+| `PROVISION_WEBROOT` | `/var/www/ipam/public` | The app's document root, written into generated nginx server blocks. | web | next request |
+| `PROVISION_FPM` | `unix:/run/php/php8.3-fpm.sock` | `fastcgi_pass` target in generated configs (a socket or `127.0.0.1:9000`). | web | next request |
+| `PROVISION_LE_EMAIL` | empty | Email certbot registers with. Empty registers without an email. | web | next request |
+| `PROVISION_HELPER` | `<install dir>/bin/provision-domain.sh` | Absolute path of the root helper. Must match the sudoers rule exactly. | web | next request |
+| `PROVISION_LISTEN_ADDR` | auto-detect | IPv4 address generated server blocks `listen` on. Empty: detected from your existing nginx sites (`/etc/nginx/sites-enabled`, `/etc/nginx/conf.d`). | web | next request |
+| `PROVISION_LISTEN_ADDR6` | auto-detect | Same for IPv6. | web | next request |
+
+## Scanner node agent (`/etc/roxipam-agent.env`)
+
+These live on the scanner node, not on the main server. The deploy (or the manual install snippet) writes the file with mode 600; systemd loads it with `EnvironmentFile=`. The agent also reads a `.env` in its own directory and, if `AGENT_ENV_FILE` is set, that file first; real environment variables always win.
+
+| Name | Default | What it does | Restart needed |
+|---|---|---|---|
+| `AGENT_URL` | none (required) | Base URL of the main server, for example `https://ipam.example.com`. Written by the deploy. | agent |
+| `AGENT_TOKEN` | none (required) | The node token (`rxa_...`). Without `AGENT_URL` and `AGENT_TOKEN` the agent exits with code 2. | agent |
+| `AGENT_POLL_SECONDS` | `10` (minimum 2) | Seconds between polls when there is no work. | agent |
+| `AGENT_RESULT_RETRY_MINUTES` | `30` (minimum 1) | How long the agent keeps retrying to post results while the server is unreachable. | agent |
+| `AGENT_AUTO_UPDATE` | `true` | `false` stops the node from updating itself to the server's agent version. | agent |
+| `AGENT_ENV_FILE` | unset | Path of an extra env file to read (set as a real environment variable). | agent |
+| `NMAP_PATH` | `/usr/bin/nmap` | Same as on the server. A privileged deploy sets it to the agent's own raw-socket copy of nmap. | agent |
+| `NMAP_SUDO` | `false` | Same as on the server. A privileged deploy removes it. | agent |
+| `SUDO_PATH` | `/usr/bin/sudo` | Same as on the server. | agent |
+| `PING_PATH` | `/bin/ping` | Same as on the server. | agent |
+| `NMAP_SERVICES` | empty | Same as on the server. | agent |
+
+A redeploy rewrites `AGENT_URL` and `AGENT_TOKEN`, adds `AGENT_POLL_SECONDS=10` if missing, and keeps your other lines.
+
+## Docker Compose only
+
+These are read by `docker-compose.yml`, not by the PHP code.
+
+| Name | Default | What it does |
+|---|---|---|
+| `APP_PORT` | `8080` | Host port the `app` container is published on. |
+| `DB_ROOT_PASSWORD` | `change-me-root` | Root password of the bundled MariaDB container. |
+| `DB_DATABASE`, `DB_USERNAME`, `DB_PASSWORD` | `roxy_ipam`, `roxy_ipam`, `change-me` | Also used by Compose to create the database and user. |
+
+Compose sets `DB_HOST=db` and `DB_PORT=3306` in each service's `environment:`, which overrides `.env`. See [Docker Compose](../operations/docker-compose.md).
+
+## Advanced: .env.example versus the code
+
+Keys in `.env.example` (or written by `install.sh`) that **no PHP code reads**:
+
+| Key | Notes |
+|---|---|
+| `APP_ENV` | Not read anywhere. Harmless. |
+| `SESSION_SECRET` | Not read anywhere. PHP sessions use random session ids; nothing is signed with this value. `install.sh` still generates one. |
+| `APP_PORT` | Only used by `docker-compose.yml` (host port), not by the app. |
+
+Keys the code reads that **`.env.example` does not list**:
+
+| Key | Notes |
+|---|---|
+| `VIRTUALIZOR_n_TENANT` | Assigns an `.env` Virtualizor slot to a tenant. |
+| `NMAP_SERVICES` | Optional nmap-services path (see above). |
+| `AGENT_ENV_FILE` | Agent only. |
+| `DB_ROOT_PASSWORD` | Compose only. |
+
+Variables the code reads from the web server itself (not configuration): `HTTP_HOST` (picks the tenant, see [Tenants](../guides/tenants.md)), `HTTP_X_FORWARDED_FOR` / `REMOTE_ADDR` (client IP for audit and rate limits), `HTTP_ORIGIN` (CORS), `HTTP_AUTHORIZATION` / `REDIRECT_HTTP_AUTHORIZATION` (agent token).
+
+Installer-only variables such as `ROXIPAM_DOMAIN` or `ROXIPAM_ADMIN_USER` are documented in the [installer reference](installer.md).

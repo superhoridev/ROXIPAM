@@ -1,0 +1,106 @@
+# Settings reference
+
+This page lists every setting stored in the database: the per-tenant settings each organisation controls, and the install-wide system settings only a super-admin controls. For each one it gives the default, where to change it, who may change it, and which part of ROXIPAM actually reads it.
+
+ROXIPAM has three places configuration lives:
+
+- **`.env`** (install-wide, edited on the server): paths, database, secrets. See [Configuration](configuration.md).
+- **Tenant settings** (one set per tenant, edited in the app on **Settings** and the **Virtualizor** page): scan defaults, automatic scans, ping monitor, RIPE Atlas, notification grouping.
+- **System settings** (one set for the whole install, edited by a super-admin on **System Settings**): limits that protect the server itself.
+
+Settings saved in the app apply without a restart: the daemons read them from the database on every loop.
+
+## Tenant settings
+
+Stored in the `tenant_settings` table, one row per tenant and key. A new tenant gets the seeded defaults below. **Who can change:** users with the `settings` write permission (the `admin` role by default; see [Permissions](permissions.md)), through **Settings** in the app or `PUT /api/settings` (see [API](api.md#settings-users-roles-and-api-keys)). The two Virtualizor keys need `virtualizor` write instead. A super-admin can copy keys between tenants with `php bin/tenant.php copy-settings` ([CLI](cli.md#copy-settings)).
+
+### Scanning and automation
+
+| Key | Default | UI location | Read by | What it does |
+|---|---|---|---|---|
+| `default_scan_type` | `standard` | Settings > Scanning > Default Scan Type | worker | Scan type for **automatic** scans: `quick`, `standard` or `deep`. It does not change the preselected type on the Scan page (always Standard). |
+| `scanner_consensus` | `majority` | Settings > Scanning > Multi-node Consensus | web (when a multi-node scan is created), worker (automatic multi-node scans) | How several scanner nodes' results become one status: `majority`, `any`, `local_authoritative`. Captured on each job when it is created. See [Scans and consensus](../guides/scans-and-consensus.md). |
+| `auto_scan_enabled` | `false` | Settings > Automation > Enable automatic scans | worker | Master switch for scheduled subnet scans. |
+| `auto_scan_interval` | `disabled` | Settings > Automation > Auto-scan Interval | worker | `disabled`, `1h`, `6h`, `12h` or `24h` (Daily). Each subnet is scanned when its last scan is older than the interval (or it was never scanned). |
+| `auto_scan_time` | `03:00` | Settings > Automation > Daily Scan Time | worker | Time of day for the `24h` interval, in **UTC**, `HH:MM`. The worker starts the scan during that exact minute if the last scan is at least 23 hours old. Ignored for other intervals. |
+| `alert_subnet_threshold` | `80` | Settings > Automation > Subnet Alert Threshold (%) | nothing | Saved, but no code reads it: no subnet-usage alerts are raised. |
+
+### Ping monitor
+
+| Key | Default | UI location | Read by | What it does |
+|---|---|---|---|---|
+| `ping_monitor_enabled` | `false` | Settings > Ping Monitor > Enable ping monitoring | ping monitor, web (dashboard) | When `true`, the ping monitor daemon pings this tenant's ping targets every 30 seconds. See [Monitoring and tools](../guides/monitoring-and-tools.md). |
+
+### RIPE Atlas (external verification)
+
+See [Scan types: RIPE Atlas](scan-types.md#layer-3-ripe-atlas).
+
+| Key | Default | UI location | Read by | What it does |
+|---|---|---|---|---|
+| `ripe_atlas_enabled` | `false` | Settings > RIPE Atlas > Enable external verification | worker | Turns layer 3 on. |
+| `ripe_atlas_api_key` | empty | Settings > RIPE Atlas > API Key | worker | Your RIPE Atlas API key (must be longer than 10 characters to be used). Write-only: the API returns it masked as bullets plus its last 4 characters. |
+| `ripe_atlas_probe_count` | `5` | Settings > RIPE Atlas > Probe Count | worker | Probes requested per measurement. |
+| `ripe_atlas_min_confirm` | `3` | Settings > RIPE Atlas > Min Confirmations | worker | Probes that must get a reply for a full confirmation (+50). |
+| `ripe_atlas_use_for_ambiguous` | `true` | none | nothing | Read into the Atlas settings but never used: ambiguous IPs are always sent to Atlas when Atlas is enabled. |
+
+### Notification grouping
+
+See [Notifications](../guides/notifications.md).
+
+| Key | Default | UI location | Read by | What it does |
+|---|---|---|---|---|
+| `notify_group_window_hours` | `24` (not seeded; code default) | Settings > Notification Grouping > Burst Window | web, worker, ping monitor | A new notification joins its group's current entry when the group's last event is within this many hours; later it starts a new entry. 1 to 720. |
+| `notify_dedupe_minutes` | `{"ping_failed": 10, "ping_recovered": 10}` (not seeded; code default) | Settings > Notification Grouping > Repeat Suppression | web, worker, ping monitor | JSON object of notification type to minutes (0 to 1440; 0 = off) during which a repeat of the same event is suppressed. Types: `ping_failed`, `ping_recovered`, `ip_offline`, `virtualizor`, `exposure`. |
+
+### Virtualizor
+
+Changed on the **Virtualizor** page (`PUT /api/virtualizor/settings`, needs `virtualizor` write). See [Virtualizor](../guides/virtualizor.md).
+
+| Key | Default | Read by | What it does |
+|---|---|---|---|
+| `virtualizor_sync_interval` | `15` (not seeded) | worker | Minutes between automatic syncs; `0` turns automatic sync off. 0 to 1440. |
+| `virtualizor_stale_policy` | `orphan` (not seeded) | worker, web | What happens to an IP whose VPS link disappeared after a complete sync: `orphan` (flag for review), `free` (release the IP), `leave` (do nothing). |
+
+### Seeded but unused
+
+These are created for every tenant (or accepted by the API) but nothing in the current code reads them, and most have no field in the UI:
+
+| Key | Default | Notes |
+|---|---|---|
+| `timezone` | `UTC` | Accepted by `PUT /api/settings`, no UI field, not read. All times are UTC. |
+| `date_format` | `YYYY-MM-DD HH:mm` | Accepted by the API, no UI field, not read. |
+| `site_url` | not seeded | Accepted by the API, no UI field, not read (`APP_URL` in `.env` is what is used). |
+| `theme` | `dark` | Seeded only; not writable through the API, not read. |
+| `alert_offline_critical` | `true` | Seeded only; not writable, not read. |
+| `discord_webhook` | empty | Seeded only; not writable, not read. There is no Discord integration. |
+
+### Internal keys
+
+Written by the app itself; do not edit.
+
+| Key | Purpose |
+|---|---|
+| `branding_*` | The tenant's branding (site name, colours, logo, favicon). Changed on the **Branding** page. Never returned by `/api/settings` and refused by `copy-settings`. |
+| `branding_d_<domain>_*` | Per-domain branding overrides. See [Branding and domains](../guides/branding-and-domains.md). |
+| `virtualizor_last_sync`, `virtualizor_sync_started_at` | Sync bookkeeping. |
+| `exposure_policy_seeded` | When the default exposure rules were created. |
+
+## System settings (super-admin)
+
+Stored in the global `settings` table and shared by all tenants. **Who can change:** super-admins only, on **System Settings** (`/system`) or with `PUT /api/system/settings`. Values must be whole numbers within the range.
+
+| Key | Default | Range | UI location | Read by | What it does |
+|---|---|---|---|---|---|
+| `max_concurrent_scans` | `3` | 1 to 50 | System Settings > Concurrent scans | worker (every loop) | How many scan jobs (and local multi-node assignments) the worker runs at once, across all tenants. |
+| `scan_timeout` | `30` | 1 to 1440 (minutes) | System Settings > Scan timeout | **nothing** | Stored only; the daemons do not read it. The real stuck-scan timeout is `STUCK_SCAN_TIMEOUT_MIN` in `.env` (default 30). |
+| `ping_monitor_interval` | `60` | 10 to 3600 (seconds) | System Settings > Ping interval | **nothing** | Stored only; the ping monitor always runs every 30 seconds. |
+| `max_foreign_running` | `2` (not seeded) | 0 or more | none | worker, web (node claims) | On a shared scanner node, the most assignments of *other* tenants that may run at once. Not in the UI or API; see below how to set it. |
+
+To change `max_foreign_running`, run this against the ROXIPAM database (for example with `mysql roxy_ipam`):
+
+```sql
+INSERT INTO settings (`key`, value) VALUES ('max_foreign_running', '4')
+  ON DUPLICATE KEY UPDATE value = VALUES(value);
+```
+
+The System Settings page itself labels `scan_timeout` and `ping_monitor_interval` as "not read yet".

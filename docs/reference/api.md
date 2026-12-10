@@ -1,0 +1,427 @@
+# HTTP API reference
+
+This page lists every HTTP endpoint ROXIPAM serves, who may call it, and how to authenticate: for scripts, automation and anyone writing an integration.
+
+The web UI is itself a client of this JSON API, so everything you can do in the browser can be done with `curl`. Requests and responses are JSON (`Content-Type: application/json`); errors look like `{"error": "message"}` with a matching HTTP status. Request bodies may also be sent as normal form fields.
+
+Passkey and two-factor (TOTP) login may add routes later (tracked as ROX-49); see [Account security](../guides/account-security.md) for the current state.
+
+## Authentication
+
+There are three ways in, each for a different caller:
+
+| Caller | How | Works on |
+|---|---|---|
+| A person in the browser | Session cookie from `POST /api/auth/login` | All `/api/*` routes except `/api/agent/*`, and the HTML pages |
+| A script or integration | `X-Api-Key: roxy_...` header | All `/api/*` routes except `/api/agent/*` |
+| A scanner node agent | `Authorization: Bearer rxa_...` (or `X-Agent-Token`) | Only `/api/agent/*` |
+
+### API keys
+
+An API key acts **as the user who created it**, with that user's role and permissions, in that user's tenant.
+
+There is no API Keys page yet: keys are created and revoked through the API with a logged-in session (you need the `apikeys` write permission; admins have it by default).
+
+1. Log in and keep the session cookie. Session requests must send `X-Requested-With: XMLHttpRequest`:
+
+   ```bash
+   curl -s -c jar -H 'X-Requested-With: XMLHttpRequest' -H 'Content-Type: application/json' \
+     -d '{"username": "alice", "password": "..."}' https://ipam.example.com/api/auth/login
+   ```
+
+2. Create a key with a name. The key (`roxy_` followed by 48 hex characters) is in the response and is shown **once**. Only its SHA-256 hash is stored, so it cannot be shown again; create a new one if you lose it.
+
+   ```bash
+   curl -s -b jar -H 'X-Requested-With: XMLHttpRequest' -H 'Content-Type: application/json' \
+     -d '{"name": "inventory sync"}' https://ipam.example.com/api/apikeys
+   ```
+
+3. Send it in the `X-Api-Key` header on every request. The "last used" time is updated on each use.
+4. List keys with `GET /api/apikeys` and revoke one immediately with `DELETE /api/apikeys/{id}` (same session headers).
+
+```bash
+curl -s -H "X-Api-Key: roxy_0123...cdef" https://ipam.example.com/api/subnets
+```
+
+```bash
+curl -s -X POST https://ipam.example.com/api/subnets \
+  -H "X-Api-Key: roxy_0123...cdef" -H "Content-Type: application/json" \
+  -d '{"name": "Office LAN", "cidr": "192.0.2.0/24", "description": "First floor"}'
+```
+
+```bash
+curl -s -X POST https://ipam.example.com/api/scans \
+  -H "X-Api-Key: roxy_0123...cdef" -H "Content-Type: application/json" \
+  -d '{"target": "192.0.2.0/24", "scan_type": "standard"}'
+```
+
+A super-admin cannot create a key while switched into another tenant: keys belong to your own organisation.
+
+### Which tenant a request acts in
+
+ROXIPAM is multi-tenant (see [Tenants](../guides/tenants.md)). The `Host` header of the request picks the **host tenant**: a domain mapped to a tenant (for example `ipam.acme.example.com`) selects that tenant; any unmapped host name selects the default tenant.
+
+- **Normal users** (session or key) always act in their own tenant. A key used on a domain mapped to another tenant gets `403 API key belongs to another organisation`; a session cookie for another tenant's user is simply not accepted there.
+- **Super-admins with a session** act in the tenant they switched to (`POST /api/tenants/switch`), otherwise the host tenant.
+- **Super-admins with an API key** choose the tenant with the `X-Tenant: <slug>` header. Without it: the host tenant if the host is mapped, else their own. An unknown slug gives `404 Unknown tenant in X-Tenant`. A super-admin acts with the admin role in every tenant.
+
+```bash
+curl -s -H "X-Api-Key: roxy_0123...cdef" -H "X-Tenant: globex" https://ipam.example.com/api/subnets
+```
+
+Normal users may send `X-Tenant` only with their own slug; another slug is refused with 403.
+
+### Session login (browser and session scripts)
+
+```bash
+curl -s -c cookies.txt -H "Content-Type: application/json" \
+  -d '{"username": "alice", "password": "correct-horse-battery"}' \
+  https://ipam.example.com/api/auth/login
+
+curl -s -b cookies.txt -H "X-Requested-With: XMLHttpRequest" https://ipam.example.com/api/subnets
+```
+
+- The cookie (`roxy_ipam_sid` by default, see `SESSION_COOKIE`) is `HttpOnly`, `SameSite=Lax`, and `Secure` when `APP_URL` starts with `https://`. A new session id is issued at login.
+- **Cross-site protection.** Every write (POST, PUT, DELETE) is checked before routing: a browser request whose `Origin` is not this site or a `CORS_ORIGINS` entry (or, without `Origin`, whose `Sec-Fetch-Site` is `cross-site`/`same-site`) is refused with 403. Every `/api/*` call made with a session cookie must also carry `X-Requested-With: XMLHttpRequest`; without it the answer is `403 Direct API access is not allowed`. Exceptions: plain `GET` downloads whose path contains `/export`, and `GET /api/nginx-config`. API-key requests do not need the header. The server-rendered forms (`/login`, `/login/2fa`, `/setup`) carry their own CSRF token.
+- The session user is reloaded on every request, so role changes, demotions, suspensions and deletions apply at once.
+
+### Status codes
+
+| Status | Meaning |
+|---|---|
+| `400` | Bad input (message says what). |
+| `401` | `Not authenticated` (no session/key), `Invalid API key`, `Invalid credentials` on login, `Invalid scanner token` on the agent API. |
+| `403` | Logged in but not allowed: `You do not have permission to <action> <resource>.`, `Admin access required`, `Super-admin access required`, `This organisation is suspended`, `Direct API access is not allowed` (missing `X-Requested-With`), `API key belongs to another organisation`. |
+| `404` | Unknown route (`Not found`) or record. |
+| `409` / `422` | Conflict or validation failure on some endpoints (Virtualizor, agent results). |
+| `429` | Rate limited (see below). |
+| `503` | Not ready: `Setup required: create the first admin account at /setup` until the first admin exists, `The database is being upgraded; retry in a few seconds` while a migration runs, or a database setup error. Retry later. `/setup`, `/api/branding`, `/logo.png`, `/favicon.ico` and `/api/agent/*` are exempt from the setup gate. |
+
+### Rate limits
+
+| What | Limit |
+|---|---|
+| Sign-in (`/login`, `/api/auth/login`) | 5 failures for one username **from one address**, or 30 from one address for any usernames, within 15 minutes lock that pair or address for 15 minutes (`429 Too many attempts. Try again in N minute(s).`). Someone elsewhere cannot lock you out by guessing your username. At 10 failures for a username from any addresses, ROXIPAM writes `auth.login_suspicious` to the audit log and slows further failures by 1 s, but does not lock. |
+| Two-factor codes (`/api/auth/2fa`, `/login/2fa`) | 5 per user and address, 20 per address; the soft signal at 10 per user; plus a hard ceiling of 50 failures per user in 15 minutes (only someone with the password reaches this step). |
+| Passkey sign-in | 5 per user and address, 20 per address, soft signal at 10 per user. |
+| Agent authentication | 5 bad tokens from one client IP lock that IP out of `/api/agent/*` for 15 minutes (`429`). |
+| Agent requests | 120 requests per minute per node (`429` with `Retry-After`). |
+| Agent payloads | 4 MB per request (`413`), 1024 observations per results post, 512 ports per host. |
+
+There is no rate limit on API-key or session API calls.
+
+The client address used by these limits and by the audit log is the connection's own address (`REMOTE_ADDR`). `X-Forwarded-For` is only honoured from proxies listed in `TRUSTED_PROXIES` (read from the right, skipping trusted hops); leave it empty when nginx or Apache on the same host serves PHP. See [Configuration](configuration.md).
+
+### Permissions column
+
+Most endpoints check an ACL permission `resource:action` (see [Permissions](permissions.md)): `read`, `write` or `execute`. Admins and super-admins pass every ACL check. Other values in the tables:
+
+- **logged in**: any authenticated user (session or key).
+- **admin**: role `admin` in the acting tenant (or super-admin).
+- **super-admin**: users with the super-admin flag only.
+- **public**: no login.
+
+The **client** role is additionally narrowed to the IPs of its own group (see [Permissions](permissions.md#the-client-role)); it gets its own dashboard endpoint and is refused on the normal dashboard and notification endpoints.
+
+## Auth
+
+| Method | Path | Permission | Description | Notable params |
+|---|---|---|---|---|
+| POST | `/api/auth/login` | public | Log in, start a session. Returns `id, username, role, group_id`, or `{"two_factor_required": true, "methods": [...], "expires_in": N}` when the user has an authenticator app: finish with `POST /api/auth/2fa`. | `username`, `password` |
+| POST | `/api/auth/logout` | public | End the session. | |
+| PUT | `/api/auth/password` | logged in | Change your own password (min 8 characters). | `currentPassword`, `newPassword` |
+| PUT | `/api/auth/reset-password/{userId}` | admin | Set another user's password (min 8). Only a super-admin can change a super-admin. | `newPassword` |
+| GET | `/api/auth/me` | logged in | Who am I: id, username, role, `group_id`, `is_super_admin`, acting tenant, home tenant, and `auth` (`session` or `api_key`). Works with a session or an API key. | |
+
+### Sign-in factors (authenticator app, recovery codes, passkeys)
+
+These act on **your own** account (session only; API keys are refused). How they behave for users is in [Account security](../guides/account-security.md).
+
+| Method | Path | Permission | Description |
+|---|---|---|---|
+| POST | `/api/auth/2fa` | pending sign-in | Second step after `/api/auth/login`: a TOTP code or a recovery code. |
+| GET | `/api/auth/2fa` | logged in | Your sign-in factors: TOTP on/off, recovery codes left, passkeys. |
+| POST | `/api/auth/totp/setup` | logged in | Start authenticator setup (secret and QR code). Needs `APP_KEY`. |
+| POST | `/api/auth/totp/enable` | logged in | Confirm setup with a code; returns recovery codes. |
+| POST | `/api/auth/totp/disable` | logged in | Turn the authenticator off. |
+| POST | `/api/auth/recovery-codes` | logged in | New set of recovery codes (old ones stop working). |
+| POST | `/api/auth/passkey/options` | public | Options for signing in with a passkey. |
+| POST | `/api/auth/passkey/login` | public | Sign in with a passkey. |
+| GET | `/api/auth/passkeys` | logged in | List your passkeys. |
+| POST | `/api/auth/passkeys/options` | logged in | Options for registering a passkey on this domain. |
+| POST | `/api/auth/passkeys` | logged in | Register a passkey. |
+| PUT | `/api/auth/passkeys/{id}` | logged in | Rename a passkey. |
+| DELETE | `/api/auth/passkeys/{id}` | logged in | Remove a passkey. |
+| POST | `/api/users/{id}/reset-2fa` | admin | Clear another user's authenticator, recovery codes and passkeys. |
+
+Pages: `GET/POST /login`, `GET/POST /login/2fa`, `GET /security` (your password, authenticator and passkeys), and `GET /.well-known/change-password` (redirects password managers to `/security`).
+
+## Subnets and IP addresses
+
+See [Subnets and pools](../guides/subnets-and-pools.md) and [IP addresses](../guides/ip-addresses.md).
+
+| Method | Path | Permission | Description | Notable params |
+|---|---|---|---|---|
+| GET | `/api/subnets` | subnets:read | List subnets with usage counts. | |
+| POST | `/api/subnets` | subnets:write | Create a subnet or custom pool. | `name`, `cidr`, `description`, `vlan_id` |
+| GET | `/api/subnets/{id}` | subnets:read | One subnet. | |
+| PUT | `/api/subnets/{id}` | subnets:write | Edit name, description, VLAN. | `name`, `description`, `vlan_id` |
+| DELETE | `/api/subnets/{id}` | subnets:write | Delete a subnet. | |
+| GET | `/api/subnets/{id}/ips` | ips:read | IPs of a subnet, paginated. | query `page`, `limit`, `status`, `os`, `tag`, `search` |
+| GET | `/api/ips/all` | ips:read | All IPs, paginated. | query `page`, `limit`, `status`, `os`, `search` |
+| GET | `/api/ips/{id}` | ips:read | One IP with detail. Clients only for IPs in their group. | |
+| POST | `/api/ips` | ips:write | Add one IP. | `ip`, `subnet_id`, `hostname`, `notes` |
+| PUT | `/api/ips/{id}` | ips:write (clients: own IPs, hostname and notes only) | Edit an IP. | `status`, `hostname`, `notes`, `os` |
+| PUT | `/api/ips/bulk` | ips:write | Bulk-set status/notes. | `ids`, `status`, `notes` |
+| POST | `/api/ips/import` | ips:write | Import a list of IPs into a subnet. | `subnet_id`, `ips` |
+| DELETE | `/api/ips/{id}` | ips:write | Delete an IP. | |
+| GET | `/api/search` | logged in | Search IPs and subnets; results limited to what you can read. | query `q` |
+
+## Groups, tags and custom ports
+
+| Method | Path | Permission | Description | Notable params |
+|---|---|---|---|---|
+| GET | `/api/groups` | groups:read (clients: their own group) | List IP groups with member counts. | |
+| POST | `/api/groups` | groups:write | Create a group. | `name`, `description`, `color` |
+| GET | `/api/groups/{id}` | groups:read | One group with members. | |
+| PUT | `/api/groups/{id}` | groups:write | Edit a group. | `name`, `description`, `color` |
+| DELETE | `/api/groups/{id}` | groups:write | Delete a group. | |
+| POST | `/api/groups/{id}/members` | groups:write | Add IPs to a group. | `ip_ids` |
+| DELETE | `/api/groups/{id}/members` | groups:write | Remove IPs from a group. | `ip_ids` |
+| GET | `/api/tags` | tags:read | List tags. | |
+| POST | `/api/tags` | tags:write | Create a tag. | `name`, `color` |
+| DELETE | `/api/tags/{id}` | tags:write | Delete a tag. | |
+| GET | `/api/tags/ip/{ipId}` | tags:read | Tags on an IP. | |
+| POST | `/api/tags/ip/{ipId}` | tags:write | Assign tags to an IP. | `tag_ids` |
+| DELETE | `/api/tags/ip/{ipId}/{tagId}` | tags:write | Remove a tag from an IP. | |
+| GET | `/api/ports` | ports:read | Custom port-to-service labels. | |
+| POST | `/api/ports` | ports:write | Add a label for a port or range (`22005-22006`). | `port`, `service`, `product` |
+| DELETE | `/api/ports/{id}` | ports:write | Delete a label. | |
+
+## Scans
+
+See [Scans and consensus](../guides/scans-and-consensus.md) and [Scan types](scan-types.md).
+
+| Method | Path | Permission | Description | Notable params |
+|---|---|---|---|---|
+| POST | `/api/scans` | scans:execute (+ scanners:execute for more than the `local` node) | Queue a scan. Returns the job (201). The target must be inside the tenant's subnets unless the tenant may scan any target. | `target` (IPv4, CIDR or `custom:` pool), `scan_type` (`quick`, `standard`, `deep`, `custom`; default `quick`), `scan_params` (custom only), `nodes` (list of node ids) |
+| GET | `/api/scans` | scans:read | Recent scan jobs. | query `limit` |
+| GET | `/api/scans/{id}` | scans:read | One job with result summary and, for multi-node scans, its assignments. Custom parameters and raw nmap output only with scans:execute. | |
+| GET | `/api/scans/{id}/stream` | scans:execute | Live progress as Server-Sent Events (`text/event-stream`). | |
+| GET | `/api/scans/{id}/comparison` | scans:read + scanners:read | Multi-node scan: IP x node comparison matrix. | |
+
+## Exposure
+
+See [Exposure](../guides/exposure.md).
+
+| Method | Path | Permission | Description | Notable params |
+|---|---|---|---|---|
+| GET | `/api/exposure/findings` | exposure:read | List findings. | query `state`, `kind`, `severity`, `subnet_id`, `ip` |
+| GET | `/api/exposure/findings/{id}` | exposure:read | One finding. | |
+| POST | `/api/exposure/findings/{id}/acknowledge` | exposure:write | Acknowledge. | |
+| POST | `/api/exposure/findings/{id}/accept` | exposure:write | Accept (mark as intended). | |
+| POST | `/api/exposure/findings/{id}/reopen` | exposure:write | Reopen. | |
+| POST | `/api/exposure/findings/bulk` | exposure:write | Acknowledge or accept several. | `ids`, `action` (`acknowledge` or `accept`) |
+| GET | `/api/exposure/policy` | exposure:read | Policy rules (which ports must not be public). | |
+| POST | `/api/exposure/policy` | exposure:write | Add a rule. | `scope` (`global`, `subnet`, `ip`), `subnet_id`, `ip`, `ports`, `action` (`sensitive`, `allow`), `severity` (`alert`, `warn`), `label`, `note` |
+| PUT | `/api/exposure/policy/{id}` | exposure:write | Edit a rule. | same as POST |
+| DELETE | `/api/exposure/policy/{id}` | exposure:write | Delete a rule. | |
+| GET | `/api/exposure/coverage` | exposure:read | Which subnets were scanned from outside, and when. | |
+| GET | `/api/exposure/ip-perspective` | exposure:read | Inside/outside perspective of each node for an IP. | query `ip` |
+| PUT | `/api/exposure/ip-perspective` | exposure:write | Override a node's perspective for an IP. | `ip`, `node_id`, `perspective` (`internal`, `external`, empty = derive) |
+| GET | `/api/subnets/{id}/scanning` | subnets:read | A subnet's automatic-scan nodes and perspectives. | |
+| PUT | `/api/subnets/{id}/auto-scan` | subnets:write | Choose the nodes automatic scans of this subnet use. | `nodes` (ids), `include_external` |
+| PUT | `/api/subnets/{id}/perspective` | exposure:write | Override a node's perspective for a subnet. | `node_id`, `perspective` |
+
+## Scanner nodes
+
+See [Scanner nodes](../guides/scanner-nodes.md).
+
+| Method | Path | Permission | Description | Notable params |
+|---|---|---|---|---|
+| GET | `/api/scanners` | scanners:read | Nodes with status, version, capabilities. | |
+| POST | `/api/scanners` | scanners:write | Add a node; returns its token once plus an install snippet. | `name`, `kind` (`auto`, `internal`, `external`), `public_addresses`, `allowed_subnets`, `transport` (`public`, `tailnet`, `custom`), `server_url`, `privileged` |
+| PUT | `/api/scanners/{id}` | scanners:write | Edit a node. | same fields plus `enabled` |
+| POST | `/api/scanners/{id}/rotate` | scanners:write | Issue a new token; the old one stops working. | |
+| POST | `/api/scanners/{id}/revoke` | scanners:write | Clear the token, disable the node, cancel its work. | |
+| DELETE | `/api/scanners/{id}` | scanners:write | Remove a node. | |
+| PUT | `/api/scanners/{id}/sharing` | super-admin | Share the node with every tenant, or stop. | `shared` |
+| GET | `/api/scanners/tailnet` | scanners:read | The main server's tailnet address (for the tailnet transport). | |
+| POST | `/api/scanners/{id}/deploy` | scanners:execute | Install or update the agent over SSH. | `method`, `host`, `port`, `username`, credentials, `remember`, `use_saved` |
+| GET | `/api/scanners/{id}/deploys` | scanners:read | Deploy history of a node. | |
+| POST | `/api/scanners/{id}/retrust` | scanners:write | Forget the pinned SSH host key. | |
+| DELETE | `/api/scanners/{id}/credentials` | scanners:write | Forget saved deploy credentials. | |
+| GET | `/api/scanner-deploys/{id}` | scanners:execute | One deploy with its log. | |
+| GET | `/api/scanner-deploys/{id}/stream` | scanners:execute | Live deploy log (Server-Sent Events). | |
+
+## Agent API
+
+Used only by `bin/agent.php` on scanner nodes ([CLI](cli.md#binagentphp)). Authenticated **only** by the node token (`Authorization: Bearer rxa_...` or `X-Agent-Token: rxa_...`), stored as SHA-256. Sessions and API keys do not work here, node tokens do not work anywhere else, and no session is started. A disabled node gets 403. See the rate limits above.
+
+| Method | Path | Description | Notable params |
+|---|---|---|---|
+| POST | `/api/agent/heartbeat` | Report version, capabilities and network; the reply carries the server's agent version and URL. | `version`, `capabilities`, `network`, `agent` |
+| POST | `/api/agent/claim` | Claim the next assignment for this node (`{"assignment": null}` when there is none). | |
+| POST | `/api/agent/progress` | Report progress of an assignment. | `assignment_id`, `ips_done`, `text` |
+| POST | `/api/agent/results` | Post observations for a chunk, or finish/fail the assignment. Every IP must belong to the assignment's target and the node's allowlist, or the batch is rejected (422). | `assignment_id`, `observations`, `ips_done`, `done`, `error`, `nmap_output` |
+| GET | `/api/agent/bundle` | Download the agent code as a `.tar.gz` (used by install and self-update). | |
+
+## Dashboard, history and audit
+
+| Method | Path | Permission | Description | Notable params |
+|---|---|---|---|---|
+| GET | `/api/dashboard` | logged in, not client | Dashboard numbers. | |
+| GET | `/api/dashboard/client` | client role with a group | The client dashboard: the client's IPs. | |
+| GET | `/api/dashboard/activity` | logged in, not client | Recent activity. | query `limit` |
+| GET | `/api/dashboard/trends` | logged in, not client | Usage trends. | query `days` |
+| GET | `/api/dashboard/health` | logged in, not client | Database size, scan queue, last scan, ping monitor state. | |
+| GET | `/api/history/ip/{ipId}` | history:read | Change history of one IP. | query `limit` |
+| GET | `/api/history/recent` | history:read | Recent changes, filtered, paginated. | query `page`, `limit`, `subnet_id`, `change_type`, `changed_by`, `search`, `from`, `to` |
+| GET | `/api/history/stats` | history:read | Change statistics. | |
+| GET | `/api/history/timeline` | history:read | Changes per day. | query `days` (default 30) |
+| GET | `/api/history/scan-diff`, `/api/export/scan-diff` | history:read | Difference between two scans. | query `scan1`, `scan2` |
+| GET | `/api/history/export` | history:read | Export change history. | query `days` (30), `format` (`csv` default, `json`) |
+| GET | `/api/history/export/subnet/{id}`, `/api/export/subnet/{id}` | history:read | Export a subnet's IPs. | query `format` (`csv` default, `json`) |
+| GET | `/api/history/export/all`, `/api/export/all` | history:read | Export all subnets and IPs. | query `format` (`json` default, `csv`) |
+| GET | `/api/audit` | audit:read | Audit log, paginated. | query `page`, `limit`, `username`, `action`, `target`, `from`, `to` |
+| GET | `/api/audit/stats` | audit:read | Audit statistics. | |
+| GET | `/api/audit/export` | audit:read | Export the audit log. | query `format` (`csv` default, `json`), `days`, `username`, `action` |
+
+## Ping monitor and network tools
+
+See [Monitoring and tools](../guides/monitoring-and-tools.md).
+
+| Method | Path | Permission | Description | Notable params |
+|---|---|---|---|---|
+| GET | `/api/ping/targets` | ping:read | Monitored IPs. | |
+| POST | `/api/ping/targets` | ping:write | Start monitoring an IP. | `ip_id` |
+| DELETE | `/api/ping/targets/{id}` | ping:write | Stop monitoring. | |
+| GET | `/api/ping/history/{ipId}` | ping:read | Ping results of an IP. | query `hours` |
+| GET | `/api/tools/traceroute` | tools:execute | Run `mtr` to an IPv4 address and stream the plain-text report. | query `ip` |
+
+## Notifications
+
+All need a logged-in user who is not a client (clients get 403). See [Notifications](../guides/notifications.md).
+
+| Method | Path | Description | Notable params |
+|---|---|---|---|
+| GET | `/api/notifications` | Notification groups, paginated, with unread counts. | query `page`, `limit` (max 200), `unread`, `dismissed`, `severity`, `type`, `search` |
+| GET | `/api/notifications/preview` | The bell dropdown. | |
+| GET | `/api/notifications/settings` | Grouping window and repeat-suppression settings with defaults. | |
+| GET | `/api/notifications/groups/{id}` | Items of one group. | |
+| PUT | `/api/notifications/groups/{id}/read` | Mark a group read. | |
+| PUT | `/api/notifications/groups/{id}/dismiss` | Dismiss a group. | |
+| DELETE | `/api/notifications/groups/{id}` | Delete a group. | |
+| PUT | `/api/notifications/{id}/read` | Mark one read. | |
+| PUT | `/api/notifications/{id}/dismiss` | Dismiss one. | |
+| DELETE | `/api/notifications/{id}` | Delete one. | |
+| PUT | `/api/notifications/read-all` | Mark all read. | |
+| DELETE | `/api/notifications/clear` | Delete all. | |
+
+## Settings, users, roles and API keys
+
+| Method | Path | Permission | Description | Notable params |
+|---|---|---|---|---|
+| GET | `/api/settings` | settings:read | The tenant's settings (secrets masked). | |
+| PUT | `/api/settings` | settings:write | Change tenant settings. Unknown keys are ignored. See [Settings](settings.md). | any allowed key |
+| GET | `/api/users` | users:read | Users of the tenant. | |
+| POST | `/api/users` | users:write | Create a user (password min 6). | `username`, `password`, `role` (`admin`, `operator`, `viewer`, `client`; default `viewer`), `group_id` |
+| PUT | `/api/users/{id}` | users:write | Change role, group or password. Only a super-admin can change a super-admin. | `role`, `group_id`, `password` |
+| DELETE | `/api/users/{id}` | users:write | Delete a user (not yourself, not the last admin or super-admin). | |
+| GET | `/api/acl` | admin | Resources, actions, roles and the permission matrix. | |
+| POST | `/api/acl/save` | admin | Save a role's permissions (not `admin`). | `role`, `permissions` (`{resource: {read, write, execute}}`) |
+| POST | `/api/acl/roles` | admin | Create a custom role (all permissions off). | `label` |
+| DELETE | `/api/acl/roles/{name}` | admin | Delete a custom role with no users. | |
+| GET | `/api/apikeys` | apikeys:read | API keys of the tenant (prefix only). | |
+| POST | `/api/apikeys` | apikeys:write | Create a key for yourself; the key is in the response once. | `name` |
+| DELETE | `/api/apikeys/{id}` | apikeys:write | Revoke a key. | |
+
+## Branding and domains
+
+See [Branding and domains](../guides/branding-and-domains.md).
+
+| Method | Path | Permission | Description | Notable params |
+|---|---|---|---|---|
+| GET | `/api/branding` | public | Public branding of the current host (name, colours, logo URL). | |
+| GET | `/api/branding/admin` | branding:read | Branding settings for editing. | |
+| POST | `/api/branding/save` | branding:write | Save branding (multipart form). | `site_name`, `tagline`, `login_subtitle`, `footer_text`, colours, files `logo`, `favicon`, optional `domain` (per-domain override) |
+| POST | `/api/branding/reset` | branding:write | Reset branding (or a domain override). | `domain` |
+| POST | `/api/branding/reset-color` | branding:write | Reset one colour. | `key`, `domain` |
+| GET | `/api/domains` | branding:read | Domains of the tenant. | |
+| POST | `/api/domains` | super-admin | Map a domain to a tenant, optionally provision it. | `domain`, `tenant_id`, `is_primary`, `provision` |
+| PUT | `/api/domains/{id}` | super-admin | Move a domain to another tenant or make it primary. | `tenant_id`, `is_primary` |
+| DELETE | `/api/domains/{id}` | super-admin | Unmap a domain. | query `deprovision` |
+| POST | `/api/domains/{id}/primary` | super-admin | Make primary. | |
+| POST | `/api/domains/{id}/provision` | super-admin | Run auto-provisioning (nginx + certificate). | |
+| POST | `/api/domains/{id}/renew-cert` | super-admin | Force certificate renewal. | |
+| GET | `/api/nginx-config` | super-admin | Generated nginx config for all domains (text download). | |
+
+## Virtualizor
+
+See [Virtualizor](../guides/virtualizor.md).
+
+| Method | Path | Permission | Description | Notable params |
+|---|---|---|---|---|
+| GET | `/api/virtualizor/status` | logged in | Time of the last sync. | |
+| GET | `/api/virtualizor/servers` | virtualizor:read | Configured servers (`.env` and UI) with counts. | |
+| POST | `/api/virtualizor/servers` | virtualizor:write (needs `DEPLOY_SECRET_KEY`) | Add a server in the UI. | `name`, `host`, `key`, `pass` |
+| PUT | `/api/virtualizor/servers/{id}` | virtualizor:write (needs `DEPLOY_SECRET_KEY`) | Edit a UI server. | same |
+| DELETE | `/api/virtualizor/servers/{id}` | virtualizor:write | Delete a UI server. | |
+| POST | `/api/virtualizor/servers/test` | virtualizor:write + execute | Test unsaved credentials. | `host`, `key`, `pass`, `name`, `id` |
+| POST | `/api/virtualizor/test/{id}` | virtualizor:execute | Test a saved server. | |
+| POST | `/api/virtualizor/sync` | virtualizor:execute | Sync now. | |
+| PUT | `/api/virtualizor/settings` | virtualizor:write | Sync interval and stale policy. | `interval` (0 to 1440 min), `stale_policy` (`orphan`, `free`, `leave`) |
+| GET | `/api/virtualizor/vps` | virtualizor:read | VPS list. | query `server` |
+| GET | `/api/virtualizor/vps/{id}` | virtualizor:read | One VPS. | |
+| GET | `/api/virtualizor/synced` | virtualizor:read | Synced IP links. | |
+| GET | `/api/virtualizor/ips/{ipId}` | virtualizor:read | VPS linked to an IP. | |
+| POST | `/api/virtualizor/orphans/{ipId}` | virtualizor:write | Resolve an orphaned link. | `action` (`free`, `unlink`) |
+| POST | `/api/virtualizor/sso/{id}` | virtualizor:execute | Single sign-on link into the panel for a VPS. | |
+
+## Tenants and platform (super-admin)
+
+All need super-admin. See [Tenants](../guides/tenants.md) and [CLI: tenant.php](cli.md#bintenantphp), which offers the same operations.
+
+| Method | Path | Description | Notable params |
+|---|---|---|---|
+| GET | `/api/tenants` | All tenants with counts. | |
+| POST | `/api/tenants` | Create a tenant. | `name`, `slug`, `domain`, `scan_any_target` |
+| PUT | `/api/tenants/{id}` | Rename, change scan target policy. | `name`, `scan_any_target` |
+| POST | `/api/tenants/{id}/suspend` | Suspend. | |
+| POST | `/api/tenants/{id}/resume` | Resume. | |
+| POST | `/api/tenants/switch` | Switch the session to act in a tenant (sessions only; keys use `X-Tenant`). | `tenant_id` or `slug` |
+| GET | `/api/tenants/{id}/movable` | What can be moved out of a tenant. | |
+| POST | `/api/tenants/move` | Move subnets, users, nodes, Virtualizor servers, groups between tenants. | `from`, `to`, lists `subnets`, `users`, `nodes`, `virtualizor`, `groups`, `options`, `dry_run` |
+| GET | `/api/platform/audit` | Platform-level audit entries. | query `limit`, `offset` |
+| GET | `/api/platform/domains` | Every mapped domain. | |
+| GET | `/api/platform/users` | Users of every tenant (max 200). | query `q` |
+| PUT | `/api/platform/users/{id}/super-admin` | Promote or demote (never the last one). | `is_super_admin` |
+| GET | `/api/system/settings` | Install-wide settings with defaults and limits. | |
+| PUT | `/api/system/settings` | Change install-wide settings. See [Settings](settings.md#system-settings-super-admin). | `max_concurrent_scans`, `scan_timeout`, `ping_monitor_interval` |
+
+## HTML pages and other routes
+
+These return HTML, not JSON. Pages redirect to `/login` when logged out and to `/` when you lack the permission.
+
+| Path | Who |
+|---|---|
+| `/setup` (GET, POST) | First-run page; only until the first admin exists. Has its own CSRF token and optional `SETUP_TOKEN`. |
+| `/login` | public |
+| `/` | logged in (dashboard) |
+| `/subnets`, `/subnets/detail` | subnets:read |
+| `/scan` | scans:read |
+| `/scanners` | scanners:read |
+| `/exposure` | exposure:read |
+| `/groups`, `/groups/detail` | groups:read |
+| `/history` | history:read |
+| `/alerts` | logged in, not client |
+| `/settings` | settings:read |
+| `/users` | users:read |
+| `/permissions` | admin |
+| `/tags` | tags:read |
+| `/audit` | audit:read |
+| `/virtualizor` | virtualizor:read |
+| `/branding` | branding:read |
+| `/ip/detail` | logged in |
+| `/tenants`, `/domains`, `/super-admins`, `/system` | super-admin |
+| `/logo.png`, `/favicon.ico` | public |
