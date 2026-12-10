@@ -1,3 +1,4 @@
+<?php $brandAssets = \App\Support\Branding::publicPayload(); ?>
 <div class="page-head">
     <div><h1 class="page-title">Branding</h1><div class="page-sub">White-label Identity</div></div>
     <div class="page-head-actions" style="display:flex;gap:10px;align-items:center">
@@ -47,12 +48,12 @@
                 <div class="form-row">
                     <div class="field">
                         <label>Logo <span class="muted">(/logo.png)</span></label>
-                        <div style="display:flex;align-items:center;gap:14px;margin-bottom:8px"><img id="logo-preview" src="/logo.png" style="width:52px;height:52px;object-fit:contain;background:var(--void-2);border:1px solid var(--line);padding:4px"><input type="file" id="b-logo" accept="image/*" class="input" style="padding:7px"></div>
+                        <div style="display:flex;align-items:center;gap:14px;margin-bottom:8px"><img id="logo-preview" src="<?= e($brandAssets['logo_url']) ?>" style="width:52px;height:52px;object-fit:contain;background:var(--void-2);border:1px solid var(--line);padding:4px"><input type="file" id="b-logo" accept="image/*" class="input" style="padding:7px"></div>
                         <small>PNG, JPG, SVG, WEBP. Max 3 MB.</small>
                     </div>
                     <div class="field">
                         <label>Favicon <span class="muted">(/favicon.ico)</span></label>
-                        <div style="display:flex;align-items:center;gap:14px;margin-bottom:8px"><img id="favicon-preview" src="/favicon.ico" style="width:52px;height:52px;object-fit:contain;background:var(--void-2);border:1px solid var(--line);padding:4px"><input type="file" id="b-favicon" accept="image/*,.ico" class="input" style="padding:7px"></div>
+                        <div style="display:flex;align-items:center;gap:14px;margin-bottom:8px"><img id="favicon-preview" src="<?= e($brandAssets['favicon_url']) ?>" style="width:52px;height:52px;object-fit:contain;background:var(--void-2);border:1px solid var(--line);padding:4px"><input type="file" id="b-favicon" accept="image/*,.ico" class="input" style="padding:7px"></div>
                         <small>ICO or PNG. Max 3 MB.</small>
                     </div>
                 </div>
@@ -67,7 +68,7 @@
                     <div style="display:flex;align-items:center;gap:8px;font-family:var(--font-mono);font-size:11px;color:var(--paper-dim)"><span class="dot-status up" id="pv-dot"></span><span id="pv-title">ROXIPAM - Network Manager</span></div>
                 </div>
                 <div style="display:flex;align-items:center;gap:12px;margin-bottom:16px">
-                    <img id="pv-logo" src="/logo.png" style="width:40px;height:40px;object-fit:contain">
+                    <img id="pv-logo" src="<?= e($brandAssets['logo_url']) ?>" style="width:40px;height:40px;object-fit:contain">
                     <span class="page-title" id="pv-name" style="font-size:20px">ROXIPAM</span>
                 </div>
                 <div style="display:flex;gap:10px;align-items:center">

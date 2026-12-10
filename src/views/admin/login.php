@@ -1,7 +1,7 @@
 <?php
 
 $pageTitle = 'Admin Login';
-$logo = \App\Support\Branding::logoPath() ? '/logo.png' : null;
+$logo = \App\Support\Branding::logoPath() ? \App\Support\Branding::publicPayload()['logo_url'] : null;
 
 ob_start(); ?>
 <div class="auth-wrap">
