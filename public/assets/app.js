@@ -235,7 +235,28 @@ function initBellMenu() {
 function initSidebar() {
   const toggle = document.getElementById('menu-toggle');
   const sidebar = document.getElementById('sidebar');
-  if (toggle && sidebar) toggle.onclick = () => sidebar.classList.toggle('open');
+  const backdrop = document.getElementById('sidebar-backdrop');
+  const closeBtn = document.getElementById('sidebar-close');
+  if (!toggle || !sidebar) return;
+  const docked = window.matchMedia('(min-width: 961px)');
+  const isOpen = () => sidebar.classList.contains('open');
+  const syncInert = () => { sidebar.inert = !docked.matches && !isOpen(); };
+  const setOpen = (open, restoreFocus) => {
+    if (open && docked.matches) return;
+    sidebar.classList.toggle('open', open);
+    document.body.classList.toggle('sidebar-open', open);
+    toggle.setAttribute('aria-expanded', open ? 'true' : 'false');
+    if (backdrop) backdrop.classList.toggle('show', open);
+    syncInert();
+    if (!open && restoreFocus) toggle.focus();
+  };
+  toggle.onclick = (e) => { e.preventDefault(); setOpen(!isOpen(), isOpen()); };
+  if (closeBtn) closeBtn.onclick = () => setOpen(false, true);
+  if (backdrop) backdrop.onclick = () => setOpen(false, true);
+  document.addEventListener('keydown', (e) => { if (e.key === 'Escape' && isOpen()) { setOpen(false, true); } });
+  sidebar.querySelectorAll('a[href]').forEach((a) => a.addEventListener('click', () => setOpen(false, false)));
+  window.addEventListener('resize', () => { if (docked.matches && isOpen()) setOpen(false, false); else syncInert(); });
+  syncInert();
 }
 
 async function logout() {

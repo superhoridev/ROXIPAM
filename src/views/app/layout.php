@@ -68,6 +68,7 @@ foreach ($adminNav as $navItem) {
 <div class="bg"><div class="bg-grid"></div></div>
 <div class="shell">
     <aside class="sidebar" id="sidebar">
+        <button class="icon-btn sidebar-close" id="sidebar-close" type="button" aria-label="Close navigation"><i class="fa-solid fa-xmark"></i></button>
         <a href="/" class="sidebar-brand">
             <img src="<?= e($logoUrl) ?>" alt="logo" class="logo">
             <div>
@@ -102,9 +103,10 @@ foreach ($adminNav as $navItem) {
             <a href="#" class="user-logout" onclick="logout();return false" title="Log out"><i class="fa-solid fa-right-from-bracket"></i></a>
         </div>
     </aside>
+    <div class="sidebar-backdrop" id="sidebar-backdrop"></div>
     <div class="main">
         <div class="topbar">
-            <button class="icon-btn menu-toggle" id="menu-toggle"><i class="fa-solid fa-bars"></i></button>
+            <button class="icon-btn menu-toggle" id="menu-toggle" type="button" aria-label="Toggle navigation" aria-controls="sidebar" aria-expanded="false"><i class="fa-solid fa-bars"></i></button>
             <div class="search">
                 <i class="fa-solid fa-magnifying-glass"></i>
                 <input type="text" id="global-search" placeholder="Search IPs, Hostnames, Subnets..." autocomplete="off">
