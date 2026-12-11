@@ -202,11 +202,11 @@ Run `bash install.sh --help` for the same list.
 | Option | Default | Meaning |
 |--------|---------|---------|
 | `--source git\|local\|tarball` | the last run's; else git if the install dir is a checkout; else local when run from a checkout; else git | Where the code comes from. |
-| `--repo URL` | `https://github.com/superhoridev/roxipam.git` | Git URL (HTTPS or `git@`). |
+| `--repo URL` | `https://github.com/superhoridev/ROXIPAM.git` | Git URL (HTTPS or `git@`). |
 | `--ref REF` | `main` | Branch, tag or commit. Upgrades follow a branch. |
-| `--git-token TOKEN` | none | HTTPS token for a private repository (or `ROXIPAM_GIT_TOKEN`). Used for this run only, never written to disk. |
-| `--deploy-key PATH` | none | SSH key for a `git@` URL; remembered for upgrades. |
-| `--tarball-url URL` | none | A `.tar.gz` release; the token, if given, is sent as a bearer token. |
+| `--git-token TOKEN` | none | Only needed if you install from a private fork: an HTTPS token with read access to it (or `ROXIPAM_GIT_TOKEN`). Used for this run only, never written to disk. |
+| `--deploy-key PATH` | none | Only needed for a `git@` URL, such as a private fork: an SSH key for it; remembered for upgrades. |
+| `--tarball-url URL` | none | A `.tar.gz` release; if a `--git-token` is also given, it is sent as a bearer token. |
 
 ## Environment variables
 

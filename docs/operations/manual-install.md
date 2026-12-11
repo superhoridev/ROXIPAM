@@ -32,7 +32,7 @@ sudo mv composer.phar /usr/local/bin/composer
 ```bash
 sudo mkdir -p /var/www/ipam
 sudo chown -R "$USER":"$USER" /var/www/ipam
-git clone https://github.com/superhoridev/roxipam.git /var/www/ipam
+git clone https://github.com/superhoridev/ROXIPAM.git /var/www/ipam
 # or extract a release archive:
 # tar -xzf roxipam.tar.gz --strip-components=1 -C /var/www/ipam
 cd /var/www/ipam
