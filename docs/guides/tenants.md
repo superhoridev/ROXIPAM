@@ -60,7 +60,7 @@ While acting in a tenant, everything you see and do (subnets, scans, settings, b
 3. If something would end up pointing across tenants (a group with members in both, a client user tied to a group that stays behind, IPs linked to a Virtualizor server that stays behind), the preview lists the conflicts. Either pick the related items too, or tick a rule under **Conflict handling** (drop split group memberships, clear the client's group, clear the Virtualizor link), then preview again.
 4. Run the move. It happens in one transaction and is written to the audit log of both tenants and the platform.
 
-The same moves are available on the command line, one at a time or as a reviewed plan file with `apply-plan` (which can also be reversed). See [`bin/tenant.php`](../reference/cli.md) and the worked example in the [tenant split runbook](../acme-split.md).
+The same moves are available on the command line, one at a time or as a reviewed plan file with `apply-plan` (which can also be reversed). See [`bin/tenant.php`](../reference/cli.md) and the worked example in the [tenant split example](../operations/tenant-split-example.md).
 
 ## Shared scanner nodes
 

@@ -15,7 +15,7 @@ use Throwable;
  * users, nodes, Virtualizor servers, IP groups and subnets (with everything hanging off them)
  * from one tenant to another.
  *
- * A plan is a list of steps (see docs/acme-split.md). apply() runs a whole plan in one transaction:
+ * A plan is a list of steps (see docs/operations/tenant-split-example.md). apply() runs a whole plan in one transaction:
  * the steps run in order, except that every move-* step runs together, as one batch, at the
  * position of the first one. The batch first resolves the items, then works out everything that
  * moves with them, then checks for cross-tenant references and stops with a list of conflicts

@@ -12,7 +12,7 @@ ROXIPAM has no unit-test framework. Its tests are end-to-end checks: each one bu
 | `scripts/check-fresh-install.sh` | A new install starts empty; the first admin creates exactly one tenant and its defaults | Docker, PHP, `composer install` | 7-10 s |
 | `scripts/check-tenancy-migration.sh` | Schema upgrades and downgrades are lossless and repeatable; `schema.sql` matches the migrated schema | same | 22-25 s |
 | `scripts/check-tenancy-migration.sh --scale=live` | The same at production size, with timings | same | about 27 s |
-| `scripts/check-acme-split.sh` | The tenant split runbook works end to end, forwards and backwards | same | about 26 s |
+| `scripts/check-tenant-split.sh` | The tenant split example works end to end, forwards and backwards | same | about 26 s |
 | `scripts/check-tenant-isolation.sh` | No route, role, daemon or API key can read or change another tenant's data | same | about 60 s |
 | Syntax lint (`php -l`, `node --check`, `bash -n`, `shellcheck`) | Nothing is syntactically broken | PHP, Node.js, ShellCheck | a few seconds |
 
@@ -125,10 +125,10 @@ PASS: v1 -> v3 -> re-run -> v2 -> v3 -> v1 -> v3 on MariaDB 10.6.28-MariaDB-ubu2
 ## Tenant split check
 
 ```bash
-scripts/check-acme-split.sh
+scripts/check-tenant-split.sh
 ```
 
-Runs `tests/acme-split-check.php`, which rehearses the tenant split runbook (`docs/acme-split.md` with its plan `docs/acme-split.plan.json`) on the synthetic fixture. The fixture has no real data, so the check maps the plan's names onto the fixture's stand-ins first.
+Runs `tests/tenant-split-check.php`, which rehearses the [tenant split example](../operations/tenant-split-example.md) with its plan `docs/examples/tenant-split.plan.json` on the synthetic fixture. The plan is written against the fixture's made-up names, so it runs unchanged.
 
 **What it proves.**
 
@@ -216,7 +216,7 @@ When in doubt, run all of them: together they take about three minutes.
 php tests/tenant-sql-lint.php \
   && scripts/check-fresh-install.sh \
   && scripts/check-tenancy-migration.sh \
-  && scripts/check-acme-split.sh \
+  && scripts/check-tenant-split.sh \
   && scripts/check-tenant-isolation.sh
 ```
 

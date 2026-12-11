@@ -249,7 +249,7 @@ A Virtualizor server defined in `.env` cannot be moved until `VIRTUALIZOR_n_TENA
 
 ### apply-plan
 
-Runs a JSON plan file: a list of steps (the same operations as above) applied in one transaction. `--reverse` applies the inverse plan (for undoing a split). The plan format and move rules are described in [`docs/acme-split.md`](../acme-split.md); an example plan is `docs/acme-split.plan.json`.
+Runs a JSON plan file: a list of steps (the same operations as above) applied in one transaction. `--reverse` applies the inverse plan (for undoing a split). The plan format and move rules are described in the [tenant split example](../operations/tenant-split-example.md); an example plan is [`docs/examples/tenant-split.plan.json`](../examples/tenant-split.plan.json).
 
 ```bash
 php bin/tenant.php apply-plan split.plan.json --dry-run

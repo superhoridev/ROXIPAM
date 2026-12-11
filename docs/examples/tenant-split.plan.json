@@ -1,5 +1,5 @@
 {
-  "description": "ACME split: Acme Hosting leaves Example Org with its users, nodes, Virtualizor servers, groups and pools",
+  "description": "Example split: Acme Hosting leaves the default tenant Example Org with its users, nodes, Virtualizor servers, groups and pools",
   "from": "example-org",
   "to": "acme",
   "options": {},
@@ -25,10 +25,10 @@
     {"op": "move-virtualizor", "name": "Virt-1"},
     {"op": "move-virtualizor", "name": "Virt-2"},
 
-    {"op": "move-group", "name": "ACME", "expect": {"members": 11}},
-    {"op": "move-group", "name": "#COLO-01", "expect": {"members": 2}},
+    {"op": "move-group", "name": "ACME", "expect": {"members": 7}},
+    {"op": "move-group", "name": "#COLO-01", "expect": {"members": 6}},
 
-    {"op": "move-subnet", "subnet": "Pool 203.0.113.x", "id": 8, "expect": {"ips": 19}},
-    {"op": "move-subnet", "subnet": "Pool 198.51.100.x", "id": 9, "expect": {"ips": 61}}
+    {"op": "move-subnet", "subnet": "Pool 203.0.113.x", "id": 1, "expect": {"ips": 19}},
+    {"op": "move-subnet", "subnet": "Pool 198.51.100.x", "id": 2, "expect": {"ips": 61}}
   ]
 }

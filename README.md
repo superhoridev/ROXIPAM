@@ -138,6 +138,6 @@ ROXIPAM is plain PHP 8.1+ with a small vanilla-JS front end: no Node build step.
 
 ## License and credits
 
-ROXIPAM is released under the MIT license (see `composer.json`). It started as a port of an earlier Node.js IPAM to PHP and grew from there.
+ROXIPAM is released under the [MIT license](LICENSE). It started as a port of an earlier Node.js IPAM to PHP and grew from there.
 
 Built on [nmap](https://nmap.org/), [mtr](https://github.com/traviscross/mtr), [bramus/router](https://github.com/bramus/router), [vlucas/phpdotenv](https://github.com/vlucas/phpdotenv), [phpseclib](https://phpseclib.com/), [league/commonmark](https://commonmark.thephpleague.com/), [Mermaid](https://mermaid.js.org/), [Font Awesome](https://fontawesome.com/) and [RIPE Atlas](https://atlas.ripe.net/).

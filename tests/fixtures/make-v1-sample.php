@@ -3,8 +3,8 @@
 declare(strict_types=1);
 
 /*
- * Builds tests/fixtures/v1-sample.sql: a synthetic schema-version-1 database shaped like the
- * live install (two custom pools, a branded second domain, a client with a group, five nodes,
+ * Builds tests/fixtures/v1-sample.sql: a synthetic schema-version-1 database shaped like a
+ * real install (two custom pools, a branded second domain, a client with a group, five nodes,
  * Virtualizor servers and VPS, findings, ping history, notifications and audit rows). Every
  * address is from the TEST-NET ranges and every name is made up; no live data.
  *
@@ -52,7 +52,7 @@ $pdo->beginTransaction();
 foreach ([
     'max_concurrent_scans' => '30', 'timezone' => 'Europe/Bucharest', 'auto_scan_enabled' => 'true',
     'auto_scan_interval' => '24h', 'auto_scan_time' => '03:00', 'ping_monitor_enabled' => 'true',
-    'ripe_atlas_api_key' => 'fixture-atlas-key-not-real', 'site_url' => 'https://ipam.roxy.example',
+    'ripe_atlas_api_key' => 'fixture-atlas-key-not-real', 'site_url' => 'https://ipam.example.com',
     'notify_group_window_hours' => '24', 'notify_dedupe_minutes' => '{"ping_failed":30}',
     'virtualizor_sync_interval' => '15', 'virtualizor_stale_policy' => 'orphan',
     'virtualizor_last_sync' => $at(86000), 'virtualizor_last_result' => '{"ok":true,"servers":2,"vps":32}',
@@ -69,11 +69,11 @@ $set('branding_primary_color', '#ff2bd6');
 $set('branding_logo_file', '');
 $set('branding_favicon_file', '');
 $acme = [
-    'site_name' => 'ACME IPAM', 'tagline' => 'Hosting Network', 'primary_color' => '#2f7bff', 'accent_color' => '#18c29c',
+    'site_name' => 'Acme IPAM', 'tagline' => 'Hosting Network', 'primary_color' => '#2f7bff', 'accent_color' => '#18c29c',
     'color_magenta' => '#2f7bff', 'color_cyan' => '#5cd6ff', 'color_amber' => '#ffb547', 'color_pink' => '#9fb8ff',
     'color_green' => '#3ddc97', 'color_red' => '#ff5c7a', 'color_yellow' => '#ffd166', 'color_bg' => '#070b14',
     'color_bg2' => '#0b1120', 'color_surface' => '#111a2e', 'color_surface2' => '#17223a', 'color_text' => '#eef3ff',
-    'color_text_dim' => '#9aa8c7', 'login_subtitle' => 'ACME address management', 'footer_text' => 'ACME',
+    'color_text_dim' => '#9aa8c7', 'login_subtitle' => 'Acme address management', 'footer_text' => 'ACME',
     'logo_file' => 'ipam.acme.example-logo.png', 'favicon_file' => 'ipam.acme.example-favicon.ico',
 ];
 foreach ($acme as $k => $v) {
@@ -84,14 +84,14 @@ $ins('domains', ['domain' => 'ipam.example.com', 'is_primary' => 1, 'created_at'
 $ins('domains', ['domain' => 'ipam.acme.example', 'is_primary' => 0, 'created_at' => $at(200)]);
 
 $colo = $ins('ip_groups', ['name' => '#COLO-01', 'color' => '#ff8a55', 'description' => 'Colocation customer 01', 'created_at' => $at(300)]);
-$acmeGroup = $ins('ip_groups', ['name' => 'ACME', 'color' => '#4de1ff', 'description' => 'ACME hosting', 'created_at' => $at(310)]);
+$acmeGroup = $ins('ip_groups', ['name' => 'ACME', 'color' => '#4de1ff', 'description' => 'Acme hosting', 'created_at' => $at(310)]);
 
 $hash = password_hash('fixture-password', PASSWORD_BCRYPT, ['cost' => 4]);
 $users = [];
 foreach ([
     ['alice', 'admin', 'alice@example.test', null], ['admin', 'admin', null, null],
-    ['ops@example.test', 'admin', 'ops@example.test', null], ['test', 'viewer', null, null],
-    ['ColoClient', 'client', 'colo@example.test', $colo],
+    ['bob@example.test', 'admin', 'bob@example.test', null], ['test', 'viewer', null, null],
+    ['client-co', 'client', 'colo@example.test', $colo],
 ] as $i => [$name, $role, $email, $group]) {
     $users[$name] = $ins('users', [
         'username' => $name, 'password_hash' => $hash, 'role' => $role, 'email' => $email, 'group_id' => $group,
@@ -287,10 +287,10 @@ for ($k = 0; $k < 120; $k++) {
     ]);
 }
 for ($a = 0; $a < 300; $a++) {
-    $who = $pick(['alice', 'admin', 'ops@example.test', 'system']);
+    $who = $pick(['alice', 'admin', 'bob@example.test', 'system']);
     $ins('audit_log', [
         'user_id' => $users[$who] ?? null, 'username' => $who, 'action' => $pick(['auth.login', 'ip.update', 'scan.create', 'exposure.ack', 'settings.update', 'branding.update']),
-        'target' => $pick(['203.0.113.12', 'Global Settings', 'ipam.acme.example: ACME IPAM', '']), 'details' => $a % 4 ? '' : '{"via":"fixture"}', 'created_at' => $at(11000 + $a * 250),
+        'target' => $pick(['203.0.113.12', 'Global Settings', 'ipam.acme.example: Acme IPAM', '']), 'details' => $a % 4 ? '' : '{"via":"fixture"}', 'created_at' => $at(11000 + $a * 250),
     ]);
 }
 

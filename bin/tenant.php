@@ -29,7 +29,7 @@ declare(strict_types=1);
  * touches), and changes nothing when run again. API keys and audit entries move with their
  * user. Moves stop with a list of cross-tenant conflicts before changing anything; three can be
  * resolved explicitly: --drop-cross-group-members, --clear-user-groups, --unlink-vps (or the
- * plan's "options"). Plans and the rules for what moves are described in docs/acme-split.md.
+ * plan's "options"). Plans and the rules for what moves are described in docs/operations/tenant-split-example.md.
  */
 
 require dirname(__DIR__) . '/bootstrap.php';

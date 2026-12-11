@@ -40,7 +40,7 @@ final class Docs
         ],
         'operations'      => [
             'manual-install', 'docker-compose', 'upgrading-with-installer', 'upgrading', 'backups', 'moving-servers',
-            'troubleshooting', 'uninstalling',
+            'tenant-split-example', 'troubleshooting', 'uninstalling',
         ],
         'reference'       => ['configuration', 'cli', 'api', 'permissions', 'scan-types', 'settings', 'installer'],
         'developers'      => ['architecture', 'project-structure', 'local-dev', 'testing', 'tenant-guard', 'migrations', 'contributing'],

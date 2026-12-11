@@ -58,7 +58,7 @@ A plan is a JSON file: `from` and `to` (tenant slugs), optional `options` (confl
 
 `apply-plan plan.json --reverse` builds the inverse plan: every move goes back to `from`, each `create … --domain` becomes `unmap <domain> --to <from> --return-branding`, and super-admin and node-share steps flip. Copied settings and ports stay in the emptied tenant; the tenant itself is not deleted.
 
-[`acme-split.plan.json`](acme-split.plan.json) is the live ACME split.
+[`docs/examples/tenant-split.plan.json`](../examples/tenant-split.plan.json) is a worked example: the hosting brand Acme Hosting (`acme`, served at `ipam.acme.example`) leaves the default tenant Example Org (`example-org`) with its users, scanner nodes, Virtualizor servers, IP groups and pools. It is written against the synthetic fixture `tests/fixtures/v1-sample.sql`, so it runs as is in the test below; copy it and change the names, ids and `expect` counts for your own split.
 
 ## Shared scanner nodes
 
@@ -97,4 +97,4 @@ The moves run with `FOREIGN_KEY_CHECKS` off, because the composite foreign keys 
 
 ## Tests
 
-`scripts/check-acme-split.sh` (MariaDB in Docker, `MARIADB_IMAGE`, default 10.6) runs the shipped plan, mapped onto the names in the live-shaped fixture `tests/fixtures/v1-sample.sql`: dry run, apply, re-run, the reverse (compared row by row with the state before the split), apply again, then logins per host and scans, the agent API, ping, notifications, exposure and a Virtualizor sync, all landing in acme.
+`scripts/check-tenant-split.sh` (MariaDB in Docker, `MARIADB_IMAGE`, default 10.6) runs the example plan on the synthetic fixture `tests/fixtures/v1-sample.sql`: dry run, apply, re-run, the reverse (compared row by row with the state before the split), apply again, then logins per host and scans, the agent API, ping, notifications, exposure and a Virtualizor sync, all landing in acme.

@@ -61,7 +61,7 @@ scripts/check-tenant-isolation.sh
 scripts/check-fresh-install.sh && scripts/check-tenancy-migration.sh
 
 # Changed bin/tenant.php or the tenant mover
-scripts/check-acme-split.sh
+scripts/check-tenant-split.sh
 ```
 
 All of them together take about three minutes. Also try the change in a browser on a [local install](local-dev.md): the checks prove isolation and migrations, not that a page looks right.
@@ -92,6 +92,4 @@ Cross-tenant access (one organisation seeing or changing another's data) is alwa
 
 ## License
 
-ROXIPAM is declared as MIT-licensed in `composer.json` (`"license": "MIT"`). By contributing you agree that your contribution is released under the same license.
-
-The repository does not currently contain a `LICENSE` file with the license text.
+ROXIPAM is released under the [MIT license](../../LICENSE). By contributing you agree that your contribution is released under the same license.

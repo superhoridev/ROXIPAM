@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
-# Runs tests/acme-split-check.php against a throwaway MariaDB in Docker: loads the live-shaped
-# v1 fixture (tests/fixtures/v1-sample.sql), migrates it, then applies docs/acme-split.plan.json
-# (mapped onto the fixture's names) with bin/tenant.php: dry run, apply, re-run, reverse, apply
+# Runs tests/tenant-split-check.php against a throwaway MariaDB in Docker: loads the synthetic
+# v1 fixture (tests/fixtures/v1-sample.sql), migrates it, then applies the example plan
+# docs/examples/tenant-split.plan.json with bin/tenant.php: dry run, apply, re-run, reverse, apply
 # again, then logs in per host and runs scans, the agent, ping and a Virtualizor sync.
 # Needs docker and PHP 8.1+ with pdo_mysql, and `composer install` done.
 # MARIADB_IMAGE overrides the image (default mariadb:10.6, the live version).
@@ -34,7 +34,7 @@ for _ in $(seq 1 90); do
             VIRTUALIZOR_1_IP=127.0.0.1 VIRTUALIZOR_1_KEY=k-virt1 VIRTUALIZOR_1_PASS=fixture VIRTUALIZOR_1_NAME=Virt-1 \
             VIRTUALIZOR_2_IP=localhost VIRTUALIZOR_2_KEY=k-virt2 VIRTUALIZOR_2_PASS=fixture VIRTUALIZOR_2_NAME=Virt-2 \
             VIRTUALIZOR_VERIFY_TLS=false \
-            php tests/acme-split-check.php "$@"
+            php tests/tenant-split-check.php "$@"
         exit $?
     fi
     printf '.'
