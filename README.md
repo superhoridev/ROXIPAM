@@ -30,25 +30,10 @@ Also included: role-based permissions (admin, operator, viewer, and a *client* r
 **1. Install.** On the server:
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/superhoridev/roxipam/main/install.sh | sudo bash
+curl -fsSL https://raw.githubusercontent.com/superhoridev/ROXIPAM/main/install.sh | sudo bash
 ```
 
 The installer asks a few questions (domain, admin email, HTTPS) and sets up everything: nginx, PHP, MariaDB, the scanner tools, the background services and a Let's Encrypt certificate. At the end it prints your URL, username and password. Save the password: it is shown only once.
-
-<details>
-<summary>While the repository is private: install with a GitHub token</summary>
-
-Create a fine-grained token with read access to this repository's contents, then:
-
-```bash
-read -rs ROXIPAM_GIT_TOKEN && export ROXIPAM_GIT_TOKEN
-curl -fsSL -H "Authorization: Bearer $ROXIPAM_GIT_TOKEN" \
-  https://raw.githubusercontent.com/superhoridev/roxipam/main/install.sh -o install.sh
-sudo --preserve-env=ROXIPAM_GIT_TOKEN bash install.sh
-```
-
-The token is used for that run only and never stored. A deploy key or an existing checkout works too: see [Install](docs/getting-started/install.md).
-</details>
 
 **2. Sign in** at the URL the installer printed.
 

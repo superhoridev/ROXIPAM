@@ -16,7 +16,7 @@ Run ROXIPAM and its database in containers with one command. Good for trying it 
 ## 1. Configure
 
 ```bash
-git clone https://github.com/superhoridev/roxipam.git && cd roxipam
+git clone https://github.com/superhoridev/ROXIPAM.git && cd ROXIPAM
 cp .env.example .env
 ```
 

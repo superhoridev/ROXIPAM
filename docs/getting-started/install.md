@@ -13,6 +13,7 @@ first, and shows you every choice before it changes anything.
 - [The screens, one by one](#the-screens-one-by-one)
 - [After the install](#after-the-install)
 - [Unattended installs (scripts, cloud-init)](#unattended-installs)
+- [Installing from a private fork (optional)](#installing-from-a-private-fork-optional)
 - [Troubleshooting](#troubleshooting)
 
 Developers and automation: every flag, file and exit code is in the
@@ -50,19 +51,13 @@ HTTP, which is fine on a home LAN or over a VPN.
 Log in to the server over SSH and run:
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/superhoridev/roxipam/main/install.sh | sudo bash
+curl -fsSL https://raw.githubusercontent.com/superhoridev/ROXIPAM/main/install.sh | sudo bash
 ```
-
-> While the repository is private, `curl` cannot fetch the script anonymously.
-> Use one of the other ways in the
-> [installer reference](../reference/installer.md#source-of-the-code): a
-> checkout (`git clone …`, then `sudo ./install.sh` inside it), a deploy key, or a
-> token.
 
 Or download first and read it before running (always a good habit):
 
 ```bash
-curl -fsSLo install.sh https://raw.githubusercontent.com/superhoridev/roxipam/main/install.sh
+curl -fsSLo install.sh https://raw.githubusercontent.com/superhoridev/ROXIPAM/main/install.sh
 less install.sh
 sudo bash install.sh
 ```
@@ -219,7 +214,7 @@ Add `--yes` and give the answers as flags or environment variables. Nothing is
 asked:
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/superhoridev/roxipam/main/install.sh \
+curl -fsSL https://raw.githubusercontent.com/superhoridev/ROXIPAM/main/install.sh \
   | sudo ROXIPAM_ADMIN_PASSWORD='choose-a-good-one' bash -s -- --yes \
       --domain ipam.example.com --admin-email you@example.com
 ```
@@ -238,6 +233,27 @@ sudo bash install.sh --answers /root/roxipam.answers --yes  # on the next server
 
 `--dry-run` shows the checks, the settings and every step it would run, without
 changing anything. All options are in the [installer reference](../reference/installer.md).
+
+## Installing from a private fork (optional)
+
+The main path above needs no account, token or key: the repository is public.
+Only if you install from a **private fork** of your own do you need to
+authenticate, and then you can pass credentials to the installer:
+
+- `--git-token TOKEN` (or `ROXIPAM_GIT_TOKEN`): an HTTPS token with read access
+  to the fork. Used for that run only, never written to disk.
+- `--deploy-key PATH`: an SSH private key for a `git@` URL, for example
+  `--repo git@github.com:your-org/ROXIPAM.git`. It is remembered for upgrades.
+- `--ref REF`: the branch, tag or commit to install from the fork (default
+  `main`). Upgrades follow a branch.
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/superhoridev/ROXIPAM/main/install.sh \
+  | sudo ROXIPAM_GIT_TOKEN='github_pat_...' bash -s -- \
+      --repo https://github.com/your-org/ROXIPAM.git --ref main
+```
+
+Details of every flag: [installer reference](../reference/installer.md#source-of-the-code).
 
 ## Troubleshooting
 

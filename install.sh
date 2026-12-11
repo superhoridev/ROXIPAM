@@ -16,9 +16,9 @@
 set -Eeuo pipefail
 umask 022
 
-readonly ROXIPAM_DEFAULT_REPO="https://github.com/superhoridev/roxipam.git"
+readonly ROXIPAM_DEFAULT_REPO="https://github.com/superhoridev/ROXIPAM.git"
 readonly ROXIPAM_DEFAULT_REF="main"
-readonly ROXIPAM_DOCS_URL="https://github.com/superhoridev/roxipam/tree/main/docs"
+readonly ROXIPAM_DOCS_URL="https://github.com/superhoridev/ROXIPAM/tree/main/docs"
 readonly STATE_DIR="/etc/roxipam"
 readonly STATE_FILE="$STATE_DIR/install.conf"
 readonly MANAGED_DB="$STATE_DIR/managed.sha256"
@@ -117,7 +117,7 @@ usage() {
 ROXIPAM installer: install, upgrade, repair or uninstall
 
 Usage: sudo bash install.sh [options]
-       curl -fsSL https://raw.githubusercontent.com/superhoridev/roxipam/main/install.sh | sudo bash
+       curl -fsSL https://raw.githubusercontent.com/superhoridev/ROXIPAM/main/install.sh | sudo bash
 
 On a terminal the installer runs a menu-driven wizard (whiptail; plain prompts
 when whiptail is missing, the terminal is smaller than 70x20, or with --plain).
@@ -195,11 +195,13 @@ Source of the code
   --source git|local|tarball     Default: what the last run used; else git if the
                                  install dir is a git checkout; else local when this
                                  script runs from inside a checkout; else git.
-  --repo URL                     Git URL (default https://github.com/superhoridev/roxipam.git).
+  --repo URL                     Git URL (default https://github.com/superhoridev/ROXIPAM.git).
   --ref REF                      Branch, tag or commit (default main).
-  --git-token TOKEN              HTTPS token for a private repo (or ROXIPAM_GIT_TOKEN).
-                                 Used for this run only, never written to disk.
-  --deploy-key PATH              SSH private key for a git@ URL; remembered for upgrades.
+  --git-token TOKEN              Only needed for a private fork: an HTTPS token
+                                 for it (or ROXIPAM_GIT_TOKEN). Used for this run
+                                 only, never written to disk.
+  --deploy-key PATH              Only needed for a git@ URL (a private fork): an
+                                 SSH private key; remembered for upgrades.
   --tarball-url URL              Release tarball (.tar.gz). --git-token is sent as a
                                  bearer token if given.
 
