@@ -220,15 +220,73 @@ const PDO_METHODS = ['query', 'exec', 'prepare'];
 /** Upper-case SQL words: the code writes SQL in upper case, so messages and markup rarely match. */
 const SQL_WORDS = '/\b(SELECT|INSERT|UPDATE|DELETE|REPLACE|ALTER|CREATE|DROP|TRUNCATE|FROM|JOIN|WHERE|SET|VALUES|ORDER BY|GROUP BY|LIMIT|OFFSET|LIKE|HAVING|AND|OR|IN|NOT|EXISTS|ADD|INDEX|CONSTRAINT|GRANT|UNION)\b/';
 
-/** True for an expression that cannot be anything but an int, a class constant or a list of `?`. */
+/**
+ * True for an expression that cannot be anything but an int, a class constant or a list of `?`.
+ * Every pattern must cover the whole expression: `(int) $a . $b` is not an int.
+ */
 function safe_shape(string $e): bool
 {
-    return (bool) preg_match('/^\(int\)\s*\S/', $e)
-        || (bool) preg_match('/^intval\(/', $e)
-        || (bool) preg_match('/^-?\d+$/', $e)
+    $tokens = expr_tokens($e);
+    if ($tokens !== [] && is_array($tokens[0]) && $tokens[0][0] === T_INT_CAST) {
+        return single_operand(trim_tokens(array_slice($tokens, 1)));
+    }
+    if ($tokens !== [] && is_array($tokens[0]) && $tokens[0][0] === T_STRING && strtolower($tokens[0][1]) === 'intval') {
+        $rest = trim_tokens(array_slice($tokens, 1));
+        return $rest !== [] && $rest[0] === '(' && wrapped($rest);
+    }
+    return (bool) preg_match('/^-?\d+$/', $e)
         || (bool) preg_match('/^(?:self|static|[A-Z][A-Za-z0-9_]*(?:\\\\[A-Za-z0-9_]+)*)::[A-Z][A-Z0-9_]*$/', $e)
         || (bool) preg_match("/^implode\\(\\s*'\\s*,\\s*'\\s*,\\s*array_fill\\(\\s*0\\s*,\\s*count\\(\\s*\\$[A-Za-z_][A-Za-z0-9_]*\\s*\\)\\s*,\\s*'\\?'\\s*\\)\\s*\\)$/", $e);
 }
+
+/** True when $tokens are one operand: a variable, constant, call or property/index chain, with no operator outside brackets. */
+function single_operand(array $tokens): bool
+{
+    if ($tokens === []) {
+        return false;
+    }
+    $allowed = [T_VARIABLE, T_STRING, T_NAME_QUALIFIED, T_NAME_FULLY_QUALIFIED, T_NAME_RELATIVE, T_OBJECT_OPERATOR, T_NULLSAFE_OBJECT_OPERATOR, T_DOUBLE_COLON, T_LNUMBER, T_STATIC, T_WHITESPACE];
+    $depth = 0;
+    foreach ($tokens as $t) {
+        if (opens($t)) {
+            $depth++;
+            continue;
+        }
+        if (closes($t)) {
+            $depth--;
+            continue;
+        }
+        if ($depth > 0) {
+            continue;
+        }
+        if (!is_array($t) || !in_array($t[0], $allowed, true)) {
+            return false;
+        }
+    }
+    return $depth === 0;
+}
+
+/**
+ * Regression cases for verdict(), checked on every run: [expression, expected verdict]. The file
+ * key is a fake one, so ALLOW does not apply.
+ */
+const SELF_TEST = [
+    ["(int) \$id", 'safe'],
+    ["(int) \$row['id']", 'safe'],
+    ["intval(\$x)", 'safe'],
+    ["self::SELECT", 'safe'],
+    ["implode(',', array_fill(0, count(\$ids), '?'))", 'safe'],
+    ["\$a ? ' AND x = ?' : ''", 'safe'],
+    ["(int) Http::query('n') . Http::query('tail')", 'unsafe'],
+    ["(int) \$a . \$b", 'unsafe'],
+    ["(int) \$a ?? \$b", 'unsafe'],
+    ["intval(\$a) . \$b", 'unsafe'],
+    ["\$cond ? 'x' : \$userInput", 'unsafe'],
+    ["Http::query('sort')", 'unsafe'],
+    ["\"x = '{\$name}'\"", 'unsafe'],
+    ["implode(',', \$ids)", 'unsafe'],
+    ["self::SELECT . \$x", 'unsafe'],
+];
 
 /** Tokens of one expression, whitespace kept, without the surrounding whitespace. */
 function expr_tokens(string $e): array
@@ -679,6 +737,13 @@ function builder_findings(string $file, string $code, array &$used): array
 
 $inventory = in_array('--inventory', $argv, true);
 $problems = [];
+foreach (SELF_TEST as [$expr, $want]) {
+    $none = [];
+    [$got] = verdict('(self-test)', $expr, $none);
+    if ($got !== $want) {
+        $problems[] = "self-test: {$expr} should be {$want}, the lint says {$got}";
+    }
+}
 $used = [];
 $rows = [];
 $statements = 0;

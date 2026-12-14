@@ -128,17 +128,17 @@ $tmp = sys_get_temp_dir() . '/roxipam-sqli-' . getmypid();
 @mkdir($tmp);
 
 // ---------------------------------------------------------------------------------------------
-$step('Install: migrate, first admin (tenant A, super-admin), tenants B and C');
+$step('Install: migrate, first admin (tenant A, super-admin), tenants B, C and D');
 [$code, $out] = $sh('database/migrate.php');
 $ok($code === 0, "migrate.php exited {$code}: " . trim($out)) || exit(1);
 [$code, $out] = $sh('bin/create-admin.php fuzz-admin', PASSWORD . "\n");
 $ok($code === 0, "create-admin exited {$code}: " . trim($out)) || exit(1);
-foreach ([['tenant-b', 'Tenant B ' . MARK_B], ['tenant-c', 'Tenant C']] as [$slug, $name]) {
+foreach ([['tenant-b', 'Tenant B ' . MARK_B], ['tenant-c', 'Tenant C'], ['tenant-d', 'Tenant D']] as [$slug, $name]) {
     [$code, $out] = $sh('bin/tenant.php create ' . escapeshellarg($slug) . ' ' . escapeshellarg($name));
     $ok($code === 0, "tenant.php create {$slug}: " . trim($out)) || exit(1);
 }
 $tids = $q('SELECT id FROM tenants ORDER BY id')->fetchAll(PDO::FETCH_COLUMN);
-[$tidA, $tidB, $tidC] = array_map('intval', $tids);
+[$tidA, $tidB, $tidC, $tidD] = array_map('intval', $tids);
 $tables = static fn (): array => $q('SELECT TABLE_NAME FROM information_schema.TABLES WHERE TABLE_SCHEMA = ? ORDER BY TABLE_NAME', [$dbName])->fetchAll(PDO::FETCH_COLUMN);
 $tablesBefore = $tables();
 
@@ -245,10 +245,21 @@ $seed = static function (int $tid, string $mark) use ($ins, $q): array {
     });
     $t['notification'] = (int) $q('SELECT id FROM notifications WHERE tenant_id = ? ORDER BY id LIMIT 1', [$tid])->fetchColumn();
     $t['occurrence'] = (int) $q('SELECT occurrence_id FROM notification_groups WHERE tenant_id = ? ORDER BY occurrence_id LIMIT 1', [$tid])->fetchColumn();
+    $t['occurrence2'] = (int) $q('SELECT occurrence_id FROM notification_groups WHERE tenant_id = ? ORDER BY occurrence_id DESC LIMIT 1', [$tid])->fetchColumn();
+    $q('UPDATE scan_jobs SET multi_node = 1 WHERE id = ?', [$t['job']]);
+    $ins('scan_assignments', ['tenant_id' => $tid, 'job_id' => $t['job'], 'node_id' => $t['node'], 'status' => 'done', 'progress' => 100, 'ips_done' => 4, 'ips_total' => 4]);
     return $t;
 };
 $A = $seed($tidA, MARK_A);
+$A['agent_job'] = $ins('scan_jobs', ['tenant_id' => $tidA, 'target' => '192.0.2.0/30', 'scan_type' => 'quick', 'status' => 'running', 'multi_node' => 1, 'started_at' => gmdate('Y-m-d H:i:s')]);
+$A['assignment'] = $ins('scan_assignments', ['tenant_id' => $tidA, 'job_id' => $A['agent_job'], 'node_id' => $A['node'], 'status' => 'running', 'ips_total' => 4]);
+/** Puts the agent's assignment back to running, so every fuzzed progress/results request reaches it. */
+$assignmentReset = static function () use ($q, $A): void {
+    $q("UPDATE scan_assignments SET status = 'running', error = NULL, completed_at = NULL WHERE id = ?", [$A['assignment']]);
+    $q("UPDATE scan_jobs SET status = 'running', completed_at = NULL WHERE id = ?", [$A['agent_job']]);
+};
 $B = $seed($tidB, MARK_B);
+$subnetC = $ins('subnets', ['tenant_id' => $tidC, 'name' => 'C pool', 'cidr' => '198.51.100.128/28']);
 $q("INSERT INTO settings (`key`, value) VALUES ('virtualizor_verify_tls', 'false') ON DUPLICATE KEY UPDATE value = VALUES(value)");
 
 /** Checksum of every tenant-B row (tenant tables, its domains and its tenants row). */
@@ -296,7 +307,7 @@ $base = "http://127.0.0.1:{$port}";
 $serverEnv = [
     'PHP_CLI_SERVER_WORKERS' => '4', 'NMAP_PATH' => $root . '/tests/stubs/nmap', 'PING_PATH' => $root . '/tests/stubs/ping',
     'APP_URL' => $base, 'TENANT_GUARD' => 'enforce', 'DEPLOY_SECRET_KEY' => base64_encode(random_bytes(32)), 'APP_KEY' => $appKey,
-    'PROXMOX_TIMEOUT' => '2', 'TRUSTED_PROXIES' => '',
+    'PROXMOX_TIMEOUT' => '2', 'TRUSTED_PROXIES' => '', 'HYPERVISOR_ALLOW_LOOPBACK' => 'true',
 ];
 $envPrefix = '';
 foreach ($serverEnv as $k => $v) {
@@ -407,6 +418,7 @@ $pveLive = (int) (json_decode($r['body'], true)['id'] ?? 0);
 $r = $http('POST', '/api/proxmox/sync', null, $admin, 60);
 $ok($r['status'] === 200 || $r['status'] === 502, "a first Proxmox sync runs ({$r['status']})");
 $guestLive = (int) $q('SELECT id FROM virtualizor_vps WHERE tenant_id = ? AND server_id = ? ORDER BY id LIMIT 1', [$tidA, $pveLive])->fetchColumn();
+$q("UPDATE ip_addresses SET vmid = '501', vname = 'vm-a', vserver = 'stub', virt_server_id = ? WHERE id = ?", [$virtLive, $A['ips'][5]]);
 
 // ---------------------------------------------------------------------------------------------
 /*
@@ -415,7 +427,7 @@ $guestLive = (int) $q('SELECT id FROM virtualizor_vps WHERE tenant_id = ? AND se
  * 'pw' (a fresh session of a user whose password may change), 'mfa' (a fresh session waiting for
  * its second factor), 'csrf:<page>' (an anonymous form with the token from <page>).
  * options: 'slots' => extra input names, 'last' => run after the others (it deletes or locks
- * something), 'reset' => callable run after every request, 'noTiming' => upstream-bound routes
+ * something), 'reset' => callable run before the first request and after every request, 'noTiming' => upstream-bound routes
  * whose time depends on the fake APIs.
  */
 $a = $A;
@@ -425,24 +437,24 @@ $cases = [
     'PUT /api/auth/password' => ['PUT', '/api/auth/password', ['currentPassword' => PASSWORD, 'newPassword' => 'another-pass-123'], 'pw', ['reset' => static fn () => $q('UPDATE users SET password_hash = ? WHERE id = ?', [password_hash(PASSWORD, PASSWORD_BCRYPT), $a['users']['pw']])]],
     'PUT /api/auth/reset-password/(\d+)' => ['PUT', "/api/auth/reset-password/{$a['users']['spare']}", ['newPassword' => 'changed-12345'], 'admin', []],
     'GET /api/auth/me' => ['GET', '/api/auth/me', null, 'admin', []],
-    'POST /api/auth/2fa' => ['POST', '/api/auth/2fa', ['code' => '123456'], 'mfa', ['slots' => ['recovery_code']]],
+    'POST /api/auth/2fa' => ['POST', '/api/auth/2fa', ['code' => '123456'], 'mfa', ['slots' => ['recovery_code'], 'expect' => [401]]],
     'GET /api/auth/2fa' => ['GET', '/api/auth/2fa', null, 'admin', []],
     'POST /api/auth/totp/setup' => ['POST', '/api/auth/totp/setup', null, 'pw', []],
-    'POST /api/auth/totp/enable' => ['POST', '/api/auth/totp/enable', ['code' => '123456'], 'pw', []],
-    'POST /api/auth/totp/disable' => ['POST', '/api/auth/totp/disable', ['password' => PASSWORD], 'pw', ['slots' => ['password', 'code']]],
-    'POST /api/auth/recovery-codes' => ['POST', '/api/auth/recovery-codes', ['password' => PASSWORD], 'pw', ['slots' => ['password', 'code']]],
-    'POST /api/auth/passkey/options' => ['POST', '/api/auth/passkey/options', ['username' => $a['usernames']['admin']], 'anon', ['slots' => ['username']]],
-    'POST /api/auth/passkey/login' => ['POST', '/api/auth/passkey/login', ['id' => 'AAAA', 'clientDataJSON' => 'e30', 'authenticatorData' => 'AA', 'signature' => 'AA', 'userHandle' => 'AA'], 'anon', ['slots' => ['id', 'clientDataJSON', 'authenticatorData', 'signature', 'userHandle']]],
+    'POST /api/auth/totp/enable' => ['POST', '/api/auth/totp/enable', ['code' => '123456'], 'pw', ['expect' => [400]]],
+    'POST /api/auth/totp/disable' => ['POST', '/api/auth/totp/disable', ['password' => PASSWORD], 'pw', ['slots' => ['password', 'code'], 'expect' => [200, 409]]],
+    'POST /api/auth/recovery-codes' => ['POST', '/api/auth/recovery-codes', ['password' => PASSWORD], 'pw', ['slots' => ['password', 'code'], 'expect' => [409]]],
+    'POST /api/auth/passkey/options' => ['POST', '/api/auth/passkey/options', ['username' => $a['usernames']['admin']], 'xhrlocal', ['slots' => ['username']]],
+    'POST /api/auth/passkey/login' => ['POST', '/api/auth/passkey/login', ['id' => 'AAAA', 'clientDataJSON' => 'e30', 'authenticatorData' => 'AA', 'signature' => 'AA', 'userHandle' => 'AA'], 'xhrlocal', ['slots' => ['id', 'clientDataJSON', 'authenticatorData', 'signature', 'userHandle'], 'expect' => [401], 'reset' => static fn () => $q('DELETE FROM auth_throttle')]],
     'GET /api/auth/passkeys' => ['GET', '/api/auth/passkeys', null, 'admin', []],
-    'POST /api/auth/passkeys/options' => ['POST', '/api/auth/passkeys/options', null, 'admin', []],
-    'POST /api/auth/passkeys' => ['POST', '/api/auth/passkeys', ['name' => 'key', 'clientDataJSON' => 'e30', 'attestationObject' => 'AA'], 'admin', ['slots' => ['clientDataJSON', 'attestationObject']]],
+    'POST /api/auth/passkeys/options' => ['POST', '/api/auth/passkeys/options', null, 'adminlocal', []],
+    'POST /api/auth/passkeys' => ['POST', '/api/auth/passkeys', ['name' => 'key', 'clientDataJSON' => 'e30', 'attestationObject' => 'AA'], 'adminlocal', ['slots' => ['clientDataJSON', 'attestationObject'], 'expect' => [400], 'before' => static fn () => $http('POST', '/api/auth/passkeys/options', null, $admin + ['headers' => ['Host: localhost']])]],
     'PUT /api/auth/passkeys/(\d+)' => ['PUT', "/api/auth/passkeys/{$a['passkey']}", ['name' => 'renamed'], 'admin', []],
     'DELETE /api/auth/passkeys/(\d+)' => ['DELETE', "/api/auth/passkeys/{$a['passkey']}", null, 'admin', ['last' => true]],
     'POST /api/users/(\d+)/reset-2fa' => ['POST', "/api/users/{$a['mfa_user']}/reset-2fa", null, 'admin', ['last' => true]],
     'GET /api/tenants' => ['GET', '/api/tenants', null, 'admin', []],
-    'POST /api/tenants/switch' => ['POST', '/api/tenants/switch', ['tenant_id' => $tidA], 'pw', ['slots' => ['slug']]],
+    'POST /api/tenants/switch' => ['POST', '/api/tenants/switch', ['tenant_id' => $tidA], 'freshadmin', ['slots' => ['slug']]],
     'POST /api/tenants' => ['POST', '/api/tenants', ['name' => 'Fuzz tenant', 'slug' => 'fuzz-tenant'], 'admin', []],
-    'POST /api/tenants/move' => ['POST', '/api/tenants/move', ['from' => 'tenant-c', 'to' => 'tenant-b', 'subnets' => [], 'dry_run' => true], 'admin', ['slots' => ['subnets', 'users', 'nodes', 'virtualizor', 'groups']]],
+    'POST /api/tenants/move' => ['POST', '/api/tenants/move', ['from' => (string) $tidC, 'to' => (string) $tidD, 'subnets' => [$subnetC], 'dry_run' => true], 'admin', ['slots' => ['subnets', 'users', 'nodes', 'virtualizor', 'groups']]],
     'PUT /api/tenants/(\d+)' => ['PUT', "/api/tenants/{$tidC}", ['name' => 'Tenant C', 'scan_any_target' => false], 'admin', []],
     'POST /api/tenants/(\d+)/suspend' => ['POST', "/api/tenants/{$tidC}/suspend", null, 'admin', []],
     'POST /api/tenants/(\d+)/resume' => ['POST', "/api/tenants/{$tidC}/resume", null, 'admin', []],
@@ -464,8 +476,8 @@ $cases = [
     'PUT /api/domains/(\d+)' => ['PUT', "/api/domains/{$a['domain']}", ['tenant_id' => $tidA], 'admin', ['slots' => ['tenant_id']]],
     'DELETE /api/domains/(\d+)' => ['DELETE', "/api/domains/{$a['domain']}", null, 'admin', ['last' => true]],
     'POST /api/domains/(\d+)/primary' => ['POST', "/api/domains/{$a['domain']}/primary", null, 'admin', []],
-    'POST /api/domains/(\d+)/provision' => ['POST', "/api/domains/{$a['domain']}/provision", null, 'admin', []],
-    'POST /api/domains/(\d+)/renew-cert' => ['POST', "/api/domains/{$a['domain']}/renew-cert", null, 'admin', []],
+    'POST /api/domains/(\d+)/provision' => ['POST', "/api/domains/{$a['domain']}/provision", null, 'admin', ['expect' => [400]]],
+    'POST /api/domains/(\d+)/renew-cert' => ['POST', "/api/domains/{$a['domain']}/renew-cert", null, 'admin', ['expect' => [400]]],
     'GET /api/nginx-config' => ['GET', '/api/nginx-config', null, 'admin', []],
 
     'GET /api/subnets/(\d+)/ips' => ['GET', "/api/subnets/{$a['subnet']}/ips", null, 'admin', []],
@@ -493,8 +505,8 @@ $cases = [
     'GET /api/exposure/findings/(\d+)' => ['GET', "/api/exposure/findings/{$a['finding']}", null, 'admin', []],
     'POST /api/exposure/findings/bulk' => ['POST', '/api/exposure/findings/bulk', ['action' => 'acknowledge', 'ids' => [$a['finding']], 'note' => 'n'], 'admin', ['slots' => ['note', 'reason']]],
     'POST /api/exposure/findings/(\d+)/acknowledge' => ['POST', "/api/exposure/findings/{$a['finding']}/acknowledge", ['note' => 'x'], 'admin', []],
-    'POST /api/exposure/findings/(\d+)/accept' => ['POST', "/api/exposure/findings/{$a['finding']}/accept", ['reason' => 'x'], 'admin', []],
-    'POST /api/exposure/findings/(\d+)/reopen' => ['POST', "/api/exposure/findings/{$a['finding']}/reopen", null, 'admin', []],
+    'POST /api/exposure/findings/(\d+)/accept' => ['POST', "/api/exposure/findings/{$a['finding']}/accept", ['reason' => 'x'], 'admin', ['before' => static fn () => $q("UPDATE exposure_findings SET state = 'open', accepted_at = NULL WHERE id = ?", [$a['finding']])]],
+    'POST /api/exposure/findings/(\d+)/reopen' => ['POST', "/api/exposure/findings/{$a['finding']}/reopen", null, 'admin', ['before' => static fn () => $q("UPDATE exposure_findings SET state = 'accepted', accepted_at = UTC_TIMESTAMP() WHERE id = ?", [$a['finding']])]],
     'GET /api/exposure/policy' => ['GET', '/api/exposure/policy', null, 'admin', []],
     'POST /api/exposure/policy' => ['POST', '/api/exposure/policy', ['scope' => 'subnet', 'subnet_id' => $a['subnet'], 'ports' => '5555', 'action' => 'sensitive', 'severity' => 'alert', 'label' => 'x'], 'admin', []],
     'PUT /api/exposure/policy/(\d+)' => ['PUT', "/api/exposure/policy/{$a['rule']}", ['scope' => 'global', 'ports' => '4444', 'action' => 'sensitive', 'severity' => 'alert', 'label' => 'r'], 'admin', []],
@@ -514,7 +526,7 @@ $cases = [
     'DELETE /api/scanners/(\d+)' => ['DELETE', "/api/scanners/{$a['node_spare']}", null, 'admin', ['last' => true]],
     'PUT /api/scanners/(\d+)/sharing' => ['PUT', "/api/scanners/{$a['node_spare']}/sharing", ['shared' => false], 'admin', []],
     'GET /api/scanners/tailnet' => ['GET', '/api/scanners/tailnet', null, 'admin', ['noTiming' => true]],
-    'POST /api/scanners/(\d+)/deploy' => ['POST', "/api/scanners/{$a['node_spare']}/deploy", ['method' => 'ssh_key', 'host' => '127.0.0.1', 'port' => 1, 'username' => 'root', 'private_key' => 'x'], 'admin', ['slots' => ['private_key', 'password', 'passphrase', 'server_url'], 'noTiming' => true]],
+    'POST /api/scanners/(\d+)/deploy' => ['POST', "/api/scanners/{$a['node_spare']}/deploy", ['method' => 'key', 'host' => '127.0.0.1', 'port' => 1, 'username' => 'root', 'private_key' => 'x'], 'admin', ['slots' => ['private_key', 'password', 'passphrase', 'server_url'], 'noTiming' => true]],
     'GET /api/scanners/(\d+)/deploys' => ['GET', "/api/scanners/{$a['node']}/deploys", null, 'admin', []],
     'POST /api/scanners/(\d+)/retrust' => ['POST', "/api/scanners/{$a['node']}/retrust", null, 'admin', []],
     'DELETE /api/scanners/(\d+)/credentials' => ['DELETE', "/api/scanners/{$a['node']}/credentials", null, 'admin', []],
@@ -523,11 +535,11 @@ $cases = [
 
     'POST /api/agent/heartbeat' => ['POST', '/api/agent/heartbeat', ['version' => '1.3.1', 'capabilities' => ['privileged' => false], 'agent' => ['url' => 'http://edge.example.com']], 'agent', ['slots' => ['version', 'capabilities', 'network', 'agent']]],
     'POST /api/agent/claim' => ['POST', '/api/agent/claim', ['version' => '1.3.1'], 'agent', ['slots' => ['version', 'capabilities']]],
-    'POST /api/agent/progress' => ['POST', '/api/agent/progress', ['assignment_id' => 1, 'ips_done' => 1, 'text' => 'x'], 'agent', ['slots' => ['assignment_id']]],
-    'POST /api/agent/results' => ['POST', '/api/agent/results', ['assignment_id' => 1, 'observations' => [], 'done' => false], 'agent', ['slots' => ['assignment_id']]],
+    'POST /api/agent/progress' => ['POST', '/api/agent/progress', ['assignment_id' => $A['assignment'], 'ips_done' => 1, 'text' => 'x'], 'agent', ['slots' => ['assignment_id'], 'reset' => $assignmentReset]],
+    'POST /api/agent/results' => ['POST', '/api/agent/results', ['assignment_id' => $A['assignment'], 'observations' => [['ip' => '192.0.2.1', 'status' => 'up', 'hostname' => 'h', 'ports' => []]], 'ips_done' => 1, 'done' => false], 'agent', ['slots' => ['assignment_id'], 'reset' => $assignmentReset]],
     'GET /api/agent/bundle' => ['GET', '/api/agent/bundle', null, 'agent', ['noTiming' => true]],
 
-    'GET /api/dashboard/client' => ['GET', '/api/dashboard/client', null, 'admin', []],
+    'GET /api/dashboard/client' => ['GET', '/api/dashboard/client', null, 'client', []],
     'GET /api/dashboard/activity' => ['GET', '/api/dashboard/activity', null, 'admin', []],
     'GET /api/dashboard/trends' => ['GET', '/api/dashboard/trends', null, 'admin', []],
     'GET /api/dashboard/health' => ['GET', '/api/dashboard/health', null, 'admin', []],
@@ -592,7 +604,6 @@ $cases = [
 
     'GET /api/notifications/preview' => ['GET', '/api/notifications/preview', null, 'admin', []],
     'PUT /api/notifications/read-all' => ['PUT', '/api/notifications/read-all', null, 'admin', []],
-    'DELETE /api/notifications/clear' => ['DELETE', '/api/notifications/clear', null, 'admin', ['last' => true]],
     'PUT /api/notifications/(\d+)/read' => ['PUT', "/api/notifications/{$a['notification']}/read", null, 'admin', []],
     'PUT /api/notifications/(\d+)/dismiss' => ['PUT', "/api/notifications/{$a['notification']}/dismiss", null, 'admin', []],
     'DELETE /api/notifications/(\d+)' => ['DELETE', "/api/notifications/{$a['notification']}", null, 'admin', ['last' => true]],
@@ -600,7 +611,8 @@ $cases = [
     'GET /api/notifications/groups/(\d+)' => ['GET', "/api/notifications/groups/{$a['occurrence']}", null, 'admin', []],
     'PUT /api/notifications/groups/(\d+)/read' => ['PUT', "/api/notifications/groups/{$a['occurrence']}/read", null, 'admin', []],
     'PUT /api/notifications/groups/(\d+)/dismiss' => ['PUT', "/api/notifications/groups/{$a['occurrence']}/dismiss", null, 'admin', []],
-    'DELETE /api/notifications/groups/(\d+)' => ['DELETE', "/api/notifications/groups/{$a['occurrence']}", null, 'admin', ['last' => true]],
+    'DELETE /api/notifications/groups/(\d+)' => ['DELETE', "/api/notifications/groups/{$a['occurrence2']}", null, 'admin', ['last' => true]],
+    'DELETE /api/notifications/clear' => ['DELETE', '/api/notifications/clear', null, 'admin', ['last' => true]],
     'GET /api/notifications' => ['GET', '/api/notifications?dismissed=true', null, 'admin', []],
 
     'GET /api/tools/traceroute' => ['GET', '/api/tools/traceroute?ip=127.0.0.1', null, 'admin', ['noTiming' => true]],
@@ -610,30 +622,30 @@ $cases = [
     'POST /api/virtualizor/test/(\d+)' => ['POST', "/api/virtualizor/test/{$virtLive}", null, 'admin', ['noTiming' => true]],
     'GET /api/virtualizor/vps/(\d+)' => ['GET', "/api/virtualizor/vps/{$a['virt']}", null, 'admin', []],
     'GET /api/virtualizor/synced' => ['GET', '/api/virtualizor/synced', null, 'admin', []],
-    'POST /api/virtualizor/sso/(\d+)' => ['POST', "/api/virtualizor/sso/{$a['ips'][4]}", null, 'admin', ['noTiming' => true]],
+    'POST /api/virtualizor/sso/(\d+)' => ['POST', "/api/virtualizor/sso/{$a['ips'][5]}", null, 'admin', ['noTiming' => true, 'reset' => static fn () => $q('DELETE FROM auth_throttle')]],
     'GET /api/virtualizor/vps' => ['GET', "/api/virtualizor/vps?server={$a['virt']}", null, 'admin', []],
     'GET /api/virtualizor/ips/(\d+)' => ['GET', "/api/virtualizor/ips/{$a['ips'][4]}", null, 'admin', []],
-    'POST /api/virtualizor/orphans/(\d+)' => ['POST', "/api/virtualizor/orphans/{$a['ips'][4]}", ['action' => 'keep'], 'admin', []],
-    'PUT /api/virtualizor/settings' => ['PUT', '/api/virtualizor/settings', ['interval' => '0', 'stale_policy' => 'flag'], 'admin', []],
+    'POST /api/virtualizor/orphans/(\d+)' => ['POST', "/api/virtualizor/orphans/{$a['ips'][4]}", ['action' => 'unlink'], 'admin', ['before' => static fn () => $q("UPDATE ip_addresses SET vmid = '101', vname = 'v101', vserver = 'virt', virt_server_id = ?, virt_orphaned_at = UTC_TIMESTAMP() WHERE id = ?", [$a['virt'], $a['ips'][4]])]],
+    'PUT /api/virtualizor/settings' => ['PUT', '/api/virtualizor/settings', ['interval' => '0', 'stale_policy' => 'orphan'], 'admin', []],
     'POST /api/virtualizor/servers/test' => ['POST', '/api/virtualizor/servers/test', ['id' => $virtLive, 'name' => 'probe', 'host' => '127.0.0.1', 'key' => 'key-a', 'pass' => 'x'], 'admin', ['slots' => ['name', 'host', 'key', 'pass'], 'noTiming' => true]],
     'POST /api/virtualizor/servers' => ['POST', '/api/virtualizor/servers', ['name' => 'virt-new', 'host' => 'virt-new.invalid', 'key' => 'k', 'pass' => 'p'], 'admin', ['slots' => ['name', 'host', 'key', 'pass', 'panel_url']]],
-    'PUT /api/virtualizor/servers/(\d+)' => ['PUT', "/api/virtualizor/servers/{$a['virt']}", ['name' => 'virt-renamed', 'host' => 'virt.invalid'], 'admin', ['slots' => ['name', 'host', 'key', 'pass', 'panel_url']]],
+    'PUT /api/virtualizor/servers/(\d+)' => ['PUT', "/api/virtualizor/servers/{$a['virt']}", ['name' => 'virt-renamed', 'host' => 'virt.invalid', 'key' => 'k', 'pass' => 'p'], 'admin', ['slots' => ['name', 'host', 'key', 'pass', 'panel_url']]],
     'DELETE /api/virtualizor/servers/(\d+)' => ['DELETE', "/api/virtualizor/servers/{$a['virt']}", null, 'admin', ['last' => true]],
 
     'GET /api/proxmox/servers' => ['GET', '/api/proxmox/servers', null, 'admin', []],
-    'POST /api/proxmox/servers/test' => ['POST', '/api/proxmox/servers/test', ['id' => $pveLive, 'name' => 'probe', 'host' => "127.0.0.1:{$pvePort}", 'token_id' => 'roxipam@pve!sync'], 'admin', ['slots' => ['name', 'host', 'token_id', 'secret', 'verify_tls', 'fingerprint'], 'noTiming' => true]],
+    'POST /api/proxmox/servers/test' => ['POST', '/api/proxmox/servers/test', ['id' => $pveLive, 'name' => 'probe', 'host' => "127.0.0.1:{$pvePort}", 'token_id' => 'roxipam@pve!sync'], 'admin', ['slots' => ['name', 'host', 'token_id', 'secret', 'verify_tls', 'fingerprint'], 'noTiming' => true, 'reset' => static fn () => $q('DELETE FROM auth_throttle')]],
     'POST /api/proxmox/servers' => ['POST', '/api/proxmox/servers', ['name' => 'pve-new', 'host' => 'pve-new.invalid', 'token_id' => 'roxipam@pve!sync', 'secret' => '11111111-2222-4333-8444-555555555555'], 'admin', ['slots' => ['name', 'host', 'token_id', 'secret', 'verify_tls', 'fingerprint']]],
-    'PUT /api/proxmox/servers/(\d+)' => ['PUT', "/api/proxmox/servers/{$a['pve']}", ['name' => 'pve-renamed', 'host' => 'pve.invalid', 'token_id' => 'roxipam@pve!sync'], 'admin', ['slots' => ['name', 'host', 'token_id', 'secret', 'verify_tls', 'fingerprint']]],
+    'PUT /api/proxmox/servers/(\d+)' => ['PUT', "/api/proxmox/servers/{$a['pve']}", ['name' => 'pve-renamed', 'host' => 'pve.invalid', 'token_id' => 'roxipam@pve!sync', 'secret' => '11111111-2222-4333-8444-555555555555'], 'admin', ['slots' => ['name', 'host', 'token_id', 'secret', 'verify_tls', 'fingerprint']]],
     'DELETE /api/proxmox/servers/(\d+)' => ['DELETE', "/api/proxmox/servers/{$a['pve']}", null, 'admin', ['last' => true]],
-    'POST /api/proxmox/test/(\d+)' => ['POST', "/api/proxmox/test/{$pveLive}", null, 'admin', ['noTiming' => true]],
+    'POST /api/proxmox/test/(\d+)' => ['POST', "/api/proxmox/test/{$pveLive}", null, 'admin', ['noTiming' => true, 'reset' => static fn () => $q('DELETE FROM auth_throttle')]],
     'POST /api/proxmox/sync' => ['POST', '/api/proxmox/sync', null, 'admin', ['noTiming' => true]],
     'PUT /api/proxmox/settings' => ['PUT', '/api/proxmox/settings', ['interval' => '0', 'stale_policy' => 'orphan'], 'admin', []],
     'GET /api/proxmox/guests' => ['GET', "/api/proxmox/guests?server={$pveLive}", null, 'admin', []],
     'PUT /api/proxmox/guests/(\d+)/ips' => ['PUT', "/api/proxmox/guests/{$a['guest']}/ips", ['ips' => ['192.0.2.6']], 'admin', []],
-    'POST /api/proxmox/guests/(\d+)/power' => ['POST', "/api/proxmox/guests/{$guestLive}/power", ['action' => 'status'], 'admin', ['noTiming' => true]],
+    'POST /api/proxmox/guests/(\d+)/power' => ['POST', "/api/proxmox/guests/{$guestLive}/power", ['action' => 'start'], 'admin', ['noTiming' => true, 'reset' => static fn () => $q('DELETE FROM auth_throttle')]],
     'POST /api/proxmox/guests/(\d+)/console' => ['POST', "/api/proxmox/guests/{$guestLive}/console", null, 'admin', ['noTiming' => true]],
     'GET /api/proxmox/ips/(\d+)' => ['GET', "/api/proxmox/ips/{$a['ips'][6]}", null, 'admin', []],
-    'POST /api/proxmox/orphans/(\d+)' => ['POST', "/api/proxmox/orphans/{$a['ips'][6]}", ['action' => 'keep'], 'admin', []],
+    'POST /api/proxmox/orphans/(\d+)' => ['POST', "/api/proxmox/orphans/{$a['ips'][6]}", ['action' => 'unlink'], 'admin', ['before' => static fn () => $q("UPDATE ip_addresses SET vmid = '300', vname = 'guest', vserver = 'pve', virt_server_id = ?, virt_orphaned_at = UTC_TIMESTAMP() WHERE id = ?", [$a['pve'], $a['ips'][6]])]],
 
     'GET /admin' => ['GET', '/admin', null, 'anon', []],
     'GET /admin/login' => ['GET', '/admin/login', null, 'anon', []],
@@ -642,16 +654,16 @@ $cases = [
     'GET /favicon.ico' => ['GET', '/favicon.ico', null, 'anon', []],
     'GET /setup' => ['GET', '/setup', null, 'anon', []],
     'POST /setup' => ['POST', '/setup', ['__form' => ['username' => 'intruder', 'password' => 'long-enough-1', 'password_confirm' => 'long-enough-1', 'org_name' => 'x']], 'csrf:/setup', ['slots' => ['username', 'email', 'password', 'password_confirm', 'org_name', 'setup_token']]],
-    'POST /login' => ['POST', '/login', ['__form' => ['username' => $a['usernames']['viewer'], 'password' => 'wrong-password']], 'csrf:/login', ['reset' => static fn () => $q('DELETE FROM auth_throttle')]],
+    'POST /login' => ['POST', '/login', ['__form' => ['username' => $a['usernames']['viewer'], 'password' => 'wrong-password']], 'csrf:/login', ['expect' => [401], 'reset' => static fn () => $q('DELETE FROM auth_throttle')]],
     'GET /login/2fa' => ['GET', '/login/2fa', null, 'anon', []],
-    'POST /login/2fa' => ['POST', '/login/2fa', ['__form' => ['code' => '123456']], 'csrf:/login', ['slots' => ['code', 'recovery_code']]],
+    'POST /login/2fa' => ['POST', '/login/2fa', ['__form' => ['code' => '123456']], 'mfaform', ['slots' => ['code', 'recovery_code'], 'expect' => [401], 'reset' => static fn () => $q('DELETE FROM auth_throttle')]],
     'GET /.well-known/change-password' => ['GET', '/.well-known/change-password', null, 'anon', []],
     'GET /subnets/detail' => ['GET', "/subnets/detail?id={$a['subnet']}", null, 'admin', []],
     'GET /groups/detail' => ['GET', "/groups/detail?id={$a['group']}", null, 'admin', []],
     'GET /ip/detail' => ['GET', "/ip/detail?id={$a['ips'][1]}", null, 'admin', []],
     'GET /help/(.+)' => ['GET', '/help/getting-started/install', null, 'admin', []],
     'GET /help/search-index.json' => ['GET', '/help/search-index.json', null, 'admin', []],
-    'GET /help/assets/(.+)' => ['GET', '/help/assets/missing.png', null, 'admin', []],
+    'GET /help/assets/(.+)' => ['GET', '/help/assets/account-security/admin-reset-2fa.png', null, 'admin', []],
 ];
 foreach (['/login', '/', '/subnets', '/scan', '/groups', '/history', '/alerts', '/settings', '/users', '/permissions', '/tags', '/audit', '/virtualizor', '/proxmox', '/branding', '/scanners', '/exposure', '/tenants', '/domains', '/super-admins', '/system', '/security', '/help'] as $page) {
     $cases["GET {$page}"] ??= ['GET', $page, null, $page === '/login' ? 'anon' : 'admin', []];
@@ -703,9 +715,9 @@ $inputsOf = static function (string $controller, string $method) use ($root): ar
 };
 
 // ---------------------------------------------------------------------------------------------
-$csrf = static function (string $page) use ($http, $cookieOf): array {
-    $r = $http('GET', $page);
-    $cookie = $cookieOf($r);
+$csrf = static function (string $page, ?array $who = null) use ($http, $cookieOf): array {
+    $r = $http('GET', $page, null, $who);
+    $cookie = $cookieOf($r) ?? (isset($who['session']) ? (string) $who['session'] : null);
     preg_match('/name="csrf" value="([^"]+)"/', $r['body'], $m);
     return [$cookie !== null ? ['session' => $cookie] : null, $m[1] ?? ''];
 };
@@ -715,6 +727,11 @@ $whoFor = static function (string $who) use ($admin, $apiKey, $agent, $pwUser, $
         $who === 'key' => [$apiKey, null],
         $who === 'agent' => [$agent, null],
         $who === 'anon' => [null, null],
+        $who === 'xhrlocal' => [['headers' => ['X-Requested-With: XMLHttpRequest', 'Host: localhost']], null],
+        $who === 'adminlocal' => [$admin + ['headers' => ['Host: localhost']], null],
+        $who === 'client' => [['session' => (string) $login($A['usernames']['client'])], null],
+        $who === 'freshadmin' => [['session' => (string) $login($A['usernames']['admin'])], null],
+        $who === 'mfaform' => $csrf('/login/2fa', ['session' => (string) $login($A['usernames']['mfa'])]),
         $who === 'pw' => [$pwUser(), null],
         $who === 'mfa' => [['session' => (string) $login($A['usernames']['mfa'])] , null],
         str_starts_with($who, 'csrf:') => $csrf(substr($who, 5)),
@@ -759,8 +776,21 @@ $send = static function (array $case, array $query, ?array $bodyOverride, ?array
 $requests = 0;
 $runCase = static function (string $route, array $case) use (&$requests, $agentRate, $routes, $inputsOf, $whoFor, $send, $payloads, $ok, $rows, $leak, $show, $http): void {
     [$method, $path, $body, $whoName, $opts] = $case + [4 => []];
+    $before = $opts['before'] ?? null;
+    $sendC = static function (...$args) use ($send, $before): array {
+        if ($before !== null) {
+            $before();
+        }
+        return $send(...$args);
+    };
     if ($whoName === 'agent') {
-        $opts['reset'] = $agentRate;
+        $own = $opts['reset'] ?? null;
+        $opts['reset'] = static function () use ($agentRate, $own): void {
+            $agentRate();
+            if ($own !== null) {
+                $own();
+            }
+        };
     }
     [$controller, $fn] = $routes[$route];
     [$qNames, $bNames] = $inputsOf($controller, $fn);
@@ -783,15 +813,20 @@ $runCase = static function (string $route, array $case) use (&$requests, $agentR
         }
     }
 
-    $fresh = in_array($whoName, ['pw', 'mfa'], true) || str_starts_with($whoName, 'csrf:');
+    $fresh = in_array($whoName, ['pw', 'mfa', 'mfaform', 'freshadmin'], true) || str_starts_with($whoName, 'csrf:');
     $baseline = [];
+    $first = null;
+    if (isset($opts['reset'])) {
+        ($opts['reset'])();
+    }
     [$who, $token] = $whoFor($whoName);
     for ($i = 0; $i < 3; $i++) {
         if ($fresh && $i > 0) {
             [$who, $token] = $whoFor($whoName);
         }
-        $r = $send($case, [], null, $who, $token);
+        $r = $sendC($case, [], null, $who, $token);
         $requests++;
+        $first ??= $r;
         $baseline[] = $r['ms'];
         if (isset($opts['reset'])) {
             ($opts['reset'])();
@@ -799,7 +834,9 @@ $runCase = static function (string $route, array $case) use (&$requests, $agentR
     }
     sort($baseline);
     $baseMs = $baseline[1];
-    $ok($r['status'] > 0 && $r['status'] < 500, "{$route}: base request answers {$r['status']} " . substr($r['body'], 0, 200));
+    // The base request must get past auth, CSRF and lookups, or the payloads never reach the inputs.
+    $expect = $opts['expect'] ?? range(200, 399);
+    $ok(in_array($first['status'], $expect, true), "{$route}: base request answers {$first['status']} (expected " . (isset($opts['expect']) ? implode('/', $opts['expect']) : '2xx/3xx') . ') ' . substr(preg_replace('/\s+/', ' ', $first['body']), 0, 200));
     $baseRows = $method === 'GET' ? $rows($r['body']) : 0;
     // Platform pages show every tenant to the super-admin: there the base answer already names B.
     $baseLeak = $leak($r['body']);
@@ -831,20 +868,20 @@ $runCase = static function (string $route, array $case) use (&$requests, $agentR
             parse_str((string) parse_url($path, PHP_URL_QUERY), $baseQuery);
             unset($baseQuery[$name]);
             $withoutPath = strtok($path, '?') . ($baseQuery ? '?' . http_build_query($baseQuery) : '');
-            $without = $send([$method, $withoutPath, $body], [], null, ...$whoFor($whoName));
+            $without = $sendC([$method, $withoutPath, $body], [], null, ...$whoFor($whoName));
             $requests++;
             $maxRows = max($baseRows, $rows($without['body']));
         }
         foreach ($payloads as $pName => $value) {
             [$who, $token] = $fresh ? $whoFor($whoName) : [$who, $token];
-            $check("{$label}={$pName}", static function () use ($send, $case, $where, $name, $value, $who, $token, $method, $path) {
+            $check("{$label}={$pName}", static function () use ($sendC, $case, $where, $name, $value, $who, $token, $method, $path) {
                 if ($where === 'q') {
                     parse_str((string) parse_url($path, PHP_URL_QUERY), $bq);
                     unset($bq[$name]);
                     $p = strtok($path, '?') . ($bq ? '?' . http_build_query($bq) : '');
-                    return $send($case, [$name => $value], null, $who, $token, $p);
+                    return $sendC($case, [$name => $value], null, $who, $token, $p);
                 }
-                return $send($case, [], [$name => $value], $who, $token);
+                return $sendC($case, [], [$name => $value], $who, $token);
             }, $maxRows);
         }
     }
@@ -856,7 +893,7 @@ $runCase = static function (string $route, array $case) use (&$requests, $agentR
                 $seg = rawurlencode(is_array($value) ? json_encode($value) : $value);
                 $p = substr($path, 0, $offset) . $seg . substr($path, $offset + strlen($id));
                 [$who, $token] = $fresh ? $whoFor($whoName) : [$who, $token];
-                $check("path id {$id}={$pName}", static fn () => $send($case, [], null, $who, $token, $p), null);
+                $check("path id {$id}={$pName}", static fn () => $sendC($case, [], null, $who, $token, $p), null);
             }
         }
     }
@@ -865,7 +902,7 @@ $runCase = static function (string $route, array $case) use (&$requests, $agentR
     if ($method === 'GET') {
         foreach (['sort' => 'no_such_column', 'order' => 'id; DROP TABLE users', 'dir' => 'DESC, (SELECT SLEEP(1))', 'orderBy' => 'password_hash', 'column' => '`users`', 'filter' => "1' OR '1'='1"] as $param => $value) {
             [$who, $token] = $fresh ? $whoFor($whoName) : [$who, $token];
-            $r = $send($case, [$param => $value], null, $who, $token);
+            $r = $sendC($case, [$param => $value], null, $who, $token);
             $requests++;
             $ok($r['status'] < 500 && ($r['status'] !== 200 || $rows($r['body']) === $baseRows), "{$route}: unknown {$param}={$value} must fall back to the default (got {$r['status']}, " . $rows($r['body']) . " rows against {$baseRows})");
         }
@@ -916,7 +953,7 @@ foreach ($payloads as $pName => $value) {
     $ok($r['status'] < 500 && !$leak($r['body']), "Host={$pName} (branding): answered {$r['status']}");
     $r = $http('GET', '/api/subnets', null, $admin + ['headers' => ['X-Forwarded-For: ' . $v, 'User-Agent: ' . $v, 'Origin: ' . $v]]);
     $ok($r['status'] < 500, "X-Forwarded-For / User-Agent / Origin={$pName}: answered {$r['status']}");
-    $r = $http('GET', '/api/auth/me', null, ['headers' => ['Cookie: PHPSESSID=' . rawurlencode($v), 'X-Requested-With: XMLHttpRequest']]);
+    $r = $http('GET', '/api/auth/me', null, ['headers' => ['Cookie: ' . (string) env('SESSION_COOKIE', 'roxy_ipam_sid') . '=' . rawurlencode($v), 'X-Requested-With: XMLHttpRequest']]);
     $ok($r['status'] === 401, "session cookie={$pName}: answered {$r['status']}");
 }
 
@@ -1003,7 +1040,8 @@ $ok($r['status'] === 200 && !array_filter($users, static fn ($u) => !str_contain
 // ---------------------------------------------------------------------------------------------
 $step('Nothing else changed');
 $ok($tables() === $tablesBefore, 'the schema has the same tables (no DROP or CREATE ran)');
-$ok($checksum($tidB) === $bBefore, "tenant B's rows are unchanged");
+$bAfter = $checksum($tidB);
+$ok($bAfter === $bBefore, "tenant B's rows are unchanged: " . implode(', ', array_keys(array_diff_assoc($bAfter, $bBefore))));
 $log = is_file($guardLog) ? (string) file_get_contents($guardLog, false, null, $guardLogStart) : '';
 $ok(!str_contains($log, 'TenantScopeError'), 'the tenant guard log has no TenantScopeError: ' . substr($log, 0, 300));
 $appLog = (string) @file_get_contents("{$tmp}/app.log");
