@@ -4,7 +4,7 @@ declare(strict_types=1);
 
 require dirname(__DIR__) . '/bootstrap.php';
 
-use App\Support\Audit;
+use App\Scanner\PingRecorder;
 use App\Support\Database;
 use App\Support\Migrator;
 use App\Support\Setup;
@@ -35,7 +35,7 @@ while ($running) {
     }
     try {
         $targets = Tenant::system(static fn () => Database::all(
-            "SELECT pt.*, ia.ip, ia.hostname, ia.status
+            "SELECT pt.*, ia.ip, ia.hostname, ia.status, ia.vmid, ia.guest_alert
              FROM ping_targets pt
              JOIN ip_addresses ia ON ia.id = pt.ip_id AND ia.tenant_id = pt.tenant_id
              JOIN tenants t ON t.id = pt.tenant_id AND t.status = 'active'
@@ -47,7 +47,7 @@ while ($running) {
         foreach ($targets as $t) {
             [$reachable, $latency] = pingOnce($ping, $t['ip']);
             try {
-                Tenant::run((int) $t['tenant_id'], static fn () => recordPing($t, $reachable, $latency));
+                Tenant::run((int) $t['tenant_id'], static fn () => PingRecorder::record($t, $reachable, $latency));
             } catch (\Throwable $e) {
                 echo "[PingMonitor] Error recording {$t['ip']} (tenant #{$t['tenant_id']}): {$e->getMessage()}\n";
             }
@@ -66,24 +66,6 @@ while ($running) {
 
 echo "[PingMonitor] Stopped.\n";
 exit(0);
-
-function recordPing(array $t, bool $reachable, ?int $latency): void
-{
-    if ($reachable) {
-        Database::run('INSERT INTO ping_history (tenant_id, ip_id, latency, reachable) VALUES (@tenant, ?, ?, 1)', [$t['ip_id'], $latency]);
-        $prev = Database::get('SELECT reachable FROM ping_history WHERE tenant_id = @tenant AND ip_id = ? ORDER BY checked_at DESC LIMIT 1 OFFSET 1', [$t['ip_id']]);
-        if ($prev && (int) $prev['reachable'] === 0) {
-            Audit::notify('ping_recovered', "{$t['ip']} back online", "Latency: {$latency}ms", 'success', "/ip/detail?id={$t['ip_id']}", "ping:{$t['ip']}", $t['ip'], 'up');
-        }
-    } else {
-        Database::run('INSERT INTO ping_history (tenant_id, ip_id, latency, reachable) VALUES (@tenant, ?, NULL, 0)', [$t['ip_id']]);
-        $prev = Database::get('SELECT reachable FROM ping_history WHERE tenant_id = @tenant AND ip_id = ? ORDER BY checked_at DESC LIMIT 1 OFFSET 1', [$t['ip_id']]);
-        if (!$prev || (int) $prev['reachable'] === 1) {
-            $label = $t['hostname'] ?: $t['ip'];
-            Audit::notify('ping_failed', "{$t['ip']} unreachable", "{$label} failed ping", 'danger', "/ip/detail?id={$t['ip_id']}", "ping:{$t['ip']}", $t['ip'], 'down');
-        }
-    }
-}
 
 function pingOnce(string $ping, string $ip): array
 {

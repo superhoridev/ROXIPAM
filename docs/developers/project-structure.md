@@ -69,6 +69,7 @@ roxipam/
 │   │   ├── AutoScan.php            which nodes run a subnet's scheduled scan
 │   │   ├── ScanProfile.php         custom scan options
 │   │   ├── UdpScanner.php          UDP game-server probes
+│   │   ├── PingRecorder.php        one ping monitor probe: history and its notification
 │   │   └── RipeAtlas.php           optional external checks through RIPE Atlas
 │   ├── Deploy/                     installing the agent on a node over SSH
 │   │   ├── Launcher.php            starts bin/deploy.php detached
@@ -103,7 +104,9 @@ roxipam/
 │   │   ├── Egress.php              where hypervisor requests may go (metadata, loopback, allowlists)
 │   │   ├── Transport.php           the one HTTPS request path: pinning, no redirects, size and time caps
 │   │   ├── ActionLimit.php         rate limits for power, console, SSO and connection tests
-│   │   └── Orphans.php             resolving an orphaned IP link
+│   │   ├── Orphans.php             resolving an orphaned IP link
+│   │   ├── GuestState.php          an IP's allocation and guest power state, read from the sync
+│   │   └── GuestAlerts.php         what an offline or recovery means given the guest's power state
 │   └── views/
 │       ├── app/                    page shell (layout.php), login, and one view per page
 │       └── setup/                  admin.php (the /setup form), status.php (database problems, upgrading)
@@ -133,6 +136,7 @@ roxipam/
 │   ├── check-tenant-split.sh       tenant split rehearsal with the example plan
 │   ├── check-tenant-isolation.sh   tenant isolation suite
 │   ├── check-proxmox.sh            Proxmox VE end to end
+│   ├── check-guest-alerts.sh       guest-aware alerting against the fake Proxmox API
 │   ├── check-hypervisor-security.sh  secret scan, hostile-hypervisor checks and the render check
 │   ├── check-sql-injection.sh      SQL injection fuzz of every route
 │   ├── docs/                       demo data, screenshot/GIF capture and the docs link checker
@@ -148,6 +152,7 @@ roxipam/
 │   ├── lib/sql-statements.php      the SQL tokeniser both lints share
 │   ├── help-docs-check.php         /help path guards, link rewriting and cache (no database)
 │   ├── proxmox-e2e.php             run by check-proxmox.sh: Proxmox VE end to end against the fake API
+│   ├── guest-alerts.php            run by check-guest-alerts.sh: guest-aware alerting and flap coalescing
 │   ├── fake-proxmox.php            fake Proxmox VE API (TLS server, fixture cluster, fault injection)
 │   ├── hypervisor-security.php     run by check-hypervisor-security.sh: the integrations against hostile APIs
 │   ├── hypervisor-render-check.mjs Chromium render of hostile hypervisor strings (Playwright)

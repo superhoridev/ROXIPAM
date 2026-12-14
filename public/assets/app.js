@@ -80,6 +80,36 @@ const STATUS_BADGE = {
 };
 function statusBadge(s) { return STATUS_BADGE[s] || `<span class="badge badge-gray">${esc(s)}</span>`; }
 
+const POWER_BADGE = { running: ['badge-green', 'Running'], stopped: ['badge-gray', 'Stopped'], unknown: ['badge-gray', 'Unknown'] };
+const POWER_UNKNOWN = {
+  orphaned: 'the link is orphaned', 'no-server': 'the link matches no configured server', 'no-record': 'no guest record yet (next sync)',
+  removed: 'the guest was removed', 'sync-failing': "the server's last sync failed or was incomplete", stale: 'no recent sync confirmed it',
+  state: 'the hypervisor reports a state that is neither running nor stopped',
+};
+function guestName(g) { return g ? (g.name || ('#' + g.vmid)) : ''; }
+function powerBadge(power, g) {
+  if (!power) return '';
+  const [cls, label] = POWER_BADGE[power] || POWER_BADGE.unknown;
+  const why = power === 'unknown' && g && POWER_UNKNOWN[g.unknown_reason] ? `Unknown: ${POWER_UNKNOWN[g.unknown_reason]}. Alerts are not suppressed.` : `Guest power state${g && g.state && g.state !== power ? ' (' + g.state + ')' : ''}`;
+  return `<span class="badge ${cls}" title="${esc(why)}"><i class="fa-solid fa-power-off"></i>${label}</span>`;
+}
+function allocationBadge(ip, withServer = true) {
+  const g = ip.guest;
+  if (ip.allocation === 'allocated') return `<span class="badge badge-blue" title="Allocated to ${esc(guestName(g))} (#${esc(g.vmid)})${g.server ? ' on ' + esc(g.server) : ''}"><i class="fa-solid fa-cube"></i>${esc(guestName(g))}${withServer && g.server ? ` <span class="muted">· ${esc(g.server)}</span>` : ''}</span>`;
+  if (ip.allocation === 'orphaned') return `<span class="badge badge-amber" title="Was allocated to ${esc(guestName(g))} (#${esc(g.vmid)}); the hypervisor no longer reports it"><i class="fa-solid fa-link-slash"></i>Orphaned</span>`;
+  return '<span class="badge badge-gray" title="No hypervisor guest holds this address">Unallocated</span>';
+}
+function guestCondition(ip) {
+  if (ip.power !== 'stopped') return '';
+  return ip.status === 'in_use'
+    ? '<span class="badge badge-amber" title="The guest is stopped, yet the address answers: it may be in use elsewhere"><i class="fa-solid fa-triangle-exclamation"></i>Answers while stopped</span>'
+    : '<span class="badge badge-gray" title="The guest is stopped, so the address not answering is expected: no outage is raised"><i class="fa-solid fa-moon"></i>Expected offline</span>';
+}
+function guestBadges(ip, withServer = true) {
+  if (!ip.allocation) return '';
+  return [allocationBadge(ip, withServer), powerBadge(ip.power, ip.guest), guestCondition(ip)].filter(Boolean).join(' ');
+}
+
 function osBadge(os) {
   if (!os || os === 'unknown') return '<span class="muted mono" style="font-size:12px">-</span>';
   const map = { windows: 'fa-windows', ubuntu: 'fa-ubuntu', debian: 'fa-debian', centos: 'fa-centos', linux: 'fa-linux', freebsd: 'fa-freebsd', proxmox: 'fa-server' };

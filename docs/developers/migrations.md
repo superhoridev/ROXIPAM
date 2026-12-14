@@ -45,6 +45,7 @@ ROXIPAM sets up and maintains its own database. There is no import step and, in 
 | 5 | Proxmox VE: `virtualizor_servers.provider`, `api_port`, `token_name`, `verify_tls` and the guest columns on `virtualizor_vps` | `Migrator::V5_COLUMNS` | `--down 4` |
 | 6 | Virtualizor servers from the database only: `.env`-slot rows become servers without credentials (slot kept as an `env-slot:<n>` marker in `credentials`), `virtualizor_servers.env_slot` and `uniq_virt_env_slot` dropped, `CHECK (source = 'ui')` | `App\Virtualizor\Migration` | `--down 5` |
 | 7 | Guest features: `virtualizor_servers.power_enabled` and `console_enabled` (default 0, so existing servers get both off), `virtualizor_vps.notes`, `stats_cache` and `stats_at` | `Migrator::V7_COLUMNS` | `--down 6` |
+| 8 | Guest-aware alerting: `ip_addresses.guest_alert` (the last guest condition raised for the address) and `notifications.guest`, `guest_power` (the guest and power state an alert was about). Allocation and power themselves are joined from `virtualizor_vps` at read time, not stored | `Migrator::V8_COLUMNS` | `--down 7` |
 
 Smaller column and index additions listed in `Migrator::COLUMNS` and `Migrator::INDEXES` have no version number of their own: every run applies whichever are missing (see below).
 
@@ -90,6 +91,7 @@ New tenant tables also need everything on the [tenant guard checklist](tenant-gu
 ```bash
 php database/migrate.php                # create the database if allowed, migrate, seed
 php database/migrate.php --schema-only  # migrate without seeding; the version is not stamped
+php database/migrate.php --down 7       # reverse version 8 (guest-aware alerting)
 php database/migrate.php --down 6       # reverse version 7 (guest features)
 php database/migrate.php --down 5       # reverse version 6 (Virtualizor servers from the database only)
 php database/migrate.php --down 4       # reverse version 5 (Proxmox VE)
@@ -114,6 +116,7 @@ How to use it:
 
 What exists today:
 
+- **`--down 7`** removes version 8 (guest-aware alerting): `ip_addresses.guest_alert`, `notifications.guest` and `guest_power`, and every tenant's `guest_stopped_alerts` setting. It prints how many notifications lose their guest first; the notifications themselves stay, and their titles and messages still name the guest. A version 7 release then alerts on stopped guests' addresses again.
 - **`--down 6`** removes version 7 (guest features): the power and console switches and the guests' notes, stats cache and stats time. It prints how many notes and switched-on servers it drops first. Proxmox notes and tags stay on Proxmox (they are the guests' description and tags); Virtualizor notes and tags kept in ROXIPAM are lost, so export them first if they matter. An older release then offers Proxmox power and console without switches again.
 - **`--down 5`** removes version 6 (and version 7 first if present): `virtualizor_servers.env_slot` and its unique key come back, `chk_virt_source` goes, and each server still carrying an `env-slot:<n>` marker is put back on slot `n` as a `source = 'env'` row. Servers someone has entered credentials for stay `ui`. Each step checks first, so a run that stopped half way can simply be run again.
 - **`--down 4`** removes version 5 (Proxmox VE): the Proxmox bookkeeping settings and the `Migrator::V5_COLUMNS`. It **refuses** while any Proxmox server is configured in any tenant (`provider` other than `virtualizor` in `virtualizor_servers`), before changing anything, because version 4 has nowhere to keep their tokens, guests' IP overrides and links. Remove them on the Proxmox VE page first (that deletes their guest records and unlinks their addresses, which keep their status). Virtualizor is untouched.

@@ -245,7 +245,7 @@ $ok((int) $g[100]['cores'] === 4 && (int) $g[100]['ram_mb'] === 4096 && (float) 
 $links = static fn () => array_column($q("SELECT ip, CONCAT(vmid, '@', virt_server_id, IF(virt_orphaned_at IS NULL, '', '!orphan')) AS l FROM ip_addresses WHERE tenant_id = ? AND vmid IS NOT NULL ORDER BY ip", [$tid])->fetchAll(), 'l', 'ip');
 $ok($links() === ['192.0.2.10' => "100@{$sid}", '192.0.2.20' => "102@{$sid}", '192.0.2.30' => "200@{$sid}"], 'links: the existing 192.0.2.10 linked, 192.0.2.20 and .30 added and linked: ' . json_encode($links()));
 $ip10 = $q("SELECT status, os, virtualizor_link FROM ip_addresses WHERE ip = '192.0.2.10'")->fetch();
-$ok($ip10['status'] === 'in_use' && $ip10['os'] === 'linux' && str_contains((string) $ip10['virtualizor_link'], ":{$fakePort}/#v1:0:=qemu%2F100"), 'a linked IP is in use, os linux, linked to the guest page: ' . json_encode($ip10));
+$ok($ip10['status'] === 'free' && $ip10['os'] === 'linux' && str_contains((string) $ip10['virtualizor_link'], ":{$fakePort}/#v1:0:=qemu%2F100"), 'a linked IP keeps its status (reachability is the scanner\'s), os linux, linked to the guest page: ' . json_encode($ip10));
 $ok((int) $q("SELECT COUNT(*) FROM ip_addresses WHERE ip = '198.51.100.50'")->fetchColumn() === 0 && $srv['skipped'] === 1
     && ($srv['unowned'][0]['ip'] ?? '') === '198.51.100.50', 'the IP no subnet owns is not added, and is listed as unowned');
 $r = $http('GET', '/api/proxmox/guests');
@@ -677,7 +677,7 @@ $step('Remove the server: guests deleted, IPs keep their status and lose the lin
 $r = $http('DELETE', "/api/proxmox/servers/{$sid}");
 $ok($r['status'] === 200, 'removed');
 $ok((int) $q('SELECT COUNT(*) FROM virtualizor_vps WHERE server_id = ?', [$sid])->fetchColumn() === 0 && $links() === [], 'no guest record and no link left: ' . json_encode($links()));
-$ok($q("SELECT status FROM ip_addresses WHERE ip = '192.0.2.10'")->fetchColumn() === 'in_use', '192.0.2.10 keeps its status');
+$ok($q("SELECT status FROM ip_addresses WHERE ip = '192.0.2.10'")->fetchColumn() === 'free', '192.0.2.10 keeps its status');
 $r = $http('POST', '/api/proxmox/guests/' . 1 . '/power', ['action' => 'start']);
 $ok($r['status'] === 404, "a power action on a removed guest is a 404 ({$r['status']})");
 

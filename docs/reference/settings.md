@@ -50,7 +50,8 @@ See [Notifications](../guides/notifications.md).
 | Key | Default | UI location | Read by | What it does |
 |---|---|---|---|---|
 | `notify_group_window_hours` | `24` (not seeded; code default) | Settings > Notification Grouping > Burst Window | web, worker, ping monitor | A new notification joins its group's current entry when the group's last event is within this many hours; later it starts a new entry. 1 to 720. |
-| `notify_dedupe_minutes` | `{"ping_failed": 10, "ping_recovered": 10}` (not seeded; code default) | Settings > Notification Grouping > Repeat Suppression | web, worker, ping monitor | JSON object of notification type to minutes (0 to 1440; 0 = off) during which a repeat of the same event is suppressed. Types: `ping_failed`, `ping_recovered`, `ip_offline`, `virtualizor`, `proxmox`, `exposure`. |
+| `notify_dedupe_minutes` | `{"ping_failed": 10, "ping_recovered": 10}` (not seeded; code default) | Settings > Notification Grouping > Repeat Suppression | web, worker, ping monitor | JSON object of notification type to minutes (0 to 1440; 0 = off) during which a repeat of the same event is suppressed. Types: `ping_failed`, `ping_recovered`, `ip_offline`, `guest_anomaly`, `guest_stopped`, `virtualizor`, `proxmox`, `exposure`. |
+| `guest_stopped_alerts` | `suppress` (not seeded; code default) | Settings > Stopped Guests | web, worker, ping monitor | What an unreachable address of a stopped hypervisor guest does. `suppress`: nothing is raised and the address is marked expected offline. `notify`: also one `guest_stopped` info notification per transition into expected offline. Any other value is refused with 400. An address that answers while its guest is stopped always raises one `guest_anomaly` warning per transition. See [Stopped guests](../guides/notifications.md#stopped-guests-and-guest-power). |
 
 ### Virtualizor
 

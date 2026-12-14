@@ -549,7 +549,7 @@ $cases = [
     'GET /api/dashboard' => ['GET', '/api/dashboard', null, 'admin', []],
 
     'GET /api/settings' => ['GET', '/api/settings', null, 'admin', []],
-    'PUT /api/settings' => ['PUT', '/api/settings', ['alert_subnet_threshold' => '82'], 'admin', ['slots' => ['alert_subnet_threshold', 'ripe_atlas_api_key', 'ping_monitor_enabled']]],
+    'PUT /api/settings' => ['PUT', '/api/settings', ['alert_subnet_threshold' => '82'], 'admin', ['slots' => ['alert_subnet_threshold', 'ripe_atlas_api_key', 'ping_monitor_enabled', 'guest_stopped_alerts']]],
 
     'GET /api/groups' => ['GET', '/api/groups', null, 'admin', []],
     'POST /api/groups' => ['POST', '/api/groups', ['name' => 'grp-new'], 'admin', []],
