@@ -2,6 +2,8 @@
 
 namespace App\Controllers;
 
+use App\Console\ProxmoxConsole;
+use App\Console\VirtualizorConsole;
 use App\Hypervisor\ActionLimit;
 use App\Hypervisor\Egress;
 use App\Hypervisor\GuestFeatures;
@@ -594,9 +596,12 @@ final class VirtualizorController
     }
 
     /**
-     * POST: a short-lived Virtualizor admin SSO session, opened on this VPS's page in the panel
-     * (where its VNC console is). Refused while the server's console switch is off. The VNC
-     * password Virtualizor can also hand out is never requested: it does not expire.
+     * POST: the Console button. With the console relay running and a VPS that has a VNC console,
+     * the panel's own console page (/console/virtualizor/{id}): the relay fetches the VNC details
+     * server-side, so the browser never sees the VNC password or the API key. Otherwise a
+     * short-lived Virtualizor admin SSO session, opened on this VPS's page in the panel (where its
+     * VNC console is), with why the relay was not used. Refused while the server's console switch
+     * is off.
      */
     public function console(string $id): void
     {
@@ -616,12 +621,65 @@ final class VirtualizorController
         }
         $manage = Client::manageUrl((string) $srv['host'], (string) $v['vpsid']);
         $reason = isset($srv['credential_problem']) ? $srv['credential_problem'] : ($v['removed_at'] !== null ? 'the VPS is no longer reported by Virtualizor' : null);
+        $relay = null;
+        if ($reason === null) {
+            if (in_array(strtolower((string) $v['virt']), VirtualizorConsole::CONTAINERS, true)) {
+                $relay = 'container VPS have no VNC console';
+            } elseif (ProxmoxConsole::listen() === null) {
+                $relay = 'the console relay is turned off on this ROXIPAM server';
+            } elseif (!ProxmoxConsole::relayUp()) {
+                $relay = 'the console relay is not running on this ROXIPAM server';
+            } else {
+                Audit::log(Auth::id(), self::username(), 'virtualizor.vps.console', "vps:{$v['vpsid']}", ['server' => $srv['name'], 'sso' => false, 'opened' => 'relay']);
+                Http::json(['url' => '/console/virtualizor/' . (int) $v['id'], 'console' => true, 'relay' => true, 'manage_url' => $manage]);
+            }
+        }
         $url = $reason === null ? self::ssoUrl($srv) : null;
         if ($reason === null && $url === null) {
             $reason = 'Virtualizor did not hand out a session on its own host';
         }
-        Audit::log(Auth::id(), self::username(), 'virtualizor.vps.console', "vps:{$v['vpsid']}", ['server' => $srv['name'], 'sso' => $url !== null]);
-        Http::json(['url' => $url ?? $manage, 'console' => $url !== null, 'manage_url' => $manage, 'reason' => $reason]);
+        Audit::log(Auth::id(), self::username(), 'virtualizor.vps.console', "vps:{$v['vpsid']}", ['server' => $srv['name'], 'sso' => $url !== null, 'relay' => $relay]);
+        Http::json(['url' => $url ?? $manage, 'console' => $url !== null, 'relay' => false, 'manage_url' => $manage, 'reason' => implode('; ', array_filter([$relay, $reason])) ?: null]);
+    }
+
+    /**
+     * GET /console/virtualizor/{id}: the console page (noVNC, connected to the relay on this
+     * origin), the same page as Proxmox's. Signed-out users go to the login page; a refusal
+     * (role, switch, VPS, relay) is a page that says why and links the VPS in Virtualizor.
+     */
+    public function consolePage(string $id): void
+    {
+        if (!Auth::check() || Auth::viaApiKey()) {
+            header('Location: /login');
+            exit;
+        }
+        $gate = VirtualizorConsole::check((int) $id);
+        $v = $gate['guest'] ?? null;
+        $srv = $gate['server'] ?? null;
+        $error = $gate['ok'] ? null : $gate['error'];
+        if ($error === null && ProxmoxConsole::listen() === null) {
+            $error = 'The console relay is turned off on this ROXIPAM server. Open the VPS in Virtualizor instead.';
+        }
+        $fallback = null;
+        if ($v !== null && $srv !== null && self::validId($v)) {
+            $fallback = GuestFeatures::outLink((string) $srv['host'], Client::PORT, Client::manageUrl((string) $srv['host'], (string) $v['vpsid']));
+        }
+        $host = preg_replace('/[^A-Za-z0-9.:\[\]\-]/', '', (string) ($_SERVER['HTTP_HOST'] ?? '')) ?: 'localhost';
+        header("Content-Security-Policy: default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; connect-src 'self' wss://{$host} ws://{$host}; base-uri 'none'; form-action 'none'; frame-ancestors 'none'");
+        header('Cache-Control: no-store');
+        $name = $v !== null ? (string) ($v['vps_name'] ?: ($v['hostname'] ?: $v['vpsid'])) : 'VPS';
+        echo render('app/console', ['c' => [
+            'title' => 'Console: ' . $name,
+            'guest' => $name,
+            'unit' => 'VPS',
+            'vmid' => $v !== null ? (string) $v['vpsid'] : '?',
+            'server' => $srv !== null ? (string) $srv['name'] : '?',
+            'provider' => 'Virtualizor',
+            'ws' => $error === null ? VirtualizorConsole::PATH . (int) $id : '',
+            'fallback' => $fallback,
+            'error' => $error,
+        ]]);
+        exit;
     }
 
     /** PUT {notes}: ROXIPAM's own note on this VPS (Virtualizor is not changed). */

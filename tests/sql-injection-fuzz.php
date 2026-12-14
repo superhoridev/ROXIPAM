@@ -657,6 +657,7 @@ $cases = [
     'GET /api/virtualizor/guests/(\d+)/detail' => ['GET', "/api/virtualizor/guests/{$vpsLive}/detail?timeframe=hour", null, 'admin', ['noTiming' => true, 'reset' => static fn () => $q('DELETE FROM auth_throttle')]],
     'POST /api/virtualizor/guests/(\d+)/power' => ['POST', "/api/virtualizor/guests/{$vpsLive}/power", ['action' => 'start'], 'admin', ['noTiming' => true, 'reset' => static fn () => $q('DELETE FROM auth_throttle')]],
     'POST /api/virtualizor/guests/(\d+)/console' => ['POST', "/api/virtualizor/guests/{$vpsLive}/console", null, 'admin', ['noTiming' => true]],
+    'GET /console/virtualizor/(\d+)' => ['GET', "/console/virtualizor/{$vpsLive}", null, 'admin', []],
     'PUT /api/virtualizor/guests/(\d+)/notes' => ['PUT', "/api/virtualizor/guests/{$vpsLive}/notes", ['notes' => 'fuzz note'], 'admin', ['reset' => static fn () => $q('DELETE FROM auth_throttle')]],
     'PUT /api/virtualizor/guests/(\d+)/tags' => ['PUT', "/api/virtualizor/guests/{$vpsLive}/tags", ['tags' => ['fuzz']], 'admin', ['reset' => static fn () => $q('DELETE FROM auth_throttle')]],
     'GET /api/proxmox/ips/(\d+)' => ['GET', "/api/proxmox/ips/{$a['ips'][6]}", null, 'admin', []],

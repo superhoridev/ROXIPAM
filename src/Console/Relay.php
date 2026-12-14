@@ -7,6 +7,7 @@ namespace App\Console;
 use App\Hypervisor\ActionLimit;
 use App\Hypervisor\Egress;
 use App\Proxmox\Client;
+use App\Virtualizor\Client as VirtualizorClient;
 use App\Support\Acl;
 use App\Support\Audit;
 use App\Support\Auth;
@@ -15,7 +16,10 @@ use App\Support\Tenant;
 
 /**
  * One console connection, from the browser's websocket upgrade to its close. Runs in a child
- * process of bin/console-relay.php, behind nginx on a loopback port.
+ * process of bin/console-relay.php, behind nginx on a loopback port. Carries a Proxmox VM's
+ * console (/console-relay/proxmox/<guest row id>, steps below) or a Virtualizor VPS's
+ * (/console-relay/virtualizor/<VPS row id>: VirtualizorConsole::check() decides, and step 3 is
+ * connectVirtualizor(); everything else is the same).
  *
  *  1. The upgrade must come for /console-relay/proxmox/<guest row id> with the panel's session
  *     cookie, and its Origin must be the panel's own origin (scheme from nginx, host from Host).
@@ -36,7 +40,8 @@ use App\Support\Tenant;
  *     console rules are checked again; when one no longer holds the session ends.
  *
  * The audit log gets one line per connection: proxmox.guest.console.denied (refused before the
- * console opened), or .open when it opened and .close when it ended, with why and how long.
+ * console opened), or .open when it opened and .close when it ended, with why and how long
+ * (virtualizor.vps.console.* for a VPS).
  */
 final class Relay
 {
@@ -69,6 +74,11 @@ final class Relay
     private array $broken = [];
 
     private ?string $sid = null;
+    private string $provider = 'proxmox';
+    private string $label = 'Proxmox';
+    private string $auditAction = 'proxmox.guest.console';
+    /** The upstream is a plain TCP RFB stream (a VNC port), not websocket frames. */
+    private bool $raw = false;
     private int $guestId = 0;
     private ?array $who = null;
     private string $target = '';
@@ -135,11 +145,16 @@ final class Relay
             $this->http(200, self::BANNER, ['X-Roxipam-Console-Relay: 1', 'Cache-Control: no-store']);
             return;
         }
-        if (!preg_match('#^' . preg_quote(ProxmoxConsole::PATH, '#') . '([1-9][0-9]{0,9})$#', $path, $pm) || $m[1] !== 'GET') {
+        if (!preg_match('#^/console-relay/(proxmox|virtualizor)/([1-9][0-9]{0,9})$#', $path, $pm) || $m[1] !== 'GET') {
             $this->http(404, 'Not found');
             return;
         }
-        $this->guestId = (int) $pm[1];
+        if ($pm[1] === 'virtualizor') {
+            $this->provider = 'virtualizor';
+            $this->label = 'Virtualizor';
+            $this->auditAction = 'virtualizor.vps.console';
+        }
+        $this->guestId = (int) $pm[2];
         if (!WebSocket::hasToken($h['upgrade'] ?? null, 'websocket') || !WebSocket::hasToken($h['connection'] ?? null, 'upgrade')
             || ($h['sec-websocket-version'] ?? '') !== '13' || !WebSocket::validKey($h['sec-websocket-key'] ?? '')) {
             $this->http(400, 'A websocket upgrade is required');
@@ -161,7 +176,7 @@ final class Relay
             return;
         }
         $this->who = ['id' => (int) Auth::id(), 'username' => (string) Auth::username(), 'tenant' => Tenant::id()];
-        $this->target = 'guest-row:' . $this->guestId;
+        $this->target = ($this->provider === 'proxmox' ? 'guest-row:' : 'vps-row:') . $this->guestId;
         $origin = (string) ($h['origin'] ?? '');
         if (!hash_equals("{$proto}://{$host}", $origin)) {
             $this->deny('wrong origin', null, ['origin' => mb_substr($origin, 0, 200)]);
@@ -174,20 +189,20 @@ final class Relay
             . 'Sec-WebSocket-Accept: ' . WebSocket::accept((string) $h['sec-websocket-key']) . "\r\n{$sub}\r\n");
         $this->cIn = $head[1];
 
-        $gate = ProxmoxConsole::check($this->guestId);
+        $gate = $this->gate();
         if (!$gate['ok']) {
             $this->refuse($gate['code'], $gate['error'], $gate['guest'] ?? null);
             return;
         }
         $g = $gate['guest'];
         $srv = $gate['server'];
-        $this->target = 'guest:' . $g['vpsid'];
-        $this->detail = ['server' => $srv['name'], 'node' => $g['node'], 'via' => 'relay'];
+        $this->target = ($this->provider === 'proxmox' ? 'guest:' : 'vps:') . $g['vpsid'];
+        $this->detail = $this->provider === 'proxmox' ? ['server' => $srv['name'], 'node' => $g['node'], 'via' => 'relay'] : ['server' => $srv['name'], 'via' => 'relay'];
         if (($limited = ActionLimit::action()) !== null) {
             $this->refuse(4429, $limited, $g);
             return;
         }
-        $problem = $this->connectUpstream($srv, $g);
+        $problem = $this->provider === 'proxmox' ? $this->connectUpstream($srv, $g) : $this->connectVirtualizor($srv, $g);
         if ($problem !== null) {
             $this->refuse(4502, $problem, $g);
             return;
@@ -198,9 +213,15 @@ final class Relay
             return;
         }
         $this->openedAt = microtime(true);
-        $this->audit('proxmox.guest.console.open', $this->detail);
-        self::log("open guest {$g['vpsid']} user {$this->who['id']}");
+        $this->audit($this->auditAction . '.open', $this->detail);
+        self::log("open {$this->target} user {$this->who['id']}");
         $this->pump();
+    }
+
+    /** The provider's console rules for this guest row, in the current tenant. */
+    private function gate(): array
+    {
+        return $this->provider === 'proxmox' ? ProxmoxConsole::check($this->guestId) : VirtualizorConsole::check($this->guestId);
     }
 
     // ---- authentication ------------------------------------------------------------------------
@@ -265,7 +286,7 @@ final class Relay
             if ((int) Auth::id() !== $this->who['id'] || Tenant::id() !== $this->who['tenant']) {
                 return 'Your ROXIPAM session changed.';
             }
-            $gate = ProxmoxConsole::check($this->guestId);
+            $gate = $this->gate();
             return $gate['ok'] ? null : $gate['error'];
         } catch (\Throwable $e) {
             self::log('recheck failed: ' . get_class($e));
@@ -348,45 +369,164 @@ final class Relay
         return $this->rfbUpstream($password);
     }
 
-    /** RFB 3.8 with Proxmox's VNC server: VNC Authentication with the one-time password (or None). */
+    // ---- Virtualizor side -----------------------------------------------------------------------
+
+    /**
+     * Asks the Admin API for the VPS's VNC details (act=vnc&novnc=<vpsid>), then authenticates an
+     * RFB session with the VNC password, trying in order:
+     *
+     *  1. Virtualizor's own noVNC websocket on the panel's TLS port, the one its "Launch VNC"
+     *     page uses: wss://<server>:4085/novnc/?virttoken=<vpsid> (nginx on the panel hands it to
+     *     websockify, which runs on the master or on the VPS's node);
+     *  2. the VNC port itself, only when Virtualizor reports it on an address the server's own
+     *     host resolves to: a VNC port on another node of a cluster is never dialled.
+     *
+     * Both go only to the server that was added in ROXIPAM, with addresses the egress policy
+     * checked. The API key, its pass and the VNC password stay in this process. Null on success,
+     * else why not (the last attempt's reason).
+     */
+    private function connectVirtualizor(array $srv, array $g): ?string
+    {
+        $this->secrets = array_values(array_filter([(string) $srv['key'], (string) $srv['pass']], static fn ($s) => strlen($s) >= self::HOLD_MIN));
+        $vpsid = (string) $g['vpsid'];
+        $info = VirtualizorClient::vnc($srv, $vpsid);
+        if (!$info['ok']) {
+            return 'Virtualizor did not hand out the console: ' . $this->scrub((string) $info['error']);
+        }
+        $password = $info['password'];
+        if (strlen($password) >= 6) {
+            $this->secrets[] = $password;
+        }
+        $host = (string) $srv['host'];
+        $dest = Egress::check($host, VirtualizorClient::PORT);
+        if (!$dest['ok']) {
+            return $dest['error'];
+        }
+
+        $problem = $this->openNoVnc($host, $dest['addresses'][0], $vpsid) ?? $this->rfbUpstream($password);
+        if ($problem === null) {
+            $this->detail['upstream'] = 'novnc';
+            return null;
+        }
+        self::log("{$this->target}: noVNC websocket: " . $this->scrub($problem));
+        $this->dropUpstream();
+
+        $vncHost = $info['host'] === '' ? $host : $info['host'];
+        $vnc = Egress::check($vncHost, $info['port']);
+        if (!$vnc['ok']) {
+            return $problem;
+        }
+        $same = array_values(array_intersect($vnc['addresses'], $dest['addresses']));
+        if ($same === []) {
+            return $problem . ' Its VNC port is on another host, which the relay does not dial.';
+        }
+        $addr = str_contains($same[0], ':') ? "[{$same[0]}]" : $same[0];
+        $up = @stream_socket_client("tcp://{$addr}:{$info['port']}", $errno, $errstr, 10);
+        if ($up === false) {
+            return $problem . ' Its VNC port does not answer either.';
+        }
+        $this->upstream = $up;
+        $this->raw = true;
+        stream_set_blocking($up, false);
+        stream_set_blocking($this->client, false);
+        $direct = $this->rfbUpstream($password);
+        if ($direct !== null) {
+            return $direct;
+        }
+        $this->detail['upstream'] = 'vnc';
+        return null;
+    }
+
+    /** Opens Virtualizor's noVNC websocket for one VPS over TLS; null when upgraded, else why not. */
+    private function openNoVnc(string $host, string $ip, string $vpsid): ?string
+    {
+        $port = VirtualizorClient::PORT;
+        $verify = VirtualizorClient::verifyTls();
+        $ssl = ['peer_name' => trim($host, '[]'), 'verify_peer' => $verify, 'verify_peer_name' => $verify, 'allow_self_signed' => !$verify, 'SNI_enabled' => true];
+        $addr = str_contains($ip, ':') ? "[{$ip}]" : $ip;
+        $up = @stream_socket_client("tls://{$addr}:{$port}", $errno, $errstr, 10, STREAM_CLIENT_CONNECT, stream_context_create(['ssl' => $ssl]));
+        if ($up === false) {
+            return "Cannot open a TLS connection to {$host}:{$port}" . ($verify ? ' (check the certificate, or set virtualizor_verify_tls to false)' : '') . '.';
+        }
+        $this->upstream = $up;
+        $key = WebSocket::newKey();
+        $hostHeader = (str_contains($host, ':') && !str_starts_with($host, '[') ? "[{$host}]" : $host) . ':' . $port;
+        $this->write($up, 'GET /novnc/?' . http_build_query(['virttoken' => $vpsid], '', '&', PHP_QUERY_RFC3986) . " HTTP/1.1\r\n"
+            . "Host: {$hostHeader}\r\nOrigin: https://{$hostHeader}\r\nUser-Agent: ROXIPAM\r\n"
+            . "Upgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: {$key}\r\nSec-WebSocket-Version: 13\r\nSec-WebSocket-Protocol: binary\r\n\r\n");
+        $resp = WebSocket::readHead($up, 16384, 10.0);
+        if ($resp === null) {
+            return 'Virtualizor did not answer the console request.';
+        }
+        [$status, $rh] = WebSocket::headers($resp[0]);
+        $code = preg_match('#^HTTP/1\.[01] (\d{3})#', $status, $sm) ? (int) $sm[1] : 0;
+        if ($code !== 101) {
+            return $code === 0 ? 'Virtualizor answered the console request with something that is not HTTP.'
+                : "Virtualizor's noVNC refused the console (HTTP {$code}).";
+        }
+        if (!hash_equals(WebSocket::accept($key), (string) ($rh['sec-websocket-accept'] ?? ''))) {
+            return 'Virtualizor answered the console request with a bad websocket handshake.';
+        }
+        $this->uIn = $resp[1];
+        stream_set_blocking($up, false);
+        stream_set_blocking($this->client, false);
+        return null;
+    }
+
+    /** Forgets a failed upstream attempt, so the next one starts clean. */
+    private function dropUpstream(): void
+    {
+        if (is_resource($this->upstream)) {
+            @fclose($this->upstream);
+        }
+        $this->broken = array_values(array_filter($this->broken, fn ($s) => $s !== $this->upstream));
+        $this->upstream = null;
+        $this->uIn = '';
+        $this->uData = '';
+        $this->raw = false;
+        $this->toGuest = 0;
+    }
+
+    /** RFB 3.8 with the guest's VNC server: VNC Authentication with the password the hypervisor returned (or None). */
     private function rfbUpstream(#[\SensitiveParameter] string $password): ?string
     {
+        $vnc = "{$this->label}'s VNC server";
         $version = $this->readUpstream(12);
         if ($version === null || !preg_match('/^RFB 003\.(\d{3})\n$/', $version, $m) || (int) $m[1] < 8) {
-            return 'Proxmox\'s VNC server does not speak RFB 3.8.';
+            return "{$vnc} does not speak RFB 3.8.";
         }
         $this->sendUpstream("RFB 003.008\n");
         $n = $this->readUpstream(1);
         if ($n === null) {
-            return 'Proxmox\'s VNC server closed the connection.';
+            return "{$vnc} closed the connection.";
         }
         if (ord($n) === 0) {
             $this->readReason();
-            return 'Proxmox\'s VNC server refused the connection.';
+            return "{$vnc} refused the connection.";
         }
         $types = $this->readUpstream(ord($n));
         if ($types === null) {
-            return 'Proxmox\'s VNC server closed the connection.';
+            return "{$vnc} closed the connection.";
         }
         if (str_contains($types, "\x02")) {
             $this->sendUpstream("\x02");
             $challenge = $this->readUpstream(16);
             if ($challenge === null) {
-                return 'Proxmox\'s VNC server closed the connection.';
+                return "{$vnc} closed the connection.";
             }
             $this->sendUpstream(VncAuth::response($password, $challenge));
         } elseif (str_contains($types, "\x01")) {
             $this->sendUpstream("\x01");
         } else {
-            return 'Proxmox\'s VNC server offers no authentication the relay supports.';
+            return "{$vnc} offers no authentication the relay supports.";
         }
         $result = $this->readUpstream(4);
         if ($result === null) {
-            return 'Proxmox\'s VNC server closed the connection.';
+            return "{$vnc} closed the connection.";
         }
         if ($result !== "\0\0\0\0") {
             $this->readReason();
-            return 'Proxmox\'s VNC server refused the console password.';
+            return "{$vnc} refused the console password.";
         }
         return null;
     }
@@ -441,18 +581,18 @@ final class Relay
                 return;
             }
             if (!$this->sendUpstream($pass)) {
-                $this->end(1011, 'The console relay could not reach Proxmox in time.', 'write to Proxmox failed');
+                $this->end(1011, "The console relay could not reach {$this->label} in time.", "write to {$this->label} failed");
                 return;
             }
         }
         while (true) {
             if ($this->broken !== []) {
                 $toBrowser = in_array($this->client, $this->broken, true);
-                $this->end(1011, $toBrowser ? '' : 'The console relay could not reach Proxmox in time.', $toBrowser ? 'write to the browser failed' : 'write to Proxmox failed');
+                $this->end(1011, $toBrowser ? '' : "The console relay could not reach {$this->label} in time.", $toBrowser ? 'write to the browser failed' : "write to {$this->label} failed");
                 return;
             }
             if ($this->held !== '' && microtime(true) - $this->heldSince > self::HOLD_SECONDS) {
-                $this->end(1011, 'The console was closed: Proxmox sent something the relay will not pass on.', 'start of a credential in a frame from Proxmox');
+                $this->end(1011, "The console was closed: {$this->label} sent something the relay will not pass on.", "start of a credential in a frame from {$this->label}");
                 return;
             }
             if (self::$stopping) {
@@ -481,7 +621,7 @@ final class Relay
                 $fromBrowser = $s === $this->client;
                 $chunk = $this->drain($s);
                 if ($chunk === null) {
-                    $this->end(1000, $fromBrowser ? '' : 'Proxmox closed the console.', $fromBrowser ? 'browser disconnected' : 'Proxmox disconnected');
+                    $this->end(1000, $fromBrowser ? '' : "{$this->label} closed the console.", $fromBrowser ? 'browser disconnected' : "{$this->label} disconnected");
                     return;
                 }
                 if ($fromBrowser) {
@@ -519,6 +659,10 @@ final class Relay
                             return;
                         }
                     }
+                } elseif ($this->raw) {
+                    if (!$this->toBrowser($chunk)) {
+                        return;
+                    }
                 } else {
                     $this->uIn .= $chunk;
                     while (true) {
@@ -527,11 +671,11 @@ final class Relay
                             break;
                         }
                         if (is_string($f)) {
-                            $this->end(1011, 'Proxmox broke the websocket protocol.', 'Proxmox: ' . $f);
+                            $this->end(1011, "{$this->label} broke the websocket protocol.", "{$this->label}: " . $f);
                             return;
                         }
                         if ($f['opcode'] === WebSocket::OP_CLOSE) {
-                            $this->end(1000, 'Proxmox closed the console.', 'closed by Proxmox');
+                            $this->end(1000, "{$this->label} closed the console.", "closed by {$this->label}");
                             return;
                         }
                         if ($f['opcode'] === WebSocket::OP_PING) {
@@ -562,7 +706,7 @@ final class Relay
         $seen = $this->tail . $data;
         foreach ($this->secrets as $s) {
             if ($s !== '' && str_contains($seen, $s)) {
-                $this->end(1011, 'The console was closed: Proxmox sent something the relay will not pass on.', 'credential in a frame from Proxmox');
+                $this->end(1011, "The console was closed: {$this->label} sent something the relay will not pass on.", "credential in a frame from {$this->label}");
                 return false;
             }
         }
@@ -615,7 +759,7 @@ final class Relay
         }
     }
 
-    /** Reads $n RFB bytes from Proxmox (inside websocket frames), within 10 s. */
+    /** Reads $n RFB bytes from the hypervisor (inside websocket frames, or straight off a VNC port), within 10 s. */
     private function readUpstream(int $n): ?string
     {
         return $this->readFramed($n, false);
@@ -632,9 +776,14 @@ final class Relay
         $data = $browser ? 'cData' : 'uData';
         $in = $browser ? 'cIn' : 'uIn';
         $sock = $browser ? $this->client : $this->upstream;
+        $raw = !$browser && $this->raw;
         stream_set_blocking($sock, false);
         while (strlen($this->{$data}) < $n) {
-            while (($f = WebSocket::parse($this->{$in}, $browser, $browser ? self::maxFrame() : self::UPSTREAM_MAX_FRAME)) !== null) {
+            if ($raw && $this->{$in} !== '') {
+                $this->{$data} .= $this->{$in};
+                $this->{$in} = '';
+            }
+            while (!$raw && ($f = WebSocket::parse($this->{$in}, $browser, $browser ? self::maxFrame() : self::UPSTREAM_MAX_FRAME)) !== null) {
                 if (is_string($f) || $f['opcode'] === WebSocket::OP_CLOSE || $f['opcode'] === WebSocket::OP_TEXT) {
                     return null;
                 }
@@ -675,7 +824,7 @@ final class Relay
                 continue;
             }
             $this->toGuest += strlen($part);
-            if (!$this->write($this->upstream, WebSocket::encode(WebSocket::OP_BINARY, $part, true))) {
+            if (!$this->write($this->upstream, $this->raw ? $part : WebSocket::encode(WebSocket::OP_BINARY, $part, true))) {
                 return false;
             }
         }
@@ -750,8 +899,8 @@ final class Relay
 
     private function deny(string $reason, ?array $g, array $more = []): void
     {
-        $this->audit('proxmox.guest.console.denied', ['reason' => $this->scrub($reason)] + $this->detail + $more);
-        self::log('denied guest-row ' . $this->guestId . ' user ' . ($this->who['id'] ?? 0) . ': ' . $this->scrub($reason));
+        $this->audit($this->auditAction . '.denied', ['reason' => $this->scrub($reason)] + $this->detail + $more);
+        self::log('denied ' . $this->provider . ' row ' . $this->guestId . ' user ' . ($this->who['id'] ?? 0) . ': ' . $this->scrub($reason));
     }
 
     /** Ends an open session: one close line with why and for how long, a close frame to both sides. */
@@ -760,9 +909,11 @@ final class Relay
         if ($this->openedAt <= 0) {
             return;
         }
-        $this->write($this->upstream, WebSocket::close(1000, '', true));
+        if (!$this->raw) {
+            $this->write($this->upstream, WebSocket::close(1000, '', true));
+        }
         $this->sendClose($code, $reason);
-        $this->audit('proxmox.guest.console.close', $this->detail + [
+        $this->audit($this->auditAction . '.close', $this->detail + [
             'reason' => $this->scrub($why), 'seconds' => (int) round(microtime(true) - $this->openedAt), 'bytes_to_guest' => $this->toGuest, 'bytes_to_browser' => $this->toBrowser,
         ]);
         self::log("close {$this->target} user {$this->who['id']}: " . $this->scrub($why));
@@ -787,10 +938,10 @@ final class Relay
     {
         foreach ($this->secrets as $s) {
             if ($s !== '') {
-                $text = str_replace([$s, rawurlencode($s)], '[redacted]', $text);
+                $text = str_replace([$s, rawurlencode($s), urlencode($s)], '[redacted]', $text);
             }
         }
-        $text = (string) preg_replace(['/PVEAPIToken=\S+/i', '/PVEVNC:\S+/'], ['PVEAPIToken=[redacted]', '[redacted]'], $text);
+        $text = (string) preg_replace(['/PVEAPIToken=\S+/i', '/PVEVNC:\S+/', '/((?:admin)?api(?:key|pass))=[^&\s"\']*/i'], ['PVEAPIToken=[redacted]', '[redacted]', '$1=[redacted]'], $text);
         return mb_substr($text, 0, 300);
     }
 

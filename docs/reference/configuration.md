@@ -167,7 +167,7 @@ Installer-only variables such as `ROXIPAM_DOMAIN` or `ROXIPAM_ADMIN_USER` are do
 
 ## Console relay
 
-Read by the console relay (`bin/console-relay.php`, service `ipam-console-relay`) and, for the first two, by the web app's Console button. Restart the relay after a change (`sudo systemctl restart ipam-console-relay`). See [Proxmox VE, Console](../guides/proxmox.md#console).
+Read by the console relay (`bin/console-relay.php`, service `ipam-console-relay`) and, for the first two, by the web app's Console button. Restart the relay after a change (`sudo systemctl restart ipam-console-relay`). See [Proxmox VE, Console](../guides/proxmox.md#console) and [Virtualizor, Console](../guides/virtualizor.md#console).
 
 | Variable | Default | What it does |
 |---|---|---|

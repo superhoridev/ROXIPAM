@@ -33,7 +33,7 @@ Before any offline, recovery or flap alert about a linked address, ROXIPAM reads
 ## Setup
 
 1. In the Virtualizor master admin panel, go to **Configuration → API Credentials** (or **Server Info** on older builds) and create an **Admin API** key and password.
-2. Give the key these permissions: `vs` (List Virtual Servers) for sync and the live figures, and `sso` (Single Sign On) for the SSO button and the console. If your Virtualizor version restricts keys per action, also allow the VPS statistics call (`vps_stats`) for the usage chart, and starting, stopping, restarting and powering off VPS for the power buttons. Leave out the ones whose feature you do not want.
+2. Give the key these permissions: `vs` (List Virtual Servers) for sync and the live figures, `sso` (Single Sign On) for the SSO button, and `vnc` (Launch VNC) for the relayed console. If your Virtualizor version restricts keys per action, also allow the VPS statistics call (`vps_stats`) for the usage chart, and starting, stopping, restarting and powering off VPS for the power buttons. Leave out the ones whose feature you do not want.
 3. If the key has an **IP restriction**, add the ROXIPAM server's outgoing IP, or every call is rejected.
 4. Make sure `DEPLOY_SECRET_KEY` is set in `.env` (the installer generates one; by hand: `php -r 'echo base64_encode(random_bytes(32)), PHP_EOL;'`). It encrypts the API credentials, so without it the **Add Server** button is disabled and the page says why.
 5. On the Virtualizor page press **Add Server**, enter a name, the host and the key/password, press **Test** (it says how many VPS the API returned), then **Add**.
@@ -92,7 +92,36 @@ ROXIPAM counts an action as done only when the panel answers with `done`, then r
 
 ## Console
 
-**Open console** on a VPS's panel (users with `virtualizor` **execute**, on a server whose console switch is on) opens a Virtualizor admin session (SSO) on that panel in a new tab, without a link back to ROXIPAM (`noopener`). From there, open the VPS and its VNC console. ROXIPAM never asks the panel for the VPS's VNC password (`act=vnc`): that password is long-lived, so handing it to a browser would outlive the session. The SSO link is used once and never stored or logged.
+**Open console** on a VPS's panel, or **Console** on its row (users with `virtualizor` **execute**, on a server whose console switch is on, for a VPS Virtualizor still reports), opens the VPS's VNC console in a new tab **on ROXIPAM's own address**, with no Virtualizor login: the same console relay and page as [Proxmox's](proxmox.md#console) carry it. The tab shows the VPS's screen and the keys a phone lacks (**Keyboard**, **Esc**, **Tab**, **Ctrl+Alt+Del**, **Full screen**, **Disconnect**; on a phone they fold behind **Controls**). There are no power or configuration buttons in it.
+
+When the relay cannot be used (it is not installed or not running, or the VPS is a container: OpenVZ, Virtuozzo or LXC have no VNC), the button falls back to what it did before: a Virtualizor admin session (SSO) on that panel in a new tab, without a link back to ROXIPAM (`noopener`), and says why. From there, open the VPS and its VNC console. The SSO link is used once and never stored or logged.
+
+### How Virtualizor's console is reached
+
+Virtualizor's Admin API **Launch VNC** call (`act=vnc&novnc=<vpsid>`, see [Virtualizor's API docs](https://www.virtualizor.com/docs/admin/api/vnc)) returns the host and port of the VPS's VNC server (QEMU's, `59xx`) and its VNC password. Its own browser console is noVNC behind a websocket on the panel's SSL ports 4083/4085 (nginx there proxies to websockify on the master or on the VPS's node, see [Virtualizor's noVNC guide](https://www.virtualizor.com/docs/admin/novnc)); that websocket needs no Virtualizor session, only the VNC password inside the VNC handshake. So the relay never needs an SSO session:
+
+```mermaid
+sequenceDiagram
+    participant B as Browser (ROXIPAM session)
+    participant R as Console relay
+    participant V as Virtualizor (port 4085)
+    participant Q as VPS's VNC server
+    B->>R: websocket /console-relay/virtualizor/<id>, session cookie, Origin
+    R->>R: session, role, tenant, console switch, VPS, rate limit
+    R->>V: act=vnc&novnc=<vpsid> (API key, server-side)
+    V-->>R: VNC host, port, password
+    R->>V: wss://<server>:4085/novnc/?virttoken=<vpsid>
+    V->>Q: websockify
+    R->>Q: RFB handshake, VNC password
+    R-->>B: RFB session (no password), screen and keys both ways
+```
+
+- **First**, the relay opens Virtualizor's noVNC websocket on the server you added (port 4085, TLS, with the server's TLS setting). This needs **noVNC enabled** in Virtualizor (**Settings → Master Settings → Enable noVNC**). For a VPS on a slave node, turn on **Master Proxy Only** there, so the master's websocket reaches every node.
+- **Otherwise** (noVNC off or refused), it connects to the VNC port itself, but only when Virtualizor reports that port on an address the server's own host resolves to. A VNC port on another node of a cluster is never dialled, and a port outside 5900-65535 is refused. That connection is plain VNC (the password exchange is a challenge, the screen is not encrypted), so prefer noVNC over the internet.
+- The relay asks for the VNC details afresh on every connection. The API key, its pass and the VNC password stay in the relay process: never in the browser, the page, logs, audit rows or error text. If anything Virtualizor sends carries one of them, the session ends instead.
+- Each connection is checked like the button (a ROXIPAM session in this tenant, `virtualizor` **execute**, the console switch, a VPS still reported, the egress policy and the action rate limit) and again every `CONSOLE_RELAY_RECHECK` seconds: signing out, turning the switch off or revoking the role ends an open console. The audit log gets `virtualizor.vps.console.denied`, or `.open` (with `upstream`: `novnc` or `vnc`) and `.close`.
+- Through the relay, anyone who can open a console in ROXIPAM reaches the VPS's screen without Virtualizor's login; Virtualizor sees only an API call by the key's owner. Turn the console switch off where that is not acceptable, or set `CONSOLE_RELAY=off`.
+- The Admin API key needs the **Launch VNC** (`vnc`) permission for this, in addition to `sso` for the fallback. ROXIPAM never changes the VNC password.
 
 ## Notes and tags
 
@@ -100,10 +129,10 @@ On a VPS's panel (users with `virtualizor` **write**): notes (up to 8 KiB) and t
 
 ## Security notes
 
-- **Least privilege:** give the Admin API key only `vs` (List Virtual Servers), plus the statistics call for the chart. Add the power permissions and `sso` only if you want power buttons, the console and the SSO button: an SSO session is a full admin session as the key's owner. Turn on the key's **IP restriction** with the ROXIPAM server's outgoing address, so a leaked key cannot be used from anywhere else.
+- **Least privilege:** give the Admin API key only `vs` (List Virtual Servers), plus the statistics call for the chart. Add the power permissions, `vnc` and `sso` only if you want power buttons, the console and the SSO button: an SSO session is a full admin session as the key's owner, and `vnc` hands out the VNC password (to the relay only). Turn on the key's **IP restriction** with the ROXIPAM server's outgoing address, so a leaked key cannot be used from anywhere else.
 - **The credentials travel in the URL.** Virtualizor's Admin API accepts the key and password only as query parameters. ROXIPAM never logs or shows those URLs, but the panel's own web server logs them, and so does any TLS-terminating proxy in front of it. Keep those logs as private as the key, and keep port 4085 reachable only from ROXIPAM's address.
 - **TLS:** the panel ships a self-signed certificate, so many installs set `virtualizor_verify_tls` to `false`. With verification off, anyone who can intercept traffic between ROXIPAM and the panel can read the key and password. Use a management network or VPN, or give the panel a trusted certificate and leave verification on.
-- **What ROXIPAM will connect to:** HTTPS on port 4085, with no redirects. It never connects to loopback, link-local or cloud metadata addresses, multicast or reserved ranges. Private networks are allowed; `HYPERVISOR_ALLOWED_NETWORKS` restricts further ([Configuration](../reference/configuration.md#hypervisor-integrations)). Answers larger than 16 MiB are refused, as are VPS ids that are not numbers. A VPS that reports more than 1024 addresses makes the sync incomplete.
+- **What ROXIPAM will connect to:** HTTPS on port 4085, with no redirects (the console relay also opens a websocket there, and, when noVNC is off, the VPS's VNC port on that same server's address). It never connects to loopback, link-local or cloud metadata addresses, multicast or reserved ranges. Private networks are allowed; `HYPERVISOR_ALLOWED_NETWORKS` restricts further ([Configuration](../reference/configuration.md#hypervisor-integrations)). Answers larger than 16 MiB are refused, as are VPS ids that are not numbers. A VPS that reports more than 1024 addresses makes the sync incomplete.
 - **SSO** only opens a link that points back at the same panel over HTTPS; anything else falls back to the panel's login page.
 - **Limits:** 20 SSO, power, console, note and tag actions per user per minute, one power action per VPS every 10 seconds, 30 VPS detail reads that reach the panel per user per minute, and 20 connection tests per user per 5 minutes. A server whose scheduled syncs keep failing (for example after a password change) is retried less and less often, up to every 6 hours, so it does not trip the panel's login lockout. A manual **Sync** always tries.
 
@@ -128,5 +157,5 @@ These are install-wide [system settings](../reference/settings.md#system-setting
 - The VPS list (`act=vs`) is paged 50 at a time (`virtualizor_page_size`) until a short page, capped at `virtualizor_max_pages`. The list does not carry power state, so the sync then asks `act=vs&vs_status=<ids>` (GET, 50 ids per request): `1` running, `0` stopped, `2` suspended; suspension and lock flags (`suspended`, `nw_suspended`/`network_status`, `band_suspend`, `locked`/`lock_status`) win over power. This call is display data only and never fails a sync.
 - Each linked address stores the id of the server it came from. Older links are moved to server ids by the migration, matching the link's host against a server host, then the server name; unmatched links are counted and left alone.
 - A MySQL named lock keeps scheduled and manual syncs apart. Code: `src/Virtualizor/`.
-- `Client::allowedCall` lists every Admin API call the client may make (the VPS list and status, `vps_stats`, `sso`, and `vs` with `action=start|stop|restart|poweroff` for one numeric VPS id); `call()` refuses anything else before a request is built. The VPS detail is `GET /api/virtualizor/guests/{id}/detail?timeframe=hour|day|week`, power `POST …/power`, console `POST …/console`, notes and tags `PUT …/notes` and `…/tags` (`{id}` is ROXIPAM's record id, not the VPS id). Schema version 7 adds the switches and the `notes`, `stats_cache` and `stats_at` columns.
+- `Client::allowedCall` lists every Admin API call the client may make (the VPS list and status, `vps_stats`, `sso`, `vnc` with one numeric `novnc` id for the console relay, and `vs` with `action=start|stop|restart|poweroff` for one numeric VPS id); `call()` refuses anything else before a request is built. The VPS detail is `GET /api/virtualizor/guests/{id}/detail?timeframe=hour|day|week`, power `POST …/power`, console `POST …/console`, notes and tags `PUT …/notes` and `…/tags` (`{id}` is ROXIPAM's record id, not the VPS id). Schema version 7 adds the switches and the `notes`, `stats_cache` and `stats_at` columns.
 - Not verified against a real panel: the `done` key in a power answer and the `vps_stats` field names (`time`, `cpu`, `ram`, `disk`, `net_in`, `net_out`) follow Virtualizor's API documentation; the test stub answers in that shape.

@@ -73,11 +73,13 @@ final class Client
         'vs'        => ['page', 'reslen', 'vs_status', 'action', 'vpsid'],
         'sso'       => [],
         'vps_stats' => ['svs', 'show'],
+        'vnc'       => ['novnc'],
     ];
 
     /**
      * Whether ROXIPAM may send this Admin API call at all: listing, power state, one of the four
-     * power actions on one VPS, usage history, and the SSO session. Anything else (an act or a
+     * power actions on one VPS, usage history, the SSO session, and one VPS's VNC details for the
+     * console relay. Anything else (an act or a
      * parameter outside ALLOWED, such as delete, rebuild, editvs, a backup, snapshot or storage
      * call) is refused before a request exists, so no code path can destroy a VPS or its storage.
      */
@@ -93,6 +95,9 @@ final class Client
         }
         if ($act === 'vps_stats') {
             return $id($params['svs'] ?? null) && (!isset($params['show']) || preg_match('/^\d{6}$/', (string) $params['show']));
+        }
+        if ($act === 'vnc') {
+            return $id($params['novnc'] ?? null);
         }
         return true;
     }
@@ -347,6 +352,33 @@ final class Client
             return ['ok' => false, 'error' => 'the vps_stats answer has no usage series'];
         }
         return ['ok' => true, 'rows' => array_values($rows)];
+    }
+
+    /**
+     * One VPS's VNC details (act=vnc&novnc=<id>, Virtualizor's "Launch VNC" API): the host and port
+     * its VNC server listens on and the VNC password. Only the console relay asks, and the answer
+     * never leaves its process. A host that is not a plain host name or IP, a port outside
+     * 5900-65535 (VNC's range) or a password over 64 bytes is refused rather than trusted.
+     *
+     * @return array{ok: true, host: string, port: int, password: string}|array{ok: false, error: string}
+     */
+    public static function vnc(#[\SensitiveParameter] array $server, string $vpsid): array
+    {
+        $res = self::call($server, ['act' => 'vnc', 'novnc' => $vpsid], 15);
+        if (!$res['ok']) {
+            return ['ok' => false, 'error' => $res['error']];
+        }
+        $info = $res['json']['info'] ?? null;
+        if (!is_array($info)) {
+            return ['ok' => false, 'error' => 'the vnc answer has no VNC details (is VNC enabled for this VPS?)'];
+        }
+        $host = trim((string) (is_scalar($info['vnc_hostname'] ?? null) && (string) $info['vnc_hostname'] !== '' ? $info['vnc_hostname'] : (is_scalar($info['ip'] ?? null) ? $info['ip'] : '')));
+        $port = filter_var($info['port'] ?? null, FILTER_VALIDATE_INT, ['options' => ['min_range' => 5900, 'max_range' => 65535]]);
+        $password = is_scalar($info['password'] ?? null) ? (string) $info['password'] : '';
+        if ($port === false || strlen($password) > 64 || ($host !== '' && !preg_match('/^(?:[A-Za-z0-9](?:[A-Za-z0-9.\-]{0,251}[A-Za-z0-9])?|\[?[0-9A-Fa-f:.]{2,45}\]?)$/', $host))) {
+            return ['ok' => false, 'error' => 'the vnc answer has no usable VNC port or host'];
+        }
+        return ['ok' => true, 'host' => trim($host, '[]'), 'port' => $port, 'password' => $password];
     }
 
     /** Admin SSO session URL, or null when the panel did not hand one out. */

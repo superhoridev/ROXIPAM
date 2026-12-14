@@ -1,5 +1,6 @@
 <?php
-/** @var array $c guest console page: title, guest, vmid, server, ws, fallback, error */
+/** @var array $c guest console page: title, guest, vmid, server, ws, fallback, error; provider (default Proxmox) and unit (default VM) */
+$provider = (string) ($c['provider'] ?? 'Proxmox');
 ?>
 <!doctype html>
 <html lang="en">
@@ -15,6 +16,7 @@
 <body class="con-body">
 <main class="con" id="con"
       data-ws="<?= e($c['ws'] ?? '') ?>"
+      data-provider="<?= e($provider) ?>"
       data-fallback="<?= e($c['fallback'] ?? '') ?>"
       data-error="<?= e($c['error'] ?? '') ?>">
     <header class="con-bar">
@@ -22,7 +24,7 @@
             <span class="con-dot" id="con-dot" aria-hidden="true"></span>
             <div>
                 <div class="con-name"><?= e($c['guest']) ?></div>
-                <div class="con-meta">VM <?= e($c['vmid']) ?> on <?= e($c['server']) ?> · <span id="con-state" role="status" aria-live="polite">Connecting</span></div>
+                <div class="con-meta"><?= e($c['unit'] ?? 'VM') ?> <?= e($c['vmid']) ?> on <?= e($c['server']) ?> · <span id="con-state" role="status" aria-live="polite">Connecting</span></div>
             </div>
         </div>
         <nav class="con-keys" aria-label="Console keys">
@@ -41,7 +43,7 @@
         <p class="con-note-actions">
             <button type="button" class="con-btn" id="con-retry">Connect again</button>
             <?php if (!empty($c['fallback'])): ?>
-            <a class="con-btn" href="<?= e($c['fallback']) ?>" target="_blank" rel="noopener noreferrer">Open in Proxmox</a>
+            <a class="con-btn" href="<?= e($c['fallback']) ?>" target="_blank" rel="noopener noreferrer">Open in <?= e($provider) ?></a>
             <?php endif; ?>
         </p>
     </div>

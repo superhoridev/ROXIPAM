@@ -380,6 +380,9 @@ See [Virtualizor](../guides/virtualizor.md).
 | GET | `/api/virtualizor/ips/{ipId}` | virtualizor:read | VPS linked to an IP. | |
 | POST | `/api/virtualizor/orphans/{ipId}` | virtualizor:write | Resolve an orphaned link. | `action` (`free`, `unlink`) |
 | POST | `/api/virtualizor/sso/{id}` | virtualizor:execute | Single sign-on link into the panel for a VPS. | |
+| POST | `/api/virtualizor/guests/{id}/console` | virtualizor:execute | Console button. With the console relay running and a VPS that is not a container: `{url: "/console/virtualizor/{id}", console: true, relay: true}`. Otherwise a Virtualizor SSO session (`url`, `console: true`) or the VPS's page in the panel (`console: false`), `relay: false` and a `reason`. Never a VNC password. | |
+| GET | `/console/virtualizor/{id}` | session, virtualizor:execute | The console page (the same vendored noVNC page as Proxmox's). Signed out: redirect to `/login`; refused: a page with the reason. | |
+| GET | `/console-relay/virtualizor/{id}` | session, virtualizor:execute | Websocket upgrade served by the console relay through nginx (same `Origin` only). Reaching PHP means nginx has no route: `503`. | |
 
 ## Proxmox VE
 

@@ -158,13 +158,18 @@ roxipam/
 │   ├── hypervisor-render-check.mjs Chromium render of hostile hypervisor strings (Playwright)
 │   ├── hypervisor-secret-scan.php  credential-shaped strings in the tracked tree (no database)
 │   ├── virtualizor-snapshot.php    Virtualizor behaviour snapshot, to diff two checkouts
+│   ├── console-relay.php           run by check-console-relay.sh: the Proxmox console relay end to end
+│   ├── virtualizor-console.php     run by check-virtualizor-console.sh: the Virtualizor console through the relay
+│   ├── lib/ws-client.php           the websocket + RFB test client both relay tests share
 │   ├── fixtures/
 │   │   ├── v1-sample.sql           synthetic schema-version-1 database (documentation IP ranges, made-up names)
 │   │   └── make-v1-sample.php      how that fixture was generated
 │   └── stubs/
 │       ├── nmap                    fake nmap (PHP script)
 │       ├── ping                    fake ping (PHP script)
-│       └── virtualizor-api.php     fake Virtualizor Admin API (TLS server or php -S router)
+│       ├── virtualizor-api.php     fake Virtualizor Admin API (TLS server or php -S router), with act=vnc and its noVNC websocket proxy
+│       ├── pve-console.php         stub Proxmox console (vncproxy, vncwebsocket, RFB)
+│       └── vnc-server.php          stub VNC server (RFB 3.8, VNC Authentication) for the Virtualizor console
 ├── storage/                        writable by the app (contents not in git)
 │   ├── cache/                      rate-limit counters, tenant guard markers, staged nginx configs
 │   └── logs/                       schema.log, tenant-guard.log

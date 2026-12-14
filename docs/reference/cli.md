@@ -17,7 +17,7 @@ Every command reads `.env` (see [Configuration](configuration.md)). Except `bin/
 |---|---|
 | [`bin/worker.php`](#binworkerphp) | Scan queue daemon (runs scans, automatic scans, Virtualizor and Proxmox VE sync) |
 | [`bin/ping-monitor.php`](#binping-monitorphp) | Ping monitor daemon |
-| [`bin/console-relay.php`](#binconsole-relayphp) | Console relay daemon (Proxmox VM consoles) |
+| [`bin/console-relay.php`](#binconsole-relayphp) | Console relay daemon (Proxmox VM and Virtualizor VPS consoles) |
 | [`bin/agent.php`](#binagentphp) | Scanner node agent (runs on remote nodes) |
 | [`bin/create-admin.php`](#bincreate-adminphp) | Create or reset an admin account |
 | [`bin/tenant.php`](#bintenantphp) | Tenant, domain, super-admin and node-sharing administration |
@@ -322,4 +322,4 @@ php bin/console-relay.php                          # run forever (ipam-console-r
 php bin/console-relay.php --listen=127.0.0.1:8095  # another loopback port (also CONSOLE_RELAY_LISTEN)
 ```
 
-Carries Proxmox VM consoles between the browser and Proxmox ([Proxmox VE, Console](../guides/proxmox.md#console)). Run it as the web server's user (`www-data`): it reads PHP's session files to know who is signed in, and refuses to run as root. It needs PHP's `pcntl` and `posix` extensions (part of Ubuntu's and Debian's `php-cli`). `GET /health` on its port answers `roxipam-console-relay`.
+Carries Proxmox VM consoles between the browser and Proxmox ([Proxmox VE, Console](../guides/proxmox.md#console)), and Virtualizor VPS consoles between the browser and the VPS's VNC server ([Virtualizor, Console](../guides/virtualizor.md#console)). Run it as the web server's user (`www-data`): it reads PHP's session files to know who is signed in, and refuses to run as root. It needs PHP's `pcntl` and `posix` extensions (part of Ubuntu's and Debian's `php-cli`). `GET /health` on its port answers `roxipam-console-relay`.
