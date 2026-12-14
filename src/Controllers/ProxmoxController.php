@@ -32,9 +32,10 @@ final class ProxmoxController
 
     // ---- servers ---------------------------------------------------------------------------------
 
-    private static function serverOut(array $row, array $counts): array
+    private static function serverOut(array $row, array $counts, array $stored): array
     {
         $id = (int) $row['id'];
+        $g = $stored[$id] ?? null;
         $port = $row['api_port'] === null ? null : (int) $row['api_port'];
         return [
             'id'                 => $id,
@@ -47,7 +48,8 @@ final class ProxmoxController
             'panel_url'          => Client::baseUrl((string) $row['host'], $port),
             'linked_ips'         => (int) ($counts[$id]['linked'] ?? 0),
             'orphaned_ips'       => (int) ($counts[$id]['orphaned'] ?? 0),
-            'guest_count'        => $row['vps_count'] === null ? null : (int) $row['vps_count'],
+            'guest_count'        => $g === null && $row['last_sync_status'] === null ? null : (int) ($g['total'] ?? 0),
+            'stored'             => ['qemu' => (int) ($g['qemu'] ?? 0), 'lxc' => (int) ($g['lxc'] ?? 0), 'ipv4' => (int) ($g['ipv4'] ?? 0), 'ipv6' => (int) ($g['ipv6'] ?? 0)],
             'last_sync_at'       => $row['last_sync_at'],
             'last_sync_status'   => $row['last_sync_status'],
             'last_sync_error'    => $row['last_sync_error'],
@@ -70,9 +72,18 @@ final class ProxmoxController
         ) as $r) {
             $counts[(int) $r['sid']] = $r;
         }
+        $stored = [];
+        foreach (Database::all(
+            "SELECT v.server_id AS sid, COUNT(*) AS total, COALESCE(SUM(v.virt = 'qemu'), 0) AS qemu, COALESCE(SUM(v.virt = 'lxc'), 0) AS lxc,
+                    COALESCE(SUM(JSON_LENGTH(v.ipv4)), 0) AS ipv4, COALESCE(SUM(JSON_LENGTH(v.ipv6)), 0) AS ipv6
+             FROM virtualizor_vps v JOIN virtualizor_servers s ON s.id = v.server_id AND s.tenant_id = v.tenant_id AND s.provider = 'proxmox'
+             WHERE v.tenant_id = @tenant AND v.removed_at IS NULL GROUP BY v.server_id"
+        ) as $r) {
+            $stored[(int) $r['sid']] = $r;
+        }
         $problem = Servers::manageProblem();
         Http::json([
-            'servers'  => array_map(static fn ($r) => self::serverOut($r, $counts), Servers::rows()),
+            'servers'  => array_map(static fn ($r) => self::serverOut($r, $counts, $stored), Servers::rows()),
             'lastSync' => Settings::get('proxmox_last_sync'),
             'running'  => !Sync::lockFree(),
             'settings' => ['interval' => VirtualizorSync::intervalMinutes(), 'stale_policy' => VirtualizorSync::policy()],
@@ -244,7 +255,8 @@ final class ProxmoxController
         $t = $result['totals'];
         $parts = [];
         foreach ($result['servers'] as $s) {
-            $parts[] = "{$s['name']}: " . ($s['status'] === 'failed' ? 'failed' : "{$s['guests']} guests" . ($s['status'] === 'partial' ? ' (incomplete)' : ''));
+            $denied = ($s['problem']['kind'] ?? null) === 'permission' ? "no permission ({$s['problem']['privilege']} missing)" : 'failed';
+            $parts[] = "{$s['name']}: " . ($s['status'] === 'failed' ? $denied : "{$s['guests']} guests" . ($s['status'] === 'partial' ? ' (incomplete)' : ''));
         }
         $msg = 'Proxmox sync: ' . implode(', ', $parts) . ". Added {$t['added']}, linked {$t['linked']}, relinked {$t['relinked']}";
         foreach (['orphaned' => 'orphaned', 'freed' => 'freed', 'skipped' => 'not in any subnet', 'conflicts' => 'conflicts'] as $k => $label) {

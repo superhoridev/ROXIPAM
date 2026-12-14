@@ -33,6 +33,10 @@ declare(strict_types=1);
  *   "echo-reason"     a 401 with no message, the token secret after 185 characters of status line
  *   "drip:<seconds>"  a valid answer sent one byte per second for <seconds> seconds
  *   "headers"         a 200 with 1 MiB of response headers
+ * Like Proxmox, the token's privileges filter rather than refuse the lists: without VM.Audit
+ * /cluster/resources is an empty list (HTTP 200), without Sys.Audit /nodes lists the nodes with no
+ * CPU, memory or uptime. GET /access/permissions?path=<p> answers {"<p>": {"<privilege>": 1}} with
+ * the token's privileges (the same on every path).
  * A 403 carries the privilege in the status line and in "message", like Proxmox:
  *   HTTP/1.1 403 Permission check failed (/vms/100, VM.PowerMgmt)
  */
@@ -155,7 +159,14 @@ function fake_handle(string $file, string $method, string $path, string $auth): 
         return fake_json(200, ['version' => $state['version'] ?? '8.3.2', 'release' => '8.3', 'repoid' => 'fake']);
     }
     if ($method === 'GET' && $path === '/nodes') {
-        return fake_json(200, $can('Sys.Audit') ? array_map(static fn ($n) => $n + ['type' => 'node', 'id' => 'node/' . $n['node']], $state['nodes']) : []);
+        return fake_json(200, array_map(
+            static fn ($n) => ($can('Sys.Audit') ? $n : array_intersect_key($n, array_flip(['node', 'status']))) + ['type' => 'node', 'id' => 'node/' . $n['node']],
+            $state['nodes']
+        ));
+    }
+    if ($method === 'GET' && preg_match('#^/access/permissions(?:\?path=([^&]*))?$#', $path, $pm)) {
+        $aclPath = isset($pm[1]) ? rawurldecode($pm[1]) : '/';
+        return fake_json(200, [$aclPath => (object) array_fill_keys($token['privs'] ?? [], 1)]);
     }
     if ($method === 'GET' && preg_match('#^/cluster/resources(\?type=vm)?$#', $path)) {
         if (!$can('VM.Audit')) {

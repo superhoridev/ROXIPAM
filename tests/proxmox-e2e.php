@@ -18,7 +18,12 @@ declare(strict_types=1);
  *   no row; a 500 on one guest mid-sync makes it incomplete and removes or orphans nothing -> the
  *   guest disappears: removed, its IP flagged orphaned, listed, resolved -> an IP linked to a
  *   Virtualizor VPS is not taken over -> the worker schedules the sync -> removing the server
- *   unlinks its IPs. Finally the guard log holds no TenantScopeError.
+ *   unlinks its IPs. Around those: an empty cluster reads as ok with no warning; a token without
+ *   VM.Audit (an empty list, HTTP 200) fails as a permission problem naming the privilege and the
+ *   pveum fix, touches no row and keeps the counters; a failing /access/permissions with guests
+ *   stored is incomplete; no Sys.Audit and no guest-agent privilege are warnings; an empty list
+ *   with VM.Audit keeps the stored guests behind the guard; server-row counters always count the
+ *   stored rows. Finally the guard log holds no TenantScopeError.
  *
  *   scripts/check-proxmox.sh             (throwaway MariaDB in Docker, MARIADB_IMAGE)
  *   php tests/proxmox-e2e.php            (DB_* must point at a missing or empty database)
@@ -34,6 +39,9 @@ use App\Support\TenantGuard;
 const PASSWORD = 'proxmox-e2e-pass-1';
 const SECRET = '11111111-2222-4333-8444-555555555555';
 const RO_SECRET = 'aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee';
+const NARROW_SECRET = '33333333-4444-4555-8666-777777777777';
+const NOAGENT_SECRET = '55555555-6666-4777-8888-999999999999';
+const NOSYS_SECRET = '77777777-8888-4999-8aaa-bbbbbbbbbbbb';
 
 $failures = [];
 $checks = 0;
@@ -195,6 +203,27 @@ $r = $http('POST', '/api/proxmox/servers', $form(['name' => 'pve-lab']));
 $ok($r['status'] === 409, "the same name twice is refused ({$r['status']})");
 
 // ---------------------------------------------------------------------------------------------
+$step('A genuinely empty cluster reads as empty: ok, 0 guests, no permission warning');
+$fixtureGuests = json_decode((string) file_get_contents($state), true)['guests'];
+$setState(static function (array &$s): void { $s['guests'] = []; });
+file_put_contents($reqLog, '');
+$r = $http('POST', '/api/proxmox/sync');
+$srv = $r['json']['servers'][0] ?? [];
+$ok($r['status'] === 200 && ($srv['status'] ?? '') === 'ok' && $srv['guests'] === 0 && $srv['error'] === null && $srv['problem'] === null && $srv['guard'] === null
+    && $srv['warnings'] === [] && $srv['empty'] === 'confirmed', 'an empty cluster with VM.Audit: ok, 0 guests, no error, guard or warning: ' . json_encode(array_intersect_key($srv, array_flip(['status', 'guests', 'error', 'problem', 'guard', 'warnings', 'empty']))));
+$ok(str_contains((string) file_get_contents($reqLog), 'GET /api2/json/access/permissions?path=%2Fvms 200'), 'the empty list was checked against /access/permissions?path=/vms');
+$list = $http('GET', '/api/proxmox/servers')['json']['servers'][0] ?? [];
+$ok(($list['last_sync_status'] ?? '') === 'ok' && $list['guest_count'] === 0 && $list['last_sync_error'] === null && ($list['last_sync_summary']['guard'] ?? null) === null
+    && (int) $q('SELECT vps_count FROM virtualizor_servers WHERE id = ?', [$sid])->fetchColumn() === 0, 'the server row reads 0 guests, OK, with nothing to explain');
+$setState(static function (array &$s): void { $s['faults'] = ['GET /access/permissions' => '500']; });
+$r = $http('POST', '/api/proxmox/sync');
+$srv = $r['json']['servers'][0] ?? [];
+$ok(($srv['status'] ?? '') === 'ok' && $srv['problem'] === null && $srv['empty'] === 'unchecked' && str_contains((string) ($srv['warnings'][0] ?? ''), 'permissions could not be checked')
+    && str_contains((string) $srv['warnings'][0], 'VM.Audit on /vms'), 'nothing stored and the permission check failing: still ok, with a warning that says it could not tell: ' . json_encode($srv['warnings'] ?? null));
+$ok((int) $q("SELECT COUNT(*) FROM notifications WHERE tenant_id = ? AND type = 'proxmox'", [$tid])->fetchColumn() === 0, 'no notification for an empty cluster');
+$setState(static function (array &$s) use ($fixtureGuests): void { $s['faults'] = []; $s['guests'] = $fixtureGuests; });
+
+// ---------------------------------------------------------------------------------------------
 $step('Sync: nodes, guests, IP discovery, links, "not in IPAM"');
 $r = $http('POST', '/api/proxmox/sync');
 $srv = $r['json']['servers'][0] ?? [];
@@ -296,6 +325,7 @@ foreach ([
     $ok($before === $rows(), "{$label}: no guest or IP row changed");
     $list = $http('GET', '/api/proxmox/servers')['json']['servers'][0] ?? [];
     $ok(($list['last_sync_status'] ?? '') === 'failed' && str_contains((string) ($list['last_sync_error'] ?? ''), $needle) && $list['failing_since'] !== null, "{$label}: the server list shows the error and failing_since");
+    $ok(($list['guest_count'] ?? null) === 5 && ($list['stored'] ?? []) === ['qemu' => 3, 'lxc' => 2, 'ipv4' => 5, 'ipv6' => 2], "{$label}: the server row still counts the 5 stored guests: " . json_encode([$list['guest_count'] ?? null, $list['stored'] ?? null]));
     if ($fault === 'timeout:3') {
         $ok($r['secs'] < 12, sprintf('the timed-out sync returned in %.1fs (2s timeout, one retry)', $r['secs']));
         sleep(4);
@@ -319,6 +349,8 @@ $ok($q('SELECT removed_at FROM virtualizor_vps WHERE server_id = ? AND vpsid = 1
 $ok($q('SELECT ipv4 FROM virtualizor_vps WHERE server_id = ? AND vpsid = 200', [$sid])->fetchColumn() === '["192.0.2.30"]', "200's addresses are kept from the last read");
 $list = $http('GET', '/api/proxmox/servers')['json']['servers'][0] ?? [];
 $ok(($list['last_sync_status'] ?? '') === 'partial', 'the server list shows Incomplete');
+$ok(($srv['guests'] ?? 0) === 4 && ($list['guest_count'] ?? null) === 5 && (int) $q('SELECT vps_count FROM virtualizor_servers WHERE id = ?', [$sid])->fetchColumn() === 5
+    && ($list['stored']['qemu'] ?? null) === 3, 'the run saw 4 guests, but the server row and vps_count count the 5 stored ones, 101 included');
 
 // ---------------------------------------------------------------------------------------------
 $step('Resync: the vanished guest is removed and its IP flagged orphaned, then resolved');
@@ -372,6 +404,87 @@ $srv = $r['json']['servers'][0] ?? [];
 $ok(($links()['192.0.2.30'] ?? '') === "777@{$virt}" && $srv['conflicts'] >= 1, '192.0.2.30 stays on the Virtualizor VPS, counted as a conflict');
 $q("UPDATE ip_addresses SET vmid = NULL, vname = NULL, vserver = NULL, virt_server_id = NULL WHERE ip = '192.0.2.30'");
 $q('DELETE FROM virtualizor_servers WHERE id = ?', [$virt]);
+
+// ---------------------------------------------------------------------------------------------
+$step('Permission gaps: named, never mistaken for an empty cluster, nothing reconciled');
+$setState(static function (array &$s): void {
+    $s['tokens']['narrow@pve!agent'] = ['secret' => NARROW_SECRET, 'privs' => ['VM.GuestAgent.Audit']];
+    $s['tokens']['noagent@pve!audit'] = ['secret' => NOAGENT_SECRET, 'privs' => ['VM.Audit', 'Sys.Audit']];
+    $s['tokens']['nosys@pve!audit'] = ['secret' => NOSYS_SECRET, 'privs' => ['VM.Audit', 'VM.GuestAgent.Audit']];
+});
+$useToken = static function (string $token, string $secret) use ($http, $form, $sid): int {
+    return $http('PUT', "/api/proxmox/servers/{$sid}", $form(['token_id' => $token, 'secret' => $secret]))['status'];
+};
+$vpsCount = static fn () => (int) $q('SELECT vps_count FROM virtualizor_servers WHERE id = ?', [$sid])->fetchColumn();
+$active = static fn () => array_map('intval', array_column($q('SELECT vpsid FROM virtualizor_vps WHERE server_id = ? AND removed_at IS NULL ORDER BY CAST(vpsid AS UNSIGNED)', [$sid])->fetchAll(), 'vpsid'));
+$r = $http('POST', '/api/proxmox/sync');
+$baseLinks = $links();
+$baseList = $http('GET', '/api/proxmox/servers')['json']['servers'][0] ?? [];
+$ok($active() === [100, 102, 200, 201] && $vpsCount() === 4 && ($baseList['guest_count'] ?? null) === 4, '4 stored guests to start from: ' . json_encode($active()));
+
+$ok($useToken('noagent@pve!audit', NOAGENT_SECRET) === 200, 'token with VM.Audit and Sys.Audit, no VM.GuestAgent.Audit');
+$r = $http('POST', '/api/proxmox/sync');
+$srv = $r['json']['servers'][0] ?? [];
+$agentWarn = implode(' | ', array_filter($srv['warnings'] ?? [], static fn ($w) => str_starts_with($w, 'guest agent:')));
+$ok(($srv['status'] ?? '') === 'ok' && $srv['guests'] === 4 && $srv['problem'] === null && $srv['orphaned'] === 0 && $srv['vps_removed'] === 0,
+    'no guest-agent privilege: ok, 4 guests, nothing orphaned: ' . json_encode(array_intersect_key($srv, array_flip(['status', 'guests', 'error', 'orphaned']))));
+$ok(str_contains($agentWarn, 'lacks the VM.GuestAgent.Audit privilege on /vms/100 (HTTP 403)') && str_contains($agentWarn, "pveum acl modify /vms --tokens 'noagent@pve!audit'"),
+    "the guest-agent 403 is a warning naming the privilege and the fix: {$agentWarn}");
+$list = $http('GET', '/api/proxmox/servers')['json']['servers'][0] ?? [];
+$ok($links() === $baseLinks && $vpsCount() === 4 && $list['guest_count'] === 4 && $list['linked_ips'] === $baseList['linked_ips'], 'links unchanged, counters 4');
+
+$ok($useToken('narrow@pve!agent', NARROW_SECRET) === 200, 'token with only VM.GuestAgent.Audit (no VM.Audit): the live case');
+$before = $rows();
+$r = $http('POST', '/api/proxmox/sync');
+$srv = $r['json']['servers'][0] ?? [];
+$fix = (string) ($srv['problem']['fix'] ?? '');
+$ok($r['status'] === 502 && ($srv['status'] ?? '') === 'failed' && $srv['guests'] === 0 && ($srv['problem']['kind'] ?? '') === 'permission' && ($srv['problem']['privilege'] ?? '') === 'VM.Audit'
+    && str_contains((string) $srv['error'], 'lacks VM.Audit on /vms') && str_contains((string) $srv['error'], 'not an empty cluster') && str_contains((string) $srv['error'], 'Nothing was reconciled'),
+    'an empty list without VM.Audit is a permission failure, not an empty cluster: ' . ($srv['error'] ?? $r['body']));
+$ok(str_contains((string) ($r['json']['message'] ?? ''), 'pve-lab: no permission (VM.Audit missing)'), 'the sync answer says so: ' . ($r['json']['message'] ?? ''));
+$ok(str_contains($fix, "pveum acl modify /vms --tokens 'narrow@pve!agent' --roles PVEAuditor") && str_contains($fix, "pveum acl modify /vms --users 'narrow@pve' --roles PVEAuditor")
+    && str_contains($fix, 'Datacenter -> Permissions -> Add -> API Token Permission'), "the fix names the pveum commands and the UI path: {$fix}");
+$ok($before === $rows() && $links() === $baseLinks && $active() === [100, 102, 200, 201], 'no guest or IP row touched, nothing removed or orphaned');
+$list = $http('GET', '/api/proxmox/servers')['json']['servers'][0] ?? [];
+$ok($vpsCount() === 4 && $list['guest_count'] === 4 && $list['stored']['qemu'] === 2 && $list['stored']['lxc'] === 2 && $list['linked_ips'] === $baseList['linked_ips'],
+    'vps_count, GUESTS, VMs/CTs and linked IPs still count the stored rows: ' . json_encode([$vpsCount(), $list['guest_count'], $list['stored'], $list['linked_ips']]));
+$ok($list['last_sync_status'] === 'failed' && ($list['last_sync_summary']['problem']['kind'] ?? '') === 'permission' && str_contains((string) $list['last_sync_error'], 'VM.Audit')
+    && strlen((string) $list['last_sync_error']) <= 255, 'the server row is marked a permission failure, with the privilege in the stored error');
+$ok((int) $q("SELECT COUNT(*) FROM notifications WHERE tenant_id = ? AND type = 'proxmox' AND title = 'Proxmox: pve-lab sync not permitted' AND message LIKE '%pveum acl modify /vms%'", [$tid])->fetchColumn() === 1,
+    'a "sync not permitted" notification carries the fix');
+$r = $http('POST', "/api/proxmox/test/{$sid}");
+$ok(($r['json']['ok'] ?? false) === true && ($r['json']['guests'] ?? -1) === 0 && str_contains((string) ($r['json']['warning'] ?? ''), 'lacks VM.Audit on /vms'),
+    'Test says why it sees 0 guests: ' . ($r['json']['warning'] ?? $r['body']));
+
+$setState(static function (array &$s): void { $s['faults'] = ['GET /access/permissions' => '500']; });
+$r = $http('POST', '/api/proxmox/sync');
+$srv = $r['json']['servers'][0] ?? [];
+$ok(($srv['status'] ?? '') === 'partial' && str_contains((string) $srv['error'], 'permissions could not be checked') && str_contains((string) $srv['error'], 'the 4 stored guest(s) are kept'),
+    'empty list, permission check failing, guests stored: incomplete, nothing reconciled: ' . ($srv['error'] ?? $r['body']));
+$ok($before === $rows() && $links() === $baseLinks && $vpsCount() === 4, 'still no row touched, vps_count 4');
+$setState(static function (array &$s): void { $s['faults'] = []; });
+
+$ok($useToken('nosys@pve!audit', NOSYS_SECRET) === 200, 'token with VM.Audit and VM.GuestAgent.Audit, no Sys.Audit');
+$r = $http('POST', '/api/proxmox/sync');
+$srv = $r['json']['servers'][0] ?? [];
+$nodeWarn = implode(' | ', array_filter($srv['warnings'] ?? [], static fn ($w) => str_starts_with($w, 'node figures:')));
+$ok(($srv['status'] ?? '') === 'ok' && $srv['guests'] === 4 && count($srv['nodes']) === 2 && $srv['nodes'][0]['cpu'] === null && $srv['nodes'][0]['mem_mb'] === null
+    && str_contains($nodeWarn, 'lacks Sys.Audit on /nodes') && str_contains($nodeWarn, "pveum acl modify /nodes --tokens 'nosys@pve!audit' --roles PVEAuditor"),
+    "no Sys.Audit: guests read, nodes listed without figures, a warning naming Sys.Audit: {$nodeWarn}");
+$ok($vpsCount() === 4 && $links() === $baseLinks, 'counters 4, links unchanged');
+
+$ok($useToken('roxipam@pve!sync', SECRET) === 200, 'back to the full token');
+$liveGuests = json_decode((string) file_get_contents($state), true)['guests'];
+$setState(static function (array &$s): void { $s['guests'] = []; });
+$r = $http('POST', '/api/proxmox/sync');
+$srv = $r['json']['servers'][0] ?? [];
+$ok(($srv['status'] ?? '') === 'ok' && $srv['problem'] === null && $srv['empty'] === 'confirmed' && $srv['vps_removed'] === 0 && $srv['orphaned'] === 0 && $srv['freed'] === 0
+    && str_contains((string) $srv['guard'], 'holds VM.Audit on /vms') && str_contains((string) $srv['guard'], 'Nothing was reconciled: 4 stored guest(s)'),
+    'VM.Audit held and the list empty while guests are stored: the guard says so and why, nothing reconciled: ' . ($srv['guard'] ?? $r['body']));
+$ok($links() === $baseLinks && $active() === [100, 102, 200, 201] && $vpsCount() === 4, 'no guest removed, no link orphaned, vps_count 4');
+$setState(static function (array &$s) use ($liveGuests): void { $s['guests'] = $liveGuests; });
+$r = $http('POST', '/api/proxmox/sync');
+$ok(($r['json']['servers'][0]['status'] ?? '') === 'ok' && $r['json']['servers'][0]['guests'] === 4 && $links() === $baseLinks, 'the guests come back: ok, 4 guests, links as before');
 
 // ---------------------------------------------------------------------------------------------
 $step('The worker schedules the sync with the shared interval');

@@ -25,7 +25,12 @@ use App\Virtualizor\Sync as VirtualizorSync;
  *  3. only for servers that came back ok: mark guests that disappeared removed and reconcile links
  *     to guests/IPs no longer reported under the shared stale policy (virtualizor_stale_policy).
  *     A guest whose addresses could not be discovered this run keeps its links.
- * A failed or partial server never loses a guest or a link. Reserved IPs are never changed. An IP
+ * A failed or partial server never loses a guest or a link, and neither does a server whose guest
+ * list came back empty: an empty list is checked against the token's permissions (Inventory), a
+ * token without VM.Audit fails the server with the privilege and the fix named, an empty list
+ * whose permissions cannot be checked while guests are stored is incomplete, and even a confirmed
+ * empty cluster keeps its stored guests and links behind the guard. vps_count is the number of
+ * stored guests, not of the guests one run saw. Reserved IPs are never changed. An IP
  * linked to a Virtualizor VPS is not taken over (counted as a conflict). The interval and stale
  * policy are the tenant's hypervisor settings shared with Virtualizor; the lock and the
  * started/last-run markers are Proxmox's own.
@@ -97,11 +102,15 @@ final class Sync
             $sid = (int) $srv['id'];
             try {
                 $f = isset($srv['credential_problem'])
-                    ? ['status' => 'failed', 'error' => $srv['credential_problem'], 'guests' => [], 'nodes' => [], 'warnings' => [], 'requests' => 0, 'templates' => 0]
+                    ? ['status' => 'failed', 'error' => $srv['credential_problem'], 'guests' => [], 'nodes' => [], 'warnings' => [], 'requests' => 0, 'templates' => 0, 'empty' => null, 'empty_error' => null, 'problem' => null]
                     : Transport::withBudget(Transport::syncBudget(), static fn () => Inventory::fetch($srv));
             } catch (\Throwable $e) {
                 error_log("[Proxmox] fetch of server {$sid} failed: " . $e->getMessage());
-                $f = ['status' => 'failed', 'error' => 'unexpected error reading the server (' . get_class($e) . ')', 'guests' => [], 'nodes' => [], 'warnings' => [], 'requests' => 0, 'templates' => 0];
+                $f = ['status' => 'failed', 'error' => 'unexpected error reading the server (' . get_class($e) . ')', 'guests' => [], 'nodes' => [], 'warnings' => [], 'requests' => 0, 'templates' => 0, 'empty' => null, 'empty_error' => null, 'problem' => null];
+            }
+            if ($f['status'] === 'ok' && !$f['guests'] && ($f['empty'] ?? null) === 'unchecked' && ($stored = self::storedGuests($sid)) > 0) {
+                $f['status'] = 'partial';
+                $f['error'] = "Proxmox returned an empty guest list and the token's permissions could not be checked, so an empty cluster cannot be told from hidden guests. Nothing was reconciled; the {$stored} stored guest(s) are kept.";
             }
             $fetched[$sid] = self::applyOverrides($sid, $f);
         }
@@ -122,6 +131,7 @@ final class Sync
                 'ip_sources' => array_filter($sources), 'unread' => count(array_filter($f['guests'], static fn ($g) => $g['error'] !== null && !$g['ip_known'])),
                 'ipv4' => 0, 'ipv6' => 0, 'added' => 0, 'linked' => 0, 'relinked' => 0, 'updated' => 0, 'skipped' => 0, 'unowned' => [],
                 'reserved' => 0, 'conflicts' => 0, 'orphaned' => 0, 'freed' => 0, 'left' => 0, 'kept' => 0, 'vps_removed' => 0, 'guard' => null,
+                'empty' => $f['empty'] ?? null, 'problem' => $f['problem'] ?? null,
             ];
         }
 
@@ -418,8 +428,13 @@ final class Sync
         }
 
         if (!$guests) {
-            if ($stale) {
-                $stat['guard'] = 'the server reported no guests at all; reconciliation skipped as a safety guard';
+            $stored = self::storedGuests($sid);
+            if ($stale || $stored > 0) {
+                $why = ($stat['empty'] ?? null) === 'confirmed'
+                    ? 'although the token holds VM.Audit on /vms, so the cluster itself looks empty'
+                    : 'and the token\'s permissions could not be checked';
+                $stat['guard'] = "Proxmox returned an empty guest list {$why}. Nothing was reconciled: {$stored} stored guest(s) and "
+                    . count($stale) . ' linked IP(s) are kept, because a sync never removes everything on one empty read.';
             }
             return;
         }
@@ -465,6 +480,11 @@ final class Sync
         }
     }
 
+    private static function storedGuests(int $sid): int
+    {
+        return (int) Database::scalar('SELECT COUNT(*) FROM virtualizor_vps WHERE tenant_id = @tenant AND server_id = ? AND removed_at IS NULL', [$sid], 0);
+    }
+
     private static function recordServerState(array $srv, array $stat): void
     {
         $row = Database::get("SELECT failing_since FROM virtualizor_servers WHERE id = ? AND tenant_id = @tenant AND provider = 'proxmox'", [$srv['id']]);
@@ -476,22 +496,23 @@ final class Sync
         $summary = array_diff_key($stat, array_flip(['id', 'name', 'status', 'error']));
         Database::run(
             'UPDATE virtualizor_servers SET last_sync_at = UTC_TIMESTAMP(), last_sync_status = ?, last_sync_error = ?, last_sync_summary = ?,
-                vps_count = IF(? = \'failed\', vps_count, ?),
+                vps_count = ?,
                 last_success_at = IF(? = \'ok\', UTC_TIMESTAMP(), last_success_at),
                 failing_since = IF(?, COALESCE(failing_since, UTC_TIMESTAMP()), NULL)
              WHERE id = ? AND tenant_id = @tenant',
             [
                 $stat['status'], $stat['error'] === null ? null : mb_substr((string) $stat['error'], 0, 255), json_encode($summary, JSON_UNESCAPED_SLASHES),
-                $stat['status'], $stat['guests'], $stat['status'], $failing ? 1 : 0, $srv['id'],
+                self::storedGuests((int) $srv['id']), $stat['status'], $failing ? 1 : 0, $srv['id'],
             ]
         );
         if ($failing && !$wasFailing) {
             $partial = $stat['status'] === 'partial';
+            $denied = ($stat['problem']['kind'] ?? null) === 'permission';
             Audit::notify(
                 'proxmox',
-                "Proxmox: {$srv['name']} sync " . ($partial ? 'incomplete' : 'failing'),
-                ($partial ? 'The guest list came back incomplete, so stale links are not being reconciled: ' : 'Sync cannot reach or read this server: ')
-                    . ($stat['error'] ?? 'unknown error'),
+                "Proxmox: {$srv['name']} sync " . ($denied ? 'not permitted' : ($partial ? 'incomplete' : 'failing')),
+                $denied ? $stat['error'] . ' ' . $stat['problem']['fix'] : (($partial ? 'The guest list came back incomplete, so stale links are not being reconciled: ' : 'Sync cannot reach or read this server: ')
+                    . ($stat['error'] ?? 'unknown error')),
                 $partial ? 'warning' : 'danger',
                 '/proxmox',
                 "proxmox:{$srv['name']}",

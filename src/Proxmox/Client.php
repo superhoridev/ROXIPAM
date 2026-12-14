@@ -95,14 +95,14 @@ final class Client
         return (bool) preg_match('/^[A-Za-z0-9\-]{8,128}$/', $secret);
     }
 
-    public static function scrub(string $text, #[\SensitiveParameter] array $server): string
+    public static function scrub(string $text, #[\SensitiveParameter] array $server, int $max = 400): string
     {
         $secret = (string) ($server['secret'] ?? '');
         if ($secret !== '') {
             $text = str_replace([$secret, rawurlencode($secret)], '[redacted]', $text);
         }
         $text = (string) preg_replace('/PVEAPIToken=\S+/i', 'PVEAPIToken=[redacted]', $text);
-        return mb_substr(trim($text), 0, 400);
+        return mb_substr(trim($text), 0, $max);
     }
 
     private static function endpoint(#[\SensitiveParameter] array $server): string
@@ -200,11 +200,50 @@ final class Client
             return ['ok' => false, 'status' => 403, 'kind' => 'permission', 'privilege' => null, 'perm_path' => null,
                 'error' => 'Proxmox denied the request (HTTP 403' . ($detail !== '' ? ": {$detail}" : '') . "). Check the permissions of {$token} under Datacenter -> Permissions."];
         }
-        $first = trim(explode('|', $priv)[0]);
-        $role = self::ROLE_HINT[$first] ?? "a role with {$first}";
         $grant = str_starts_with($path, '/vms') ? '/vms' : (str_starts_with($path, '/nodes') ? '/nodes' : $path);
         return ['ok' => false, 'status' => 403, 'kind' => 'permission', 'privilege' => $priv, 'perm_path' => $path,
-            'error' => "The API token {$token} lacks the {$priv} privilege on {$path} (HTTP 403). Grant it in Datacenter -> Permissions -> Add -> API Token Permission: path {$grant} (or /), token {$token}, role {$role}, Propagate on. With Privilege Separation on, the token's user needs the privilege too."];
+            'error' => "The API token {$token} lacks the {$priv} privilege on {$path} (HTTP 403). " . self::grantHint($server, trim(explode('|', $priv)[0]), $grant)];
+    }
+
+    /**
+     * Where and how to grant one privilege to the server's token: the web UI path and the pveum
+     * commands, or (short) only the commands, for a line that has to stay under 400 characters.
+     */
+    public static function grantHint(#[\SensitiveParameter] array $server, string $privilege, string $path, bool $short = false): string
+    {
+        $token = (string) ($server['token_id'] ?? 'the token');
+        $user = str_contains($token, '!') ? explode('!', $token, 2)[0] : null;
+        $role = self::ROLE_HINT[$privilege] ?? "a role with {$privilege}";
+        $cli = str_starts_with($role, 'PVE') ? $role : '<role>';
+        if ($short) {
+            return "Grant it: pveum acl modify {$path} --tokens '{$token}' --roles {$cli}"
+                . ($user !== null ? " (with Privilege Separation on, also --users '{$user}')." : '.');
+        }
+        return "Grant it in Datacenter -> Permissions -> Add -> API Token Permission: path {$path} (or /), token {$token}, role {$role}, Propagate on"
+            . " (on the Proxmox host: pveum acl modify {$path} --tokens '{$token}' --roles {$cli})."
+            . ' With Privilege Separation on, the token\'s user needs the privilege too'
+            . ($user !== null ? " (pveum acl modify {$path} --users '{$user}' --roles {$cli})." : '.');
+    }
+
+    /**
+     * The token's effective privileges on one ACL path, from GET /access/permissions?path=<path>,
+     * which every token may ask about itself. Proxmox answers {"<path>": {"<privilege>": 0|1}}.
+     *
+     * @return array{ok: bool, privileges?: list<string>, error?: string, attempts: int}
+     */
+    public static function privileges(#[\SensitiveParameter] array $server, string $path): array
+    {
+        $r = self::request($server, 'GET', '/access/permissions?path=' . rawurlencode($path));
+        if (!$r['ok']) {
+            return ['ok' => false, 'error' => $r['error'], 'attempts' => $r['attempts']];
+        }
+        $data = $r['data'];
+        $set = is_array($data) ? ($data[$path] ?? []) : null;
+        if (!is_array($set)) {
+            return ['ok' => false, 'error' => 'the permission list (/access/permissions) is not an object', 'attempts' => $r['attempts']];
+        }
+        $privs = array_values(array_filter(array_map('strval', array_keys($set)), static fn ($p) => (bool) preg_match('/^[A-Za-z.]{1,64}$/', $p)));
+        return ['ok' => true, 'privileges' => $privs, 'attempts' => $r['attempts']];
     }
 
     /** Version and a guest count for the add/edit form's Test button and the server list's. */
@@ -221,12 +260,21 @@ final class Client
         $list = is_array($r['data']) ? $r['data'] : [];
         $guests = array_filter($list, static fn ($g) => is_array($g) && in_array($g['type'] ?? '', ['qemu', 'lxc'], true) && empty($g['template']));
         $nodes = self::request($server, 'GET', '/nodes');
+        $warning = $nodes['ok'] ? null : $nodes['error'];
+        if (!$guests) {
+            $p = self::privileges($server, '/vms');
+            if ($p['ok'] && !in_array('VM.Audit', $p['privileges'], true)) {
+                $warning = "No guests are visible because the API token {$server['token_id']} lacks VM.Audit on /vms; Proxmox hides guests from it instead of refusing. " . self::grantHint($server, 'VM.Audit', '/vms');
+            } elseif (!$p['ok']) {
+                $warning = 'No guests are visible and the token\'s permissions could not be checked (' . $p['error'] . '); an empty cluster and a token without VM.Audit on /vms look the same.';
+            }
+        }
         return [
             'ok' => true,
             'version' => is_array($v['data']) ? (string) ($v['data']['version'] ?? '') : '',
             'guests' => count($guests),
             'nodes' => $nodes['ok'] && is_array($nodes['data']) ? count($nodes['data']) : null,
-            'warning' => $nodes['ok'] ? null : $nodes['error'],
+            'warning' => $warning,
         ];
     }
 }
