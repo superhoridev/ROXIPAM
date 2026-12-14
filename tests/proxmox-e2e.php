@@ -673,6 +673,10 @@ $ok(($srv['problem']['privilege'] ?? '') === 'VM.Audit' && str_contains((string)
     "the sync names the missing VM.Audit and keeps the {$stored} stored guests: " . ($srv['error'] ?? $r['body']));
 
 $step('Ignored address ranges: docker bridges and link-local noise dropped at discovery');
+$r = $http('PUT', "/api/proxmox/servers/{$sid}", $form(['token_id' => 'roxipam@pve!sync', 'secret' => SECRET]));
+$ok($r['status'] === 200, 'the full token is back before the filtered sync');
+$http('POST', '/api/proxmox/sync');
+$notesBefore = (int) $q("SELECT COUNT(*) FROM notifications WHERE tenant_id = ? AND type = 'proxmox'", [$tid])->fetchColumn();
 $setState(static function (array &$s): void {
     $s['guests'][] = ['vmid' => 103, 'type' => 'qemu', 'node' => 'pve1', 'name' => 'docker-host', 'status' => 'running', 'maxcpu' => 4, 'cpu' => 0.02,
         'maxmem' => 4294967296, 'mem' => 1073741824, 'maxdisk' => 42949672960, 'disk' => 0, 'tags' => 'docker',
@@ -698,7 +702,6 @@ $setState(static function (array &$s): void {
             ['ip-address' => 'fe80::1', 'ip-address-type' => 'ipv6', 'prefix' => 64],
         ]]]];
 });
-$notesBefore = (int) $q("SELECT COUNT(*) FROM notifications WHERE tenant_id = ? AND type = 'proxmox'", [$tid])->fetchColumn();
 $r = $http('GET', '/api/settings/ignored-ranges');
 $ir = $r['json'] ?? [];
 $ok($r['status'] === 200 && ($ir['default'] ?? false) === true && count($ir['classes'] ?? []) === 5 && ($ir['custom'] ?? null) === [],
