@@ -3,7 +3,7 @@
 declare(strict_types=1);
 
 /*
- * Tenancy migration check (schema version 1 -> 4 -> 3 -> 4 -> 2 -> 4 -> 1 -> 4) on the synthetic v1 fixture.
+ * Tenancy migration check (schema version 1 -> 5 -> 4 -> 5 -> 3 -> 5 -> 2 -> 5 -> 1 -> 5) on the synthetic v1 fixture.
  *
  * DB_DATABASE must already hold tests/fixtures/v1-sample.sql (scripts/check-tenancy-migration.sh
  * loads it into a throwaway MariaDB). The check snapshots every table (SHOW CREATE TABLE, row
@@ -12,6 +12,8 @@ declare(strict_types=1);
  *   up      row counts and every original column unchanged, every row in the one default
  *           tenant (Example Org), settings split into system keys and tenant_settings, nothing lost
  *   re-run  no change at all
+ *   down 4  (`--down 4`) deletes a Proxmox server with its guest and IP link, drops the version 5
+ *           columns, keeps the Virtualizor servers; up again equals the first up
  *   down 3  (`--down 3`) drops the sign-in factor tables (version 4) only; up again equals the first up
  *   down 2  (`--down 2`) drops shared scanner nodes (version 3) only; up again equals the first up
  *   down    (`--down 1`) SHOW CREATE TABLE and checksums equal the original v1 database
@@ -336,8 +338,47 @@ echo "\n== 2. re-run: php database/migrate.php\n";
 $rc !== 0 ? $fail("re-run exited with {$rc}:\n{$out}") : null;
 $compare('re-run vs first up', $s1, $snapshot());
 
-echo "\n== 2a. down to version 3 (sign-in factors), then up\n";
+echo "\n== 2z. down to version 4 (Proxmox VE), then up\n";
 $tid = (int) $q('SELECT id FROM tenants ORDER BY id LIMIT 1')->fetchColumn();
+$virtBefore = $q("SELECT id, name, host, credentials FROM virtualizor_servers ORDER BY id")->fetchAll();
+$q("INSERT INTO virtualizor_servers (tenant_id, source, provider, name, host, api_port, token_name, verify_tls) VALUES (?, 'ui', 'proxmox', 'pve-fixture', 'pve.example.test', 8443, 'roxipam@pve!sync', 0)", [$tid]);
+$pveId = (int) $pdo->lastInsertId();
+$q("INSERT INTO virtualizor_vps (tenant_id, server_id, vpsid, vps_name, state, virt, node, tags, pool, ip_source, ip_override) VALUES (?, ?, '100', 'web', 'running', 'qemu', 'pve1', 'web', 'prod', 'override', '[\"192.0.2.99\"]')", [$tid, $pveId]);
+$pveIp = (int) $q("SELECT id FROM ip_addresses WHERE tenant_id = ? AND vmid IS NULL AND virt_server_id IS NULL AND virtualizor_link IS NULL AND virt_orphaned_at IS NULL AND status <> 'reserved' ORDER BY id LIMIT 1", [$tid])->fetchColumn();
+$q("UPDATE ip_addresses SET vmid = '100', vname = 'web', vserver = 'pve-fixture', virt_server_id = ?, virtualizor_link = 'https://pve.example.test:8443/#v1:0:=qemu%2F100:4:::::::' WHERE id = ?", [$pveId, $pveIp]);
+$q("INSERT INTO tenant_settings (tenant_id, `key`, value) VALUES (?, 'proxmox_last_sync', '2026-01-01T00:00:00+00:00')", [$tid]);
+[$rc, $out] = $migrate($db, '--down 4');
+$stillThere = (int) $q("SELECT COUNT(*) FROM virtualizor_servers WHERE provider = 'proxmox'")->fetchColumn() === 1
+    && $q('SELECT virt_server_id FROM ip_addresses WHERE id = ?', [$pveIp])->fetchColumn() !== null
+    && (int) $q("SELECT value FROM schema_meta WHERE name = 'version'")->fetchColumn() === 5;
+if ($rc === 0 || !$stillThere || !str_contains($out, 'Refusing to reverse schema version 5')) {
+    $fail("--down 4 with a Proxmox server configured (exit {$rc}) did not refuse before changing anything:\n{$out}");
+} else {
+    echo "  ok   --down 4 refuses while a Proxmox server exists, nothing changed\n";
+}
+$q('UPDATE ip_addresses SET vmid = NULL, vname = NULL, vserver = NULL, virtualizor_link = NULL, virt_server_id = NULL WHERE id = ?', [$pveIp]);
+$q('DELETE FROM virtualizor_vps WHERE server_id = ?', [$pveId]);
+$q('DELETE FROM virtualizor_servers WHERE id = ?', [$pveId]);
+[$rc, $out] = $migrate($db, '--down 4');
+$v5Left = (int) $q("SELECT COUNT(*) FROM information_schema.COLUMNS WHERE TABLE_SCHEMA = ? AND ((TABLE_NAME = 'virtualizor_servers' AND COLUMN_NAME IN ('provider', 'api_port', 'token_name', 'verify_tls')) OR (TABLE_NAME = 'virtualizor_vps' AND COLUMN_NAME IN ('node', 'tags', 'pool', 'ip_source', 'ip_override')))", [$db])->fetchColumn();
+$ipAfter = $q('SELECT vmid, virt_server_id, virtualizor_link FROM ip_addresses WHERE id = ?', [$pveIp])->fetch();
+$virtAfter = $q("SELECT id, name, host, credentials FROM virtualizor_servers ORDER BY id")->fetchAll();
+if ($rc !== 0 || $v5Left !== 0 || (int) $q("SELECT value FROM schema_meta WHERE name = 'version'")->fetchColumn() !== 4
+    || !str_contains($out, 'deleted 1 Proxmox tenant setting(s)') || $ipAfter['vmid'] !== null || $ipAfter['virt_server_id'] !== null
+    || $virtAfter !== $virtBefore || array_intersect(Migrator::V4_TABLES, $tables($db)) !== Migrator::V4_TABLES) {
+    $fail("--down 4 (exit {$rc}) did not remove the Proxmox settings and the version 5 columns at version 4, keeping the rest:\n{$out}");
+} else {
+    echo '  ok   --down 4 after removing the server: deleted the Proxmox settings, dropped ' . count(Migrator::V5_COLUMNS) . ' columns, version 4, Virtualizor servers and the version 4 tables kept' . "\n";
+}
+foreach (['virtualizor_servers', 'virtualizor_vps'] as $t) {
+    preg_match('/AUTO_INCREMENT=(\d+)/', $s1[$t]['create'], $m);
+    $q("ALTER TABLE `{$t}` AUTO_INCREMENT = " . (int) ($m[1] ?? 1));
+}
+[$rc, $out] = $migrate($db);
+$rc !== 0 ? $fail("up after --down 4 exited with {$rc}:\n{$out}") : null;
+$compare('down 4 + up vs first up', $s1, $snapshot());
+
+echo "\n== 2a. down to version 3 (sign-in factors), then up\n";
 $uid = (int) $q('SELECT id FROM users WHERE tenant_id = ? ORDER BY id LIMIT 1', [$tid])->fetchColumn();
 $q('INSERT INTO user_totp (tenant_id, user_id, secret_enc, enabled_at) VALUES (?, ?, ?, UTC_TIMESTAMP())', [$tid, $uid, 'k1:fixture']);
 $q('INSERT INTO webauthn_credentials (tenant_id, user_id, credential_id, user_handle, rp_id, name, public_key) VALUES (?, ?, ?, ?, ?, ?, ?)', [$tid, $uid, 'fixture-cred', 'fixture-handle', 'ipam.example.test', 'fixture', 'pem']);
@@ -401,4 +442,4 @@ if ($failures) {
     echo 'FAIL: ' . count($failures) . " check(s) failed\n";
     exit(1);
 }
-echo "PASS: v1 -> v4 -> re-run -> v3 -> v4 -> v2 -> v4 -> v1 -> v4 on MariaDB {$v1Version}" . ($scaleLive ? ' (live-size fixture)' : '') . "\n";
+echo "PASS: v1 -> v5 -> re-run -> v4 -> v5 -> v3 -> v5 -> v2 -> v5 -> v1 -> v5 on MariaDB {$v1Version}" . ($scaleLive ? ' (live-size fixture)' : '') . "\n";

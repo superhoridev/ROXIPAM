@@ -22,6 +22,7 @@ Client users do not see the Alerts page; their dashboard is limited to their own
 | `ip_offline` | A scan finds an address that was online is now unreachable. | warning |
 | `exposure` | An [exposure finding](exposure.md) opens: first seen, reopened, or an accepted service changed. | danger (warning for SSH and new external ports) |
 | `virtualizor` | A [Virtualizor](virtualizor.md) server starts failing to sync, recovers, or a sync changed stale links. | varies |
+| `proxmox` | A [Proxmox VE](proxmox.md) server starts failing to sync (or comes back incomplete), recovers, or a sync changed stale links. | varies |
 
 ## Groups, bursts and repeats
 

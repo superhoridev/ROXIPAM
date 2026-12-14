@@ -65,7 +65,7 @@ while ($running) {
         Deployer::sweepStale();
         enqueueAutoScans();
         processQueue($children, $canFork);
-        \App\Virtualizor\Scheduler::tick($canFork);
+        \App\Hypervisor\Scheduler::tick($canFork);
     } catch (\Throwable $e) {
         echo '[Worker] Loop error: ' . $e->getMessage() . "\n";
     }

@@ -378,6 +378,27 @@ See [Virtualizor](../guides/virtualizor.md).
 | POST | `/api/virtualizor/orphans/{ipId}` | virtualizor:write | Resolve an orphaned link. | `action` (`free`, `unlink`) |
 | POST | `/api/virtualizor/sso/{id}` | virtualizor:execute | Single sign-on link into the panel for a VPS. | |
 
+## Proxmox VE
+
+See [Proxmox VE](../guides/proxmox.md). Token secrets are write-only: no endpoint returns them. Errors from Proxmox come back in `error` with the HTTP status of ROXIPAM's own answer: a power action the token may not do answers `403` with `privilege` set.
+
+| Method | Path | Permission | Description | Notable params |
+|---|---|---|---|---|
+| GET | `/api/proxmox/servers` | proxmox:read | Servers with nodes, counts, last sync result, the shared sync settings and guest totals. | |
+| POST | `/api/proxmox/servers` | proxmox:write (needs `DEPLOY_SECRET_KEY`) | Add a server. | `name`, `host` (host or host:port), `token_id` (`user@realm!tokenid`), `secret`, `verify_tls` (default `true`) |
+| PUT | `/api/proxmox/servers/{id}` | proxmox:write (needs `DEPLOY_SECRET_KEY`) | Edit a server. A blank `secret` keeps the saved one (same host and token ID only). | same |
+| DELETE | `/api/proxmox/servers/{id}` | proxmox:write | Delete a server, its guest records and the links of its addresses. | |
+| POST | `/api/proxmox/servers/test` | proxmox:write + execute | Test unsaved values: version, guest and node counts, or the error. | same as POST, plus `id` to reuse a saved secret |
+| POST | `/api/proxmox/test/{id}` | proxmox:execute | Test a saved server. | |
+| POST | `/api/proxmox/sync` | proxmox:execute | Sync now (`502` when every server failed). | |
+| PUT | `/api/proxmox/settings` | proxmox:write | Sync interval and stale policy, shared with Virtualizor. | `interval` (0 to 1440 min), `stale_policy` (`orphan`, `free`, `leave`) |
+| GET | `/api/proxmox/guests` | proxmox:read | Guests (each address with its IPAM state: `linked`, `other`, `ipam`, `reserved`, `subnet`, `unowned`) and orphaned links. | query `server` |
+| PUT | `/api/proxmox/guests/{id}/ips` | proxmox:write | Set a guest's addresses by hand, or `null` to use discovery again. | `ips` (list of IPv4/IPv6, or `null`) |
+| POST | `/api/proxmox/guests/{id}/power` | proxmox:execute | Start, shut down, reboot or stop a guest. | `action` (`start`, `shutdown`, `reboot`, `stop`) |
+| POST | `/api/proxmox/guests/{id}/console` | proxmox:execute | Console link: the Proxmox console page (`console: true`), or the guest's page with a `reason`. | |
+| GET | `/api/proxmox/ips/{ipId}` | proxmox:read | Guest linked to an IP. | |
+| POST | `/api/proxmox/orphans/{ipId}` | proxmox:write | Resolve an orphaned link. | `action` (`free`, `unlink`) |
+
 ## Tenants and platform (super-admin)
 
 All need super-admin. See [Tenants](../guides/tenants.md) and [CLI: tenant.php](cli.md#bintenantphp), which offers the same operations.
@@ -421,6 +442,7 @@ These return HTML, not JSON. Pages redirect to `/login` when logged out and to `
 | `/tags` | tags:read |
 | `/audit` | audit:read |
 | `/virtualizor` | virtualizor:read |
+| `/proxmox` | proxmox:read |
 | `/branding` | branding:read |
 | `/ip/detail` | logged in |
 | `/tenants`, `/domains`, `/super-admins`, `/system` | super-admin |

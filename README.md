@@ -18,6 +18,7 @@ It runs on one small Linux server, installs with one command, and is free to sel
 | ![Exposure findings](docs/assets/exposure.png) | **Exposure alerts.** Nodes outside your network tell you which databases, admin panels or remote desktops answer from the internet, and which ports have *newly* opened, with the evidence. Accept what is meant to be public. |
 | ![Tenants](docs/assets/tenants.png) | **Many organisations, one install.** Separate tenants with their own users, data, domains and branding (logo, colours, name). Super-admins switch between them. |
 | ![Virtualizor](docs/assets/virtualizor.png) | **Virtualizor integration.** VPS addresses are filed automatically with their VPS, power state and bandwidth usage, and orphaned addresses are flagged. |
+| ![Proxmox VE](docs/assets/proxmox/guests.png) | **Proxmox VE integration.** Add any Proxmox VE node or cluster with an API token: VMs and containers are synced with their addresses (guest agent, container config or cloud-init), linked to your subnets, and can be started, stopped and rebooted from ROXIPAM. |
 
 Also included: role-based permissions (admin, operator, viewer, and a *client* role that sees only its own addresses), an audit log, a ping monitor with alerts, traceroute, global search, a JSON API with API keys, and a phone-friendly interface.
 
@@ -109,7 +110,7 @@ The full documentation lives in [`docs/`](docs/index.md), and the same pages are
 | | [Tenants](docs/guides/tenants.md) | [Moving servers](docs/operations/moving-servers.md) | [Scan types](docs/reference/scan-types.md) |
 | | [Users and roles](docs/guides/users-roles-acl.md) | [Troubleshooting](docs/operations/troubleshooting.md) | [Settings](docs/reference/settings.md) |
 | | [Branding and domains](docs/guides/branding-and-domains.md) | [Uninstalling](docs/operations/uninstalling.md) | [Installer options](docs/reference/installer.md) |
-| | [Virtualizor](docs/guides/virtualizor.md) · [Alerts](docs/guides/notifications.md) | | |
+| | [Virtualizor](docs/guides/virtualizor.md) · [Proxmox VE](docs/guides/proxmox.md) · [Alerts](docs/guides/notifications.md) | | |
 
 ## For developers
 

@@ -15,7 +15,7 @@ Every command reads `.env` (see [Configuration](configuration.md)). Except `bin/
 
 | Command | What it is |
 |---|---|
-| [`bin/worker.php`](#binworkerphp) | Scan queue daemon (runs scans, automatic scans, Virtualizor sync) |
+| [`bin/worker.php`](#binworkerphp) | Scan queue daemon (runs scans, automatic scans, Virtualizor and Proxmox VE sync) |
 | [`bin/ping-monitor.php`](#binping-monitorphp) | Ping monitor daemon |
 | [`bin/agent.php`](#binagentphp) | Scanner node agent (runs on remote nodes) |
 | [`bin/create-admin.php`](#bincreate-adminphp) | Create or reset an admin account |
@@ -35,7 +35,7 @@ The scan worker. It runs forever and, every `WORKER_POLL_SECONDS` (default 5):
 - fails SSH deploys whose runner died,
 - queues automatic subnet scans for tenants that enabled them,
 - starts queued scans (up to the `max_concurrent_scans` system setting at once, in forked child processes when the PHP `pcntl` extension is available),
-- runs due Virtualizor syncs.
+- runs due Virtualizor and Proxmox VE syncs.
 
 ```bash
 php bin/worker.php          # run forever (what the ipam-worker service does)
@@ -286,6 +286,7 @@ Creates or upgrades the database schema. The app does the same automatically on 
 ```bash
 php database/migrate.php                 # create database if allowed, apply schema, seed defaults
 php database/migrate.php --schema-only   # schema without seeding
+php database/migrate.php --down 4        # reverse schema version 5 -> 4 (Proxmox VE)
 php database/migrate.php --down 3        # reverse schema version 4 -> 3 (sign-in factors)
 php database/migrate.php --down 2        # reverse schema version 3 -> 2
 php database/migrate.php --down 1        # reverse to version 1 (also undoes version 2)
@@ -296,12 +297,13 @@ php database/migrate.php --help
 |---|---|
 | (none) | Creates the database if it is missing and the database user may, applies `database/schema.sql` and every column/index change, seeds default settings, tags and sensitive-port rules, records the schema version. Safe to re-run. It never creates a user. |
 | `--schema-only` | Applies the schema without seeding. The version is not recorded, so the app finishes the seeding itself later. |
+| `--down 4` | Reverses schema version 5 (Proxmox VE): drops the provider columns. Refuses, changing nothing, while any tenant still has a Proxmox server: remove them on the Proxmox VE page first. Virtualizor servers, VPS and links are untouched. |
 | `--down 3` | Reverses schema version 4 (sign-in factors): drops every authenticator-app enrolment, recovery code and passkey, and the sign-in throttle. Users sign in with a password only. |
 | `--down 2` | Reverses schema version 3 (shared scanner nodes): every shared node is unshared first, which fails other tenants' queued and running work on it, then the column is dropped. |
 | `--down 1` | Reverses to version 1 (also undoes version 2, tenants). **Refused while any tenant other than the default owns rows.** |
 | `-h`, `--help` | Usage. |
 
-The current schema version is **4**. Only `--down 3`, `--down 2` and `--down 1` are accepted. Before a downgrade:
+The current schema version is **5**. Only `--down 4`, `--down 3`, `--down 2` and `--down 1` are accepted; a lower target also reverses every version above it. Before a downgrade:
 
 1. Stop the web server, the worker and the ping monitor (otherwise the next request or daemon start migrates up again).
 2. Take a backup (see [Backups](../operations/backups.md)).

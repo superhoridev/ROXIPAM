@@ -35,7 +35,7 @@ final class Docs
     public const ORDER = [
         'getting-started' => ['requirements', 'install', 'first-login', 'first-scan'],
         'guides'          => [
-            'subnets-and-pools', 'ip-addresses', 'scans-and-consensus', 'scanner-nodes', 'exposure', 'virtualizor',
+            'subnets-and-pools', 'ip-addresses', 'scans-and-consensus', 'scanner-nodes', 'exposure', 'virtualizor', 'proxmox',
             'notifications', 'monitoring-and-tools', 'branding-and-domains', 'tenants', 'users-roles-acl', 'account-security',
         ],
         'operations'      => [

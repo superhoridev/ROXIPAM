@@ -153,7 +153,7 @@ Runs `tests/tenant-isolation.php`, the most important check for anything that to
 
 - calls **every route in `src/routes.php`** as every tenant-A role (`admin`, `operator`, `viewer`, `client`), both with a session and with an API key, using tenant B's ids, and checks that no answer is a 5xx, no answer contains tenant B's marker text, every route given B's ids answers 403 or 404 (400/409/422 when the id travels in the request body), and a checksum of every tenant-B row is unchanged after every write;
 - fails if a route has no entry in its case table, so **a new route without an isolation case fails the run** (see [Tenant guard](tenant-guard.md#5-register-the-route-in-the-isolation-suite));
-- runs a classic scan, a multi-node scan with an agent, the ping monitor and a Virtualizor sync in tenant A with the stubs, and checks that only A changes;
+- runs a classic scan, a multi-node scan with an agent, the ping monitor, a Virtualizor sync and a Proxmox VE sync in tenant A with the stubs, and checks that only A changes;
 - checks the agent API (node A's token cannot claim or post B's work), shared nodes (B's scans on A's shared node land in B), notification grouping per tenant, host-based tenant selection, wrong-domain logins, session and API-key behaviour across hosts, super-admin switching, suspended tenants, and every platform (super-admin) endpoint;
 - proves that an unscoped statement really raises `TenantScopeError`, and that the guard log has no unexpected errors.
 
@@ -170,6 +170,30 @@ One `TenantScopeError: unscoped subnets at tests/tenant-isolation.php:...` line 
 **Failure** prints `FAIL <what>` lines (for example `FAIL the classic scan left tenant B unchanged: ...` followed by the rows that differ) and ends with a non-zero failed count. The `php -S` server log is written to the system temp directory as `roxipam-isolation-server-<pid>.log`; look there for the PHP error behind a 500.
 
 It refuses to run with `TENANT_GUARD=log` and refuses to touch a database that already has tables. `ISOLATION_PORT` fixes the port of the app server if the random one clashes.
+
+## Proxmox VE end to end
+
+```bash
+scripts/check-proxmox.sh
+```
+
+Runs `tests/proxmox-e2e.php` against a throwaway MariaDB, the real app (`php -S`, guard enforcing) and `tests/fake-proxmox.php`, a fake Proxmox VE API over self-signed TLS with a fixture cluster (2 nodes, 3 VMs, 2 containers, a template; a guest with the agent answering, one without, one with cloud-init, a container with a NIC bridged to nothing, an address no subnet owns; a full token and one without `VM.PowerMgmt`/`VM.Console`).
+
+**What it proves.** Adding a server (a bad secret is a 401 with its message, TLS verification fails on the self-signed certificate with its message, the secret is sealed and never returned), a sync (nodes, guests, every IP source, links, "not in IPAM", nothing visible on the Virtualizor pages), power actions and the 403 that names `VM.PowerMgmt`, the console link and its fallback, an IP override, a 500, a timeout, a cut-off and a non-JSON answer that each fail visibly without changing a row (and are retried once), a 500 on one guest that makes the sync incomplete without removing or orphaning anything, a vanished guest that is removed with its IP orphaned and resolved, an IP held by Virtualizor that is not taken over, the worker scheduling the sync, and removing the server.
+
+**Time.** About 20 seconds. **Success** ends with `N checks, 0 failed.`
+
+The fake runs on its own too, for poking at it or taking screenshots: `php tests/fake-proxmox.php --state=/tmp/pve.json --init` (see its header for the fixture and the fault keys).
+
+## Virtualizor behaviour snapshot
+
+```bash
+php tests/virtualizor-snapshot.php --root=/path/to/other/checkout > old.json
+php tests/virtualizor-snapshot.php --root=. > new.json
+diff old.json new.json
+```
+
+Drives one checkout through a fixed Virtualizor scenario against the stub API (an `.env` and a UI server, two syncs with a dropped VPS and moved IPs, both orphan actions, a failing server, a scheduled sync, removal) and prints every API answer and the Virtualizor rows, normalised. An empty diff between two checkouts means Virtualizor behaves the same. `DB_*` must point at a MariaDB where it may create and drop a scratch database.
 
 ## Syntax lint
 

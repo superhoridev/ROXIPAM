@@ -40,6 +40,7 @@ $adminNav = [
     ['id' => 'audit', 'label' => 'Audit Log', 'icon' => 'fa-shield-halved', 'href' => '/audit', 'show' => $can('audit')],
     ['id' => 'scanners', 'label' => 'Scanners', 'icon' => 'fa-satellite-dish', 'href' => '/scanners', 'show' => $can('scanners')],
     ['id' => 'virtualizor', 'label' => 'Virtualizor', 'icon' => 'fa-server', 'href' => '/virtualizor', 'show' => $can('virtualizor')],
+    ['id' => 'proxmox', 'label' => 'Proxmox VE', 'icon' => 'fa-cubes-stacked', 'href' => '/proxmox', 'show' => $can('proxmox')],
     ['id' => 'branding', 'label' => 'Branding', 'icon' => 'fa-palette', 'href' => '/branding', 'show' => $can('branding')],
 ];
 $platformNav = [

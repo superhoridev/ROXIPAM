@@ -18,7 +18,7 @@ final class Notifications
     public const MAX_DEDUPE_MINUTES = 1440;
     /** The ping monitor checks every 30 s and notifies on every transition, so a flapping host emits up to 120 rows an hour. */
     public const DEFAULT_DEDUPE = ['ping_failed' => 10, 'ping_recovered' => 10];
-    public const KNOWN_TYPES = ['ping_failed', 'ping_recovered', 'ip_offline', 'virtualizor', 'exposure'];
+    public const KNOWN_TYPES = ['ping_failed', 'ping_recovered', 'ip_offline', 'virtualizor', 'proxmox', 'exposure'];
     public const ITEMS_LIMIT = 200;
 
     private const RANK_SQL = "CASE severity WHEN 'danger' THEN 3 WHEN 'warning' THEN 2 WHEN 'success' THEN 0 ELSE 1 END";
@@ -151,6 +151,12 @@ final class Notifications
         }
         if ($type === 'virtualizor' && preg_match('/^Virtualizor: \d+ stale IP links? /', $title)) {
             return ['virtualizor:orphans', null, null];
+        }
+        if ($type === 'proxmox' && preg_match('/^Proxmox: (.+) sync (failing|incomplete|recovered)$/', $title, $m)) {
+            return ["proxmox:{$m[1]}", $m[1], $m[2] === 'recovered' ? 'up' : 'down'];
+        }
+        if ($type === 'proxmox' && preg_match('/^Proxmox: \d+ stale IP links? /', $title)) {
+            return ['proxmox:orphans', null, null];
         }
         return ['auto:' . $type . ':' . self::normaliseTitle($title), $ip, null];
     }
@@ -414,7 +420,7 @@ final class Notifications
 
     private static function stateLabel(string $key, string $state): string
     {
-        if (str_starts_with($key, 'virtualizor:')) {
+        if (str_starts_with($key, 'virtualizor:') || str_starts_with($key, 'proxmox:')) {
             return $state === 'up' ? 'recovered' : 'failing';
         }
         return $state === 'up' ? 'up' : 'down';

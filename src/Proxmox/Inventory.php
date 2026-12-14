@@ -1,0 +1,241 @@
+<?php
+
+declare(strict_types=1);
+
+namespace App\Proxmox;
+
+/**
+ * Reads one Proxmox VE server (a node or a whole cluster) completely: the nodes, every QEMU VM
+ * and LXC container from /cluster/resources, and each guest's addresses (Discovery).
+ *
+ * status: ok (every guest and its addresses read), partial (the guest list is complete but some
+ * guests could not be read, a node is offline, or the PROXMOX_MAX_GUESTS cap was hit), failed
+ * (no usable guest list: unreachable, refused, timed out, garbage). Sync only reconciles stale
+ * links of servers that came back ok.
+ */
+final class Inventory
+{
+    /**
+     * @return array{status: string, error: ?string, guests: array<string, array>, nodes: list<array>, warnings: list<string>, requests: int, templates: int}
+     */
+    public static function fetch(array $server): array
+    {
+        $requests = 0;
+        $call = static function (string $path, ?bool $retry = null) use ($server, &$requests): array {
+            $r = Client::request($server, 'GET', $path, [], $retry);
+            $requests += $r['attempts'] ?? 1;
+            return $r;
+        };
+        $fail = static fn (string $error) => ['status' => 'failed', 'error' => $error, 'guests' => [], 'nodes' => [], 'warnings' => [], 'requests' => $requests, 'templates' => 0];
+
+        $res = $call('/cluster/resources?type=vm');
+        if (!$res['ok']) {
+            return $fail($res['error']);
+        }
+        if (!is_array($res['data']) || !array_is_list($res['data'])) {
+            return $fail('the guest list (/cluster/resources) is not a list');
+        }
+        $raw = [];
+        $templates = 0;
+        foreach ($res['data'] as $g) {
+            if (!is_array($g) || !in_array($g['type'] ?? null, ['qemu', 'lxc'], true)) {
+                if (is_array($g) && isset($g['type']) && !in_array($g['type'], ['qemu', 'lxc'], true)) {
+                    continue;
+                }
+                return $fail('the guest list (/cluster/resources) has malformed entries');
+            }
+            if (!isset($g['vmid']) || !ctype_digit((string) $g['vmid']) || !is_string($g['node'] ?? null) || !preg_match('/^[A-Za-z0-9][A-Za-z0-9.\-]{0,62}$/', $g['node'])) {
+                return $fail('the guest list (/cluster/resources) has malformed entries');
+            }
+            if (!empty($g['template'])) {
+                $templates++;
+                continue;
+            }
+            $raw[(string) $g['vmid']] = $g;
+        }
+        ksort($raw, SORT_NUMERIC);
+
+        $warnings = [];
+        $nodes = [];
+        $offline = [];
+        $nr = $call('/nodes');
+        if ($nr['ok'] && is_array($nr['data'])) {
+            foreach ($nr['data'] as $n) {
+                if (!is_array($n) || !is_string($n['node'] ?? null)) {
+                    continue;
+                }
+                $online = ($n['status'] ?? 'online') === 'online';
+                if (!$online) {
+                    $offline[$n['node']] = true;
+                }
+                $nodes[] = [
+                    'node' => mb_substr($n['node'], 0, 64), 'status' => $online ? 'online' : (($n['status'] ?? null) === 'offline' ? 'offline' : 'unknown'),
+                    'cpu' => isset($n['cpu']) && is_numeric($n['cpu']) ? round((float) $n['cpu'] * 100, 1) : null,
+                    'maxcpu' => isset($n['maxcpu']) && is_numeric($n['maxcpu']) ? (int) $n['maxcpu'] : null,
+                    'mem_mb' => isset($n['mem']) && is_numeric($n['mem']) ? (int) round((float) $n['mem'] / 1048576) : null,
+                    'maxmem_mb' => isset($n['maxmem']) && is_numeric($n['maxmem']) ? (int) round((float) $n['maxmem'] / 1048576) : null,
+                    'uptime' => isset($n['uptime']) && is_numeric($n['uptime']) ? (int) $n['uptime'] : null,
+                ];
+            }
+            usort($nodes, static fn ($a, $b) => strcmp($a['node'], $b['node']));
+        } elseif (!$nr['ok']) {
+            $warnings[] = 'node list: ' . $nr['error'];
+        }
+
+        $status = 'ok';
+        $error = null;
+        $cap = Client::maxGuests();
+        if (count($raw) > $cap) {
+            $raw = array_slice($raw, 0, $cap, true);
+            $status = 'partial';
+            $error = "stopped after {$cap} guests (PROXMOX_MAX_GUESTS); the list may be incomplete";
+        }
+
+        $guests = [];
+        $unread = [];
+        $agentDenied = null;
+        foreach ($raw as $vmid => $g) {
+            $guest = self::normalize($g);
+            $node = (string) $g['node'];
+            $base = "/nodes/{$node}/{$g['type']}/{$vmid}";
+            if (isset($offline[$node]) || ($g['status'] ?? '') === 'unknown') {
+                $guest['error'] = "node {$node} is offline or not answering";
+                $unread[] = $guest['error'];
+                $guests[(string) $vmid] = $guest;
+                continue;
+            }
+            $cfg = $call($base . '/config');
+            if (!$cfg['ok'] || !is_array($cfg['data'])) {
+                $guest['error'] = 'config: ' . ($cfg['ok'] ? 'not an object' : $cfg['error']);
+                $unread[] = "guest {$vmid}: " . $guest['error'];
+                $guests[(string) $vmid] = $guest;
+                continue;
+            }
+            $config = $cfg['data'];
+            $guest['os_name'] = is_string($config['ostype'] ?? null) ? mb_substr($config['ostype'], 0, 128) : null;
+            if (is_string($config['hostname'] ?? null) && $config['hostname'] !== '') {
+                $guest['hostname'] = mb_substr($config['hostname'], 0, 255);
+            }
+            $addrs = [];
+            $source = 'none';
+            $complete = true;
+            if ($g['type'] === 'lxc') {
+                $lc = Discovery::lxcConfig($config);
+                $guest['mac'] = $lc['mac'];
+                $addrs = $lc['addrs'];
+                $source = $addrs ? 'lxc-config' : 'none';
+                if ($lc['dynamic']) {
+                    $complete = false;
+                }
+                if ($lc['dynamic'] && $guest['state'] === 'running') {
+                    $ifs = $call($base . '/interfaces', false);
+                    if ($ifs['ok']) {
+                        $complete = true;
+                        $live = Discovery::lxcInterfaces($ifs['data']);
+                        if ($live) {
+                            $addrs = array_merge($addrs, $live);
+                            $source = 'lxc-interfaces';
+                        }
+                    } else {
+                        $warnings[] = "guest {$vmid}: interfaces: " . $ifs['error'];
+                    }
+                }
+            } else {
+                $qc = Discovery::qemuConfig($config);
+                $guest['mac'] = $qc['mac'];
+                if ($guest['state'] === 'running') {
+                    $st = $call($base . '/status/current', false);
+                    if ($st['ok'] && is_array($st['data']) && in_array($st['data']['qmpstatus'] ?? '', ['paused', 'suspended', 'prelaunch'], true)) {
+                        $guest['state'] = 'suspended';
+                        $guest['suspend_reason'] = (string) $st['data']['qmpstatus'];
+                    }
+                }
+                if ($qc['agent']) {
+                    $complete = false;
+                }
+                if ($qc['agent'] && $guest['state'] === 'running') {
+                    $ag = $call($base . '/agent/network-get-interfaces', false);
+                    $list = $ag['ok'] ? Discovery::agentInterfaces($ag['data']) : null;
+                    $found = $list === null ? null : Discovery::split($list);
+                    if ($found !== null && ($found['ipv4'] || $found['ipv6'])) {
+                        $addrs = $list;
+                        $source = 'agent';
+                        $complete = true;
+                    } elseif (!$ag['ok'] && ($ag['kind'] ?? '') === 'permission') {
+                        $agentDenied ??= $ag['error'];
+                    }
+                }
+                if ($source === 'none' && $qc['addrs']) {
+                    $addrs = $qc['addrs'];
+                    $source = 'cloud-init';
+                }
+            }
+            $split = Discovery::split($addrs);
+            $guest['ipv4'] = $split['ipv4'];
+            $guest['ipv6'] = $split['ipv6'];
+            $guest['ip_source'] = $split['ipv4'] || $split['ipv6'] ? $source : 'none';
+            $guest['ip_known'] = $guest['ip_source'] !== 'none';
+            $guest['ip_complete'] = $guest['ip_known'] && $complete;
+            $guests[(string) $vmid] = $guest;
+        }
+        if ($agentDenied !== null) {
+            $warnings[] = 'guest agent: ' . $agentDenied;
+        }
+        if ($unread) {
+            $status = 'partial';
+            $error = count($unread) . ' guest(s) could not be read, so stale links are not reconciled: ' . $unread[0] . ($error !== null ? "; {$error}" : '');
+        }
+        return [
+            'status' => $status, 'error' => $error === null ? null : Client::scrub($error, $server), 'guests' => $guests, 'nodes' => $nodes,
+            'warnings' => array_slice(array_map(static fn ($w) => Client::scrub($w, $server), $warnings), 0, 10), 'requests' => $requests, 'templates' => $templates,
+        ];
+    }
+
+    /** A guest record from its /cluster/resources entry, before its config is read. */
+    private static function normalize(array $g): array
+    {
+        $state = match ((string) ($g['status'] ?? '')) {
+            'running' => 'running',
+            'stopped' => 'stopped',
+            default => 'unknown',
+        };
+        $reason = null;
+        if (in_array($g['lock'] ?? '', ['suspended', 'suspending'], true)) {
+            $state = 'suspended';
+            $reason = 'hibernated';
+        }
+        $running = $state === 'running';
+        $tags = array_values(array_filter(array_map('trim', preg_split('/[;,\s]+/', (string) ($g['tags'] ?? '')) ?: []), static fn ($t) => $t !== ''));
+        $num = static fn ($v) => is_numeric($v) ? (float) $v : null;
+        $maxdisk = $num($g['maxdisk'] ?? null);
+        $disk = $num($g['disk'] ?? null);
+        $name = is_string($g['name'] ?? null) ? mb_substr($g['name'], 0, 64) : null;
+        return [
+            'vpsid' => (string) $g['vmid'],
+            'vps_name' => $name,
+            'hostname' => $name,
+            'virt' => (string) $g['type'],
+            'node' => mb_substr((string) $g['node'], 0, 64),
+            'state' => $state,
+            'suspend_reason' => $reason,
+            'tags' => $tags ? mb_substr(implode(',', $tags), 0, 255) : null,
+            'pool' => is_string($g['pool'] ?? null) && $g['pool'] !== '' ? mb_substr($g['pool'], 0, 64) : null,
+            'cores' => isset($g['maxcpu']) && is_numeric($g['maxcpu']) ? (int) $g['maxcpu'] : null,
+            'ram_mb' => ($m = $num($g['maxmem'] ?? null)) !== null ? (int) round($m / 1048576) : null,
+            'disk_gb' => $maxdisk !== null ? round($maxdisk / 1073741824, 2) : null,
+            'cpu_percent' => $running && ($c = $num($g['cpu'] ?? null)) !== null ? round($c * 100, 2) : null,
+            'ram_used_mb' => $running && ($m = $num($g['mem'] ?? null)) !== null ? (int) round($m / 1048576) : null,
+            'disk_used_gb' => $disk !== null && $disk > 0 ? round($disk / 1073741824, 2) : null,
+            'net_in' => $running && isset($g['netin']) && is_numeric($g['netin']) ? (int) $g['netin'] : null,
+            'net_out' => $running && isset($g['netout']) && is_numeric($g['netout']) ? (int) $g['netout'] : null,
+            'os_name' => null,
+            'mac' => null,
+            'ipv4' => [],
+            'ipv6' => [],
+            'ip_source' => 'none',
+            'ip_known' => false,
+            'ip_complete' => false,
+            'error' => null,
+        ];
+    }
+}

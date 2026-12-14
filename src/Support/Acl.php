@@ -18,6 +18,7 @@ final class Acl
         'tools'       => 'Network Tools',
         'ports'       => 'Custom Ports',
         'virtualizor' => 'Virtualizor',
+        'proxmox'     => 'Proxmox VE',
         'settings'    => 'Settings',
         'branding'    => 'Branding',
         'users'       => 'Users',
@@ -43,7 +44,7 @@ final class Acl
         foreach (self::RESOURCES as $res => $_) {
             $operator[$res] = ['read' => true, 'write' => true, 'execute' => true];
         }
-        foreach (['users', 'apikeys', 'branding', 'settings', 'virtualizor'] as $res) {
+        foreach (['users', 'apikeys', 'branding', 'settings', 'virtualizor', 'proxmox'] as $res) {
             $operator[$res] = $none;
         }
         $operator['scanners'] = ['read' => true, 'write' => false, 'execute' => true];
@@ -52,7 +53,7 @@ final class Acl
         foreach (self::RESOURCES as $res => $_) {
             $viewer[$res] = $ro;
         }
-        foreach (['groups', 'tags', 'audit', 'ports', 'virtualizor', 'settings', 'branding', 'users', 'apikeys'] as $res) {
+        foreach (['groups', 'tags', 'audit', 'ports', 'virtualizor', 'proxmox', 'settings', 'branding', 'users', 'apikeys'] as $res) {
             $viewer[$res] = $none;
         }
         $viewer['scans'] = ['read' => true, 'write' => false, 'execute' => false];

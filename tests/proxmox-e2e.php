@@ -1,0 +1,409 @@
+<?php
+
+declare(strict_types=1);
+
+/*
+ * Proxmox VE end to end, against tests/fake-proxmox.php (a fake /api2/json over self-signed TLS)
+ * and the real app (php -S, tenant guard enforcing), on a fresh database:
+ *
+ *   add a server in the UI API (Test: a bad secret is a 401 with the documented message, TLS
+ *   verification on fails on the self-signed certificate with its message, the good token works);
+ *   the secret is sealed at rest and never returned -> sync: 2 nodes, 3 VMs and 2 containers (the
+ *   template skipped), addresses from the guest agent, the LXC config (the NIC bridged to nothing
+ *   ignored) and cloud-init, loopback/link-local dropped, IPs linked or added inside the subnet, the
+ *   IP no subnet owns flagged "not in IPAM"; Virtualizor pages see none of it -> power actions
+ *   (a token without VM.PowerMgmt gets a 403 naming the privilege and where to grant it) and the
+ *   console link (no VM.Console: the guest page instead) -> an operator IP override -> a 500, a
+ *   timeout, a cut-off and a non-JSON answer each fail the sync with the error visible and change
+ *   no row; a 500 on one guest mid-sync makes it incomplete and removes or orphans nothing -> the
+ *   guest disappears: removed, its IP flagged orphaned, listed, resolved -> an IP linked to a
+ *   Virtualizor VPS is not taken over -> the worker schedules the sync -> removing the server
+ *   unlinks its IPs. Finally the guard log holds no TenantScopeError.
+ *
+ *   scripts/check-proxmox.sh             (throwaway MariaDB in Docker, MARIADB_IMAGE)
+ *   php tests/proxmox-e2e.php            (DB_* must point at a missing or empty database)
+ *
+ * Exit status 0 when every check passes, 1 otherwise.
+ */
+
+$root = dirname(__DIR__);
+require $root . '/bootstrap.php';
+
+use App\Support\TenantGuard;
+
+const PASSWORD = 'proxmox-e2e-pass-1';
+const SECRET = '11111111-2222-4333-8444-555555555555';
+const RO_SECRET = 'aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee';
+
+$failures = [];
+$checks = 0;
+$ok = static function (bool $cond, string $msg) use (&$failures, &$checks): bool {
+    $checks++;
+    if (!$cond) {
+        $failures[] = $msg;
+        fwrite(STDOUT, "  FAIL {$msg}\n");
+    }
+    return $cond;
+};
+$step = static fn (string $s) => fwrite(STDOUT, "== {$s}\n");
+
+$dbName = (string) env('DB_DATABASE', 'roxy_ipam');
+$pdo = new PDO(
+    sprintf('mysql:host=%s;port=%s;charset=utf8mb4', (string) env('DB_HOST', '127.0.0.1'), (string) env('DB_PORT', '3306')),
+    (string) env('DB_USERNAME', 'root'),
+    (string) env('DB_PASSWORD', ''),
+    [PDO::ATTR_ERRMODE => PDO::ERRMODE_EXCEPTION, PDO::ATTR_DEFAULT_FETCH_MODE => PDO::FETCH_ASSOC]
+);
+$existing = (int) $pdo->query('SELECT COUNT(*) FROM information_schema.TABLES WHERE TABLE_SCHEMA = ' . $pdo->quote($dbName))->fetchColumn();
+if ($existing > 0) {
+    fwrite(STDERR, "Refusing to run: database `{$dbName}` already has {$existing} tables. Point DB_DATABASE at a missing or empty database.\n");
+    exit(1);
+}
+$q = static function (string $sql, array $params = []) use ($pdo, $dbName): PDOStatement {
+    $pdo->exec('USE `' . $dbName . '`');
+    $st = $pdo->prepare($sql);
+    $st->execute($params);
+    return $st;
+};
+$secretKey = base64_encode(random_bytes(32));
+$appEnv = ['TENANT_GUARD' => 'enforce', 'DEPLOY_SECRET_KEY' => $secretKey, 'APP_KEY' => base64_encode(random_bytes(32)), 'PROXMOX_TIMEOUT' => '2'];
+$sh = static function (string $command, ?string $stdin = null, array $env = []) use ($root, $appEnv): array {
+    $prefix = '';
+    foreach ($env + $appEnv as $k => $v) {
+        $prefix .= $k . '=' . escapeshellarg((string) $v) . ' ';
+    }
+    $proc = proc_open('env ' . $prefix . escapeshellarg(PHP_BINARY) . ' ' . $command, [0 => ['pipe', 'r'], 1 => ['pipe', 'w'], 2 => ['pipe', 'w']], $pipes, $root);
+    fwrite($pipes[0], (string) $stdin);
+    fclose($pipes[0]);
+    $out = stream_get_contents($pipes[1]) . stream_get_contents($pipes[2]);
+    return [proc_close($proc), $out];
+};
+$guardLog = $root . '/' . TenantGuard::LOG_FILE;
+$guardLogStart = is_file($guardLog) ? filesize($guardLog) : 0;
+$tmp = sys_get_temp_dir() . '/roxipam-pve-' . getmypid();
+@mkdir($tmp);
+
+// ---------------------------------------------------------------------------------------------
+$step('Install: migrate, first admin, one subnet 192.0.2.0/24 with 192.0.2.10 already recorded');
+[$code, $out] = $sh('database/migrate.php');
+$ok($code === 0, "migrate.php exited {$code}: " . trim($out)) || exit(1);
+[$code, $out] = $sh('bin/create-admin.php pve-admin', PASSWORD . "\n");
+$ok($code === 0, "create-admin exited {$code}: " . trim($out)) || exit(1);
+$tid = (int) $q('SELECT id FROM tenants ORDER BY id LIMIT 1')->fetchColumn();
+$q("INSERT INTO subnets (tenant_id, cidr, name) VALUES (?, '192.0.2.0/24', 'TEST-NET-1')", [$tid]);
+$subnet = (int) $pdo->lastInsertId();
+$q("INSERT INTO ip_addresses (tenant_id, subnet_id, ip, status, hostname) VALUES (?, ?, '192.0.2.10', 'free', '')", [$tid, $subnet]);
+$q("INSERT INTO tenant_settings (tenant_id, `key`, value) VALUES (?, 'virtualizor_sync_interval', '0') ON DUPLICATE KEY UPDATE value = '0'", [$tid]);
+
+// ---------------------------------------------------------------------------------------------
+$step('Start the fake Proxmox API and the app');
+$probe = stream_socket_server('tcp://127.0.0.1:0');
+$fakePort = (int) substr((string) strrchr((string) stream_socket_get_name($probe, false), ':'), 1);
+fclose($probe);
+$state = "{$tmp}/state.json";
+$reqLog = "{$tmp}/requests.log";
+$fake = proc_open(
+    [PHP_BINARY, 'tests/fake-proxmox.php', "--listen=127.0.0.1:{$fakePort}", "--state={$state}", "--log={$reqLog}", '--init'],
+    [0 => ['file', '/dev/null', 'r'], 1 => ['file', "{$tmp}/fake.out", 'a'], 2 => ['file', "{$tmp}/fake.out", 'a']],
+    $fakePipes,
+    $root
+);
+$port = random_int(20000, 40000);
+$base = "http://127.0.0.1:{$port}";
+$envPrefix = '';
+foreach ($appEnv + ['PHP_CLI_SERVER_WORKERS' => '4', 'APP_URL' => $base] as $k => $v) {
+    $envPrefix .= $k . '=' . escapeshellarg($v) . ' ';
+}
+$server = proc_open(
+    'exec env ' . $envPrefix . escapeshellarg(PHP_BINARY) . ' -S 127.0.0.1:' . $port . ' -t public public/index.php',
+    [0 => ['file', '/dev/null', 'r'], 1 => ['file', "{$tmp}/app.log", 'a'], 2 => ['file', "{$tmp}/app.log", 'a']],
+    $serverPipes,
+    $root
+);
+register_shutdown_function(static function () use ($server, $fake, $tmp): void {
+    foreach ([$server, $fake] as $p) {
+        if (is_resource($p)) {
+            proc_terminate($p);
+        }
+    }
+    array_map('unlink', glob("{$tmp}/*") ?: []);
+    @rmdir($tmp);
+});
+for ($i = 0; $i < 200 && (!@fsockopen('127.0.0.1', $port) || !@fsockopen('127.0.0.1', $fakePort)); $i++) {
+    usleep(100_000);
+}
+
+$cookie = null;
+$http = static function (string $method, string $path, ?array $body = null, int $timeout = 60) use ($base, &$cookie): array {
+    $headers = ['Accept: application/json', 'X-Requested-With: XMLHttpRequest'];
+    if ($cookie !== null) {
+        $headers[] = 'Cookie: ' . $cookie;
+    }
+    if ($body !== null) {
+        $headers[] = 'Content-Type: application/json';
+    }
+    $ctx = stream_context_create(['http' => [
+        'method' => $method, 'header' => implode("\r\n", $headers), 'content' => $body === null ? null : json_encode($body),
+        'ignore_errors' => true, 'timeout' => $timeout, 'follow_location' => 0,
+    ]]);
+    $started = microtime(true);
+    $resp = @file_get_contents($base . $path, false, $ctx);
+    $status = 0;
+    foreach ($http_response_header ?? [] as $line) {
+        if (preg_match('#^HTTP/\S+\s+(\d{3})#', $line, $m)) {
+            $status = (int) $m[1];
+        }
+        if (preg_match('/^Set-Cookie:\s*([^=;]+=[^;]+)/i', $line, $m)) {
+            $cookie = $m[1];
+        }
+    }
+    return ['status' => $status, 'body' => (string) $resp, 'json' => json_decode((string) $resp, true), 'secs' => microtime(true) - $started];
+};
+$r = $http('POST', '/api/auth/login', ['username' => 'pve-admin', 'password' => PASSWORD]);
+$ok($r['status'] === 200 && $cookie !== null, "admin logs in ({$r['status']})") || exit(1);
+$setState = static function (callable $fn) use ($state): void {
+    $s = json_decode((string) file_get_contents($state), true);
+    $fn($s);
+    file_put_contents($state, json_encode($s, JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES));
+};
+$form = static fn (array $over = []) => $over + [
+    'name' => 'pve-lab', 'host' => "127.0.0.1:{$fakePort}", 'token_id' => 'roxipam@pve!sync', 'secret' => SECRET, 'verify_tls' => false,
+];
+
+// ---------------------------------------------------------------------------------------------
+$step('Add the server: Test (401, TLS verify on, good token), create, the secret stays sealed');
+$r = $http('POST', '/api/proxmox/servers/test', $form(['secret' => '99999999-0000-4000-8000-000000000000']));
+$ok($r['status'] === 200 && ($r['json']['ok'] ?? true) === false && str_contains((string) ($r['json']['error'] ?? ''), 'HTTP 401')
+    && str_contains((string) $r['json']['error'], 'user@realm!tokenid'), 'a bad secret: HTTP 401 with the token-ID hint: ' . ($r['json']['error'] ?? $r['body']));
+$r = $http('POST', '/api/proxmox/servers/test', $form(['verify_tls' => true]));
+$ok(($r['json']['ok'] ?? true) === false && str_contains((string) ($r['json']['error'] ?? ''), 'TLS certificate check failed')
+    && str_contains((string) $r['json']['error'], 'self-signed'), 'verify on against the self-signed certificate: ' . ($r['json']['error'] ?? $r['body']));
+$r = $http('POST', '/api/proxmox/servers/test', $form());
+$ok(($r['json']['ok'] ?? false) === true && $r['json']['guests'] === 5 && $r['json']['nodes'] === 2, 'the good token answers: 5 guests on 2 nodes: ' . $r['body']);
+$r = $http('POST', '/api/proxmox/servers', $form(['token_id' => 'not-a-token']));
+$ok($r['status'] === 422, "a malformed token ID is refused ({$r['status']})");
+$r = $http('POST', '/api/proxmox/servers', $form());
+$ok($r['status'] === 201, "server added ({$r['status']} {$r['body']})") || exit(1);
+$sid = (int) $r['json']['id'];
+$row = $q('SELECT * FROM virtualizor_servers WHERE id = ?', [$sid])->fetch();
+$ok($row['provider'] === 'proxmox' && $row['source'] === 'ui' && $row['token_name'] === 'roxipam@pve!sync' && (int) $row['api_port'] === $fakePort && (int) $row['verify_tls'] === 0,
+    'stored as provider proxmox with port, token ID and verify off');
+$ok(str_starts_with((string) $row['credentials'], 'v1:') && !str_contains((string) $row['credentials'], SECRET), 'the secret is sealed (v1:), not stored in clear');
+$r = $http('GET', '/api/proxmox/servers');
+$ok($r['status'] === 200 && !str_contains($r['body'], SECRET) && ($r['json']['servers'][0]['token_id'] ?? '') === 'roxipam@pve!sync', 'the server list shows the token ID and never the secret');
+$r = $http('POST', '/api/proxmox/servers', $form(['name' => 'pve-lab']));
+$ok($r['status'] === 409, "the same name twice is refused ({$r['status']})");
+
+// ---------------------------------------------------------------------------------------------
+$step('Sync: nodes, guests, IP discovery, links, "not in IPAM"');
+$r = $http('POST', '/api/proxmox/sync');
+$srv = $r['json']['servers'][0] ?? [];
+$ok($r['status'] === 200 && ($srv['status'] ?? '') === 'ok', "sync ok ({$r['status']} " . substr($r['body'], 0, 400) . ')');
+$ok(($srv['guests'] ?? 0) === 5 && $srv['qemu'] === 3 && $srv['lxc'] === 2 && $srv['templates'] === 1 && count($srv['nodes']) === 2, '5 guests (3 VMs, 2 CTs), the template skipped, 2 nodes');
+$g = [];
+foreach ($q('SELECT * FROM virtualizor_vps WHERE server_id = ? ORDER BY CAST(vpsid AS UNSIGNED)', [$sid])->fetchAll() as $v) {
+    $g[$v['vpsid']] = $v;
+}
+$ok(array_keys($g) === [100, 101, 102, 200, 201], 'guest records 100, 101, 102, 200, 201: ' . implode(',', array_keys($g)));
+$src = array_map(static fn ($v) => $v['ip_source'], $g);
+$ok($src === [100 => 'agent', 101 => 'none', 102 => 'cloud-init', 200 => 'lxc-config', 201 => 'lxc-config'], 'IP sources agent / none / cloud-init / lxc-config / lxc-config: ' . json_encode($src));
+$ok($g[100]['ipv4'] === '["192.0.2.10"]' && $g[100]['ipv6'] === '["2001:db8::10"]', 'agent: loopback and link-local dropped (' . $g[100]['ipv4'] . ' ' . $g[100]['ipv6'] . ')');
+$ok($g[200]['ipv4'] === '["192.0.2.30"]' && $g[200]['ipv6'] === '["2001:db8::30"]', 'LXC: the static NIC counted, the NIC bridged to nothing ignored');
+$ok($g[101]['tags'] === 'db,prod' && $g[101]['pool'] === 'production' && $g[101]['node'] === 'pve1' && $g[102]['state'] === 'stopped' && $g[100]['state'] === 'running', 'tags, pool, node and state recorded');
+$ok((int) $g[100]['cores'] === 4 && (int) $g[100]['ram_mb'] === 4096 && (float) $g[100]['disk_gb'] === 40.0, 'cores, memory and disk recorded');
+$links = static fn () => array_column($q("SELECT ip, CONCAT(vmid, '@', virt_server_id, IF(virt_orphaned_at IS NULL, '', '!orphan')) AS l FROM ip_addresses WHERE tenant_id = ? AND vmid IS NOT NULL ORDER BY ip", [$tid])->fetchAll(), 'l', 'ip');
+$ok($links() === ['192.0.2.10' => "100@{$sid}", '192.0.2.20' => "102@{$sid}", '192.0.2.30' => "200@{$sid}"], 'links: the existing 192.0.2.10 linked, 192.0.2.20 and .30 added and linked: ' . json_encode($links()));
+$ip10 = $q("SELECT status, os, virtualizor_link FROM ip_addresses WHERE ip = '192.0.2.10'")->fetch();
+$ok($ip10['status'] === 'in_use' && $ip10['os'] === 'linux' && str_contains((string) $ip10['virtualizor_link'], ":{$fakePort}/#v1:0:=qemu%2F100"), 'a linked IP is in use, os linux, linked to the guest page: ' . json_encode($ip10));
+$ok((int) $q("SELECT COUNT(*) FROM ip_addresses WHERE ip = '198.51.100.50'")->fetchColumn() === 0 && $srv['skipped'] === 1
+    && ($srv['unowned'][0]['ip'] ?? '') === '198.51.100.50', 'the IP no subnet owns is not added, and is listed as unowned');
+$r = $http('GET', '/api/proxmox/guests');
+$byId = array_column($r['json']['guests'] ?? [], null, 'vpsid');
+$ok(($byId['201']['addresses'][0]['state'] ?? '') === 'unowned' && ($byId['201']['unowned'] ?? 0) === 1, 'the guest list flags 198.51.100.50 "not in IPAM"');
+$ok(($byId['100']['addresses'][0]['state'] ?? '') === 'linked' && ($byId['100']['linked_ips'] ?? 0) === 1 && ($byId['101']['tags'] ?? []) === ['db', 'prod'], 'the guest list shows 192.0.2.10 linked and the tags');
+$ok(!str_contains($r['body'], SECRET), 'the guest list carries no secret');
+$ipId = (int) $q("SELECT id FROM ip_addresses WHERE ip = '192.0.2.10'")->fetchColumn();
+$r = $http('GET', "/api/proxmox/ips/{$ipId}");
+$ok(($r['json']['linked'] ?? false) === true && ($r['json']['guest']['vps_name'] ?? '') === 'web-agent', 'the IP detail panel shows the guest');
+foreach (['/api/virtualizor/servers' => 'pve-lab', '/api/virtualizor/vps' => 'web-agent', '/api/virtualizor/synced' => '192.0.2.10'] as $path => $needle) {
+    $r = $http('GET', $path);
+    $ok($r['status'] === 200 && !str_contains($r['body'], $needle), "Virtualizor {$path} shows nothing of Proxmox");
+}
+$r = $http('GET', "/api/virtualizor/ips/{$ipId}");
+$ok(($r['json']['linked'] ?? true) === false, 'the Virtualizor panel of a Proxmox-linked IP stays hidden');
+
+// ---------------------------------------------------------------------------------------------
+$step('Power actions and the console link');
+$guestId = static fn (string $vmid) => (int) $q('SELECT id FROM virtualizor_vps WHERE server_id = ? AND vpsid = ?', [$sid, $vmid])->fetchColumn();
+$r = $http('POST', '/api/proxmox/guests/' . $guestId('102') . '/power', ['action' => 'start']);
+$fakeStatus = static fn (int $vmid) => array_column(json_decode((string) file_get_contents($state), true)['guests'], 'status', 'vmid')[$vmid] ?? null;
+$ok($r['status'] === 200 && ($r['json']['ok'] ?? false) && $fakeStatus(102) === 'running' && ($r['json']['state'] ?? '') === 'running', "start 102: sent and running ({$r['status']} {$r['body']})");
+$r = $http('POST', '/api/proxmox/guests/' . $guestId('200') . '/power', ['action' => 'reboot']);
+$ok($r['status'] === 200 && ($r['json']['ok'] ?? false), 'reboot the LXC 200');
+$r = $http('POST', '/api/proxmox/guests/' . $guestId('200') . '/power', ['action' => 'destroy']);
+$ok($r['status'] === 422, "an unknown action is refused ({$r['status']})");
+$r = $http('POST', '/api/proxmox/guests/' . $guestId('100') . '/console');
+$ok(($r['json']['console'] ?? false) === true && str_contains((string) $r['json']['url'], 'console=kvm') && str_contains((string) $r['json']['url'], 'vmid=100'), 'console with VM.Console: the console page');
+$r = $http('POST', '/api/proxmox/guests/' . $guestId('200') . '/console');
+$ok(($r['json']['console'] ?? false) === true && str_contains((string) $r['json']['url'], 'console=lxc'), 'console of an LXC: the xterm.js console page');
+$r = $http('PUT', "/api/proxmox/servers/{$sid}", $form(['token_id' => 'auditor@pve!ro', 'secret' => '']));
+$ok($r['status'] === 422, "changing the token ID without its secret is refused ({$r['status']})");
+$r = $http('PUT', "/api/proxmox/servers/{$sid}", $form(['token_id' => 'auditor@pve!ro', 'secret' => RO_SECRET]));
+$ok($r['status'] === 200, "switch to a token without VM.PowerMgmt ({$r['status']} {$r['body']})");
+$r = $http('POST', '/api/proxmox/guests/' . $guestId('100') . '/power', ['action' => 'stop']);
+$err = (string) ($r['json']['error'] ?? '');
+$ok($r['status'] === 403 && ($r['json']['privilege'] ?? '') === 'VM.PowerMgmt' && str_contains($err, 'lacks the VM.PowerMgmt privilege on /vms/100')
+    && str_contains($err, 'Datacenter -> Permissions -> Add -> API Token Permission') && str_contains($err, 'PVEVMUser'), "403 names VM.PowerMgmt and where to grant it: {$err}");
+$ok($fakeStatus(100) === 'running', '100 is still running');
+$r = $http('POST', '/api/proxmox/guests/' . $guestId('100') . '/console');
+$ok(($r['json']['console'] ?? true) === false && str_contains((string) $r['json']['url'], '#v1:0:=qemu%2F100') && str_contains((string) ($r['json']['reason'] ?? ''), 'VM.Console'),
+    'console without VM.Console: the guest page, with the reason: ' . $r['body']);
+$r = $http('PUT', "/api/proxmox/servers/{$sid}", $form());
+$ok($r['status'] === 200, 'back to the full token');
+
+// ---------------------------------------------------------------------------------------------
+$step('Override the IPs of the guest discovery finds nothing for');
+$r = $http('PUT', '/api/proxmox/guests/' . $guestId('101') . '/ips', ['ips' => ['127.0.0.1']]);
+$ok($r['status'] === 422, "a loopback override is refused ({$r['status']})");
+$r = $http('PUT', '/api/proxmox/guests/' . $guestId('101') . '/ips', ['ips' => ['192.0.2.40']]);
+$ok($r['status'] === 200, "override 101 = 192.0.2.40 ({$r['status']})");
+$r = $http('POST', '/api/proxmox/sync');
+$srv = $r['json']['servers'][0] ?? [];
+$ok(($srv['status'] ?? '') === 'ok' && ($links()['192.0.2.40'] ?? '') === "101@{$sid}", 'after a sync 192.0.2.40 is linked to 101: ' . json_encode($links()));
+$ok($q('SELECT ip_source FROM virtualizor_vps WHERE server_id = ? AND vpsid = 102', [$sid])->fetchColumn() === 'cloud-init',
+    '102 now runs with no agent answering: back to cloud-init, the sync still ok');
+
+// ---------------------------------------------------------------------------------------------
+$step('Failures: 500, timeout, cut-off and non-JSON fail the sync visibly and change nothing');
+$rows = static fn () => md5(json_encode([
+    $q('SELECT * FROM virtualizor_vps WHERE tenant_id = ? ORDER BY id', [$tid])->fetchAll(),
+    $q('SELECT * FROM ip_addresses WHERE tenant_id = ? ORDER BY id', [$tid])->fetchAll(),
+]));
+foreach ([
+    '500' => ['500', 'HTTP 500'],
+    'timeout' => ['timeout:3', 'No answer from'],
+    'cut-off answer' => ['truncate', 'cut off'],
+    'non-JSON answer' => ['garbage', 'not Proxmox API JSON'],
+] as $label => [$fault, $needle]) {
+    $setState(static function (array &$s) use ($fault): void { $s['faults'] = ['GET /cluster/resources' => $fault]; });
+    $before = $rows();
+    file_put_contents($reqLog, '');
+    $r = $http('POST', '/api/proxmox/sync');
+    $srv = $r['json']['servers'][0] ?? [];
+    $attempts = substr_count((string) file_get_contents($reqLog), '/cluster/resources');
+    $ok($r['status'] === 502 && ($srv['status'] ?? '') === 'failed' && str_contains((string) $srv['error'], $needle), "{$label}: the sync fails with \"{$needle}\" ({$r['status']} " . ($srv['error'] ?? $r['body']) . ')');
+    $ok($attempts === 2, "{$label}: retried once ({$attempts} attempts)");
+    $ok($before === $rows(), "{$label}: no guest or IP row changed");
+    $list = $http('GET', '/api/proxmox/servers')['json']['servers'][0] ?? [];
+    $ok(($list['last_sync_status'] ?? '') === 'failed' && str_contains((string) ($list['last_sync_error'] ?? ''), $needle) && $list['failing_since'] !== null, "{$label}: the server list shows the error and failing_since");
+    if ($fault === 'timeout:3') {
+        $ok($r['secs'] < 12, sprintf('the timed-out sync returned in %.1fs (2s timeout, one retry)', $r['secs']));
+        sleep(4);
+    }
+}
+$ok((int) $q("SELECT COUNT(*) FROM notifications WHERE tenant_id = ? AND type = 'proxmox' AND title = 'Proxmox: pve-lab sync failing'", [$tid])->fetchColumn() >= 1, 'a "sync failing" notification was raised');
+$r = $http('GET', '/api/dashboard');
+$ok($r['status'] === 200, 'the rest of the app answers while Proxmox fails');
+
+$step('A 500 on one guest mid-sync: incomplete, nothing removed or orphaned');
+$setState(static function (array &$s): void {
+    $s['faults'] = ['GET /nodes/pve2/lxc/200/config' => '500'];
+    $s['guests'] = array_values(array_filter($s['guests'], static fn ($g) => $g['vmid'] !== 101));
+});
+$beforeLinks = $links();
+$r = $http('POST', '/api/proxmox/sync');
+$srv = $r['json']['servers'][0] ?? [];
+$ok(($srv['status'] ?? '') === 'partial' && str_contains((string) $srv['error'], 'guest 200') && str_contains((string) $srv['error'], 'HTTP 500'), 'the sync is incomplete and names guest 200: ' . ($srv['error'] ?? $r['body']));
+$ok($links() === $beforeLinks, 'every link unchanged (101 vanished, but an incomplete sync reconciles nothing)');
+$ok($q('SELECT removed_at FROM virtualizor_vps WHERE server_id = ? AND vpsid = 101', [$sid])->fetchColumn() === null, '101 is not marked removed');
+$ok($q('SELECT ipv4 FROM virtualizor_vps WHERE server_id = ? AND vpsid = 200', [$sid])->fetchColumn() === '["192.0.2.30"]', "200's addresses are kept from the last read");
+$list = $http('GET', '/api/proxmox/servers')['json']['servers'][0] ?? [];
+$ok(($list['last_sync_status'] ?? '') === 'partial', 'the server list shows Incomplete');
+
+// ---------------------------------------------------------------------------------------------
+$step('Resync: the vanished guest is removed and its IP flagged orphaned, then resolved');
+$setState(static function (array &$s): void { $s['faults'] = []; });
+$r = $http('POST', '/api/proxmox/sync');
+$srv = $r['json']['servers'][0] ?? [];
+$ok(($srv['status'] ?? '') === 'ok' && $srv['vps_removed'] === 1 && $srv['orphaned'] === 1, 'ok, 1 guest removed, 1 IP orphaned: ' . json_encode(array_intersect_key($srv, array_flip(['status', 'vps_removed', 'orphaned', 'error']))));
+$ok(($links()['192.0.2.40'] ?? '') === "101@{$sid}!orphan", '192.0.2.40 is flagged orphaned, still pointing at 101');
+$ok((int) $q("SELECT COUNT(*) FROM notifications WHERE tenant_id = ? AND type = 'proxmox' AND title = 'Proxmox: pve-lab sync recovered'", [$tid])->fetchColumn() === 1, 'a "sync recovered" notification');
+$r = $http('GET', '/api/proxmox/guests');
+$orph = $r['json']['orphans'] ?? [];
+$ok(count($orph) === 1 && $orph[0]['vmid'] === '101' && $orph[0]['ips'][0]['ip'] === '192.0.2.40' && $orph[0]['guest']['removed_at'] !== null, 'the orphan view lists 101 with 192.0.2.40');
+$r = $http('GET', '/api/virtualizor/vps');
+$ok(($r['json']['orphans'] ?? null) === [], 'the Virtualizor orphan view does not list it');
+$orphanIp = (int) $orph[0]['ips'][0]['id'];
+$r = $http('POST', "/api/virtualizor/orphans/{$orphanIp}", ['action' => 'free']);
+$ok($r['status'] >= 400 && $q('SELECT virt_orphaned_at FROM ip_addresses WHERE id = ?', [$orphanIp])->fetchColumn() !== null, "the Virtualizor orphan action refuses a Proxmox orphan ({$r['status']})");
+$r = $http('POST', "/api/proxmox/orphans/{$ipId}", ['action' => 'free']);
+$ok($r['status'] === 409, "resolving an IP that is not orphaned is refused ({$r['status']})");
+$r = $http('POST', "/api/proxmox/orphans/{$orphanIp}", ['action' => 'free']);
+$ip40 = $q('SELECT status, vmid, virt_server_id, virt_orphaned_at FROM ip_addresses WHERE id = ?', [$orphanIp])->fetch();
+$ok($r['status'] === 200 && $ip40['status'] === 'free' && $ip40['vmid'] === null && $ip40['virt_server_id'] === null && $ip40['virt_orphaned_at'] === null, 'resolved: freed and unlinked');
+$ok(str_contains((string) $q("SELECT details FROM ip_history WHERE ip_id = ? ORDER BY id DESC LIMIT 1", [$orphanIp])->fetchColumn(), 'Proxmox: orphan reviewed, unlinked from guest 101'), 'the history says so');
+
+// ---------------------------------------------------------------------------------------------
+$step('Partial discovery: a DHCP address whose live read fails keeps its link');
+$setState(static function (array &$s): void {
+    foreach ($s['guests'] as &$g) {
+        if ($g['vmid'] === 200) {
+            $g['config']['net1'] = 'name=eth1,bridge=vmbr0,hwaddr=BC:24:11:00:02:01,ip=dhcp,type=veth';
+            $g['lxc_interfaces'] = [['name' => 'lo', 'inet' => '127.0.0.1/8'], ['name' => 'eth0', 'inet' => '192.0.2.30/24'], ['name' => 'eth1', 'inet' => '192.0.2.31/24']];
+        }
+    }
+});
+$r = $http('POST', '/api/proxmox/sync');
+$ok(($links()['192.0.2.31'] ?? '') === "200@{$sid}", 'the DHCP address read from the live interfaces is linked: ' . json_encode($links()));
+$setState(static function (array &$s): void { $s['faults'] = ['GET /nodes/pve2/lxc/200/interfaces' => '500']; });
+$r = $http('POST', '/api/proxmox/sync');
+$srv = $r['json']['servers'][0] ?? [];
+$ok(($links()['192.0.2.31'] ?? '') === "200@{$sid}" && ($links()['192.0.2.30'] ?? '') === "200@{$sid}" && ($srv['kept'] ?? 0) >= 1 && ($srv['orphaned'] ?? -1) === 0,
+    'only the static address was read: the DHCP link is kept, not orphaned: ' . json_encode(array_intersect_key($srv, array_flip(['status', 'kept', 'orphaned', 'warnings']))));
+$setState(static function (array &$s): void { $s['faults'] = []; });
+
+// ---------------------------------------------------------------------------------------------
+$step('An IP linked to a Virtualizor VPS is not taken over');
+$q("INSERT INTO virtualizor_servers (tenant_id, source, name, host) VALUES (?, 'ui', 'virt-1', 'virt1.example.test')", [$tid]);
+$virt = (int) $pdo->lastInsertId();
+$q("UPDATE ip_addresses SET vmid = '777', vname = 'v777', vserver = 'virt-1', virt_server_id = ? WHERE ip = '192.0.2.30'", [$virt]);
+$r = $http('POST', '/api/proxmox/sync');
+$srv = $r['json']['servers'][0] ?? [];
+$ok(($links()['192.0.2.30'] ?? '') === "777@{$virt}" && $srv['conflicts'] >= 1, '192.0.2.30 stays on the Virtualizor VPS, counted as a conflict');
+$q("UPDATE ip_addresses SET vmid = NULL, vname = NULL, vserver = NULL, virt_server_id = NULL WHERE ip = '192.0.2.30'");
+$q('DELETE FROM virtualizor_servers WHERE id = ?', [$virt]);
+
+// ---------------------------------------------------------------------------------------------
+$step('The worker schedules the sync with the shared interval');
+$q("INSERT INTO tenant_settings (tenant_id, `key`, value) VALUES (?, 'virtualizor_sync_interval', '5') ON DUPLICATE KEY UPDATE value = '5'", [$tid]);
+$q("DELETE FROM tenant_settings WHERE tenant_id = ? AND `key` = 'proxmox_sync_started_at'", [$tid]);
+$before = (string) $q('SELECT last_sync_at FROM virtualizor_servers WHERE id = ?', [$sid])->fetchColumn();
+sleep(1);
+[$code, $out] = $sh('bin/worker.php --once');
+$ok(str_contains($out, "Proxmox sync for tenant {$tid}") && str_contains($out, 'pve-lab=ok(4 guests)'), 'worker --once ran the Proxmox sync: ' . trim(implode(' | ', array_filter(explode("\n", $out), static fn ($l) => str_contains($l, 'Proxmox')))));
+$ok((string) $q('SELECT last_sync_at FROM virtualizor_servers WHERE id = ?', [$sid])->fetchColumn() !== $before, 'last_sync_at moved');
+[$code, $out] = $sh('bin/worker.php --once');
+$ok(!str_contains($out, 'Proxmox sync for tenant'), 'a second tick inside the interval does not sync again');
+$q("INSERT INTO tenant_settings (tenant_id, `key`, value) VALUES (?, 'virtualizor_sync_interval', '0') ON DUPLICATE KEY UPDATE value = '0'", [$tid]);
+
+// ---------------------------------------------------------------------------------------------
+$step('Remove the server: guests deleted, IPs keep their status and lose the link');
+$r = $http('DELETE', "/api/proxmox/servers/{$sid}");
+$ok($r['status'] === 200, 'removed');
+$ok((int) $q('SELECT COUNT(*) FROM virtualizor_vps WHERE server_id = ?', [$sid])->fetchColumn() === 0 && $links() === [], 'no guest record and no link left: ' . json_encode($links()));
+$ok($q("SELECT status FROM ip_addresses WHERE ip = '192.0.2.10'")->fetchColumn() === 'in_use', '192.0.2.10 keeps its status');
+$r = $http('POST', '/api/proxmox/guests/' . 1 . '/power', ['action' => 'start']);
+$ok($r['status'] === 404, "a power action on a removed guest is a 404 ({$r['status']})");
+
+$appended = is_file($guardLog) ? (string) file_get_contents($guardLog, false, null, $guardLogStart) : '';
+$ok(!str_contains($appended, 'TenantScopeError'), 'the guard log has no TenantScopeError');
+$appLog = (string) @file_get_contents("{$tmp}/app.log");
+$ok(!str_contains($appLog, SECRET) && !str_contains($appLog, RO_SECRET), 'the app log never contains a token secret');
+$ok(!preg_match('/PHP (Fatal|Warning|Notice|Deprecated)/', $appLog), 'the app log has no PHP warnings: ' . substr(implode("\n", preg_grep('/PHP (Fatal|Warning|Notice|Deprecated)/', explode("\n", $appLog))), 0, 800));
+
+fwrite(STDOUT, "\n");
+if ($failures) {
+    fwrite(STDOUT, count($failures) . " of {$checks} checks failed.\n");
+    exit(1);
+}
+fwrite(STDOUT, "{$checks} checks, 0 failed.\n");
