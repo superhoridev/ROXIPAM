@@ -14,6 +14,8 @@ const state = document.getElementById('con-state');
 const note = document.getElementById('con-note');
 const noteText = document.getElementById('con-note-text');
 const kbd = document.getElementById('con-kbd');
+const menu = document.getElementById('con-menu');
+const scrim = document.getElementById('con-scrim');
 const path = root.dataset.ws || '';
 let rfb = null;
 let closeInfo = null;
@@ -94,9 +96,26 @@ kbd.addEventListener('keydown', e => {
   }
 });
 
+function setMenu(open) {
+  if (open) root.dataset.menu = 'open'; else delete root.dataset.menu;
+  menu.setAttribute('aria-expanded', open ? 'true' : 'false');
+  scrim.hidden = !open;
+}
+
+menu.addEventListener('click', () => setMenu(root.dataset.menu !== 'open'));
+scrim.addEventListener('click', () => setMenu(false));
+document.addEventListener('click', e => {
+  if (root.dataset.menu === 'open' && !e.target.closest('#con-keys, #con-menu')) setMenu(false);
+});
+document.addEventListener('keydown', e => {
+  if (e.key === 'Escape' && root.dataset.menu === 'open' && e.target !== kbd) { setMenu(false); menu.focus(); }
+});
+window.matchMedia('(max-width: 600px)').addEventListener('change', () => setMenu(false));
+
 root.querySelector('.con-keys').addEventListener('click', e => {
   const b = e.target.closest('[data-key]');
   if (!b) return;
+  setMenu(false);
   const k = b.dataset.key;
   if (k === 'kbd') { kbd.focus(); return; }
   if (k === 'esc') tap(KeyTable.XK_Escape, 'Escape');
