@@ -126,11 +126,29 @@ An IP's page shows the guest it belongs to: server and node, state, resources, t
 Each guest's addresses come from the best source that answers, in this order:
 
 1. **Containers (LXC):** the `ip=` and `ip6=` of every `net0`…`netN` in the container config. A NIC without an address (or bridged to nothing) adds nothing. When a NIC uses DHCP or SLAAC and the container is running, the addresses the container really has are read from its interfaces.
-2. **VMs with the QEMU guest agent:** the addresses the agent reports, from inside the guest. Loopback (`127.0.0.0/8`, `::1`) and link-local (`169.254.0.0/16`, `fe80::/10`) are always skipped.
+2. **VMs with the QEMU guest agent:** the addresses the agent reports, from inside the guest.
 3. **VMs without the agent:** the cloud-init `ipconfig0`…`ipconfigN` (`ip=` / `ip6=`) from the config. DHCP entries carry no address and are skipped.
 4. **Set by hand:** an operator override replaces all of the above for that guest.
 
-The guest row says where its addresses came from (*guest agent*, *container config*, *container interfaces*, *cloud-init*, *set by hand*, or *no agent, static IP or cloud-init* when it found nothing).
+Every address read by 1–3 is then checked against the tenant's **ignored address ranges** (below). The guest row says where its addresses came from (*guest agent*, *container config*, *container interfaces*, *cloud-init*, *set by hand*, *all reported addresses ignored*, or *no agent, static IP or cloud-init* when it found nothing).
+
+### Ignored address ranges
+
+A guest agent reports more than the address you reach the VM on: Docker bridges (`172.17.0.1`, `172.18.0.1`, …), link-local IPv6 (`fe80::…`), unique-local IPv6 (`fdba::…`), and sometimes loopback. **Settings > Ignored Address Ranges** decides which of those ROXIPAM drops. Five built-in classes are on for every tenant, including installs that predate the setting:
+
+| Class | Ranges |
+|---|---|
+| Private IPv4 | `10.0.0.0/8`, `172.16.0.0/12` (this covers Docker's `172.17.0.0/16` … `172.31.0.0/16`), `192.168.0.0/16` |
+| Loopback | `127.0.0.0/8`, `::1/128` |
+| Link-local | `169.254.0.0/16`, `fe80::/10` |
+| Carrier-grade NAT | `100.64.0.0/10` |
+| IPv6 unique-local | `fc00::/7` |
+
+Turn a class off to let its ranges through again, or add your own IPv4 and IPv6 CIDRs in the text box (one per line; blank lines and `#` comments are skipped; anything that is not a CIDR is refused with the line number). **Reset to defaults** turns every class back on and empties the box; that removes the tenant override entirely, so the defaults in the code apply.
+
+An address inside an enabled range is dropped **as it is read** from the guest agent, the LXC config or interfaces, and cloud-init: it is never stored, linked, counted in the **Not in IPAM** stat or the guest's *not in IPAM* count, and never appears in the guests list. A guest whose every reported address is ignored shows one line saying so instead of an empty cell. Nothing else changes: reserved addresses and the stale-link policy are untouched, and an address that was already linked stays linked until the guest stops reporting it or you unlink it (an address hidden by the filter is not treated as a stale link). Discovery keeps the existing links of a guest it could only partly read, as before.
+
+The setting is per tenant and stored as one `ignored_ranges` row in `tenant_settings`; there is no schema change. **Virtualizor's API-declared primary VPS address is never filtered** — only addresses read from guests and interfaces are — so a private-addressed VPS keeps its one real entry.
 
 ### When it finds none
 

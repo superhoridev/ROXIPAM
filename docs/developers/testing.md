@@ -11,6 +11,7 @@ ROXIPAM has no unit-test framework. Its tests are end-to-end checks: each one bu
 | `php tests/tenant-sql-lint.php` | Every SQL statement in the code is tied to the current tenant | PHP, `composer install` | under 1 s |
 | `php tests/sql-injection-lint.php` | No SQL string in the code splices in anything but literals and reviewed parts | PHP | under 1 s |
 | `scripts/check-sql-injection.sh` | No route can be made to run SQL: every input fuzzed with SQL meta-characters | Docker, PHP, `composer install` | about 70 s |
+| `php tests/ignored-ranges.php` | The ignored-address CIDR matcher and the setting's validation (boundaries, `/0`, `/32`, `/128`, IPv4-mapped, hostile input) | PHP, `composer install` | under 1 s |
 | `scripts/check-fresh-install.sh` | A new install starts empty; the first admin creates exactly one tenant and its defaults | Docker, PHP, `composer install` | 7-10 s |
 | `scripts/check-tenancy-migration.sh` | Schema upgrades and downgrades are lossless and repeatable; `schema.sql` matches the migrated schema | same | 22-25 s |
 | `scripts/check-tenancy-migration.sh --scale=live` | The same at production size, with timings | same | about 27 s |
@@ -230,7 +231,7 @@ scripts/check-proxmox.sh
 
 Runs `tests/proxmox-e2e.php` against a throwaway MariaDB, the real app (`php -S`, guard enforcing) and `tests/fake-proxmox.php`, a fake Proxmox VE API over self-signed TLS with a fixture cluster (2 nodes, 3 VMs, 2 containers, a template; a guest with the agent answering, one without, one with cloud-init, a container with a NIC bridged to nothing, an address no subnet owns; a full token, one without `VM.PowerMgmt`/`VM.Console`/`VM.Config.Options`, one with no privileges at all, and the narrower tokens the permission-gap step adds). Like Proxmox, the fake filters instead of refusing: without `VM.Audit` the guest list is empty (HTTP 200), without `Sys.Audit` nodes come without figures, and `/access/permissions` reports the token's privileges.
 
-**What it proves.** Adding a server (a bad secret is a 401 with its message, TLS verification fails on the self-signed certificate with its message, the secret is sealed and never returned), a sync (nodes, guests, every IP source, links, "not in IPAM", nothing visible on the Virtualizor pages), the power and console switches (off on a new server, refused with nothing sent, turned on in the edit form), Test's permission table for each token, power actions and the 403 that names `VM.PowerMgmt`, the console link (a fresh ticket per click, none in the answer, the logs, the audit log or the cache; the fallback without `VM.Console`, without a ticket and on a refused ticket), the Open in Proxmox links, the guest detail (three requests, the cache, each timeframe, the fallback to the last sync), notes and tags (escaping, validation, the digest, auditing, a failed write that stores nothing), an IP override, a 500, a timeout, a cut-off and a non-JSON answer that each fail visibly without changing a row (and are retried once), a 500 on one guest that makes the sync incomplete without removing or orphaning anything, a vanished guest that is removed with its IP orphaned and resolved, an IP held by Virtualizor that is not taken over, permission gaps (a genuinely empty cluster reads as ok with no warning; a token without `VM.Audit` fails as a permission problem naming the privilege and the `pveum` fix, touches no row and keeps every counter; a failing permission check with guests stored is incomplete; missing `Sys.Audit` and guest-agent privileges are warnings; an empty list with `VM.Audit` keeps the stored guests behind the guard; server-row counters count stored rows), the worker scheduling the sync, and removing the server.
+**What it proves.** Adding a server (a bad secret is a 401 with its message, TLS verification fails on the self-signed certificate with its message, the secret is sealed and never returned), a sync (nodes, guests, every IP source, links, "not in IPAM", nothing visible on the Virtualizor pages), the power and console switches (off on a new server, refused with nothing sent, turned on in the edit form), Test's permission table for each token, power actions and the 403 that names `VM.PowerMgmt`, the console link (a fresh ticket per click, none in the answer, the logs, the audit log or the cache; the fallback without `VM.Console`, without a ticket and on a refused ticket), the Open in Proxmox links, the guest detail (three requests, the cache, each timeframe, the fallback to the last sync), notes and tags (escaping, validation, the digest, auditing, a failed write that stores nothing), an IP override, a 500, a timeout, a cut-off and a non-JSON answer that each fail visibly without changing a row (and are retried once), a 500 on one guest that makes the sync incomplete without removing or orphaning anything, a vanished guest that is removed with its IP orphaned and resolved, an IP held by Virtualizor that is not taken over, permission gaps (a genuinely empty cluster reads as ok with no warning; a token without `VM.Audit` fails as a permission problem naming the privilege and the `pveum` fix, touches no row and keeps every counter; a failing permission check with guests stored is incomplete; missing `Sys.Audit` and guest-agent privileges are warnings; an empty list with `VM.Audit` keeps the stored guests behind the guard; server-row counters count stored rows), the worker scheduling the sync, the ignored address ranges (five Docker bridges and three link-local addresses beside one public address dropped at discovery with nothing linked or counted, an all-ignored guest flagged, a class switched off, a custom range, an empty box with every class off bringing everything back, reset to defaults, and hostile values refused with 422 without a 5xx), and removing the server.
 
 **Time.** About 20 seconds. **Success** ends with `N checks, 0 failed.`
 
@@ -273,6 +274,16 @@ ShellCheck is clean on `install.sh` and `scripts/*.sh`. On `bin/provision-domain
 
 Do not run `bash -n` or ShellCheck on `tests/stubs/nmap` and `tests/stubs/ping`: they are PHP scripts.
 
+## Ignored address ranges
+
+```bash
+php tests/ignored-ranges.php
+```
+
+No database, no network. **What it proves:** the CIDR matcher behind **Settings > Ignored Address Ranges** — the first and last address inside every built-in class and its neighbours, `/0`, `/32` and `/128`, mixed-case IPv6, IPv4-mapped addresses never matching across families, custom-range parsing (trimming, `#` comments, blanks, canonical network, duplicates, the count and length caps), every invalid input the API must refuse (a bare address, an impossible prefix, a SQL fragment, markup, a 4 KB string, an unknown class) and that turning every class off with an empty box lets every address through again. The database round trip, the API and the filtered sync are in the Proxmox check below.
+
+**Time.** Under a second. **Success** ends with `N checks, 0 failed.`
+
 ## Hypervisor security check
 
 ```bash
@@ -298,6 +309,7 @@ It needs a free `127.0.0.1:4085` for the Virtualizor stub. **Time.** About 30 se
 | `bin/tenant.php`, `TenantMover` | Tenant split check, tenant isolation suite |
 | `install.sh`, `bin/create-admin.php`, setup pages | Fresh-install check, `bash -n` and ShellCheck |
 | `src/Hypervisor/`, `src/Virtualizor/`, `src/Proxmox/`, their controllers or pages | Hypervisor security check, Proxmox VE end to end, Virtualizor snapshot, tenant isolation suite |
+| `src/Support/IgnoredAddresses.php` or the settings page | `php tests/ignored-ranges.php`, Proxmox VE end to end, tenant isolation suite |
 | Only `public/assets/*.js` | `node --check`, then try the page in a browser |
 | Only docs | Nothing, but check your links |
 

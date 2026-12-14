@@ -10,15 +10,16 @@ namespace App\Proxmox;
  *    running container the addresses /lxc/{vmid}/interfaces reports;
  *  - QEMU with the guest agent: /agent/network-get-interfaces;
  *  - QEMU otherwise: cloud-init `ipconfig0..N` (`ip=`/`ip6=`) from the config.
- * Loopback, link-local and unspecified addresses are never returned. An operator override
- * replaces all of this (Sync applies it).
+ * Loopback, link-local and the other noise a guest reports are dropped by the tenant's ignored
+ * address classes (all on by default), not here: this class only refuses what is not a host address
+ * at all. An operator override replaces all of this (Sync applies it) and is never filtered.
  */
 final class Discovery
 {
     /** Most addresses kept per guest; a guest reporting more makes the sync incomplete. */
     public const MAX_ADDRESSES = 1024;
 
-    public const SOURCES = ['agent', 'lxc-config', 'lxc-interfaces', 'cloud-init', 'override', 'none'];
+    public const SOURCES = ['agent', 'lxc-config', 'lxc-interfaces', 'cloud-init', 'override', 'ignored', 'none'];
 
     /** "name=eth0,bridge=vmbr0,ip=192.0.2.10/24" => [name => eth0, ...]; a bare first item ("virtio=AA:..") stays a key. */
     public static function kv(string $value): array
@@ -35,7 +36,7 @@ final class Discovery
         return $out;
     }
 
-    /** An address without its /prefix, or null when it is not a usable host address. */
+    /** An address without its /prefix, or null when it is not an address at all (invalid, unspecified). */
     public static function usable(string $addr): ?string
     {
         $ip = strtolower(trim(explode('/', trim($addr))[0]));
@@ -44,20 +45,27 @@ final class Discovery
             return null;
         }
         if (filter_var($ip, FILTER_VALIDATE_IP, FILTER_FLAG_IPV4)) {
-            $n = ip2long($ip);
-            if (($n & 0xFF000000) === 0x7F000000 || ($n & 0xFFFF0000) === 0xA9FE0000 || $ip === '0.0.0.0') {
-                return null;
-            }
-            return $ip;
+            return $ip === '0.0.0.0' ? null : $ip;
         }
         $bin = inet_pton($ip);
-        if ($bin === false || $bin === inet_pton('::1') || $bin === inet_pton('::')) {
-            return null;
-        }
-        if ((ord($bin[0]) === 0xFE && (ord($bin[1]) & 0xC0) === 0x80)) {
+        if ($bin === false || $bin === inet_pton('::')) {
             return null;
         }
         return inet_ntop($bin);
+    }
+
+    /** Loopback and link-local: an operator IP override may not declare one, though discovery may report one. */
+    public static function loopbackOrLinkLocal(string $ip): bool
+    {
+        if (filter_var($ip, FILTER_VALIDATE_IP, FILTER_FLAG_IPV4)) {
+            $n = ip2long($ip);
+            return ($n & 0xFF000000) === 0x7F000000 || ($n & 0xFFFF0000) === 0xA9FE0000;
+        }
+        $bin = inet_pton($ip);
+        if ($bin === false) {
+            return true;
+        }
+        return $bin === inet_pton('::1') || (ord($bin[0]) === 0xFE && (ord($bin[1]) & 0xC0) === 0x80);
     }
 
     /** @param list<string> $addrs @return array{ipv4: list<string>, ipv6: list<string>} */
@@ -208,7 +216,8 @@ final class Discovery
             return 'at most 64 addresses per guest';
         }
         foreach ($input as $a) {
-            if (self::usable($a) === null) {
+            $ip = self::usable($a);
+            if ($ip === null || self::loopbackOrLinkLocal($ip)) {
                 return "{$a} is not a usable host address (loopback and link-local are not allowed)";
             }
         }

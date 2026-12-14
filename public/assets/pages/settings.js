@@ -33,6 +33,17 @@
             </div>
           </div></div>
         </div>
+
+        <div class="panel" id="ignored-ranges" style="margin-top:18px"><div class="panel-head"><div class="panel-title"><i class="fa-solid fa-filter-circle-xmark"></i> Ignored Address Ranges</div>
+          <div style="display:flex;gap:8px;align-items:center"><span class="muted" id="ir-state" style="font-size:12px"></span>
+            <button class="btn btn-sm btn-ghost" id="ir-reset"><i class="fa-solid fa-rotate-left"></i> Reset to defaults</button>
+            <button class="btn btn-sm btn-primary" id="ir-save"><i class="fa-solid fa-floppy-disk"></i> Save ranges</button></div></div><div class="panel-body">
+          <p class="muted" style="margin-top:0">An address inside one of these ranges is dropped as soon as it is read from a Proxmox guest: the guest agent, LXC config and interfaces, and cloud-init. Dropped addresses are never shown, linked or counted as "not in IPAM". Virtualizor's API-declared primary address is never filtered.</p>
+          <div id="ir-classes"><div class="loading"><span class="spinner"></span> Loading ranges</div></div>
+          <div class="field" style="margin-top:12px"><label>Custom ranges, one CIDR per line</label>
+            <textarea class="input mono" id="ir-custom" rows="4" placeholder="203.0.113.0/24 or 2001:db8:99::/48"></textarea>
+            <small>IPv4 and IPv6 CIDRs. Blank lines and <code>#</code> comments are skipped; anything that is not a CIDR is refused.</small></div>
+        </div></div>
         <div class="panel" id="notifications" style="margin-top:18px"><div class="panel-head"><div class="panel-title"><i class="fa-solid fa-layer-group"></i> Notification Grouping</div></div><div class="panel-body">
           <p class="muted" style="margin-top:0">Notifications about the same subject are shown as one group on Alerts and in the bell. Every notification is still stored individually.</p>
           <div class="form-row" style="align-items:flex-start">
@@ -57,8 +68,43 @@
           <div id="cp-list"><div class="loading"><span class="spinner"></span> Loading ports</div></div>
         </div></div>`;
       loadPorts();
+      loadIgnored();
+      if (location.hash === '#ignored-ranges') document.getElementById('ignored-ranges').scrollIntoView();
       if (location.hash === '#notifications') document.getElementById('notifications').scrollIntoView();
       document.getElementById('cp-add').onclick = addPort;
+      document.getElementById('ir-save').onclick = saveIgnored;
+      document.getElementById('ir-reset').onclick = resetIgnored;
+    } catch (e) { toast(e.message, 'err'); }
+  }
+
+  async function loadIgnored() {
+    try { renderIgnored(await API.get('/api/settings/ignored-ranges')); } catch (e) { toast(e.message, 'err'); }
+  }
+
+  function renderIgnored(ir) {
+    document.getElementById('ir-classes').innerHTML = (ir.classes || []).map(c => `
+      <div class="field" style="display:flex;gap:12px;align-items:flex-start;margin-bottom:10px">
+        <label class="check-opt" style="flex:0 0 220px;margin:0"><input type="checkbox" data-ir-class="${esc(c.key)}" ${c.enabled ? 'checked' : ''}> ${esc(c.label)}</label>
+        <div class="mono muted" style="font-size:12px;padding-top:2px">${(c.ranges || []).map(r => `<span class="pill-tag">${esc(r)}</span>`).join(' ')}</div>
+      </div>`).join('');
+    document.getElementById('ir-custom').value = (ir.custom || []).join('\n');
+    document.getElementById('ir-state').textContent = ir.default ? 'using the defaults' : 'customized for this tenant';
+  }
+
+  async function saveIgnored() {
+    const classes = {};
+    document.querySelectorAll('[data-ir-class]').forEach(i => { classes[i.dataset.irClass] = i.checked; });
+    try {
+      renderIgnored(await API.put('/api/settings/ignored-ranges', { classes, custom: document.getElementById('ir-custom').value }));
+      toast('Ignored address ranges saved', 'ok');
+    } catch (e) { toast(e.message, 'err'); }
+  }
+
+  async function resetIgnored() {
+    if (!await confirmAction('Reset ignored address ranges?', 'Every built-in class goes back on and the custom ranges are cleared.', 'Reset')) return;
+    try {
+      renderIgnored(await API.del('/api/settings/ignored-ranges'));
+      toast('Ignored address ranges reset to the defaults', 'ok');
     } catch (e) { toast(e.message, 'err'); }
   }
 

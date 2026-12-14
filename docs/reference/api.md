@@ -324,6 +324,9 @@ All need a logged-in user who is not a client (clients get 403). See [Notificati
 |---|---|---|---|---|
 | GET | `/api/settings` | settings:read | The tenant's settings (secrets masked). | |
 | PUT | `/api/settings` | settings:write | Change tenant settings. Unknown keys are ignored. See [Settings](settings.md). | any allowed key |
+| GET | `/api/settings/ignored-ranges` | settings:read | The tenant's ignored address ranges: the five built-in classes with their ranges and state, plus the custom CIDRs. | |
+| PUT | `/api/settings/ignored-ranges` | settings:write | Save the ignored address ranges. Anything that is not a CIDR is refused with `422` and the offending line. | `classes` (object of class to on/off), `custom` (text, one CIDR per line, or a list) |
+| DELETE | `/api/settings/ignored-ranges` | settings:write | Reset to the built-in defaults: every class on, no custom range (the tenant override is removed). | |
 | GET | `/api/users` | users:read | Users of the tenant. | |
 | POST | `/api/users` | users:write | Create a user (password min 6). | `username`, `password`, `role` (`admin`, `operator`, `viewer`, `client`; default `viewer`), `group_id` |
 | PUT | `/api/users/{id}` | users:write | Change role, group or password. Only a super-admin can change a super-admin. | `role`, `group_id`, `password` |

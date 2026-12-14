@@ -654,6 +654,9 @@ $cases = [
 
     'GET /api/settings' => [['GET', '/api/settings', null, 'any']],
     'PUT /api/settings' => [['PUT', '/api/settings', ['alert_subnet_threshold' => '82'], 'any']],
+    'GET /api/settings/ignored-ranges' => [['GET', '/api/settings/ignored-ranges', null, 'any']],
+    'PUT /api/settings/ignored-ranges' => [['PUT', '/api/settings/ignored-ranges', ['classes' => ['private_ipv4' => false], 'custom' => '203.0.113.0/24'], 'any']],
+    'DELETE /api/settings/ignored-ranges' => [['DELETE', '/api/settings/ignored-ranges', null, 'any']],
 
     'GET /api/groups' => [['GET', '/api/groups', null, 'any']],
     'POST /api/groups' => [['POST', '/api/groups', ['name' => 'COLO-01'], 'any']],
@@ -1416,6 +1419,10 @@ for ($i = 0; $i < 200 && !@fsockopen('127.0.0.1', $pvePort); $i++) {
 }
 $ok((bool) @fsockopen('127.0.0.1', $pvePort), "the fake Proxmox API listens on {$pvePort}: " . trim((string) @file_get_contents($serverLog . '.pve')));
 $before = $checksum($tidB);
+// The fixture guest's address is 10.20.30.3, inside the default private IPv4 class: turn that class
+// off for tenant A so this check stays about tenancy rather than about ignored address ranges.
+$q("INSERT INTO tenant_settings (tenant_id, `key`, value) VALUES (?, 'ignored_ranges', ?) ON DUPLICATE KEY UPDATE value = VALUES(value)",
+    [$tidA, '{"classes":{"private_ipv4":false,"loopback":true,"link_local":true,"cgnat":true,"unique_local":true},"custom":[]}']);
 $r = $http('POST', '/api/proxmox/servers', ['name' => 'pve-fake', 'host' => "127.0.0.1:{$pvePort}", 'token_id' => 'roxipam@pve!sync', 'secret' => '11111111-2222-4333-8444-555555555555', 'verify_tls' => false], $identities['admin/session']);
 $ok($r['status'] === 201, "A adds a Proxmox server pointing at the fake API ({$r['status']} " . substr($r['body'], 0, 200) . ')');
 $r = $http('POST', '/api/proxmox/sync', null, $identities['admin/session'], 60);

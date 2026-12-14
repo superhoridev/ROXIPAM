@@ -43,6 +43,26 @@ See [Scan types: RIPE Atlas](scan-types.md#layer-3-ripe-atlas).
 | `ripe_atlas_min_confirm` | `3` | Settings > RIPE Atlas > Min Confirmations | worker | Probes that must get a reply for a full confirmation (+50). |
 | `ripe_atlas_use_for_ambiguous` | `true` | none | nothing | Read into the Atlas settings but never used: ambiguous IPs are always sent to Atlas when Atlas is enabled. |
 
+### Ignored address ranges
+
+Changed on **Settings > Ignored Address Ranges** (`GET`, `PUT` and `DELETE /api/settings/ignored-ranges`, needs `settings` read/write). Dropped from the addresses read from Proxmox guests and interfaces at discovery; either way they are never stored, linked or counted. See [Proxmox VE integration: ignored address ranges](../guides/proxmox.md#ignored-address-ranges).
+
+| Key | Default | Read by | What it does |
+|---|---|---|---|
+| `ignored_ranges` | absent: every built-in class on, no custom range | web, worker | One JSON object `{"classes": {"private_ipv4": true, "loopback": true, "link_local": true, "cgnat": true, "unique_local": true}, "custom": []}`. The ranges behind each class live in `App\Support\IgnoredAddresses`; the row holds only the tenant's override, so existing installs are filtered with no migration. |
+
+The built-in classes and their ranges:
+
+| Class | Ranges |
+|---|---|
+| `private_ipv4` | `10.0.0.0/8`, `172.16.0.0/12`, `192.168.0.0/16` |
+| `loopback` | `127.0.0.0/8`, `::1/128` |
+| `link_local` | `169.254.0.0/16`, `fe80::/10` |
+| `cgnat` | `100.64.0.0/10` |
+| `unique_local` | `fc00::/7` |
+
+`custom` holds up to 64 IPv4 or IPv6 CIDRs, each at most 64 characters (the text box is capped at 2048). `PUT` accepts `classes` as an object of class name to `true`/`false` and `custom` as the text (one CIDR per line, blanks and `#` comments skipped) or as a JSON list; anything that is not a CIDR is refused with `422` and the offending line. `DELETE` removes the override (reset to defaults). A refused save stores nothing. Matching is family-strict, so an IPv4 range never matches an IPv6 address or an IPv4-mapped one (`::ffff:192.0.2.1`).
+
 ### Notification grouping
 
 See [Notifications](../guides/notifications.md).

@@ -4,9 +4,12 @@ declare(strict_types=1);
 
 namespace App\Proxmox;
 
+use App\Support\IgnoredAddresses;
+
 /**
  * Reads one Proxmox VE server (a node or a whole cluster) completely: the nodes, every QEMU VM
- * and LXC container from /cluster/resources, and each guest's addresses (Discovery).
+ * and LXC container from /cluster/resources, and each guest's addresses (Discovery), minus the
+ * tenant's ignored address ranges.
  *
  * status: ok (every guest and its addresses read), partial (the guest list is complete but some
  * guests could not be read, a node is offline, or the PROXMOX_MAX_GUESTS cap was hit), failed
@@ -137,6 +140,7 @@ final class Inventory
         $guests = [];
         $unread = [];
         $agentDenied = null;
+        $ignore = IgnoredAddresses::fromSettings();
         foreach ($raw as $vmid => $g) {
             $guest = self::normalize($g);
             $node = (string) $g['node'];
@@ -159,8 +163,7 @@ final class Inventory
             if (is_string($config['hostname'] ?? null) && $config['hostname'] !== '') {
                 $guest['hostname'] = mb_substr($config['hostname'], 0, 255);
             }
-            $addrs = [];
-            $source = 'none';
+            $candidates = [];
             $complete = true;
             if ($g['type'] === 'lxc') {
                 $lc = Discovery::lxcConfig($config);
@@ -183,6 +186,7 @@ final class Inventory
                         $warnings[] = "guest {$vmid}: interfaces: " . $ifs['error'];
                     }
                 }
+                $candidates[] = [$source, $addrs];
             } else {
                 $qc = Discovery::qemuConfig($config);
                 $guest['mac'] = $qc['mac'];
@@ -201,19 +205,38 @@ final class Inventory
                     $list = $ag['ok'] ? Discovery::agentInterfaces($ag['data']) : null;
                     $found = $list === null ? null : Discovery::split($list);
                     if ($found !== null && ($found['ipv4'] || $found['ipv6'])) {
-                        $addrs = $list;
-                        $source = 'agent';
+                        $candidates[] = ['agent', $list];
                         $complete = true;
                     } elseif (!$ag['ok'] && ($ag['kind'] ?? '') === 'permission') {
                         $agentDenied ??= $ag['error'];
                     }
                 }
-                if ($source === 'none' && $qc['addrs']) {
-                    $addrs = $qc['addrs'];
-                    $source = 'cloud-init';
+                if ($qc['addrs']) {
+                    $candidates[] = ['cloud-init', $qc['addrs']];
                 }
             }
-            $split = Discovery::split($addrs);
+
+            // The first source that still has an address after the tenant's ignored ranges wins.
+            // 'ignored' records that a source answered with addresses and the filter dropped them all.
+            $split = ['ipv4' => [], 'ipv6' => []];
+            $source = 'none';
+            $answered = false;
+            foreach ($candidates as [$candidateSource, $candidateAddrs]) {
+                $found = Discovery::split($candidateAddrs);
+                if (!$found['ipv4'] && !$found['ipv6']) {
+                    continue;
+                }
+                $answered = true;
+                $kept = $ignore->partition($found['ipv4'], $found['ipv6']);
+                if ($kept['ipv4'] || $kept['ipv6']) {
+                    $split = ['ipv4' => $kept['ipv4'], 'ipv6' => $kept['ipv6']];
+                    $source = $candidateSource;
+                    break;
+                }
+            }
+            if ($answered && !$split['ipv4'] && !$split['ipv6']) {
+                $source = 'ignored';
+            }
             if (count($split['ipv4']) + count($split['ipv6']) > Discovery::MAX_ADDRESSES) {
                 $split = ['ipv4' => array_slice($split['ipv4'], 0, Discovery::MAX_ADDRESSES), 'ipv6' => array_slice($split['ipv6'], 0, max(0, Discovery::MAX_ADDRESSES - count($split['ipv4'])))];
                 $complete = false;
@@ -222,8 +245,8 @@ final class Inventory
             }
             $guest['ipv4'] = $split['ipv4'];
             $guest['ipv6'] = $split['ipv6'];
-            $guest['ip_source'] = $split['ipv4'] || $split['ipv6'] ? $source : 'none';
-            $guest['ip_known'] = $guest['ip_source'] !== 'none';
+            $guest['ip_source'] = $split['ipv4'] || $split['ipv6'] ? $source : ($source === 'ignored' ? 'ignored' : 'none');
+            $guest['ip_known'] = $guest['ip_source'] !== 'none' && $guest['ip_source'] !== 'ignored';
             $guest['ip_complete'] = $guest['ip_known'] && $complete;
             $guests[(string) $vmid] = $guest;
         }

@@ -960,7 +960,8 @@ $setVps(['_fault' => 'giant', VKEY => []]);
 $r = $as('POST', '/api/virtualizor/sync');
 $vErr = (string) $q('SELECT last_sync_error FROM virtualizor_servers WHERE id = ?', [$vid])->fetchColumn();
 $ok($r['status'] === 502 && str_contains($vErr, 'larger than'), "a giant Virtualizor answer is refused: {$vErr}");
-$flood = array_map(static fn ($i) => '10.' . intdiv($i, 65536) % 256 . '.' . intdiv($i, 256) % 256 . '.' . $i % 256, range(1, 1500));
+// Public addresses (TEST-NET-2): the tenant's default ignored classes drop private ones at discovery.
+$flood = array_map(static fn ($i) => '198.51.' . (100 + intdiv($i, 256) % 100) . '.' . $i % 256, range(1, 1500));
 $setVps([VKEY => [['vpsid' => 301, 'hostname' => 'vps301.example.com', 'ips' => array_merge(['192.0.2.60'], $flood)]]]);
 $r = $as('POST', '/api/virtualizor/sync');
 $v = $q('SELECT s.last_sync_status, s.last_sync_error, v.ipv4 FROM virtualizor_servers s JOIN virtualizor_vps v ON v.server_id = s.id WHERE s.id = ?', [$vid])->fetch();
