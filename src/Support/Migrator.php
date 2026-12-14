@@ -252,10 +252,10 @@ final class Migrator
      */
     private static function assertV5Reversible(callable $say): void
     {
-        $rows = Database::all(
+        $rows = Tenant::system(static fn (): array => Database::all(
             "SELECT t.slug, COUNT(*) AS n FROM virtualizor_servers s LEFT JOIN tenants t ON t.id = s.tenant_id
              WHERE s.provider <> 'virtualizor' GROUP BY s.tenant_id, t.slug ORDER BY s.tenant_id"
-        );
+        ));
         if ($rows) {
             $say('  Proxmox VE servers are still configured:');
             foreach ($rows as $r) {
