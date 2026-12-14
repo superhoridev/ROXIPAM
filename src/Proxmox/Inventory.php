@@ -28,10 +28,13 @@ use App\Support\IgnoredAddresses;
 final class Inventory
 {
     /**
+     * @param ?IgnoredAddresses $ignore the run's filter; the tenant's setting when omitted, so one
+     *        sync can hand the same snapshot to discovery and to reconciliation.
      * @return array{status: string, error: ?string, guests: array<string, array>, nodes: list<array>, warnings: list<string>, requests: int, templates: int, empty: ?string, empty_error: ?string, problem: ?array}
      */
-    public static function fetch(array $server): array
+    public static function fetch(array $server, ?IgnoredAddresses $ignore = null): array
     {
+        $ignore ??= IgnoredAddresses::fromSettings();
         $requests = 0;
         $call = static function (string $path, ?bool $retry = null) use ($server, &$requests): array {
             $r = Client::request($server, 'GET', $path, [], $retry);
@@ -140,7 +143,6 @@ final class Inventory
         $guests = [];
         $unread = [];
         $agentDenied = null;
-        $ignore = IgnoredAddresses::fromSettings();
         foreach ($raw as $vmid => $g) {
             $guest = self::normalize($g);
             $node = (string) $g['node'];
@@ -246,7 +248,7 @@ final class Inventory
             $guest['ipv4'] = $split['ipv4'];
             $guest['ipv6'] = $split['ipv6'];
             $guest['ip_source'] = $split['ipv4'] || $split['ipv6'] ? $source : ($source === 'ignored' ? 'ignored' : 'none');
-            $guest['ip_known'] = $guest['ip_source'] !== 'none' && $guest['ip_source'] !== 'ignored';
+            $guest['ip_known'] = $guest['ip_source'] !== 'none';
             $guest['ip_complete'] = $guest['ip_known'] && $complete;
             $guests[(string) $vmid] = $guest;
         }

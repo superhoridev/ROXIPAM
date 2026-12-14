@@ -818,6 +818,34 @@ $ok($g103['ipv4'] === '["192.0.2.60"]' && $g103['ipv6'] === '[]' && $g104['ip_so
     'reset to the defaults filters again: one address on 103, 104 ignored, one unowned: ' . $g103['ipv4'] . ' ' . $g104['ip_source'] . ' / ' . ($srv['skipped'] ?? 'null'));
 
 // ---------------------------------------------------------------------------------------------
+$step('Filtered links: a removed guest and a vanished public address still follow the stale policy');
+$q("INSERT INTO subnets (tenant_id, cidr, name) VALUES (?, '10.1.2.0/24', 'DOCKER')", [$tid]);
+$r = $put(['classes' => array_merge($allOn, ['private_ipv4' => false]), 'custom' => '']);
+$r = $http('POST', '/api/proxmox/sync');
+$ok(($links()['10.1.2.3'] ?? '') === "104@{$sid}", 'private IPv4 off: the private address inside a subnet is added and linked');
+$r = $put(['classes' => $allOn, 'custom' => '']);
+$r = $http('POST', '/api/proxmox/sync');
+$ok(($links()['10.1.2.3'] ?? '') === "104@{$sid}", 'private IPv4 back on: the guest still reports it, so the link is kept (not orphaned)');
+$setState(static function (array &$s): void {
+    $s['guests'] = array_values(array_filter($s['guests'], static fn ($g) => (int) $g['vmid'] !== 104));
+});
+$r = $http('POST', '/api/proxmox/sync');
+$srv = $r['json']['servers'][0] ?? [];
+$ok(($links()['10.1.2.3'] ?? '') === "104@{$sid}!orphan" && ($srv['orphaned'] ?? 0) === 1,
+    'a guest that disappears is removed and its link inside an ignored range is orphaned: ' . json_encode(array_intersect_key($srv, array_flip(['status', 'orphaned', 'vps_removed']))));
+$setState(static function (array &$s): void {
+    foreach ($s['guests'] as &$g) {
+        if ((int) $g['vmid'] === 103) {
+            $g['agent'] = [['name' => 'eth0', 'ip-addresses' => [['ip-address' => '10.1.2.9', 'ip-address-type' => 'ipv4', 'prefix' => 24]]]];
+        }
+    }
+});
+$r = $http('POST', '/api/proxmox/sync');
+$srv = $r['json']['servers'][0] ?? [];
+$ok(($links()['192.0.2.60'] ?? '') === "103@{$sid}!orphan" && ($srv['orphaned'] ?? 0) === 1,
+    'a guest that now reports only ignored addresses still orphans its vanished public address: ' . json_encode(array_intersect_key($srv, array_flip(['status', 'orphaned', 'kept']))));
+
+// ---------------------------------------------------------------------------------------------
 $step('Remove the server: guests deleted, IPs keep their status and lose the link');
 $r = $http('DELETE', "/api/proxmox/servers/{$sid}");
 $ok($r['status'] === 200, 'removed');

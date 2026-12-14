@@ -105,7 +105,7 @@ final class Sync
             try {
                 $f = isset($srv['credential_problem'])
                     ? ['status' => 'failed', 'error' => $srv['credential_problem'], 'guests' => [], 'nodes' => [], 'warnings' => [], 'requests' => 0, 'templates' => 0, 'empty' => null, 'empty_error' => null, 'problem' => null]
-                    : Transport::withBudget(Transport::syncBudget(), static fn () => Inventory::fetch($srv));
+                    : Transport::withBudget(Transport::syncBudget(), static fn () => Inventory::fetch($srv, $ignore));
             } catch (\Throwable $e) {
                 error_log("[Proxmox] fetch of server {$sid} failed: " . $e->getMessage());
                 $f = ['status' => 'failed', 'error' => 'unexpected error reading the server (' . get_class($e) . ')', 'guests' => [], 'nodes' => [], 'warnings' => [], 'requests' => 0, 'templates' => 0, 'empty' => null, 'empty_error' => null, 'problem' => null];
@@ -421,12 +421,13 @@ final class Sync
             if (isset($claims[$r['ip']])) {
                 continue;
             }
-            if ($ignore->matches((string) $r['ip'])) {
-                // In an ignored range: discovery no longer reports it, so it is not a stale link.
+            $g = $guests[(string) $r['vmid']] ?? null;
+            if ($g !== null && $g['ip_source'] !== 'override' && $ignore->matches((string) $r['ip'])) {
+                // The guest still exists and the address is hidden by the filter rather than gone.
+                // A removed guest and an operator override stay authoritative.
                 $stat['kept']++;
                 continue;
             }
-            $g = $guests[(string) $r['vmid']] ?? null;
             if ($g !== null && !$g['ip_complete']) {
                 $stat['kept']++;
                 continue;
