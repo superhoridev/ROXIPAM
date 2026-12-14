@@ -144,7 +144,7 @@ final class Migrator
         }
         $say("  schema OK ({$applied} statements applied)");
 
-        foreach ([...self::COLUMNS, ...self::V5_COLUMNS, ...self::V7_COLUMNS, ...self::V8_COLUMNS] as [$table, $column, $definition]) {
+        foreach ([...self::COLUMNS, ...self::V5_COLUMNS, ...self::V7_COLUMNS] as [$table, $column, $definition]) {
             if (!self::columnExists($table, $column)) {
                 Database::exec("ALTER TABLE {$table} ADD COLUMN {$column} {$definition}");
                 $say("  added column {$table}.{$column}");
@@ -176,6 +176,12 @@ final class Migrator
         $default = Tenant::defaultIdOrNull();
         Notifications::backfill($say, $default === null ? null : Tenant::run($default, Notifications::windowHours(...)));
         VirtualizorMigration::apply($say, $default);
+        foreach (self::V8_COLUMNS as [$table, $column, $definition]) {
+            if (!self::columnExists($table, $column)) {
+                Database::exec("ALTER TABLE {$table} ADD COLUMN {$column} {$definition}");
+                $say("  added column {$table}.{$column}");
+            }
+        }
 
         if (!$seed) {
             $say('✓ Schema ready (seeding skipped).');
