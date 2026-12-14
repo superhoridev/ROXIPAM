@@ -33,7 +33,7 @@ async function inspect(label) {
     xss: window.__xss,
     injected: document.querySelectorAll('img[src="x"], svg[onload], [onerror]').length,
     scripts: [...document.scripts].filter(s => s.textContent.includes('__xss')).length,
-    text: document.body.innerText,
+    text: document.body.innerText + '\n' + [...document.querySelectorAll('textarea, input')].map(e => e.value).join('\n'),
   }));
   ok(r.xss === undefined, `${label}: no injected script ran (window.__xss = ${r.xss})`);
   ok(r.injected === 0, `${label}: no injected element in the DOM (${r.injected})`);
@@ -48,16 +48,48 @@ const visit = async (path, label, expect) => {
   for (const e of expect) ok(text.includes(e), `${label}: shows the hostile value as text: ${e}`);
 };
 
+const openLinks = async (label, provider, kinds) => {
+  const links = await page.$$eval('a[data-open-provider]', as => as.map(a => ({ kind: a.dataset.openProvider, href: a.getAttribute('href'), rel: a.rel, target: a.target, text: (a.textContent + ' ' + (a.title || '')).trim() })));
+  for (const kind of kinds) ok(links.some(l => l.kind === kind), `${label}: has an Open in ${provider} link on a ${kind} row (found: ${links.map(l => l.kind).join(",")})`);
+  ok(links.length > 0 && links.every(l => /^https:\/\//.test(l.href) && /noopener/.test(l.rel) && /noreferrer/.test(l.rel) && l.target === '_blank'),
+    `${label}: every Open in ${provider} link is https, a new tab, noopener noreferrer`);
+  ok(links.every(l => !/ticket|PVEVNC|PVEAuthCookie|apikey|adminapikey/i.test(l.href)), `${label}: no Open in ${provider} link carries a ticket or credential`);
+  ok(links.every(l => l.text.includes(`Open in ${provider}`)), `${label}: each link says Open in ${provider}`);
+};
+
 console.log('== Render check: hypervisor strings in Chromium');
 await visit('/proxmox', 'Proxmox page', ['web<img src=x onerror=', 'pve9<img src=x onerror=']);
+await openLinks('Proxmox page', 'Proxmox', ['server', 'guest']);
 for (const id of state.guest_ids) {
   await page.evaluate(gid => window.pveIps && window.pveIps(gid), id);
   await inspect(`Proxmox IP editor of guest record ${id}`);
   await page.evaluate(() => window.Modal && window.Modal.close());
 }
+for (const [provider, id] of state.details || []) {
+  await page.goto(state.base + '/' + provider, { waitUntil: 'networkidle' });
+  await page.evaluate(([p, gid]) => window.GuestPanel && window.GuestPanel.open(p, gid), [provider, id]);
+  await page.waitForSelector('.gd-drawer .gd-body', { timeout: 15000 }).catch(() => {});
+  await page.waitForTimeout(300);
+  const box = await page.$('.gd-drawer svg');
+  if (box) { const b = await box.boundingBox(); if (b) await page.mouse.move(b.x + b.width / 2, b.y + b.height / 2); }
+  const text = await inspect(`Guest detail drawer, ${provider} record ${id}`);
+  ok(/Usage over time/.test(text), `Guest detail drawer, ${provider} record ${id}: rendered`);
+  const out = await page.$$eval('.gd-drawer a[data-open-provider="guest"]', as => as.map(a => ({ href: a.getAttribute('href'), rel: a.rel })));
+  ok(out.length === 1 && /^https:\/\//.test(out[0].href) && /noopener/.test(out[0].rel), `Guest detail drawer, ${provider} record ${id}: one Open in link, https and noopener`);
+  if (provider === 'proxmox' && id === state.details[0][1]) {
+    ok(text.includes('note <img src=x onerror=') && text.includes("it's <script>"), 'Proxmox drawer: the hostile description shows as text');
+    ok(text.includes('web<img src=x onerror='), 'Proxmox drawer: the hostile guest name shows as text');
+  }
+  if (provider === 'virtualizor' && id === state.details[2][1]) {
+    ok(text.includes('Rack 4 <img src=x onerror=') && text.includes(`it's "quoted"`), 'Virtualizor drawer: the hostile note shows as text');
+  }
+  await page.evaluate(() => window.GuestPanel.close());
+}
 await visit('/virtualizor', 'Virtualizor page', ['host<img src=x onerror=']);
+await openLinks('Virtualizor page', 'Virtualizor', ['server', 'guest']);
 await page.evaluate(() => document.querySelectorAll('.tab, [data-tab]').forEach(t => t.click()));
 await inspect('Virtualizor page, every tab');
+await openLinks('Virtualizor page, every tab', 'Virtualizor', ['server']);
 await visit(`/ip/detail?id=${state.ip_id}`, 'IP detail (Virtualizor VPS)', ['<img src=x onerror=']);
 await visit(`/ip/detail?id=${state.pve_ip_id}`, 'IP detail (Proxmox guest)', ['web<img src=x onerror=']);
 await visit('/audit', 'Audit log', []);

@@ -1,6 +1,6 @@
 # Proxmox VE integration
 
-Connect ROXIPAM to your [Proxmox VE](https://www.proxmox.com/en/products/proxmox-virtual-environment/overview) nodes or clusters so every VM and container address is filed automatically, with its guest, node and state, and so you can start, stop and reboot guests from ROXIPAM. Optional: skip this page if you do not run Proxmox VE.
+Connect ROXIPAM to your [Proxmox VE](https://www.proxmox.com/en/products/proxmox-virtual-environment/overview) nodes or clusters so every VM and container address is filed automatically, with its guest, node and state. Each guest also gets a detail panel with live usage and a usage chart, notes and tags, and, where an admin turns them on for that server, power buttons and a console. Optional: skip this page if you do not run Proxmox VE.
 
 ![The Proxmox VE page](../assets/proxmox/guests.png)
 
@@ -20,52 +20,63 @@ Connect ROXIPAM to your [Proxmox VE](https://www.proxmox.com/en/products/proxmox
   ![The Orphaned filter: a removed container's address with Free and Unlink](../assets/proxmox/orphans.png)
 
 - **Reserved addresses are never changed** by sync: not their status, link or hostname. An address that is linked to a Virtualizor VPS is not taken over either; it is counted as a conflict.
-- **Power actions:** **Start**, **Shut down** (clean, through ACPI or the container's init), **Reboot** and **Stop** (immediate power off) for VMs and containers, from the guest's row.
-- **Console:** opens the guest's noVNC (VM) or xterm.js (container) console in the Proxmox web UI. If the token is not allowed to open a console, ROXIPAM opens the guest's page in the Proxmox web UI instead and says why. Either way you sign in to Proxmox in that tab as usual; ROXIPAM never hands its token to the browser.
+- **Guest detail:** click a guest's name (or the chart button on its row) to open its panel: state, uptime and node, CPU, memory and disk use, network rate and totals, a chart of the last hour, day or week, its addresses, notes and tags. See [Guest detail](#guest-detail).
+- **Power actions:** **Start**, **Shut down** (clean, through ACPI or the container's init), **Reboot** and **Stop** (immediate power off) for VMs and containers, from the guest's panel. **Off on every new server** until an admin turns them on in the server's settings. See [Power and console switches](#power-and-console-switches).
+- **Console:** opens the guest's noVNC (VM) or xterm.js (container) console in the Proxmox web UI. Off on every new server, like power. It connects straight into the guest when the browser is signed in to Proxmox; otherwise sign in once with **Open in Proxmox**. If the token is not allowed to open a console, ROXIPAM opens the guest's page instead and says why. ROXIPAM never hands its token or a console ticket to the browser. See [Console](#console).
+- **Open in Proxmox:** on every server row, guest row and guest panel, opening the server's web UI or the guest's page there. They land on Proxmox's sign-in page unless you are already signed in.
+- **Notes and tags:** the guest's Proxmox description (its notes) and tags, read and written from the guest's panel. They are saved to Proxmox, so they show in the Proxmox web UI too.
+- **Nothing destructive:** ROXIPAM cannot delete a guest, touch its disks or volumes, take or roll back snapshots, back up or restore, reinstall, or change ISOs or storage. Its API client refuses any such request before it is sent, whatever the token would allow.
 - **Scheduled sync:** the worker syncs every **Scheduled sync** minutes, the same interval and stale policy as Virtualizor (15 minutes by default, `0` = off). Each server's last sync time, result (OK / Incomplete / Failing) and error are shown. A notification fires when a server starts failing and once more when it recovers.
 - **Per tenant:** a Proxmox server belongs to the [tenant](tenants.md) that added it. Its guests and links are invisible to every other tenant.
 
 ## What you need on the Proxmox side
 
-ROXIPAM signs in with an **API token**, never with a password. Create a dedicated user, a role with only what ROXIPAM needs, and a token. Run this on any node as root (or do the same under **Datacenter → Permissions** in the web UI):
+ROXIPAM signs in with an **API token**, never with a password. Create a dedicated user, a role with only what ROXIPAM needs, and a token.
+
+### Required privileges
+
+This table is the authoritative list. ROXIPAM's own error messages name the missing privilege and point here.
+
+| Capability in ROXIPAM | Privilege | Path | Without it |
+|---|---|---|---|
+| Guest list and stats (sync, guest detail, chart) | `VM.Audit` | `/vms` (or `/`) | Proxmox hides every guest the token cannot audit: the guest list is empty, and **Test** shows 0 guests |
+| Node figures (CPU, memory, uptime of each node) | `Sys.Audit` | `/nodes` (or `/`) | Nodes are listed without figures; the server row warns |
+| Storage figures | `Datastore.Audit` | `/storage` (or `/`) | Nothing today: this release reads no storage figures, the privilege keeps the role ready for them |
+| Power buttons (start, shut down, reboot, stop) | `VM.PowerMgmt` | `/vms` (or `/`) | A power action fails with a 403 naming `VM.PowerMgmt` |
+| Console | `VM.Console` | `/vms` (or `/`) | The guest's page in the Proxmox UI opens instead, with the reason |
+| Notes and tags (editing) | `VM.Config.Options` | `/vms` (or `/`) | Notes and tags are shown but read-only; a save fails with a 403 naming `VM.Config.Options` |
+
+Proxmox has **no notes-only privilege**. `VM.Config.Options` is the privilege for the description and tags, and Proxmox also lets it change a guest's other general options (name, start at boot, boot order, protection and the like). ROXIPAM only ever sends `description`, `tags` and the config digest: its client refuses any other config key before it is sent. If your policy refuses config writes to an outside tool, leave `VM.Config.Options` out: notes and tags then stay read-only in ROXIPAM.
+
+**Never grant** ROXIPAM's role any of: `VM.Allocate`, `VM.Config.Disk`, `VM.Config.CPU`, `VM.Config.Memory`, `VM.Config.Network`, `VM.Config.HWType`, `VM.Snapshot`, `VM.Snapshot.Rollback`, `VM.Backup`, `VM.Migrate`, `VM.Monitor`, `Datastore.Allocate`, `Datastore.AllocateSpace`, `Datastore.AllocateTemplate`, `Datastore.Configure`, `Sys.PowerMgmt`, `Sys.Modify`. ROXIPAM uses none of them, and each one widens what a leaked token could do. Do not use the built-in **PVEVMUser** or **PVEVMAdmin** roles for it: both include backup or configuration rights from that list.
+
+Run this on any node as root (or do the same under **Datacenter → Permissions** in the web UI):
 
 ```bash
-# 1. A user that cannot log in with a password (realm pve, no password set)
-pveum user add roxipam@pve --comment "ROXIPAM IPAM sync"
+# 1. The role, with exactly the privileges in the table
+pveum role add ROXIPAM -privs "VM.Audit Sys.Audit Datastore.Audit VM.PowerMgmt VM.Console VM.Config.Options"
 
-# 2. A role with the read-only privileges sync needs
-#    Proxmox VE 9:
-pveum role add ROXIPAM -privs "VM.Audit Sys.Audit VM.GuestAgent.Audit"
-#    Proxmox VE 8 (no VM.GuestAgent.* privileges yet; VM.Monitor covers the guest agent):
-pveum role add ROXIPAM -privs "VM.Audit Sys.Audit VM.Monitor"
+# 2. A user that cannot log in with a password (realm pve, no password set)
+pveum user add roxipam@pve --comment "ROXIPAM IPAM"
 
-# 3. Optional: power actions and the console link
-pveum role modify ROXIPAM -append 1 -privs "VM.PowerMgmt VM.Console"
+# 3. A privilege-separated token (the Proxmox default): it gets only what is granted to it
+pveum user token add roxipam@pve ipam --privsep 1
 
-# 4. Give the user the role on the whole cluster
-pveum acl modify / -user roxipam@pve -role ROXIPAM
-
-# 5. A token that carries exactly the user's privileges
-pveum user token add roxipam@pve sync --privsep 0
+# 4. Grant the role on / with propagation, to the token and to its user
+#    (a privilege-separated token can never have more than its user)
+pveum acl modify / -token 'roxipam@pve!ipam' -role ROXIPAM -propagate 1
+pveum acl modify / -user roxipam@pve -role ROXIPAM -propagate 1
 ```
 
-The last command prints the token ID (`roxipam@pve!sync`) and its secret (a UUID) **once**. Copy both.
+The token command prints the token ID (`roxipam@pve!ipam`) and its secret (a UUID) **once**. Copy both. An existing user and token work the same way: grant the role to that token (and its user) on `/` with **Propagate** on.
 
-What each privilege is for:
+**Read-only install** (stats, sync and notes shown, no power, no console, no edits): create the role with only `VM.Audit Sys.Audit Datastore.Audit`, and leave the server's power and console switches off.
 
-| Privilege | Needed for | Without it |
-|---|---|---|
-| `VM.Audit` | Listing guests, reading their config, LXC interfaces | Guests are not listed (Proxmox only lists what the token may audit) |
-| `Sys.Audit` | The node list and node state | No nodes shown; a warning on the server row |
-| `VM.GuestAgent.Audit` (PVE 9) / `VM.Monitor` (PVE 8) | Addresses from the QEMU guest agent | VMs fall back to cloud-init; a warning names the privilege |
-| `VM.PowerMgmt` | Start, shut down, reboot, stop | The action fails with a 403 naming `VM.PowerMgmt` |
-| `VM.Console` | The console link | The guest's page opens instead |
-
-You can use the built-in **PVEAuditor** role instead of the custom read-only role: it has `VM.Audit` and `Sys.Audit`, which is enough for sync with LXC config and cloud-init addresses. Guest agent addresses need the guest agent privilege on top, and power actions need **PVEVMUser** (or `VM.PowerMgmt` in a custom role).
+**Guest-agent addresses** are optional and outside the set above: on Proxmox VE 9, adding `VM.GuestAgent.Audit` to the role lets the sync read the addresses a VM's QEMU guest agent reports. Without it, VMs fall back to cloud-init and a warning names the privilege. (On Proxmox VE 8 the agent needs `VM.Monitor`, which is on the never-grant list above; use cloud-init, static container addresses or IP overrides there instead.)
 
 To sync only part of a cluster, grant the role on a pool (`/pool/<name>`) or on single guests (`/vms/<vmid>`) instead of `/`. ROXIPAM sees exactly what the token may see. If you later narrow it, the guests that drop out of view count as gone and their addresses are flagged orphaned.
 
-If you prefer a privilege-separated token (`--privsep 1`, the Proxmox default), the token gets nothing by itself: grant the role to the token as well (`pveum acl modify / -token 'roxipam@pve!sync' -role ROXIPAM`). A privilege-separated token can never have more than its user.
+**Check what a token holds:** **Test** on the server's row reads the token's effective permissions (`/access/permissions`) and lists each privilege of the table as held or missing, with what to grant. On the node, `pveum user token permissions roxipam@pve ipam` shows the same.
 
 ## Adding it in ROXIPAM
 
@@ -77,7 +88,9 @@ Needs `DEPLOY_SECRET_KEY` in `.env` (it encrypts the token). On the **Proxmox VE
 - **Token secret:** the UUID from `pveum user token add`.
 - **Verify the TLS certificate:** off by default, because Proxmox VE ships a self-signed certificate. Turn it on when the API has a certificate this ROXIPAM server trusts (Proxmox's ACME integration under **Datacenter → ACME**, or a certificate from your own CA with `PROXMOX_CA_FILE` pointing at it, see [Configuration](../reference/configuration.md#proxmox-ve)).
 
-Press **Test**: it shows the Proxmox VE version and how many guests and nodes the token sees, or the exact error. Then **Add**, and **Sync All**.
+Press **Test**: it shows the Proxmox VE version, how many guests and nodes the token sees and which [required privileges](#required-privileges) it holds, or the exact error. Then **Add**, and **Sync All**.
+
+Power controls and console access start **off** on a new server. To use them, edit the server after adding it: see [Power and console switches](#power-and-console-switches).
 
 ![Adding a server](../assets/proxmox/add-server.png)
 
@@ -93,6 +106,14 @@ Servers can be edited, tested and removed on the same page. Changing the host or
 | `/nodes/{node}/qemu/{vmid}/agent/network-get-interfaces` | addresses of running VMs with the guest agent |
 | `/nodes/{node}/lxc/{vmid}/interfaces` | addresses of running DHCP containers |
 | `/nodes/{node}/qemu/{vmid}/status/current` | whether a running VM is paused (shown as suspended) |
+
+The guest detail panel reads, on demand and for one guest only:
+
+| From Proxmox | Shown as |
+|---|---|
+| `/nodes/{node}/{qemu,lxc}/{vmid}/status/current` | state, uptime, CPU %, memory, disk, network totals |
+| `/nodes/{node}/{qemu,lxc}/{vmid}/rrddata?timeframe=hour\|day\|week` | the usage chart (CPU, memory, network rate) and the current network rate |
+| `/nodes/{node}/{qemu,lxc}/{vmid}/config` | notes (the description) and tags |
 
 A hibernated VM (suspended to disk) is shown as suspended too.
 
@@ -138,31 +159,80 @@ qm set <vmid> --ipconfig0 ip=192.0.2.20/24,gw=192.0.2.1
 
 Or set the addresses by hand: the pencil button on the guest's row opens **IPs of …**, one address per line. The override is used from the next sync on, also for VMs that are stopped. **Use discovery** removes it. Saving an empty list declares that the guest has no addresses, so its old links are reconciled.
 
+## Guest detail
+
+Click a guest's name on the Proxmox VE page (or the chart button at the end of its row). The panel shows:
+
+- **State, uptime and node**, and whether the figures are live, served from the cache (with their age), or from the last sync because the live read failed.
+- **CPU** (percent of its vCPUs), **memory** and **disk** used against their size, **network** in and out: the current rate and the totals since the guest started.
+- **Usage over time:** CPU, memory or network for the last hour, day or week, from Proxmox's own history (`rrddata`). Hover to read a point.
+- **Addresses**, linked to their IP pages, then **power**, **console**, **tags** and **notes**.
+
+When a figure is missing the panel says why instead of showing a zero, for example:
+
+- *Proxmox does not see how full a VM's disks are*: Proxmox reports 0 disk use for QEMU VMs. Only the allocated size is known; check inside the guest. Containers report their real use.
+- *No live figures: The API token … lacks the VM.Audit privilege …*: the token cannot read this guest. The panel shows the last synced figures, marked as such, and names the privilege and where to grant it.
+- *The guest is stopped*: no CPU, memory or network use.
+
+The panel never polls the whole fleet. Each open reads one guest, with at most three requests, and the answer is cached for 20 seconds (`HYPERVISOR_STATS_CACHE`, 5 to 300): reopening it, or several people looking at the same guest, sends nothing more in that time. Each user can make 30 reads that reach Proxmox per minute; past that the panel answers from the cache or asks to wait.
+
+## Power and console switches
+
+Each server has two switches in its settings (**Edit** on the server's row, **Guest controls on this server**):
+
+- **Power controls:** start, shut down, reboot and stop.
+- **Console access.**
+
+**Both are off on every newly added server.** An admin turns each one on for the servers where it is wanted. While a switch is off, the guest panel shows the control as locked with the reason, and the API refuses the action with a 403 before anything is sent to Proxmox. Stats, notes and tags have no switch: they are always available to users with the permission. The server row shows the state of both switches. Turning one on or off is written to the audit log.
+
+Upgrading to this release turns both switches **off** on existing servers too, including servers where power and console were available before: turn them on again where you want them.
+
 ## Power actions
 
-On a guest's row (users with `proxmox` **execute**, admins by default):
+From a guest's panel (users with `proxmox` **execute**, admins by default, on a server whose power switch is on):
 
 | Button | Proxmox call | What happens |
 |---|---|---|
 | Start | `status/start` | Starts the guest. |
-| Shut down | `status/shutdown` | Asks the guest OS to shut down (ACPI for VMs, init for containers). |
-| Reboot | `status/reboot` | Asks the guest OS to reboot. |
+| Shut down | `status/shutdown` | Asks the guest OS to shut down (ACPI for VMs, init for containers). Asks for confirmation. |
+| Reboot | `status/reboot` | Asks the guest OS to reboot. Asks for confirmation. |
 | Stop | `status/stop` | Powers the guest off immediately, like pulling the plug. Asks for confirmation. |
 
-Proxmox runs each action as a task; ROXIPAM shows the new state as soon as Proxmox reports it. Every action is written to the audit log with who did it.
+Proxmox runs each action as a task; ROXIPAM records the new state only after Proxmox accepted the action and reported the state, so a failed action changes nothing in ROXIPAM. Every attempt, successful or not, is written to the audit log with the user, guest, server, node and outcome.
+
+## Console
+
+**Open console** on a guest's panel (users with `proxmox` **execute**, on a server whose console switch is on) mints a fresh console ticket (`vncproxy` for a VM, `termproxy` for a container) on every click, to check the token may open a console, then opens Proxmox's own noVNC (VM) or xterm.js (container) viewer for that guest in a new tab, without a link back to ROXIPAM (`noopener`).
+
+**When this browser is signed in to Proxmox, the viewer connects straight into the guest's console.** When it is not, the viewer reports that it is not authenticated: press **Open in Proxmox**, sign in once with your own Proxmox account (the session lasts two hours), and the console then opens directly.
+
+Why ROXIPAM cannot sign you in itself: Proxmox's viewer always mints its own ticket through the browser's Proxmox session and ignores one put in its address, and the console's websocket (`vncwebsocket`) only accepts a browser that holds a Proxmox session cookie. An API token cannot create that web session, and ROXIPAM never holds your Proxmox password. So the ticket ROXIPAM mints is used only for the permission check, then dropped: it is never stored, logged, written to the audit log or sent to the browser. Every click is audited (user, guest, server, whether a console was offered). The address is built from the server's host and port and checked against the same [egress policy](#security-notes) as every API call before it is handed out. If the token may not open a console, the guest's page in the Proxmox UI opens instead, with the reason.
+
+## Open in Proxmox
+
+Each server row has **Open in Proxmox** (`https://<host>:<port>/`, the server's web UI), and each guest row and guest panel one that deep-links the guest's page (`#v1:0:=qemu%2F<vmid>…`, or `lxc%2F<vmid>` for a container). Both open in a new tab with `noopener`, and both **land on Proxmox's sign-in page** unless the browser already has a Proxmox session: an API token cannot mint a web session, so ROXIPAM opens the right page and stops there. The links carry no token or ticket, and are not shown for a server whose host fails the [egress policy](#security-notes).
+
+## Notes and tags
+
+On a guest's panel (users with `proxmox` **write**):
+
+- **Notes** are the guest's Proxmox description, up to 8 KiB of text (Proxmox's own limit). A longer description written in Proxmox is shown cut at 8 KiB and marked. Clearing the notes removes the description.
+- **Tags** are the guest's Proxmox tags: up to 16, each up to 32 characters, starting with a letter, digit or underscore and made of letters, digits and `_ - + .` (Proxmox's own rule). Duplicates (ignoring case) are dropped. They also show on the guest's row and in the filter.
+
+Both are written to Proxmox (`PUT …/config` with the description or tags, and the config digest so a change made in Proxmox meanwhile is not overwritten), and need `VM.Config.Options`. ROXIPAM's copy changes only after Proxmox accepted the change. Every write is audited (for notes, the size, not the text).
 
 ## Security notes
 
 - **The token is stored encrypted**, with XChaCha20-Poly1305 under `DEPLOY_SECRET_KEY`, bound to the server row and its host, so a copied database value does not open for another server or host. It is never shown again, never returned by the API and never written to a log, an error or the audit log. The token ID is stored in clear (it is not a secret) and shown on the server row.
-- **Least privilege:** the role above can read and, if you add the optional privileges, power guests on and off and open consoles. It cannot create, delete, migrate or reconfigure guests, touch storage, users or the host.
+- **Least privilege:** the role above can read, power guests on and off, open consoles and change a guest's general options (ROXIPAM uses that only for notes and tags). It cannot create, delete, migrate, snapshot or back up guests, touch their disks, CPU, memory or network, storage, users or the host. ROXIPAM's client also refuses every request outside start, shut down, reboot, stop, a console ticket and a description or tags change, so even a broader token would not be used for more.
 - **Why not a root token:** a token of `root@pam`, or any token without privilege separation of a user with **Administrator**, can do everything on the cluster: delete VMs, change the firewall, run commands on the nodes. Anyone who got hold of ROXIPAM's database and `.env` would own the cluster. A dedicated user with a small role limits what a leak can do, and you can revoke it with `pveum user token remove roxipam@pve sync` without touching anything else.
 - **TLS:** with verification off, a machine that can intercept the traffic between ROXIPAM and Proxmox could read the token. Keep the API on a management network or VPN, or give Proxmox a trusted certificate and turn verification on.
-- **Console:** the console link opens the Proxmox web UI, where you sign in with your own Proxmox account. ROXIPAM's token is never passed to the browser.
+- **Console:** the console link opens the Proxmox web UI, where you sign in with your own Proxmox account. ROXIPAM's token and the console ticket are never passed to the browser. Console access is off per server until an admin turns it on.
 - **Scope the token to a pool** when ROXIPAM should only see some guests: grant the role on the pool instead of `/` (`pveum acl modify /pool/roxipam --tokens 'roxipam@pve!sync' --roles ROXIPAM`, plus `Sys.Audit` on `/nodes` if you want the node list). The sync then reads, links and powers only the guests in that pool. Never use a token of `root@pam`.
 - **Guest-agent addresses come from inside the guest.** Whoever has root in a VM decides what its agent reports. If guests belong to people you do not trust, leave the guest-agent privilege out of the role and use cloud-init, static container addresses or an IP override instead.
 - **What ROXIPAM will connect to:** only HTTPS, with no redirects. It never connects to loopback, link-local or cloud metadata addresses, multicast or reserved ranges, so a server cannot be pointed at `169.254.169.254`. Private networks are allowed. To restrict further, set `HYPERVISOR_ALLOWED_NETWORKS` and `HYPERVISOR_ALLOWED_PORTS` ([Configuration](../reference/configuration.md#hypervisor-integrations)). Answers larger than 16 MiB are refused, and one server's sync stops after 10 minutes.
 - **What to open on the Proxmox side:** only port 8006 (or your proxy's port), and only from the ROXIPAM server's address. ROXIPAM needs nothing else on the nodes.
-- **Limits:** one power action per guest every 10 seconds, 20 power or console actions per user per minute, and 20 connection tests per user per 5 minutes. A server whose scheduled syncs keep failing is retried less and less often (up to every 6 hours) until it answers again. A manual **Sync** always tries.
+- **Limits:** one power action per guest every 10 seconds, 20 power, console, note or tag actions per user per minute, 30 guest detail reads that reach Proxmox per user per minute (answers from the 20-second cache are free), and 20 connection tests per user per 5 minutes. A server whose scheduled syncs keep failing is retried less and less often (up to every 6 hours) until it answers again. A manual **Sync** always tries.
 
 The full threat model, and what was and was not tested, is in [Hypervisor security](../developers/hypervisor-security.md).
 
@@ -178,10 +248,13 @@ Every call has a timeout (`PROXMOX_TIMEOUT`, 15 seconds) and a read is retried o
 | What you see | Why | Fix |
 |---|---|---|
 | `Proxmox rejected the API token (HTTP 401 …)` | Wrong token ID or secret, or the token or user was removed or expired. | Check the ID is `user@realm!tokenid` and paste the secret again. `pveum user token list roxipam@pve` shows the tokens. |
-| `The API token … lacks the VM.PowerMgmt privilege on /vms/101 (HTTP 403)` | The token is not allowed to do that. The message names the privilege and the path. | `pveum role modify ROXIPAM -append 1 -privs "VM.PowerMgmt"`, or grant it under **Datacenter → Permissions → Add → API Token Permission**. With a privilege-separated token the user needs it too. |
-| A 403 naming `Sys.Audit` | The node list is not allowed. | Add `Sys.Audit` to the role. Sync still works without nodes. |
+| `The API token … lacks the VM.PowerMgmt privilege on /vms/101 (HTTP 403)` | The token is not allowed to do that. The message names the privilege and the path. | Add the privilege to the role from [Required privileges](#required-privileges) (`pveum role modify ROXIPAM -append 1 -privs "VM.PowerMgmt"`), or grant it under **Datacenter → Permissions → Add → API Token Permission**. With a privilege-separated token the user needs it too. |
+| `Power controls are turned off for this server` / `Console access is turned off for this server` | The server's switch is off (the default for every server). | An admin edits the server and turns on **Power controls** or **Console access**. |
+| The server row warns *node CPU, memory and uptime are hidden* | The token has no `Sys.Audit`: Proxmox lists the nodes without figures. | Add `Sys.Audit`. Sync still works without node figures. |
+| The server row warns *Proxmox reported no guests* | Either the cluster has no guests, or the token has no `VM.Audit` and Proxmox hides them all. | Press **Test**: it lists the privileges the token holds and misses. |
+| Notes and tags are read-only, *lacks the VM.Config.Options privilege* | Editing needs `VM.Config.Options`. | Add it to the role, or keep notes read-only on purpose (see [Required privileges](#required-privileges)). |
 | A warning naming `VM.GuestAgent.Audit` or `VM.Monitor` | Guest agent addresses are not allowed. | Add the privilege for your Proxmox version (see the table above). |
-| `Test` shows 0 guests | The token sees no guest: no `VM.Audit` on `/` (or the pool). | Check `pveum user token permissions roxipam@pve sync`. |
+| `Test` shows 0 guests | The token sees no guest: no `VM.Audit` on `/` (or the pool). | Test's permission table shows it as missing; `pveum user token permissions roxipam@pve ipam` on the node too. |
 | `TLS certificate check failed … self-signed certificate` | Verification is on and Proxmox uses its self-signed certificate. | Turn off **Verify the TLS certificate**, or install a trusted certificate. |
 | `Cannot connect to 192.0.2.10:8006` / `No answer from … within 15s` | Port 8006 blocked by a firewall, wrong host or port, or `pveproxy` not running. | From the ROXIPAM server: `curl -k https://192.0.2.10:8006/api2/json/version` should answer `401`. On the node: `systemctl status pveproxy`. |
 | `… is not Proxmox API JSON` | Something other than the Proxmox API answered on that port (a reverse proxy login page, another service). | Point the host at the node itself, or check the proxy. |
@@ -190,11 +263,12 @@ Every call has a timeout (`PROXMOX_TIMEOUT`, 15 seconds) and a read is retried o
 
 ## Permissions
 
-`proxmox` **read** shows the page and an IP's guest panel; **write** adds, edits and removes servers, sets IP overrides, changes the sync settings and resolves orphans; **execute** runs Test, Sync, power actions and the console link. Admins have all three; other roles have none by default ([Users, roles and ACL](users-roles-acl.md)).
+`proxmox` **read** shows the page, the guest detail panel and an IP's guest panel; **write** adds, edits and removes servers (including their power and console switches), sets IP overrides, edits notes and tags, changes the sync settings and resolves orphans; **execute** runs Test, Sync, power actions and the console link, on servers whose switch is on. Admins have all three; other roles have none by default ([Users, roles and ACL](users-roles-acl.md)).
 
 ## For developers
 
 - Code: `src/Proxmox/` (`Client` transport and error messages, `Inventory` reads one server, `Discovery` parses addresses, `Sync` links and reconciles, `Servers` the registry, `Provider` the scheduler hook). Shared with Virtualizor through `src/Hypervisor/` (`Sealer`, `ServerRegistry`, `SyncProvider`, `Scheduler`, `Orphans`).
 - Proxmox servers are rows of `virtualizor_servers` with `provider = 'proxmox'`, their guests rows of `virtualizor_vps`, and links the same `ip_addresses.virt_*` columns (schema version 5). `php database/migrate.php --down 4` drops those columns, and refuses while any Proxmox server is still configured (remove them on this page first).
+- Schema version 7 adds `virtualizor_servers.power_enabled` and `console_enabled` (default 0) and `virtualizor_vps.notes`, `stats_cache` and `stats_at`. `php database/migrate.php --down 6` drops them (the descriptions stay on Proxmox). The guest detail is `GET /api/proxmox/guests/{id}/detail?timeframe=hour|day|week` (`GuestDetail`), notes and tags `PUT /api/proxmox/guests/{id}/notes` and `/tags`. `Client::allowedCall` is the list of every request the client may send.
 - Authentication is `Authorization: PVEAPIToken=<id>=<secret>` only; no tickets, no passwords. A 403's privilege is parsed from Proxmox's `Permission check failed (<path>, <privilege>)`.
 - `tests/fake-proxmox.php` is a fake API with a fixture cluster and fault injection; `scripts/check-proxmox.sh` drives the whole flow against it. See [Testing](../developers/testing.md).

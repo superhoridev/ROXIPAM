@@ -121,8 +121,9 @@
         ? `<div class="virt-sub" style="color:var(--amber)" title="${esc(sum.power_error || 'The panel did not report power state for these VPS')}">power: ${sum.power_unknown || 0} unknown</div>` : '';
       const err = s.credential_problem || s.last_sync_error || (sum.guard || '');
       const since = s.failing_since ? `<div class="virt-sub">failing since ${fmtRel(s.failing_since)}</div>` : '';
+      const ctl = `<div class="gd-ctl"><span class="${s.power_enabled ? 'on' : ''}" title="Power controls ${s.power_enabled ? 'on' : 'off'} (server settings)"><i class="fa-solid fa-power-off"></i> power ${s.power_enabled ? 'on' : 'off'}</span><span class="${s.console_enabled ? 'on' : ''}" title="Console ${s.console_enabled ? 'on' : 'off'} (server settings)"><i class="fa-solid fa-terminal"></i> console ${s.console_enabled ? 'on' : 'off'}</span></div>`;
       html += `<tr>
-        <td style="font-weight:600"><i class="fa-solid fa-server muted" style="margin-right:8px"></i>${esc(s.name)}</td>
+        <td style="font-weight:600"><i class="fa-solid fa-server muted" style="margin-right:8px"></i>${esc(s.name)}${ctl}</td>
         <td class="ip-cell">${esc(s.host)}</td>
         <td class="mono">${s.vps_count == null ? '<span class="muted">-</span>' : s.vps_count}</td>
         <td><span class="badge badge-green">${s.linked_ips}</span></td>
@@ -133,7 +134,7 @@
           <button class="btn btn-sm btn-ghost btn-icon" title="Show this server's VPS" onclick="virtFilter('all', ${s.id})"><i class="fa-solid fa-cubes"></i></button>
           ${canWrite ? `<button class="btn btn-sm btn-ghost btn-icon" title="Edit" onclick="editServer(${s.id})" ${manage.enabled ? '' : 'disabled'}><i class="fa-solid fa-pen"></i></button>
             <button class="btn btn-sm btn-danger btn-icon" title="Remove" onclick="removeServer(${s.id})"><i class="fa-solid fa-trash"></i></button>` : ''}
-          <a href="${esc(s.panel_url)}" target="_blank" rel="noopener" class="btn btn-sm btn-ghost btn-icon" title="Open panel"><i class="fa-solid fa-arrow-up-right-from-square"></i></a>
+          ${s.panel_url ? `<a href="${esc(s.panel_url)}" target="_blank" rel="noopener noreferrer" class="btn btn-sm btn-ghost" data-open-provider="server" title="Open this server's Virtualizor admin panel (you sign in there)"><i class="fa-solid fa-arrow-up-right-from-square"></i> Open in Virtualizor</a>` : ''}
         </div></td>
       </tr>`;
     });
@@ -170,7 +171,7 @@
 
   function matches(v, q) {
     if (!q) return true;
-    return [v.vpsid, v.vps_name, v.hostname, v.owner_email, v.plan_name, v.os_distro, v.server_name, ...(v.ipv4 || []), ...(v.ipv6 || [])]
+    return [v.vpsid, v.vps_name, v.hostname, v.owner_email, v.plan_name, v.os_distro, v.server_name, ...(v.tags || []), ...(v.ipv4 || []), ...(v.ipv6 || [])]
       .some(x => x != null && String(x).toLowerCase().includes(q));
   }
 
@@ -201,17 +202,17 @@
       box.innerHTML = `<div class="empty"><i class="fa-solid fa-cubes"></i>${vpsData.vps.length ? 'No VPS match this filter.' : 'No VPS synced yet. Run a sync.'}</div>`;
       return;
     }
-    let html = '<div class="table-wrap"><table class="grid"><thead><tr><th>ID</th><th>VPS</th><th>State</th><th>Plan</th><th>Usage</th><th>Bandwidth</th><th>Owner</th><th>IPs</th><th>Synced</th></tr></thead><tbody>';
+    let html = '<div class="table-wrap"><table class="grid"><thead><tr><th>ID</th><th>VPS</th><th>State</th><th>Plan</th><th>Usage</th><th>Bandwidth</th><th>Owner</th><th>IPs</th><th>Synced</th><th></th></tr></thead><tbody>';
     let group = null;
     rows.forEach(v => {
       if (v.server_name !== group) {
         group = v.server_name;
         const n = rows.filter(x => x.server_name === group).length;
-        html += `<tr class="virt-group"><td colspan="9"><i class="fa-solid fa-server" style="color:var(--magenta);margin-right:8px"></i>${esc(group)}<span class="muted">${n} VPS</span></td></tr>`;
+        html += `<tr class="virt-group"><td colspan="10"><i class="fa-solid fa-server" style="color:var(--magenta);margin-right:8px"></i>${esc(group)}<span class="muted">${n} VPS</span></td></tr>`;
       }
       html += `<tr>
-        <td class="mono"><a href="${esc(v.link)}" target="_blank" rel="noopener" title="Open in Virtualizor">${esc(v.vpsid)}</a></td>
-        <td><div style="font-weight:600">${esc(v.hostname || v.vps_name || '-')}</div><div class="virt-sub">${esc(v.vps_name || '')}${v.os_distro ? ' <span style="margin-left:8px">' + esc(v.os_distro) + '</span>' : ''}${v.virt ? ' <span style="margin-left:8px">' + esc(v.virt) + '</span>' : ''}</div></td>
+        <td class="mono">${v.link ? `<a href="${esc(v.link)}" target="_blank" rel="noopener noreferrer" title="Open in Virtualizor">${esc(v.vpsid)}</a>` : esc(v.vpsid)}</td>
+        <td><a href="#" class="gd-open" onclick="virtDetail(${Number(v.id)});return false" style="font-weight:600">${esc(v.hostname || v.vps_name || '-')}</a>${v.has_notes ? ' <i class="fa-regular fa-note-sticky muted" title="Has notes"></i>' : ''}<div class="virt-sub">${esc(v.vps_name || '')}${v.os_distro ? ' <span style="margin-left:8px">' + esc(v.os_distro) + '</span>' : ''}${v.virt ? ' <span style="margin-left:8px">' + esc(v.virt) + '</span>' : ''}</div>${(v.tags || []).length ? `<div class="pve-tags">${v.tags.map(t => `<span>${esc(t)}</span>`).join('')}</div>` : ''}</td>
         <td>${stateBadge(v)}</td>
         <td>${v.plan_name ? esc(v.plan_name) : (v.plan_id ? '<span class="mono muted">#' + esc(v.plan_id) + '</span>' : '<span class="muted">-</span>')}</td>
         <td class="virt-res"${v.usage_at ? ` title="Usage sampled ${esc(v.usage_at)} UTC"` : ''}>${usage(v)}</td>
@@ -219,10 +220,13 @@
         <td class="mono" style="font-size:12px">${esc(v.owner_email || '-')}</td>
         <td>${ipList(v)}</td>
         <td class="mono muted nowrap" style="font-size:11px">${fmtRel(v.last_synced_at)}</td>
+        <td><div class="pve-actions"><button class="btn btn-sm btn-ghost btn-icon" title="Stats, power, console, notes and tags" onclick="virtDetail(${Number(v.id)})"><i class="fa-solid fa-chart-line"></i></button>${v.link ? `<a class="btn btn-sm btn-ghost btn-icon" data-open-provider="guest" href="${esc(v.link)}" target="_blank" rel="noopener noreferrer" title="Open in Virtualizor (you sign in there)" aria-label="Open in Virtualizor"><i class="fa-solid fa-arrow-up-right-from-square"></i></a>` : ''}</div></td>
       </tr>`;
     });
     box.innerHTML = html + '</tbody></table></div>';
   }
+
+  window.virtDetail = function (id) { GuestPanel.open('virtualizor', id, { onChange: loadVps }); };
 
   function renderOrphans(box, groups) {
     if (!groups.length) { box.innerHTML = '<div class="empty"><i class="fa-solid fa-link-slash"></i>No orphaned IPs. Every linked IP is on a VPS its hypervisor still reports.</div>'; return; }
@@ -290,6 +294,11 @@
         <div class="field"><label>Admin API password ${edit ? '' : '<span class="req">*</span>'}</label><input class="input mono" id="vf-pass" type="password" autocomplete="new-password" placeholder="${edit ? 'unchanged' : ''}"></div>
       </div>
       <small class="mono muted" style="display:block;font-size:11px">${edit ? 'Leave both blank to keep the saved credentials. Changing the host needs them again. ' : ''}Stored encrypted with DEPLOY_SECRET_KEY and never shown again.</small>
+      ${s && s.id ? `<div class="gd-switches"><div class="gd-switches-k">Guest controls on this server</div>
+        <label class="switch"><input type="checkbox" id="vf-power" ${s.power_enabled ? 'checked' : ''}><span class="track"></span>Power controls (start, shut down, reboot, stop)</label>
+        <label class="switch"><input type="checkbox" id="vf-console" ${s.console_enabled ? 'checked' : ''}><span class="track"></span>Console access</label>
+        <small class="mono muted">Stats, notes and tags are always available. Nothing in ROXIPAM can delete a guest or touch its disks, snapshots, backups or storage.</small></div>`
+        : '<small class="mono muted" style="display:block;font-size:11px;margin-top:8px">Power controls and console access start off. Turn them on in this server\'s settings after adding it.</small>'}
       <div id="vf-result" class="mono" style="font-size:12px;margin-top:12px"></div>`;
   }
   function formBody() {
@@ -298,6 +307,7 @@
       host: document.getElementById('vf-host').value.trim(),
       key: document.getElementById('vf-key').value.trim(),
       pass: document.getElementById('vf-pass').value,
+      ...(document.getElementById('vf-power') ? { power_enabled: document.getElementById('vf-power').checked, console_enabled: document.getElementById('vf-console').checked } : {}),
     };
   }
   const testBtn = canExecute ? '<button class="btn btn-ghost" id="vf-test"><i class="fa-solid fa-plug-circle-check"></i> Test</button>' : '';

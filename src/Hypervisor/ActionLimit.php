@@ -16,7 +16,11 @@ use App\Support\Throttle;
  *  - hv-action-guest: one power action per guest per 10 seconds, so a double click or a retry
  *    loop sends the action once;
  *  - hv-test-user: 20 connection tests (Test button) per user per 5 minutes, so the add/edit form
- *    cannot be used to sweep a network.
+ *    cannot be used to sweep a network;
+ *  - hv-stats-user: 30 guest detail reads that reach the hypervisor per user per minute (answers
+ *    served from the stats cache do not count), so the detail panel cannot be turned into a
+ *    request amplifier against the hypervisor.
+ * Note and tag writes count as actions (hv-action-user).
  * A refused request sends nothing and records nothing. Checking and recording happen under a
  * named lock, so concurrent requests cannot both slip under a limit.
  */
@@ -33,6 +37,11 @@ final class ActionLimit
                 ? "An action was sent to this guest moments ago; check its state and try again in {$wait} s."
                 : "Too many hypervisor actions in the last minute; try again in {$wait} s.";
         });
+    }
+
+    public static function stats(): ?string
+    {
+        return self::admit([['hv-stats-user', (string) (Auth::id() ?? 0)]], static fn (string $kind, int $wait) => "Too many live reads from the hypervisor in the last minute; the figures shown are cached. Try again in {$wait} s.");
     }
 
     public static function test(): ?string

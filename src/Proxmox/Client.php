@@ -21,15 +21,36 @@ final class Client
 {
     public const DEFAULT_PORT = 8006;
 
-    /** Role that contains each privilege ROXIPAM uses, for the 403 hint. */
-    private const ROLE_HINT = [
-        'VM.Audit'            => 'PVEAuditor',
-        'Sys.Audit'           => 'PVEAuditor',
-        'Pool.Audit'          => 'PVEAuditor',
-        'VM.PowerMgmt'        => 'PVEVMUser',
-        'VM.Console'          => 'PVEVMUser',
-        'VM.Monitor'          => 'PVEVMUser',
-        'VM.GuestAgent.Audit' => 'a custom role with VM.GuestAgent.Audit',
+    /**
+     * The custom role docs/guides/proxmox.md ("Required privileges") creates for ROXIPAM. Every
+     * privilege hint points at it, never at a built-in role, because the built-in ones also grant
+     * backup, snapshot, disk or allocation rights ROXIPAM never uses.
+     */
+    public const ROLE = 'ROXIPAM';
+
+    /** What each privilege ROXIPAM uses is for, for the 403 hint. */
+    private const PRIVILEGE_USE = [
+        'VM.Audit'            => 'the guest list and stats',
+        'Sys.Audit'           => 'node figures',
+        'Datastore.Audit'     => 'storage figures',
+        'VM.PowerMgmt'        => 'the power buttons',
+        'VM.Console'          => 'the console',
+        'VM.Config.Options'   => 'notes and tags',
+        'VM.GuestAgent.Audit' => 'guest-agent addresses',
+        'VM.Monitor'          => 'guest-agent addresses (PVE 8)',
+    ];
+
+    /**
+     * The privilege each ROXIPAM feature needs, and the ACL path it is checked on. The Test
+     * button reads the token's effective permissions and reports the ones that are missing.
+     */
+    public const FEATURE_PRIVILEGES = [
+        ['feature' => 'guest list and stats', 'privilege' => 'VM.Audit', 'path' => '/vms'],
+        ['feature' => 'node CPU, memory and uptime', 'privilege' => 'Sys.Audit', 'path' => '/nodes'],
+        ['feature' => 'storage figures', 'privilege' => 'Datastore.Audit', 'path' => '/storage'],
+        ['feature' => 'power controls', 'privilege' => 'VM.PowerMgmt', 'path' => '/vms'],
+        ['feature' => 'console', 'privilege' => 'VM.Console', 'path' => '/vms'],
+        ['feature' => 'editing notes and tags', 'privilege' => 'VM.Config.Options', 'path' => '/vms'],
     ];
 
     public static function timeout(): int
@@ -111,6 +132,33 @@ final class Client
     }
 
     /**
+     * Whether ROXIPAM may send this request at all. Reads (GET) are free; the only writes are a
+     * power action, a console ticket, and a guest config change limited to its description and
+     * tags. Everything else, a DELETE above all, is refused before anything is sent, so no code
+     * path can destroy a guest, its disks, snapshots, backups or storage through this client.
+     */
+    public static function allowedCall(string $method, string $path, array $form): bool
+    {
+        $guest = '#^/nodes/[A-Za-z0-9.\-]+/(?:qemu|lxc)/[1-9][0-9]{0,9}/';
+        if (str_contains($path, '..')) {
+            return false;
+        }
+        if ($method === 'GET') {
+            return $form === [];
+        }
+        if ($method === 'POST') {
+            return $form === [] && (bool) preg_match($guest . '(?:status/(?:start|stop|shutdown|reboot)|vncproxy|termproxy)$#', $path);
+        }
+        if ($method === 'PUT') {
+            if ($form === [] || !preg_match($guest . 'config$#', $path) || array_diff(array_keys($form), ['description', 'tags', 'digest', 'delete']) !== []) {
+                return false;
+            }
+            return !isset($form['delete']) || in_array($form['delete'], ['description', 'tags'], true);
+        }
+        return false;
+    }
+
+    /**
      * One API call. $path is relative to /api2/json (e.g. `/cluster/resources?type=vm`).
      *
      * @return array{ok: bool, status: int, data?: mixed, error?: string, kind?: string, privilege?: ?string, perm_path?: ?string, attempts: int}
@@ -119,6 +167,9 @@ final class Client
     {
         if (($server['token_id'] ?? '') === '' || ($server['secret'] ?? '') === '') {
             return ['ok' => false, 'status' => 0, 'kind' => 'auth', 'error' => $server['credential_problem'] ?? 'no API token configured', 'attempts' => 0];
+        }
+        if (!self::allowedCall($method, $path, $form)) {
+            return ['ok' => false, 'status' => 0, 'kind' => 'refused', 'error' => "ROXIPAM does not send {$method} requests to this API path", 'attempts' => 0];
         }
         $retry ??= $method === 'GET';
         $res = self::once($server, $method, $path, $form, $timeout ?? self::timeout());
@@ -201,10 +252,62 @@ final class Client
                 'error' => 'Proxmox denied the request (HTTP 403' . ($detail !== '' ? ": {$detail}" : '') . "). Check the permissions of {$token} under Datacenter -> Permissions."];
         }
         $first = trim(explode('|', $priv)[0]);
-        $role = self::ROLE_HINT[$first] ?? "a role with {$first}";
+        $use = isset(self::PRIVILEGE_USE[$first]) ? ' (needed for ' . self::PRIVILEGE_USE[$first] . ')' : '';
         $grant = str_starts_with($path, '/vms') ? '/vms' : (str_starts_with($path, '/nodes') ? '/nodes' : $path);
         return ['ok' => false, 'status' => 403, 'kind' => 'permission', 'privilege' => $priv, 'perm_path' => $path,
-            'error' => "The API token {$token} lacks the {$priv} privilege on {$path} (HTTP 403). Grant it in Datacenter -> Permissions -> Add -> API Token Permission: path {$grant} (or /), token {$token}, role {$role}, Propagate on. With Privilege Separation on, the token's user needs the privilege too."];
+            'error' => "The API token {$token} lacks the {$priv} privilege on {$path}{$use} (HTTP 403). Grant it in Datacenter -> Permissions -> Add -> API Token Permission: path {$grant} (or /), token {$token}, role " . self::ROLE . " with {$first} (Help, Proxmox VE, Required privileges lists exactly what to put in it), Propagate on. With Privilege Separation on, the token's user needs the privilege too."];
+    }
+
+    /**
+     * The token's effective privileges, from /access/permissions (which any token may read about
+     * itself), checked against FEATURE_PRIVILEGES: a privilege counts when it is on the path
+     * itself, or on a parent with propagation. Grants through pools are not followed, so a
+     * "missing" may be held per guest through a pool.
+     *
+     * @return array{ok: bool, error?: string, checks?: list<array{feature: string, privilege: string, path: string, ok: bool}>}
+     */
+    public static function permissions(#[\SensitiveParameter] array $server): array
+    {
+        $r = self::request($server, 'GET', '/access/permissions');
+        if (!$r['ok']) {
+            return ['ok' => false, 'error' => $r['error']];
+        }
+        if (!is_array($r['data'])) {
+            return ['ok' => false, 'error' => 'the permission list (/access/permissions) is not a map'];
+        }
+        $acl = $r['data'];
+        $checks = [];
+        foreach (self::FEATURE_PRIVILEGES as $f) {
+            $held = false;
+            $segments = explode('/', trim($f['path'], '/'));
+            $candidates = ['/' => true];
+            $p = '';
+            foreach ($segments as $i => $seg) {
+                $p .= '/' . $seg;
+                $candidates[$p] = $i === count($segments) - 1;
+            }
+            foreach ($candidates as $path => $exact) {
+                $privs = $acl[$path] ?? null;
+                if (is_array($privs) && array_key_exists($f['privilege'], $privs) && ($exact || !empty($privs[$f['privilege']]))) {
+                    $held = true;
+                    break;
+                }
+            }
+            $checks[] = $f + ['ok' => $held];
+        }
+        return ['ok' => true, 'checks' => $checks];
+    }
+
+    /** One sentence per missing privilege, saying what it turns off and where to grant it. */
+    public static function missingHints(array $checks, string $tokenId): array
+    {
+        $out = [];
+        foreach ($checks as $c) {
+            if (!$c['ok']) {
+                $out[] = "No {$c['privilege']} on {$c['path']}: {$c['feature']} will not work. Add it to the " . self::ROLE . " role and grant that role to {$tokenId} in Datacenter -> Permissions -> Add -> API Token Permission (path / or {$c['path']}, Propagate on); Help, Proxmox VE, Required privileges.";
+            }
+        }
+        return $out;
     }
 
     /** Version and a guest count for the add/edit form's Test button and the server list's. */
@@ -221,12 +324,21 @@ final class Client
         $list = is_array($r['data']) ? $r['data'] : [];
         $guests = array_filter($list, static fn ($g) => is_array($g) && in_array($g['type'] ?? '', ['qemu', 'lxc'], true) && empty($g['template']));
         $nodes = self::request($server, 'GET', '/nodes');
+        $perm = self::permissions($server);
+        $missing = $perm['ok'] ? self::missingHints($perm['checks'], (string) ($server['token_id'] ?? 'the token')) : [];
+        $warning = $nodes['ok'] ? null : $nodes['error'];
+        if (!$guests && $perm['ok'] && !$perm['checks'][0]['ok']) {
+            $warning = 'Proxmox reported no guests, and the token has no VM.Audit on /vms: Proxmox hides every guest a token cannot audit.';
+        }
         return [
             'ok' => true,
             'version' => is_array($v['data']) ? (string) ($v['data']['version'] ?? '') : '',
             'guests' => count($guests),
             'nodes' => $nodes['ok'] && is_array($nodes['data']) ? count($nodes['data']) : null,
-            'warning' => $nodes['ok'] ? null : $nodes['error'],
+            'warning' => $warning,
+            'permissions' => $perm['ok'] ? $perm['checks'] : null,
+            'permissions_error' => $perm['ok'] ? null : $perm['error'],
+            'missing' => $missing,
         ];
     }
 }

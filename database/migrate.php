@@ -8,7 +8,7 @@ use App\Support\Setup;
 
 if (in_array('--help', $argv, true) || in_array('-h', $argv, true)) {
     fwrite(STDOUT, <<<TXT
-    Usage: php database/migrate.php [--schema-only | --down 5 | --down 4 | --down 3 | --down 2 | --down 1]
+    Usage: php database/migrate.php [--schema-only | --down 6 | --down 5 | --down 4 | --down 3 | --down 2 | --down 1]
 
     Creates the database when it is missing (if the DB user may), applies
     database/schema.sql and every column/index change, then seeds the default
@@ -23,6 +23,10 @@ if (in_array('--help', $argv, true) || in_array('-h', $argv, true)) {
 
       --schema-only   apply the schema without seeding; the version is not
                       recorded, so the app still completes the seeding itself.
+      --down 6        reverse schema version 7 (hypervisor guest features) back
+                      to version 6: drops the per-server power and console
+                      switches, the guest notes (Virtualizor notes are kept
+                      only in ROXIPAM and are lost) and the stats cache.
       --down 5        reverse schema version 6 (Virtualizor servers from the
                       database only) back to version 5: brings back
                       virtualizor_servers.env_slot and puts the servers that

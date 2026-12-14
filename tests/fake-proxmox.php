@@ -20,7 +20,15 @@ declare(strict_types=1);
  *   200 dns-ct         LXC, net0 static 192.0.2.30/24 + 2001:db8::30, net1 with no bridge and no address
  *   201 edge-ct        LXC, net0 static 198.51.100.50/24 (inside no subnet of the test tenant: "not owned")
  *   9000 tmpl          QEMU template (skipped by the sync)
- * Tokens: roxipam@pve!sync (every privilege used), auditor@pve!ro (no VM.PowerMgmt, no VM.Console).
+ * Tokens: roxipam@pve!sync (every privilege used), auditor@pve!ro (no VM.PowerMgmt, no VM.Console, no
+ * VM.Config.Options, no Datastore.Audit), bare@pve!none (no privilege at all: an empty guest list
+ * and nodes without figures, like a token nobody granted anything yet).
+ *
+ * Guest detail: status/current answers the guest's cpu/mem/disk/net/uptime fields, rrddata a
+ * deterministic series (70 points), config a digest plus description and tags, and PUT config
+ * (VM.Config.Options) takes description, tags, delete and digest only (anything else is a 400, a
+ * stale digest a 500). /access/permissions answers the token's privileges on "/" with propagate.
+ * The request log adds the parameter names of every PUT/POST body: "PUT /path 200 [description,digest]".
  *
  * State keys besides the fixture: "faults" maps a regex over "METHOD /path" to one of
  *   "500", "timeout:<seconds>", "truncate", "garbage", "401"
@@ -33,11 +41,12 @@ declare(strict_types=1);
  *   "echo-reason"     a 401 with no message, the token secret after 185 characters of status line
  *   "drip:<seconds>"  a valid answer sent one byte per second for <seconds> seconds
  *   "headers"         a 200 with 1 MiB of response headers
+ *   "json:<raw>"      a 200 whose body is <raw> verbatim (wrong types, hostile descriptions)
  * A 403 carries the privilege in the status line and in "message", like Proxmox:
  *   HTTP/1.1 403 Permission check failed (/vms/100, VM.PowerMgmt)
  */
 
-const ALL_PRIVS = ['VM.Audit', 'Sys.Audit', 'VM.GuestAgent.Audit', 'VM.PowerMgmt', 'VM.Console'];
+const ALL_PRIVS = ['VM.Audit', 'Sys.Audit', 'Datastore.Audit', 'VM.GuestAgent.Audit', 'VM.PowerMgmt', 'VM.Console', 'VM.Config.Options'];
 
 function fixture(): array
 {
@@ -47,6 +56,7 @@ function fixture(): array
         'tokens' => [
             'roxipam@pve!sync' => ['secret' => '11111111-2222-4333-8444-555555555555', 'privs' => ALL_PRIVS],
             'auditor@pve!ro'   => ['secret' => 'aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee', 'privs' => ['VM.Audit', 'Sys.Audit', 'VM.GuestAgent.Audit']],
+            'bare@pve!none'    => ['secret' => 'cccccccc-dddd-4eee-8fff-000000000000', 'privs' => []],
         ],
         'version' => '8.3.2',
         'nodes' => [
@@ -116,7 +126,7 @@ function fake_denied(string $path, string $priv): array
 }
 
 /** @return array{0: int, 1: string, 2: string, 3?: string} status, reason, body, fault */
-function fake_handle(string $file, string $method, string $path, string $auth): array
+function fake_handle(string $file, string $method, string $path, string $auth, string $body = ''): array
 {
     $state = fake_state($file);
     $line = "{$method} {$path}";
@@ -130,6 +140,9 @@ function fake_handle(string $file, string $method, string $path, string $auth): 
             }
             if ($fault === 'echo-reason') {
                 return [401, str_repeat('x', 185) . ' ' . (explode('=', $auth, 3)[2] ?? $auth), '{"data":null}'];
+            }
+            if (is_string($fault) && str_starts_with($fault, 'json:')) {
+                return [200, 'OK', substr($fault, 5)];
             }
             if ($fault === 'echo-auth') {
                 return fake_json(401, null, 'authentication failure for ' . $auth, 'invalid token: ' . $auth . ' <img src=x onerror=alert(1)>');
@@ -155,7 +168,10 @@ function fake_handle(string $file, string $method, string $path, string $auth): 
         return fake_json(200, ['version' => $state['version'] ?? '8.3.2', 'release' => '8.3', 'repoid' => 'fake']);
     }
     if ($method === 'GET' && $path === '/nodes') {
-        return fake_json(200, $can('Sys.Audit') ? array_map(static fn ($n) => $n + ['type' => 'node', 'id' => 'node/' . $n['node']], $state['nodes']) : []);
+        return fake_json(200, array_map(static fn ($n) => ($can('Sys.Audit') ? $n : ['node' => $n['node'], 'status' => $n['status']]) + ['type' => 'node', 'id' => 'node/' . $n['node']], $state['nodes']));
+    }
+    if ($method === 'GET' && $path === '/access/permissions') {
+        return fake_json(200, $privs ? ['/' => array_map(static fn () => 1, $privs)] : (object) []);
     }
     if ($method === 'GET' && preg_match('#^/cluster/resources(\?type=vm)?$#', $path)) {
         if (!$can('VM.Audit')) {
@@ -181,11 +197,63 @@ function fake_handle(string $file, string $method, string $path, string $auth): 
     $g = $state['guests'][$gi];
     $vmPath = "/vms/{$vmid}";
 
+    $config = ($g['config'] ?? []) + array_filter(['tags' => $g['tags'] ?? null], static fn ($v) => $v !== null && $v !== '');
+    $digest = sha1((string) json_encode($config));
     if ($method === 'GET' && $rest === '/config') {
-        return $can('VM.Audit') ? fake_json(200, $g['config'] ?? []) : fake_denied($vmPath, 'VM.Audit');
+        return $can('VM.Audit') ? fake_json(200, $config + ['digest' => $digest]) : fake_denied($vmPath, 'VM.Audit');
+    }
+    if ($method === 'PUT' && $rest === '/config') {
+        if (!$can('VM.Config.Options')) {
+            return fake_denied($vmPath, 'VM.Config.Options');
+        }
+        parse_str($body, $form);
+        if (array_diff(array_keys($form), ['description', 'tags', 'delete', 'digest']) !== []) {
+            return fake_json(400, null, 'Parameter verification failed.', 'the fake refuses config keys other than description, tags, delete and digest');
+        }
+        if (isset($form['digest']) && $form['digest'] !== $digest) {
+            return fake_json(500, null, 'Internal Server Error', 'detected modified configuration - file changed by other user? Try again.');
+        }
+        $cfg = $g['config'] ?? [];
+        if (isset($form['description'])) {
+            $cfg['description'] = (string) $form['description'];
+        }
+        if (isset($form['tags'])) {
+            $state['guests'][$gi]['tags'] = (string) $form['tags'];
+        }
+        if (($form['delete'] ?? '') === 'description') {
+            unset($cfg['description']);
+        }
+        if (($form['delete'] ?? '') === 'tags') {
+            unset($state['guests'][$gi]['tags']);
+        }
+        $state['guests'][$gi]['config'] = $cfg;
+        file_put_contents($file, json_encode($state, JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES), LOCK_EX);
+        return fake_json(200, null);
     }
     if ($method === 'GET' && $rest === '/status/current') {
-        return $can('VM.Audit') ? fake_json(200, ['status' => $g['status'], 'qmpstatus' => $g['qmpstatus'] ?? $g['status'], 'vmid' => (int) $vmid]) : fake_denied($vmPath, 'VM.Audit');
+        if (!$can('VM.Audit')) {
+            return fake_denied($vmPath, 'VM.Audit');
+        }
+        $running = $g['status'] === 'running';
+        return fake_json(200, ['status' => $g['status'], 'qmpstatus' => $g['qmpstatus'] ?? $g['status'], 'vmid' => (int) $vmid, 'name' => $g['name'] ?? null,
+            'cpu' => $running ? ($g['cpu'] ?? 0) : 0, 'cpus' => $g['maxcpu'] ?? 1, 'mem' => $running ? ($g['mem'] ?? 0) : 0, 'maxmem' => $g['maxmem'] ?? 0,
+            'disk' => $g['disk'] ?? 0, 'maxdisk' => $g['maxdisk'] ?? 0, 'netin' => $g['netin'] ?? 0, 'netout' => $g['netout'] ?? 0,
+            'uptime' => $running ? ($g['uptime'] ?? 3600 * 26 + 120) : 0]);
+    }
+    if ($method === 'GET' && str_starts_with($rest, '/rrddata')) {
+        if (!$can('VM.Audit')) {
+            return fake_denied($vmPath, 'VM.Audit');
+        }
+        $step = str_contains($rest, 'timeframe=week') ? 1800 : (str_contains($rest, 'timeframe=day') ? 300 : 60);
+        $end = intdiv(time(), $step) * $step;
+        $points = [];
+        for ($i = 0; $i < 70; $i++) {
+            $w = 1 + 0.5 * sin(((int) $vmid + $i) / 6);
+            $points[] = ['time' => $end - (69 - $i) * $step, 'cpu' => round(($g['cpu'] ?? 0.01) * $w, 5), 'maxcpu' => $g['maxcpu'] ?? 1,
+                'mem' => (int) (($g['mem'] ?? 0) * (0.8 + 0.2 * $w)), 'maxmem' => $g['maxmem'] ?? 0, 'disk' => $g['disk'] ?? 0, 'maxdisk' => $g['maxdisk'] ?? 0,
+                'netin' => round(2000 * $w + $i * 15, 2), 'netout' => round(1200 * $w + $i * 9, 2)];
+        }
+        return fake_json(200, $points);
     }
     if ($method === 'GET' && $type === 'lxc' && $rest === '/interfaces') {
         if (!$can('VM.Audit')) {
@@ -265,7 +333,7 @@ function fake_serve(string $listen, string $file, ?string $log): never
             $body .= $chunk;
         }
         $path = (string) preg_replace('#^/api2/json#', '', (string) $target);
-        $res = fake_handle($file, (string) $method, $path, $auth);
+        $res = fake_handle($file, (string) $method, $path, $auth, $body);
         [$status, $reason, $json] = $res;
         $fault = $res[3] ?? null;
         if ($fault !== null && str_starts_with($fault, 'timeout')) {
@@ -330,7 +398,8 @@ function fake_serve(string $listen, string $file, ?string $log): never
             @fclose($conn);
             continue;
         }
-        fake_log($log, "{$method} {$target} {$status}");
+        parse_str($body, $sent);
+        fake_log($log, "{$method} {$target} {$status}" . ($method !== 'GET' && $sent ? ' [' . implode(',', array_keys($sent)) . ']' : ''));
         @fwrite($conn, "HTTP/1.1 {$status} {$reason}\r\nContent-Type: application/json;charset=UTF-8\r\nContent-Length: " . strlen($json) . "\r\nConnection: close\r\nServer: pve-api-daemon/3.0\r\n\r\n" . $json);
         @fclose($conn);
     }

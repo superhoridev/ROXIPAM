@@ -6,9 +6,11 @@ namespace App\Controllers;
 
 use App\Hypervisor\ActionLimit;
 use App\Hypervisor\Egress;
+use App\Hypervisor\GuestFeatures;
 use App\Hypervisor\Orphans;
 use App\Proxmox\Client;
 use App\Proxmox\Discovery;
+use App\Proxmox\GuestDetail;
 use App\Proxmox\Servers;
 use App\Proxmox\Sync;
 use App\Support\Acl;
@@ -23,7 +25,7 @@ use App\Virtualizor\Sync as VirtualizorSync;
 
 final class ProxmoxController
 {
-    private const POWER = ['start', 'stop', 'shutdown', 'reboot'];
+    private const POWER = GuestFeatures::POWER;
 
     private static function username(): ?string
     {
@@ -44,7 +46,7 @@ final class ProxmoxController
             'address'            => (str_contains((string) $row['host'], ':') ? '[' . $row['host'] . ']' : $row['host']) . ($port !== null ? ':' . $port : ''),
             'token_id'           => $row['token_name'],
             'verify_tls'         => $row['verify_tls'] === null || (bool) (int) $row['verify_tls'],
-            'panel_url'          => Client::baseUrl((string) $row['host'], $port),
+            'panel_url'          => GuestFeatures::outLink((string) $row['host'], $port ?? Client::DEFAULT_PORT, Client::baseUrl((string) $row['host'], $port)),
             'linked_ips'         => (int) ($counts[$id]['linked'] ?? 0),
             'orphaned_ips'       => (int) ($counts[$id]['orphaned'] ?? 0),
             'guest_count'        => $row['vps_count'] === null ? null : (int) $row['vps_count'],
@@ -54,6 +56,8 @@ final class ProxmoxController
             'last_sync_summary'  => $row['last_sync_summary'] ? json_decode((string) $row['last_sync_summary'], true) : null,
             'last_success_at'    => $row['last_success_at'],
             'failing_since'      => $row['failing_since'],
+            'power_enabled'      => GuestFeatures::switches($row)['power'],
+            'console_enabled'    => GuestFeatures::switches($row)['console'],
             'credential_problem' => Servers::open($id, (string) $row['host'], $row['credentials'] ?? null) === null
                 ? 'the stored API token cannot be decrypted (DEPLOY_SECRET_KEY missing or changed)' : null,
         ];
@@ -162,14 +166,17 @@ final class ProxmoxController
         if (Servers::hostTaken($host, (int) $row['id'])) {
             Http::error('That host is already configured', 409);
         }
+        $switches = GuestFeatures::switchInput(Http::body(), $row);
         try {
             Servers::update($row, $name, $host, $port, $verify, $tokenId, $secret);
         } catch (\InvalidArgumentException $e) {
             Http::error($e->getMessage(), 422);
         }
+        GuestFeatures::saveSwitches((int) $row['id'], $switches);
         Audit::log(Auth::id(), self::username(), 'proxmox.server.update', $name, [
             'id' => (int) $row['id'], 'host' => $host, 'port' => $port, 'verify_tls' => $verify, 'renamed' => $name !== $row['name'],
             'host_changed' => $host !== $row['host'], 'token_id' => $tokenId, 'secret_changed' => $secret !== null,
+            'power_enabled' => $switches['power'], 'console_enabled' => $switches['console'],
         ]);
         Http::json(['ok' => true]);
     }
@@ -351,10 +358,12 @@ final class ProxmoxController
         $r['tags'] = $r['tags'] ? explode(',', (string) $r['tags']) : [];
         if (isset($r['host'])) {
             $port = $r['api_port'] === null ? null : (int) $r['api_port'];
-            $r['link'] = Client::guestUrl((string) $r['host'], $port, (string) $r['virt'], (string) $r['vpsid']);
+            $r['link'] = GuestFeatures::outLink((string) $r['host'], $port ?? Client::DEFAULT_PORT, Client::guestUrl((string) $r['host'], $port, (string) $r['virt'], (string) $r['vpsid']));
             unset($r['host'], $r['api_port']);
         }
-        unset($r['bandwidth_limit_gb'], $r['bandwidth_used_gb'], $r['owner_uid'], $r['owner_email'], $r['plan_id'], $r['plan_name'], $r['cpu_units'], $r['os_distro']);
+        $r['has_notes'] = ($r['notes'] ?? '') !== '';
+        unset($r['bandwidth_limit_gb'], $r['bandwidth_used_gb'], $r['owner_uid'], $r['owner_email'], $r['plan_id'], $r['plan_name'], $r['cpu_units'], $r['os_distro'],
+            $r['notes'], $r['stats_cache'], $r['stats_at']);
         return $r;
     }
 
@@ -455,6 +464,9 @@ final class ProxmoxController
         if (!in_array($action, self::POWER, true)) {
             Http::error('action must be one of: ' . implode(', ', self::POWER), 422);
         }
+        if (($off = GuestFeatures::switchProblem($srv, 'power')) !== null) {
+            Http::error($off, 403);
+        }
         if ($g['removed_at'] !== null) {
             Http::error('This guest is no longer reported by Proxmox', 409);
         }
@@ -481,20 +493,33 @@ final class ProxmoxController
             $state = (string) $st['data']['status'];
             Database::run('UPDATE virtualizor_vps SET state = ? WHERE id = ? AND tenant_id = @tenant', [$state, $g['id']]);
         }
+        GuestFeatures::invalidate((int) $g['id']);
         Http::json(['ok' => true, 'task' => is_string($r['data']) ? $r['data'] : null, 'state' => $state,
             'message' => ucfirst($action) . " sent to {$g['virt']} {$g['vpsid']}" . ($g['vps_name'] ? " ({$g['vps_name']})" : '') . '; Proxmox runs it as a task']);
     }
 
     /**
-     * The console link: the Proxmox console page when the token may open a console (it can mint a
-     * VNC ticket), otherwise the guest's page in the Proxmox UI. Both need a Proxmox UI session in
-     * the browser; the ticket itself never leaves ROXIPAM.
+     * The console link: Proxmox's own noVNC (QEMU) or xterm.js (LXC) viewer when the token may open
+     * a console (a fresh vncproxy/termproxy ticket is minted on every click to check that),
+     * otherwise the guest's page in the Proxmox UI. The minted ticket is dropped here, never
+     * stored, logged or returned: Proxmox's viewer ignores a ticket handed to it in the URL (it
+     * always mints its own through the browser's Proxmox session), and its vncwebsocket needs that
+     * session's cookie, which an API token cannot create. So the viewer connects straight into the
+     * guest when the browser is signed in to Proxmox, and reports an authentication error otherwise.
+     * Refused while the server's console switch is off, and the link is only handed out when its
+     * host passes the egress policy.
      */
     public function console(string $id): void
     {
         Acl::require('proxmox', 'execute');
         [$g, $srv] = self::guestOr404($id);
+        if (($off = GuestFeatures::switchProblem($srv, 'console')) !== null) {
+            Http::error($off, 403);
+        }
         $port = $srv['api_port'] === null ? null : (int) $srv['api_port'];
+        if (($egress = Egress::hostProblem((string) $srv['host'], $port ?? Client::DEFAULT_PORT)) !== null) {
+            Http::error(Egress::refusal($egress), 409);
+        }
         $page = Client::guestUrl((string) $srv['host'], $port, (string) $g['virt'], (string) $g['vpsid']);
         $base = Client::guestPath((string) $g['node'], (string) $g['virt'], (string) $g['vpsid']);
         $reason = null;
@@ -519,6 +544,140 @@ final class ProxmoxController
         }
         Audit::log(Auth::id(), self::username(), 'proxmox.guest.console', "guest:{$g['vpsid']}", ['server' => $srv['name'], 'console' => false]);
         Http::json(['url' => $page, 'console' => false, 'reason' => $reason]);
+    }
+
+    // ---- guest detail: stats, notes, tags ------------------------------------------------------
+
+    /**
+     * Live figures, history, notes and tags of one guest. Served from the stats cache for
+     * GuestFeatures::cacheSeconds(); otherwise at most three Proxmox requests, one reader per guest
+     * at a time, counted against the reader's hv-stats-user limit.
+     */
+    public function detail(string $id): void
+    {
+        Acl::require('proxmox', 'read');
+        [$g, $srv] = self::guestOr404($id);
+        $tf = GuestFeatures::timeframe(Http::query('timeframe', 'hour'));
+        $data = GuestFeatures::cached($g, $tf) ?? GuestFeatures::withGuestLock((int) $g['id'], static function () use ($g, $srv, $tf): array {
+            $fresh = Database::get('SELECT stats_cache, stats_at FROM virtualizor_vps WHERE id = ? AND tenant_id = @tenant', [$g['id']]);
+            if ($fresh && ($hit = GuestFeatures::cached($fresh, $tf)) !== null) {
+                return $hit;
+            }
+            if (isset($srv['credential_problem'])) {
+                return GuestDetail::offline($g, $tf, $srv['credential_problem']) + ['cached' => false, 'age' => 0];
+            }
+            if ($g['removed_at'] !== null) {
+                return GuestDetail::offline($g, $tf, 'The guest is no longer reported by Proxmox; these are the last synced figures.') + ['cached' => false, 'age' => 0];
+            }
+            if (($limited = ActionLimit::stats()) !== null) {
+                Http::error($limited, 429);
+            }
+            $d = GuestDetail::read($srv, $g, $tf);
+            if (is_string($d['notes'])) {
+                Database::run('UPDATE virtualizor_vps SET notes = ? WHERE id = ? AND tenant_id = @tenant', [$d['notes'], $g['id']]);
+            }
+            GuestFeatures::store((int) $g['id'], $d);
+            return $d + ['cached' => false, 'age' => 0];
+        });
+        Http::json(self::detailOut($g, $srv, $data));
+    }
+
+    private static function detailOut(array $g, array $srv, array $data): array
+    {
+        $switches = GuestFeatures::switches($srv);
+        $canExec = Acl::can('proxmox', 'execute');
+        $canWrite = Acl::can('proxmox', 'write');
+        $live = $g['removed_at'] === null && !isset($srv['credential_problem']);
+        $configOk = ($data['config_reason'] ?? null) === null;
+        unset($data['digest']);
+        $row = self::ownership([self::guestOut($g + ['server_name' => $srv['name'], 'host' => $srv['host'], 'api_port' => $srv['api_port']])])[0];
+        return [
+            'guest' => [
+                'id' => (int) $g['id'], 'vmid' => (string) $g['vpsid'], 'name' => $g['vps_name'] ?: $g['hostname'], 'type' => $g['virt'],
+                'node' => $g['node'], 'pool' => $g['pool'], 'server' => ['id' => (int) $srv['id'], 'name' => $srv['name']],
+                'removed_at' => $g['removed_at'], 'last_synced_at' => $g['last_synced_at'],
+                'addresses' => $row['addresses'], 'ipv6' => $row['ipv6'], 'ip_source' => $g['ip_source'],
+                'link' => $row['link'] ?? null,
+            ],
+            'stats' => $data,
+            'controls' => [
+                'power' => ['enabled' => $switches['power'], 'allowed' => $canExec && $switches['power'] && $live,
+                    'reason' => !$switches['power'] ? GuestFeatures::switchProblem($srv, 'power') : (!$canExec ? 'Your role cannot run power actions.' : (!$live ? 'This guest cannot be reached now.' : null))],
+                'console' => ['enabled' => $switches['console'], 'allowed' => $canExec && $switches['console'] && $live,
+                    'reason' => !$switches['console'] ? GuestFeatures::switchProblem($srv, 'console') : (!$canExec ? 'Your role cannot open consoles.' : (!$live ? 'This guest cannot be reached now.' : null))],
+                'notes' => ['where' => 'proxmox', 'editable' => $canWrite && $live && $configOk, 'reason' => !$canWrite ? 'Your role cannot edit notes.' : ($configOk ? null : $data['config_reason'])],
+                'tags' => ['where' => 'proxmox', 'editable' => $canWrite && $live && $configOk, 'reason' => !$canWrite ? 'Your role cannot edit tags.' : ($configOk ? null : $data['config_reason'])],
+                'max_note_bytes' => GuestFeatures::NOTES_MAX_BYTES, 'max_tags' => GuestFeatures::TAGS_MAX,
+            ],
+        ];
+    }
+
+    /** PUT {notes}: the guest's Proxmox description. Proxmox is changed first; ROXIPAM's copy only after it accepted. */
+    public function setNotes(string $id): void
+    {
+        Acl::require('proxmox', 'write');
+        [$g, $srv] = self::guestOr404($id);
+        [$note, $err] = GuestFeatures::notes(Http::body()['notes'] ?? null);
+        if ($err !== null) {
+            Http::error('Notes refused: ' . $err, 422);
+        }
+        $r = self::writeConfig($g, $srv, $note === '' ? ['delete' => 'description'] : ['description' => $note], 'notes', ['bytes' => strlen($note)]);
+        Database::run('UPDATE virtualizor_vps SET notes = ? WHERE id = ? AND tenant_id = @tenant', [$note, $g['id']]);
+        Http::json(['ok' => true, 'notes' => $note, 'message' => 'Notes saved to Proxmox'] + $r);
+    }
+
+    /** PUT {tags: [...]}: the guest's Proxmox tags. */
+    public function setTags(string $id): void
+    {
+        Acl::require('proxmox', 'write');
+        [$g, $srv] = self::guestOr404($id);
+        [$tags, $err] = GuestFeatures::tags(Http::body()['tags'] ?? null);
+        if ($err !== null) {
+            Http::error('Tags refused: ' . $err, 422);
+        }
+        $joined = implode(',', $tags);
+        if (strlen($joined) > 255) {
+            Http::error('Tags refused: together they are longer than 255 characters', 422);
+        }
+        self::writeConfig($g, $srv, $tags === [] ? ['delete' => 'tags'] : ['tags' => implode(';', $tags)], 'tags', ['tags' => $tags]);
+        Database::run('UPDATE virtualizor_vps SET tags = ? WHERE id = ? AND tenant_id = @tenant', [$joined === '' ? null : $joined, $g['id']]);
+        Http::json(['ok' => true, 'tags' => $tags, 'message' => 'Tags saved to Proxmox']);
+    }
+
+    /**
+     * Reads the config digest, then sends one config change ($form holds description, tags or a
+     * delete of one of them, nothing else: Client::allowedCall refuses any other key). Audits the
+     * attempt either way; on failure answers with the error and leaves the stored values alone.
+     */
+    private static function writeConfig(array $g, array $srv, array $form, string $what, array $detail): array
+    {
+        if ($g['removed_at'] !== null) {
+            Http::error('This guest is no longer reported by Proxmox', 409);
+        }
+        if (isset($srv['credential_problem'])) {
+            Http::error($srv['credential_problem'], 409);
+        }
+        $base = Client::guestPath((string) $g['node'], (string) $g['virt'], (string) $g['vpsid']);
+        if ($base === null) {
+            Http::error('This guest record has an invalid node, type or VM ID; run a sync', 409);
+        }
+        if (($limited = ActionLimit::action()) !== null) {
+            Http::error($limited, 429);
+        }
+        $cfg = Client::request($srv, 'GET', "{$base}/config", [], false, 10);
+        $r = $cfg;
+        if ($cfg['ok']) {
+            $digest = is_array($cfg['data']) && is_string($cfg['data']['digest'] ?? null) && preg_match('/^[0-9a-f]{40,64}$/', $cfg['data']['digest']) ? $cfg['data']['digest'] : null;
+            $r = Client::request($srv, 'PUT', "{$base}/config", $form + ($digest === null ? [] : ['digest' => $digest]), false, 10);
+        }
+        Audit::log(Auth::id(), self::username(), 'proxmox.guest.' . $what, "guest:{$g['vpsid']}", $detail + [
+            'server' => $srv['name'], 'node' => $g['node'], 'type' => $g['virt'], 'ok' => $r['ok'], 'error' => $r['ok'] ? null : $r['error'],
+        ]);
+        if (!$r['ok']) {
+            Http::json(['ok' => false, 'error' => $r['error'], 'privilege' => $r['privilege'] ?? null], ($r['kind'] ?? '') === 'permission' ? 403 : 502);
+        }
+        GuestFeatures::invalidate((int) $g['id']);
+        return [];
     }
 
     // ---- IPs -------------------------------------------------------------------------------------

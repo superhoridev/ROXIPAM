@@ -30,6 +30,13 @@ declare(strict_types=1);
  * tests/hypervisor-security.php: "redirect:<url>" (a 302 to <url>), "giant" (a 40 MiB body),
  * "echo" (an API error that repeats the whole request line, credentials included).
  *
+ * Guest features: act=vs&action=start|stop|restart|poweroff&vpsid=<id> answers {"done": ...} and
+ * changes that VPS's state in STUB_VPS_FILE; act=vps_stats&svs=<id> answers a 60-point usage series.
+ * "_faults" maps a call ("power", "status", "stats", "sso") to a hostile answer for that call
+ * only: "error" (an API error), "nodone" (200 without "done"), "json:<raw>" (that body verbatim),
+ * "redirect:<url>", "giant", or "echo". STUB_LOG, when set, gets one line per request: the act,
+ * its non-credential parameter names and, for a power action, "action=<name>".
+ *
  * Pointing a server at it: turn TLS verification off for the self-signed certificate (the system
  * setting virtualizor_verify_tls = 'false', a row in `settings`). A server's host is the stub's
  * address without scheme or port (127.0.0.1, or any name resolving to it: two servers in one
@@ -75,6 +82,40 @@ function stub_entry(array $v): array
     return $out;
 }
 
+/** Which "_faults" entry a request falls under. */
+function stub_call(array $q): string
+{
+    $act = (string) ($q['act'] ?? 'vs');
+    return match (true) {
+        $act === 'sso' => 'sso',
+        $act === 'vps_stats' => 'stats',
+        isset($q['action']) => 'power',
+        isset($q['vs_status']) => 'status',
+        default => 'list',
+    };
+}
+
+function stub_set_state(string $key, string $vpsid, string $state): void
+{
+    $file = getenv('STUB_VPS_FILE');
+    if ($file === false || $file === '') {
+        return;
+    }
+    $cfg = stub_config();
+    foreach ($cfg as $k => &$list) {
+        if (!is_array($list) || ($k !== $key && $k !== '*' && !array_is_list($cfg))) {
+            continue;
+        }
+        foreach ($list as &$v) {
+            if (is_array($v) && (string) ($v['vpsid'] ?? '') === $vpsid) {
+                $v['state'] = $state;
+            }
+        }
+    }
+    unset($list, $v);
+    file_put_contents($file, json_encode($cfg, JSON_UNESCAPED_SLASHES), LOCK_EX);
+}
+
 /** @return array{0: int, 1: array} HTTP status and JSON body for one request's query parameters. */
 function stub_handle(array $q): array
 {
@@ -85,11 +126,37 @@ function stub_handle(array $q): array
         return [200, ['error' => ['Invalid API key or password']]];
     }
     $act = (string) ($q['act'] ?? 'vs');
+    $fault = (string) ((stub_config()['_faults'] ?? [])[stub_call($q)] ?? '');
+    if ($fault === 'error') {
+        return [200, ['error' => ['The fake panel refused this ' . stub_call($q) . ' call']]];
+    }
     if ($act === 'sso') {
         return [200, ['token_key' => 'stubtoken', 'sid' => 'stubsid']];
     }
+    if ($act === 'vps_stats') {
+        $id = (string) ($q['svs'] ?? '');
+        $rows = [];
+        $end = intdiv(time(), 300) * 300;
+        for ($i = 0; $i < 60; $i++) {
+            $w = 1 + 0.5 * sin(((int) $id + $i) / 5);
+            $rows[] = ['time' => $end - (59 - $i) * 300, 'cpu' => round(7 * $w, 2), 'ram' => (int) (600 * $w), 'disk' => 12800, 'net_in' => (int) (50000 * $w), 'net_out' => (int) (30000 * $w)];
+        }
+        return [200, ['title' => 'VPS Statistics', 'vps_data' => ['vpsid' => $id], 'vps_stats' => $rows]];
+    }
     if ($act !== 'vs') {
         return [200, ['error' => ["Unsupported act {$act}"]]];
+    }
+    if (isset($q['action'])) {
+        $id = (string) ($q['vpsid'] ?? '');
+        $found = array_filter($list, static fn ($v) => (string) $v['vpsid'] === $id);
+        if (!$found || !in_array($q['action'], ['start', 'stop', 'restart', 'poweroff'], true)) {
+            return [200, ['error' => ['Invalid VPS or action']]];
+        }
+        if ($fault === 'nodone') {
+            return [200, ['title' => 'VPS', 'timenow' => time()]];
+        }
+        stub_set_state($key, $id, in_array($q['action'], ['start', 'restart'], true) ? 'running' : 'stopped');
+        return [200, ['done' => ['msg' => 'The VPS was ' . $q['action'] . 'ed'], 'timenow' => time()]];
     }
     if (isset($q['vs_status'])) {
         $byId = [];
@@ -103,7 +170,8 @@ function stub_handle(array $q): array
         $status = [];
         foreach (explode(',', (string) $q['vs_status']) as $id) {
             if (isset($byId[$id])) {
-                $status[$id] = ['status' => $byId[$id]];
+                $status[$id] = ['status' => $byId[$id], 'used_cpu' => $byId[$id] === 1 ? '12.5' : '0', 'used_ram' => $byId[$id] === 1 ? 768 : 0, 'ram' => 2048,
+                    'used_disk' => '9.5', 'disk' => 40, 'net_in' => 123456, 'net_out' => 65432, 'used_bandwidth' => '12.25', 'bandwidth' => 1000];
             }
         }
         return [200, ['status' => $status]];
@@ -145,7 +213,22 @@ function stub_tls_server(string $listen): never
         }
         $target = explode(' ', strtok($head, "\r\n") ?: '')[1] ?? '/';
         parse_str((string) parse_url($target, PHP_URL_QUERY), $q);
+        $logFile = getenv('STUB_LOG');
+        if ($logFile !== false && $logFile !== '') {
+            $names = array_diff(array_keys($q), ['adminapikey', 'adminapipass', 'apikey', 'apipass', 'api']);
+            file_put_contents($logFile, ($q['act'] ?? 'vs') . ' ' . implode(',', $names) . (isset($q['action']) ? ' action=' . $q['action'] : '') . "\n", FILE_APPEND | LOCK_EX);
+        }
         $fault = (string) (stub_config()['_fault'] ?? '');
+        $one = (string) ((stub_config()['_faults'] ?? [])[stub_call($q)] ?? '');
+        if (str_starts_with($one, 'redirect:') || $one === 'giant' || $one === 'echo') {
+            $fault = $one;
+        }
+        if (str_starts_with($one, 'json:')) {
+            $raw = substr($one, 5);
+            @fwrite($conn, "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: " . strlen($raw) . "\r\nConnection: close\r\n\r\n" . $raw);
+            @fclose($conn);
+            continue;
+        }
         if (str_starts_with($fault, 'redirect:')) {
             @fwrite($conn, "HTTP/1.1 302 Found\r\nLocation: " . substr($fault, 9) . "\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
             @fclose($conn);

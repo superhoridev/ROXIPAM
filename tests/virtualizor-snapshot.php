@@ -21,13 +21,23 @@ declare(strict_types=1);
  * compare. TLS verification is turned off both ways, the virtualizor_verify_tls system setting and
  * the environment variable releases before version 6 read. DB_* must point at a MariaDB the script may create and drop
  * a scratch database in; it needs a free 127.0.0.1:4085 for the stub.
+ *
+ * The fields schema version 7 added (power_enabled, console_enabled, notes, stats_cache,
+ * stats_at in the rows; power_enabled, console_enabled, tags and has_notes in the answers) are
+ * left out too, so a v6 checkout compares. With --features the snapshot ends with a "features"
+ * section that drives the version 7 endpoints (switches, detail, power, console, notes, tags);
+ * compare that part only between checkouts that both have it.
  */
+
+/** Keys schema version 7 added; left out of the snapshot so a v6 checkout compares. */
+const V7_KEYS = ['power_enabled', 'console_enabled', 'notes', 'stats_cache', 'stats_at', 'tags', 'has_notes'];
 
 /** Columns schema version 5 added for Proxmox; left out of the DB dumps so a v4 checkout compares. */
 const V5_COLUMNS = ['provider', 'api_port', 'token_name', 'verify_tls', 'node', 'tags', 'pool', 'ip_source', 'ip_override'];
 
 $self = dirname(__DIR__);
 $root = $self;
+$features = in_array('--features', $argv, true);
 foreach (array_slice($argv, 1) as $arg) {
     if (str_starts_with($arg, '--root=')) {
         $root = realpath(substr($arg, 7)) ?: substr($arg, 7);
@@ -192,9 +202,55 @@ $snap['history'] = $q('SELECT ip_id, old_status, new_status, old_os, new_os, cha
 $snap['audit'] = $q("SELECT action, target, details FROM audit_log WHERE action LIKE 'virtualizor%' ORDER BY id")->fetchAll();
 $snap['notifications'] = $q('SELECT type, title, message, severity, target_url, group_key, subject, state FROM notifications ORDER BY id')->fetchAll();
 
+$strip = static function (mixed $v) use (&$strip): mixed {
+    if (!is_array($v)) {
+        return $v;
+    }
+    $out = [];
+    foreach ($v as $k => $x) {
+        if (!is_string($k) || !in_array($k, V7_KEYS, true)) {
+            $out[$k] = $strip($x);
+        }
+    }
+    return $out;
+};
+$snap = $strip($snap);
+foreach ($snap['audit'] as &$a) {
+    $d = json_decode((string) $a['details'], true);
+    if (is_array($d) && (array_key_exists('power_enabled', $d) || array_key_exists('console_enabled', $d))) {
+        unset($d['power_enabled'], $d['console_enabled']);
+        $a['details'] = json_encode($d, JSON_UNESCAPED_SLASHES);
+    }
+}
+unset($a);
+
+if ($features) {
+    $envId = (int) $q("SELECT id FROM virtualizor_servers WHERE name = 'Virt-Env'")->fetchColumn();
+    $vps = static fn (string $id) => (int) $q('SELECT id FROM virtualizor_vps WHERE server_id = ? AND vpsid = ?', [$envId, $id])->fetchColumn();
+    $f = [];
+    $f['servers_default'] = array_map(static fn ($s) => array_intersect_key($s, array_flip(['name', 'power_enabled', 'console_enabled'])), $http('GET', '/api/virtualizor/servers')['body']['servers'] ?? []);
+    $f['power_off'] = $http('POST', '/api/virtualizor/guests/' . $vps('102') . '/power', ['action' => 'start']);
+    $f['console_off'] = $http('POST', '/api/virtualizor/guests/' . $vps('102') . '/console');
+    $f['enable'] = $http('PUT', "/api/virtualizor/servers/{$envId}", ['name' => 'Virt-Env', 'host' => 'localhost', 'power_enabled' => true, 'console_enabled' => true]);
+    $detail = $http('GET', '/api/virtualizor/guests/' . $vps('101') . '/detail');
+    $d = $detail['body']['stats'] ?? [];
+    $f['detail'] = ['status' => $detail['status'], 'source' => $d['source'] ?? null, 'state' => $d['state'] ?? null, 'cpu' => $d['cpu'] ?? null, 'ram' => $d['ram'] ?? null,
+        'disk' => $d['disk'] ?? null, 'net' => $d['net'] ?? null, 'history_points' => count($d['history']['points'] ?? []), 'unavailable' => $d['unavailable'] ?? null,
+        'controls' => $detail['body']['controls'] ?? null, 'guest' => $detail['body']['guest'] ?? null];
+    $f['power_start_102'] = $http('POST', '/api/virtualizor/guests/' . $vps('102') . '/power', ['action' => 'start']);
+    $f['state_102'] = $q('SELECT state FROM virtualizor_vps WHERE id = ?', [$vps('102')])->fetchColumn();
+    $f['console'] = $http('POST', '/api/virtualizor/guests/' . $vps('101') . '/console');
+    $f['notes'] = $http('PUT', '/api/virtualizor/guests/' . $vps('101') . '/notes', ['notes' => "Primary web <b>node</b>\nIt's in rack 4"]);
+    $f['tags'] = $http('PUT', '/api/virtualizor/guests/' . $vps('101') . '/tags', ['tags' => ['web', 'prod']]);
+    $f['bad_tags'] = $http('PUT', '/api/virtualizor/guests/' . $vps('101') . '/tags', ['tags' => ['no spaces allowed']]);
+    $f['list_row'] = array_values(array_filter($http('GET', '/api/virtualizor/vps')['body']['vps'] ?? [], static fn ($v) => $v['vpsid'] === '101'));
+    $f['audit'] = $q("SELECT action, target, details FROM audit_log WHERE action LIKE 'virtualizor.vps.%' OR (action = 'virtualizor.server.update' AND details LIKE '%power_enabled%') ORDER BY id")->fetchAll();
+    $snap['features'] = $f;
+}
+
 $json = json_encode($snap, JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES);
 $json = (string) preg_replace('/\d{4}-\d\d-\d\d[ T]\d\d:\d\d:\d\d(\+00:00|Z)?/', '<time>', $json);
 $json = (string) preg_replace('/"(v1:)[A-Za-z0-9+\/=]+"/', '"$1<sealed>"', $json);
 $json = (string) preg_replace('/child pid \d+/', 'child pid <pid>', $json);
-$json = (string) preg_replace('/"(last_sync|lastSync|finished_at)": "[^"]*"/', '"$1": "<time>"', $json);
+$json = (string) preg_replace('/"(last_sync|lastSync|finished_at|fetched_at)": "[^"]*"/', '"$1": "<time>"', $json);
 echo $json, "\n";

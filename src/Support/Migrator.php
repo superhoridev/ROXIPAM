@@ -15,7 +15,7 @@ use RuntimeException;
  */
 final class Migrator
 {
-    public const VERSION = 6;
+    public const VERSION = 7;
 
     /** Tables added by schema version 4 (sign-in factors), dropped by --down 3. */
     public const V4_TABLES = ['webauthn_credentials', 'user_recovery_codes', 'user_totp', 'auth_throttle'];
@@ -34,6 +34,20 @@ final class Migrator
         ['virtualizor_vps', 'pool', 'VARCHAR(64) NULL'],
         ['virtualizor_vps', 'ip_source', 'VARCHAR(16) NULL'],
         ['virtualizor_vps', 'ip_override', 'TEXT NULL'],
+    ];
+
+    /**
+     * Columns added by schema version 7 (hypervisor guest features), dropped by --down 6: the
+     * per-server power and console switches (off unless an admin turns them on), the guest notes
+     * (Virtualizor notes live only here; for Proxmox this is the last description read) and the
+     * short-lived stats cache of the guest detail panel.
+     */
+    public const V7_COLUMNS = [
+        ['virtualizor_servers', 'power_enabled', 'TINYINT(1) NOT NULL DEFAULT 0'],
+        ['virtualizor_servers', 'console_enabled', 'TINYINT(1) NOT NULL DEFAULT 0'],
+        ['virtualizor_vps', 'notes', 'TEXT NULL'],
+        ['virtualizor_vps', 'stats_cache', 'MEDIUMTEXT NULL'],
+        ['virtualizor_vps', 'stats_at', 'DATETIME NULL'],
     ];
 
     private const COLUMNS = [
@@ -119,7 +133,7 @@ final class Migrator
         }
         $say("  schema OK ({$applied} statements applied)");
 
-        foreach ([...self::COLUMNS, ...self::V5_COLUMNS] as [$table, $column, $definition]) {
+        foreach ([...self::COLUMNS, ...self::V5_COLUMNS, ...self::V7_COLUMNS] as [$table, $column, $definition]) {
             if (!self::columnExists($table, $column)) {
                 Database::exec("ALTER TABLE {$table} ADD COLUMN {$column} {$definition}");
                 $say("  added column {$table}.{$column}");
@@ -187,7 +201,9 @@ final class Migrator
     }
 
     /**
-     * Reverses the schema to $target: 6 -> 5 brings back virtualizor_servers.env_slot and puts
+     * Reverses the schema to $target: 7 -> 6 drops the power/console switches, the guest notes and
+     * the stats cache (Virtualizor notes exist nowhere else, so they are counted before they go;
+     * Proxmox descriptions stay on Proxmox), 6 -> 5 brings back virtualizor_servers.env_slot and puts
      * servers that came from a .env slot back on it, 5 -> 4 deletes every Proxmox VE server (its guests, and the
      * links of its IPs) and drops the provider columns, 4 -> 3 drops the sign-in factor tables (TOTP, recovery codes,
      * passkeys and the sign-in throttle), 3 -> 2 drops shared scanner nodes (every shared node is
@@ -197,8 +213,8 @@ final class Migrator
      */
     public static function down(callable $say, int $target): void
     {
-        if (!in_array($target, [1, 2, 3, 4, 5], true)) {
-            throw new RuntimeException("Only --down 5, --down 4, --down 3, --down 2 or --down 1 is supported (schema version {$target} requested)");
+        if (!in_array($target, [1, 2, 3, 4, 5, 6], true)) {
+            throw new RuntimeException("Only --down 6, --down 5, --down 4, --down 3, --down 2 or --down 1 is supported (schema version {$target} requested)");
         }
         Tenant::system(static function () use ($say, $target): void {
             if ($target <= 4 && self::columnExists('virtualizor_servers', 'provider')) {
@@ -206,6 +222,14 @@ final class Migrator
             }
             if ($target === 1 && Database::tableExists('tenants')) {
                 TenancyMigration::assertReversible($say);
+            }
+            if (self::downV7($say)) {
+                self::stamp(6);
+                $say('✓ Schema is at version 6.');
+            }
+            if ($target === 6) {
+                $say("Check out a release of schema version {$target} now.");
+                return;
             }
             if (VirtualizorMigration::down($say) || self::storedVersion() > 5) {
                 self::stamp(5);
@@ -245,6 +269,29 @@ final class Migrator
             }
             $say("Check out a release of schema version {$target} now.");
         });
+    }
+
+    /** 7 -> 6; false when there was nothing to reverse. */
+    private static function downV7(callable $say): bool
+    {
+        $present = array_values(array_filter(self::V7_COLUMNS, static fn (array $c): bool => self::columnExists($c[0], $c[1])));
+        if (!$present) {
+            return self::storedVersion() > 6;
+        }
+        $say('→ Reversing schema version 7 (hypervisor power/console switches, guest notes, stats cache)...');
+        if (self::columnExists('virtualizor_vps', 'notes')) {
+            $notes = (int) Tenant::system(static fn () => Database::scalar("SELECT COUNT(*) FROM virtualizor_vps WHERE notes IS NOT NULL AND notes <> ''"));
+            $say("  {$notes} guest note(s) are dropped with the column (Proxmox descriptions stay on Proxmox)");
+        }
+        if (self::columnExists('virtualizor_servers', 'power_enabled')) {
+            $on = (int) Tenant::system(static fn () => Database::scalar('SELECT COUNT(*) FROM virtualizor_servers WHERE power_enabled = 1 OR console_enabled = 1'));
+            $say("  {$on} server(s) had power or console turned on; version 6 has no switch, so a downgrade to it is a release where Proxmox power and console are always available");
+        }
+        foreach (array_reverse($present) as [$table, $column]) {
+            Database::exec("ALTER TABLE {$table} DROP COLUMN {$column}");
+            $say("  dropped column {$table}.{$column}");
+        }
+        return true;
     }
 
     /**

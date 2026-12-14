@@ -166,6 +166,7 @@ foreach ($adminNav as $navItem) {
 <script>window.APP = { isAdmin: <?= $isAdmin ? 'true' : 'false' ?>, isClient: <?= $isClient ? 'true' : 'false' ?>, isViewer: <?= $isViewer ? 'true' : 'false' ?>, canManage: <?= $canManage ? 'true' : 'false' ?>, role: <?= json_encode($role) ?>, isSuperAdmin: <?= $isSuperAdmin ? 'true' : 'false' ?>, tenant: <?= json_encode($actingTenant !== null ? ['id' => $actingTenant['id'], 'slug' => $actingTenant['slug'], 'name' => $actingTenant['name']] : null, JSON_HEX_TAG | JSON_HEX_AMP) ?>, homeTenantId: <?= json_encode($homeTenantId) ?> };</script>
 <script src="/assets/app.js?v=<?= (int) @filemtime(__DIR__ . '/../../../public/assets/app.js') ?>"></script>
 <?php if (($pageScript ?? '') === 'security'): ?><script src="/assets/passkeys.js?v=<?= (int) @filemtime(__DIR__ . '/../../../public/assets/passkeys.js') ?>"></script><?php endif; ?>
+<?php if (in_array($pageScript ?? '', ['proxmox', 'virtualizor'], true)): ?><script src="/assets/hypervisor-guest.js?v=<?= (int) @filemtime(__DIR__ . '/../../../public/assets/hypervisor-guest.js') ?>"></script><?php endif; ?>
 <?php if (!empty($pageScript)): ?><script src="/assets/pages/<?= e($pageScript) ?>.js?v=<?= (int) @filemtime(__DIR__ . '/../../../public/assets/pages/' . basename((string) $pageScript) . '.js') ?>"></script><?php endif; ?>
 </body>
 </html>

@@ -81,6 +81,12 @@ final class Inventory
         } elseif (!$nr['ok']) {
             $warnings[] = 'node list: ' . $nr['error'];
         }
+        if ($nodes && count(array_filter($nodes, static fn ($n) => $n['cpu'] === null && $n['maxmem_mb'] === null && $n['uptime'] === null)) === count($nodes)) {
+            $warnings[] = 'node CPU, memory and uptime are hidden: the token probably lacks Sys.Audit on /nodes. Use Test on this server to list what it is missing.';
+        }
+        if (!$raw && !$templates) {
+            $warnings[] = 'Proxmox reported no guests. If this server has guests, the token cannot see them: Proxmox hides every guest a token has no VM.Audit on (Help, Proxmox VE, Required privileges). Use Test on this server to list what it is missing.';
+        }
 
         $status = 'ok';
         $error = null;

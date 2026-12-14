@@ -4,6 +4,7 @@ namespace App\Controllers;
 
 use App\Hypervisor\ActionLimit;
 use App\Hypervisor\Egress;
+use App\Hypervisor\GuestFeatures;
 use App\Support\Acl;
 use App\Support\Audit;
 use App\Support\Auth;
@@ -12,6 +13,7 @@ use App\Support\Http;
 use App\Support\Scoped;
 use App\Support\Settings;
 use App\Virtualizor\Client;
+use App\Virtualizor\GuestDetail;
 use App\Virtualizor\Servers;
 use App\Virtualizor\Sync;
 
@@ -77,7 +79,7 @@ final class VirtualizorController
             'ip'                => $row['host'],
             'source'            => $row['source'],
             'has_credentials'   => Servers::hasCredentials($row),
-            'panel_url'         => Client::baseUrl((string) $row['host']),
+            'panel_url'         => GuestFeatures::outLink((string) $row['host'], Client::PORT, Client::baseUrl((string) $row['host'])),
             'linked_ips'        => (int) ($counts[$id]['linked'] ?? 0),
             'orphaned_ips'      => (int) ($counts[$id]['orphaned'] ?? 0),
             'vps_count'         => $row['vps_count'] === null ? null : (int) $row['vps_count'],
@@ -87,6 +89,8 @@ final class VirtualizorController
             'last_sync_summary' => $row['last_sync_summary'] ? json_decode((string) $row['last_sync_summary'], true) : null,
             'last_success_at'   => $row['last_success_at'],
             'failing_since'     => $row['failing_since'],
+            'power_enabled'     => GuestFeatures::switches($row)['power'],
+            'console_enabled'   => GuestFeatures::switches($row)['console'],
             'credential_problem' => $problem,
         ];
     }
@@ -198,13 +202,16 @@ final class VirtualizorController
         if (Servers::hostTaken($host, (int) $row['id'])) {
             Http::error('That host is already configured', 409);
         }
+        $switches = GuestFeatures::switchInput(Http::body(), $row);
         try {
             Servers::update($row, $name, $host, $key, $pass);
         } catch (\InvalidArgumentException $e) {
             Http::error($e->getMessage(), 422);
         }
+        GuestFeatures::saveSwitches((int) $row['id'], $switches);
         Audit::log(Auth::id(), self::username(), 'virtualizor.server.update', $name, [
             'id' => (int) $row['id'], 'host' => $host, 'renamed' => $name !== $row['name'], 'host_changed' => $host !== $row['host'], 'credentials_changed' => $key !== null,
+            'power_enabled' => $switches['power'], 'console_enabled' => $switches['console'],
         ]);
         Http::json(['ok' => true]);
     }
@@ -289,7 +296,9 @@ final class VirtualizorController
 
     private static function vpsOut(array $r): array
     {
-        unset($r['node'], $r['tags'], $r['pool'], $r['ip_source'], $r['ip_override']);
+        $r['tags'] = GuestFeatures::tagList($r['tags'] ?? null);
+        $r['has_notes'] = ($r['notes'] ?? '') !== '';
+        unset($r['node'], $r['pool'], $r['ip_source'], $r['ip_override'], $r['notes'], $r['stats_cache'], $r['stats_at']);
         foreach (['ipv4', 'ipv6'] as $k) {
             $r[$k] = $r[$k] ? (json_decode((string) $r[$k], true) ?: []) : [];
         }
@@ -304,7 +313,7 @@ final class VirtualizorController
             }
         }
         if (isset($r['host'])) {
-            $r['link'] = Client::manageUrl((string) $r['host'], (string) $r['vpsid']);
+            $r['link'] = GuestFeatures::outLink((string) $r['host'], Client::PORT, Client::manageUrl((string) $r['host'], (string) $r['vpsid']));
             unset($r['host']);
         }
         return $r;
@@ -444,8 +453,201 @@ final class VirtualizorController
             Http::error($limited, 429);
         }
         $manage = Client::manageUrl((string) $server['host'], $vmid);
-        $url = isset($server['credential_problem']) ? null : Client::sso($server);
-        Audit::log(Auth::id(), self::username(), 'virtualizor.sso', 'ip:' . $ipId, ['sso' => $url !== null, 'server' => $server['name']]);
-        Http::json(['url' => $url ?? $manage, 'sso' => $url !== null]);
+        $off = GuestFeatures::switchProblem($server, 'console');
+        $url = isset($server['credential_problem']) || $off !== null ? null : self::ssoUrl($server);
+        Audit::log(Auth::id(), self::username(), 'virtualizor.sso', 'ip:' . $ipId, ['sso' => $url !== null, 'server' => $server['name'], 'console_enabled' => $off === null]);
+        Http::json(['url' => $url ?? $manage, 'sso' => $url !== null] + ($off !== null ? ['reason' => $off] : []));
+    }
+
+    /** An SSO session URL the panel handed out, only when it is https on the panel's own host and that host passes the egress policy. */
+    private static function ssoUrl(array $server): ?string
+    {
+        $url = Client::sso($server);
+        if ($url === null || !Client::onServer($url, (string) $server['host'])) {
+            return null;
+        }
+        return Egress::hostProblem((string) $server['host'], Client::PORT) === null ? $url : null;
+    }
+
+    // ---- guest detail, power, console, notes, tags -----------------------------------------------
+
+    /** A VPS of this tenant's Virtualizor servers by its record id, with its server's runtime row. */
+    private static function guestOr404(string $id): array
+    {
+        $v = Database::get(
+            "SELECT v.* FROM virtualizor_vps v JOIN virtualizor_servers s ON s.id = v.server_id AND s.tenant_id = v.tenant_id AND s.provider = 'virtualizor'
+             WHERE v.id = ? AND v.tenant_id = @tenant",
+            [(int) $id]
+        );
+        $srv = $v ? Servers::runtime((int) $v['server_id']) : null;
+        if (!$v || !$srv) {
+            Http::error('VPS not found', 404);
+        }
+        return [$v, $srv];
+    }
+
+    private static function validId(array $v): bool
+    {
+        return (bool) preg_match('/^[1-9][0-9]{0,9}$/', (string) $v['vpsid']);
+    }
+
+    /** Live figures and this month's usage series; served from the stats cache like Proxmox's. */
+    public function detail(string $id): void
+    {
+        Acl::require('virtualizor', 'read');
+        [$v, $srv] = self::guestOr404($id);
+        $tf = GuestFeatures::timeframe(Http::query('timeframe', 'hour'));
+        $data = GuestFeatures::cached($v, $tf) ?? GuestFeatures::withGuestLock((int) $v['id'], static function () use ($v, $srv, $tf): array {
+            $fresh = Database::get('SELECT stats_cache, stats_at FROM virtualizor_vps WHERE id = ? AND tenant_id = @tenant', [$v['id']]);
+            if ($fresh && ($hit = GuestFeatures::cached($fresh, $tf)) !== null) {
+                return $hit;
+            }
+            if (isset($srv['credential_problem'])) {
+                return GuestDetail::offline($v, $tf, $srv['credential_problem']) + ['cached' => false, 'age' => 0];
+            }
+            if ($v['removed_at'] !== null) {
+                return GuestDetail::offline($v, $tf, 'The VPS is no longer reported by Virtualizor; these are the last synced figures.') + ['cached' => false, 'age' => 0];
+            }
+            if (($limited = ActionLimit::stats()) !== null) {
+                Http::error($limited, 429);
+            }
+            $d = GuestDetail::read($srv, $v, $tf);
+            GuestFeatures::store((int) $v['id'], $d);
+            return $d + ['cached' => false, 'age' => 0];
+        });
+        $switches = GuestFeatures::switches($srv);
+        $canExec = Acl::can('virtualizor', 'execute');
+        $canWrite = Acl::can('virtualizor', 'write');
+        $live = $v['removed_at'] === null && !isset($srv['credential_problem']);
+        $control = static fn (string $f, string $verb) => ['enabled' => $switches[$f], 'allowed' => $canExec && $switches[$f] && $live,
+            'reason' => !$switches[$f] ? GuestFeatures::switchProblem($srv, $f) : (!$canExec ? "Your role cannot {$verb}." : (!$live ? 'This VPS cannot be reached now.' : null))];
+        $row = self::vpsOut($v + ['host' => $srv['host']]);
+        Http::json([
+            'guest' => [
+                'id' => (int) $v['id'], 'vmid' => (string) $v['vpsid'], 'name' => $v['vps_name'] ?: $v['hostname'], 'hostname' => $v['hostname'], 'type' => $v['virt'],
+                'server' => ['id' => (int) $srv['id'], 'name' => $srv['name']], 'removed_at' => $v['removed_at'], 'last_synced_at' => $v['last_synced_at'],
+                'ipv4' => $row['ipv4'], 'ipv6' => $row['ipv6'], 'link' => $row['link'] ?? null, 'os_name' => $v['os_name'], 'plan_name' => $v['plan_name'],
+            ],
+            'stats' => $data + ['notes' => (string) ($v['notes'] ?? ''), 'tags' => GuestFeatures::tagList($v['tags'] ?? null)],
+            'controls' => [
+                'power' => $control('power', 'run power actions'),
+                'console' => $control('console', 'open consoles'),
+                'notes' => ['where' => 'roxipam', 'editable' => $canWrite, 'reason' => $canWrite ? null : 'Your role cannot edit notes.'],
+                'tags' => ['where' => 'roxipam', 'editable' => $canWrite, 'reason' => $canWrite ? null : 'Your role cannot edit tags.'],
+                'max_note_bytes' => GuestFeatures::NOTES_MAX_BYTES, 'max_tags' => GuestFeatures::TAGS_MAX,
+            ],
+        ]);
+    }
+
+    /** POST {action}: start, shutdown, stop or reboot one VPS. The stored state changes only after Virtualizor confirmed and reported it. */
+    public function power(string $id): void
+    {
+        Acl::require('virtualizor', 'execute');
+        [$v, $srv] = self::guestOr404($id);
+        $action = (string) Http::input('action', '');
+        if (!in_array($action, GuestFeatures::POWER, true)) {
+            Http::error('action must be one of: ' . implode(', ', GuestFeatures::POWER), 422);
+        }
+        if (($off = GuestFeatures::switchProblem($srv, 'power')) !== null) {
+            Http::error($off, 403);
+        }
+        if ($v['removed_at'] !== null) {
+            Http::error('This VPS is no longer reported by Virtualizor', 409);
+        }
+        if (isset($srv['credential_problem'])) {
+            Http::error($srv['credential_problem'], 409);
+        }
+        if (!self::validId($v)) {
+            Http::error('This VPS record has an invalid id; run a sync', 409);
+        }
+        if (($limited = ActionLimit::action('virtualizor', (int) $v['server_id'], (string) $v['vpsid'])) !== null) {
+            Http::error($limited, 429);
+        }
+        $r = Client::power($srv, (string) $v['vpsid'], $action);
+        Audit::log(Auth::id(), self::username(), 'virtualizor.vps.' . $action, "vps:{$v['vpsid']}", [
+            'server' => $srv['name'], 'ok' => $r['ok'], 'error' => $r['ok'] ? null : $r['error'],
+        ]);
+        if (!$r['ok']) {
+            Http::json(['ok' => false, 'error' => $r['error']], 502);
+        }
+        $state = null;
+        $live = Client::liveStatus($srv, (string) $v['vpsid']);
+        if ($live['ok'] && $live['entry'] !== null && in_array($live['entry']['power'], [0, 1], true)) {
+            $state = $live['entry']['power'] === 1 ? 'running' : 'stopped';
+            if (in_array($v['state'], ['running', 'stopped', 'unknown'], true)) {
+                Database::run('UPDATE virtualizor_vps SET state = ? WHERE id = ? AND tenant_id = @tenant', [$state, $v['id']]);
+            }
+        }
+        GuestFeatures::invalidate((int) $v['id']);
+        Http::json(['ok' => true, 'state' => $state, 'message' => ucfirst($action) . " sent to VPS {$v['vpsid']}" . ($v['hostname'] ? " ({$v['hostname']})" : '')]);
+    }
+
+    /**
+     * POST: a short-lived Virtualizor admin SSO session, opened on this VPS's page in the panel
+     * (where its VNC console is). Refused while the server's console switch is off. The VNC
+     * password Virtualizor can also hand out is never requested: it does not expire.
+     */
+    public function console(string $id): void
+    {
+        Acl::require('virtualizor', 'execute');
+        [$v, $srv] = self::guestOr404($id);
+        if (($off = GuestFeatures::switchProblem($srv, 'console')) !== null) {
+            Http::error($off, 403);
+        }
+        if (($egress = Egress::hostProblem((string) $srv['host'], Client::PORT)) !== null) {
+            Http::error(Egress::refusal($egress), 409);
+        }
+        if (!self::validId($v)) {
+            Http::error('This VPS record has an invalid id; run a sync', 409);
+        }
+        if (($limited = ActionLimit::action()) !== null) {
+            Http::error($limited, 429);
+        }
+        $manage = Client::manageUrl((string) $srv['host'], (string) $v['vpsid']);
+        $reason = isset($srv['credential_problem']) ? $srv['credential_problem'] : ($v['removed_at'] !== null ? 'the VPS is no longer reported by Virtualizor' : null);
+        $url = $reason === null ? self::ssoUrl($srv) : null;
+        if ($reason === null && $url === null) {
+            $reason = 'Virtualizor did not hand out a session on its own host';
+        }
+        Audit::log(Auth::id(), self::username(), 'virtualizor.vps.console', "vps:{$v['vpsid']}", ['server' => $srv['name'], 'sso' => $url !== null]);
+        Http::json(['url' => $url ?? $manage, 'console' => $url !== null, 'manage_url' => $manage, 'reason' => $reason]);
+    }
+
+    /** PUT {notes}: ROXIPAM's own note on this VPS (Virtualizor is not changed). */
+    public function setNotes(string $id): void
+    {
+        Acl::require('virtualizor', 'write');
+        [$v] = self::guestOr404($id);
+        [$note, $err] = GuestFeatures::notes(Http::body()['notes'] ?? null);
+        if ($err !== null) {
+            Http::error('Notes refused: ' . $err, 422);
+        }
+        if (($limited = ActionLimit::action()) !== null) {
+            Http::error($limited, 429);
+        }
+        Database::run('UPDATE virtualizor_vps SET notes = ? WHERE id = ? AND tenant_id = @tenant', [$note === '' ? null : $note, $v['id']]);
+        Audit::log(Auth::id(), self::username(), 'virtualizor.vps.notes', "vps:{$v['vpsid']}", ['server_id' => (int) $v['server_id'], 'bytes' => strlen($note), 'ok' => true]);
+        Http::json(['ok' => true, 'notes' => $note, 'message' => 'Notes saved in ROXIPAM']);
+    }
+
+    /** PUT {tags: [...]}: ROXIPAM's own tags on this VPS (Virtualizor is not changed). */
+    public function setTags(string $id): void
+    {
+        Acl::require('virtualizor', 'write');
+        [$v] = self::guestOr404($id);
+        [$tags, $err] = GuestFeatures::tags(Http::body()['tags'] ?? null);
+        if ($err !== null) {
+            Http::error('Tags refused: ' . $err, 422);
+        }
+        $joined = implode(',', $tags);
+        if (strlen($joined) > 255) {
+            Http::error('Tags refused: together they are longer than 255 characters', 422);
+        }
+        if (($limited = ActionLimit::action()) !== null) {
+            Http::error($limited, 429);
+        }
+        Database::run('UPDATE virtualizor_vps SET tags = ? WHERE id = ? AND tenant_id = @tenant', [$joined === '' ? null : $joined, $v['id']]);
+        Audit::log(Auth::id(), self::username(), 'virtualizor.vps.tags', "vps:{$v['vpsid']}", ['server_id' => (int) $v['server_id'], 'tags' => $tags, 'ok' => true]);
+        Http::json(['ok' => true, 'tags' => $tags, 'message' => 'Tags saved in ROXIPAM']);
     }
 }

@@ -29,6 +29,7 @@ final class Throttle
         'hv-action-user'  => [20, 60, true],
         'hv-action-guest' => [1, 10, true],
         'hv-test-user'    => [20, 300, true],
+        'hv-stats-user'   => [30, 60, true],
     ];
 
     /** Delay before answering a failure once a soft bucket has reached its limit. */

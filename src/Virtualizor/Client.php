@@ -65,11 +65,46 @@ final class Client
         return mb_substr(trim($text), 0, 240);
     }
 
+    /** ROXIPAM's power action => Virtualizor's act=vs action. */
+    public const POWER_ACTIONS = ['start' => 'start', 'shutdown' => 'stop', 'stop' => 'poweroff', 'reboot' => 'restart'];
+
+    /** The Admin API calls ROXIPAM makes, by act, with the only parameters each may carry. */
+    private const ALLOWED = [
+        'vs'        => ['page', 'reslen', 'vs_status', 'action', 'vpsid'],
+        'sso'       => [],
+        'vps_stats' => ['svs', 'show'],
+    ];
+
+    /**
+     * Whether ROXIPAM may send this Admin API call at all: listing, power state, one of the four
+     * power actions on one VPS, usage history, and the SSO session. Anything else (an act or a
+     * parameter outside ALLOWED, such as delete, rebuild, editvs, a backup, snapshot or storage
+     * call) is refused before a request exists, so no code path can destroy a VPS or its storage.
+     */
+    public static function allowedCall(array $params): bool
+    {
+        $act = (string) ($params['act'] ?? 'vs');
+        if (!isset(self::ALLOWED[$act]) || array_diff(array_keys($params), ['act', ...self::ALLOWED[$act]]) !== []) {
+            return false;
+        }
+        $id = static fn ($v) => is_scalar($v) && preg_match('/^[1-9][0-9]{0,9}$/', (string) $v);
+        if (array_key_exists('action', $params) || array_key_exists('vpsid', $params)) {
+            return in_array($params['action'] ?? null, self::POWER_ACTIONS, true) && $id($params['vpsid'] ?? null) && count(array_diff(array_keys($params), ['act'])) === 2;
+        }
+        if ($act === 'vps_stats') {
+            return $id($params['svs'] ?? null) && (!isset($params['show']) || preg_match('/^\d{6}$/', (string) $params['show']));
+        }
+        return true;
+    }
+
     /**
      * @return array{ok: bool, json?: array, error?: string, status?: int}
      */
     private static function call(#[\SensitiveParameter] array $server, array $params, int $timeout = 25, bool $allowText = false): array
     {
+        if (!self::allowedCall($params)) {
+            return ['ok' => false, 'error' => 'ROXIPAM does not send this Admin API call'];
+        }
         if (($server['key'] ?? '') === '' || ($server['pass'] ?? '') === '') {
             return ['ok' => false, 'error' => $server['credential_problem'] ?? 'no API credentials'];
         }
@@ -263,6 +298,55 @@ final class Client
             return ['ok' => false, 'error' => $r['error']];
         }
         return ['ok' => true, 'vps_count' => count($r['vps']), 'complete' => $r['status'] === 'ok', 'error' => $r['error'], 'pages' => $r['pages']];
+    }
+
+    /**
+     * One power action on one VPS (act=vs&action=...&vpsid=...). Virtualizor answers a `done`
+     * entry when it accepted the action; anything else is a failure.
+     *
+     * @return array{ok: bool, error?: string}
+     */
+    public static function power(#[\SensitiveParameter] array $server, string $vpsid, string $action): array
+    {
+        $act = self::POWER_ACTIONS[$action] ?? null;
+        if ($act === null) {
+            return ['ok' => false, 'error' => 'unknown power action'];
+        }
+        $res = self::call($server, ['action' => $act, 'vpsid' => $vpsid], 30);
+        if (!$res['ok']) {
+            return ['ok' => false, 'error' => $res['error']];
+        }
+        if (empty($res['json']['done'])) {
+            return ['ok' => false, 'error' => 'Virtualizor did not confirm the action (no "done" in its answer)'];
+        }
+        return ['ok' => true];
+    }
+
+    /** Live power state and usage of one VPS (act=vs&vs_status=<id>). @return array{ok: bool, entry?: ?array, error?: string} */
+    public static function liveStatus(#[\SensitiveParameter] array $server, string $vpsid): array
+    {
+        $res = self::call($server, ['vs_status' => $vpsid], 15);
+        if (!$res['ok']) {
+            return ['ok' => false, 'error' => $res['error']];
+        }
+        if (!isset($res['json']['status']) || !is_array($res['json']['status'])) {
+            return ['ok' => false, 'error' => 'the vs_status answer has no status map'];
+        }
+        return ['ok' => true, 'entry' => Parser::power($res['json']['status'][$vpsid] ?? null)];
+    }
+
+    /** This month's usage series of one VPS (act=vps_stats&svs=<id>). @return array{ok: bool, rows?: array, error?: string} */
+    public static function usageHistory(#[\SensitiveParameter] array $server, string $vpsid): array
+    {
+        $res = self::call($server, ['act' => 'vps_stats', 'svs' => $vpsid, 'show' => gmdate('Ym')], 20);
+        if (!$res['ok']) {
+            return ['ok' => false, 'error' => $res['error']];
+        }
+        $rows = $res['json']['vps_stats'] ?? null;
+        if (!is_array($rows)) {
+            return ['ok' => false, 'error' => 'the vps_stats answer has no usage series'];
+        }
+        return ['ok' => true, 'rows' => array_values($rows)];
     }
 
     /** Admin SSO session URL, or null when the panel did not hand one out. */
