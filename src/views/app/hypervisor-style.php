@@ -107,6 +107,20 @@
 .gd-notes { white-space: pre-wrap; word-break: break-word; font-size: 14px; color: var(--paper-dim); line-height: 1.55; max-height: 260px; overflow-y: auto; }
 .gd-row { display: flex; justify-content: space-between; align-items: center; gap: 10px; margin-top: 6px; }
 .pve-actions { display: flex; gap: 4px; justify-content: flex-end; flex-wrap: wrap; }
+.lbl-m, .row-why { display: none; }
+@media (max-width: 960px) {
+    table.grid.stack tr.virt-group { padding: 0; }
+    table.grid.stack tr.virt-group td { padding: 10px 14px; }
+    table.grid.stack .pve-actions { display: flex; flex-wrap: wrap; justify-content: flex-start; gap: 6px; margin-top: 10px; }
+    table.grid.stack .pve-actions .btn { flex: 1 1 calc(50% - 6px); }
+    table.grid.stack .pve-actions .btn, table.grid.stack .cell-actions .btn { width: auto; min-width: fit-content; height: auto; min-height: 40px; padding: 9px 10px; justify-content: center; white-space: nowrap; }
+    table.grid.stack .lbl-m { display: inline; margin-left: 6px; }
+    .panel-head:has(> .virt-toolbar) { flex-wrap: wrap; }
+    .virt-toolbar { width: 100%; min-width: 0; }
+    .virt-toolbar .input, .virt-toolbar .select { width: 100% !important; min-width: 0 !important; max-width: none !important; }
+    .virt-toolbar .tabs { flex-wrap: wrap; }
+    table.grid.stack .row-why { display: block; flex: 1 0 100%; font-size: 11px; line-height: 1.4; color: var(--paper-dim); }
+}
 .gd-out { display: inline-block; margin-top: 26px; font-family: var(--font-mono); font-size: 12px; color: var(--cyan); }
 .gd-open { color: inherit; }
 .gd-open:hover, .gd-open:focus-visible { color: var(--magenta); }

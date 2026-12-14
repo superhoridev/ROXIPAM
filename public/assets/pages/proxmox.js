@@ -115,7 +115,7 @@
       box.innerHTML = `<div class="empty"><i class="fa-solid fa-server"></i>No Proxmox servers yet. ${canWrite && manage.enabled ? 'Add one with an API token (see Help, Proxmox VE).' : 'An admin can add one with an API token.'}</div>`;
       return;
     }
-    let html = '<div class="table-wrap"><table class="grid"><thead><tr><th>Name</th><th>API</th><th>Guests</th><th>Linked IPs</th><th>Orphaned</th><th>Last sync</th><th style="text-align:right">Actions</th></tr></thead><tbody>';
+    let html = '<div class="table-wrap"><table class="grid stack"><thead><tr><th>Name</th><th>API</th><th>Guests</th><th>Linked IPs</th><th>Orphaned</th><th>Last sync</th><th style="text-align:right">Actions</th></tr></thead><tbody>';
     servers.forEach(s => {
       const sum = s.last_sync_summary || {};
       const nodes = (sum.nodes || []).map(n => `<span class="pve-node ${n.status === 'online' ? 'up' : 'down'}" title="${esc(n.status)}${n.cpu != null ? ', CPU ' + n.cpu + '%' : ''}${n.maxmem_mb ? ', RAM ' + ram(n.mem_mb) + ' / ' + ram(n.maxmem_mb) : ''}">${esc(n.node)}</span>`).join('');
@@ -130,16 +130,16 @@
       const ctl = `<div class="gd-ctl"><span class="${s.power_enabled ? 'on' : ''}" title="Power controls ${s.power_enabled ? 'on' : 'off'} (server settings)"><i class="fa-solid fa-power-off"></i> power ${s.power_enabled ? 'on' : 'off'}</span><span class="${s.console_enabled ? 'on' : ''}" title="Console ${s.console_enabled ? 'on' : 'off'} (server settings)"><i class="fa-solid fa-terminal"></i> console ${s.console_enabled ? 'on' : 'off'}</span></div>`;
       html += `<tr>
         <td style="font-weight:600"><i class="fa-solid fa-server muted" style="margin-right:8px"></i>${esc(s.name)} ${tls}${nodes ? `<div class="pve-nodes">${nodes}</div>` : ''}${ctl}</td>
-        <td><div class="ip-cell">${esc(s.address)}</div><div class="virt-sub">${esc(s.token_id || '')}</div></td>
-        <td class="mono">${s.guest_count == null ? '<span class="muted">-</span>' : s.guest_count}</td>
-        <td><span class="badge badge-green">${s.linked_ips}</span></td>
-        <td>${s.orphaned_ips ? `<a href="#" onclick="pveFilter('orphaned', ${s.id});return false"><span class="badge badge-amber">${s.orphaned_ips}</span></a>` : '<span class="muted">0</span>'}</td>
-        <td>${syncBadge(s)}${detail}${since}${err ? `<div class="virt-err">${esc(err)}</div>` : ''}${fix}${warn}</td>
+        <td data-label="API"><div class="ip-cell">${esc(s.address)}</div><div class="virt-sub">${esc(s.token_id || '')}</div></td>
+        <td class="mono" data-label="Guests">${s.guest_count == null ? '<span class="muted">-</span>' : s.guest_count}</td>
+        <td data-label="Linked IPs"><span class="badge badge-green">${s.linked_ips}</span></td>
+        <td data-label="Orphaned">${s.orphaned_ips ? `<a href="#" onclick="pveFilter('orphaned', ${s.id});return false"><span class="badge badge-amber">${s.orphaned_ips}</span></a>` : '<span class="muted">0</span>'}</td>
+        <td data-label="Last sync">${syncBadge(s)}${detail}${since}${err ? `<div class="virt-err">${esc(err)}</div>` : ''}${fix}${warn}</td>
         <td><div class="cell-actions">
           ${canExecute ? `<button class="btn btn-sm btn-ghost" onclick="pveTest(${s.id}, this)"><i class="fa-solid fa-plug-circle-check"></i> Test</button>` : ''}
-          <button class="btn btn-sm btn-ghost btn-icon" title="Show this server's guests" onclick="pveFilter('all', ${s.id})"><i class="fa-solid fa-cubes-stacked"></i></button>
-          ${canWrite ? `<button class="btn btn-sm btn-ghost btn-icon" title="Edit" onclick="pveEdit(${s.id})" ${manage.enabled ? '' : 'disabled'}><i class="fa-solid fa-pen"></i></button>
-            <button class="btn btn-sm btn-danger btn-icon" title="Remove" onclick="pveRemove(${s.id})"><i class="fa-solid fa-trash"></i></button>` : ''}
+          <button class="btn btn-sm btn-ghost btn-icon" title="Show this server's guests" aria-label="Show guests" onclick="pveFilter('all', ${s.id})"><i class="fa-solid fa-cubes-stacked"></i><span class="lbl-m">Guests</span></button>
+          ${canWrite ? `<button class="btn btn-sm btn-ghost btn-icon" title="Edit" aria-label="Edit" onclick="pveEdit(${s.id})" ${manage.enabled ? '' : 'disabled'}><i class="fa-solid fa-pen"></i><span class="lbl-m">Edit</span></button>
+            <button class="btn btn-sm btn-danger btn-icon" title="Remove" aria-label="Remove" onclick="pveRemove(${s.id})"><i class="fa-solid fa-trash"></i><span class="lbl-m">Remove</span></button>` : ''}
           ${s.panel_url ? `<a href="${esc(s.panel_url)}" target="_blank" rel="noopener noreferrer" class="btn btn-sm btn-ghost" data-open-provider="server" title="Open this server's Proxmox web UI (you sign in there)"><i class="fa-solid fa-arrow-up-right-from-square"></i> Open in Proxmox</a>` : ''}
         </div></td>
       </tr>`;
@@ -202,7 +202,7 @@
       box.innerHTML = `<div class="empty"><i class="fa-solid fa-cubes-stacked"></i>${data.guests.length ? 'No guests match this filter.' : 'No guests synced yet. Add a server and run a sync.'}</div>`;
       return;
     }
-    let html = '<div class="table-wrap"><table class="grid"><thead><tr><th>ID</th><th>Guest</th><th>State</th><th>Resources</th><th>IPs</th><th>Synced</th><th style="text-align:right">Actions</th></tr></thead><tbody>';
+    let html = '<div class="table-wrap"><table class="grid stack"><thead><tr><th>ID</th><th>Guest</th><th>State</th><th>Resources</th><th>IPs</th><th>Synced</th><th style="text-align:right">Actions</th></tr></thead><tbody>';
     let group = null;
     rows.forEach(g => {
       if (g.server_name !== group) {
@@ -212,13 +212,13 @@
       }
       const tags = (g.tags || []).length ? `<div class="pve-tags">${g.tags.map(t => `<span>${esc(t)}</span>`).join('')}</div>` : '';
       html += `<tr>
-        <td class="mono">${g.link ? `<a href="${esc(g.link)}" target="_blank" rel="noopener noreferrer" title="Open in the Proxmox web UI">${esc(g.vpsid)}</a>` : esc(g.vpsid)}</td>
-        <td><div style="font-weight:600"><a href="#" class="gd-open" onclick="pveDetail(${Number(g.id)});return false">${esc(g.vps_name || g.hostname || '-')}</a>${typeBadge(g)}${g.has_notes ? ' <i class="fa-regular fa-note-sticky muted" title="Has notes"></i>' : ''}</div><div class="virt-sub">node ${esc(g.node || '?')}${g.pool ? ' <span style="margin-left:8px">pool ' + esc(g.pool) + '</span>' : ''}${g.os_name ? ' <span style="margin-left:8px">' + esc(g.os_name) + '</span>' : ''}</div>${tags}</td>
-        <td>${stateBadge(g)}</td>
-        <td class="virt-res">${usage(g)}</td>
-        <td>${addresses(g)}</td>
-        <td class="mono muted nowrap" style="font-size:11px">${fmtRel(g.last_synced_at)}</td>
-        <td><div class="pve-actions"><button class="btn btn-sm btn-ghost btn-icon" title="Stats, power, console, notes and tags" onclick="pveDetail(${Number(g.id)})"><i class="fa-solid fa-chart-line"></i></button>${g.link ? `<a class="btn btn-sm btn-ghost btn-icon" data-open-provider="guest" href="${esc(g.link)}" target="_blank" rel="noopener noreferrer" title="Open in Proxmox (you sign in there)" aria-label="Open in Proxmox"><i class="fa-solid fa-arrow-up-right-from-square"></i></a>` : ''}${canWrite ? `<button class="btn btn-sm btn-ghost btn-icon" title="Set IPs by hand" onclick="pveIps(${g.id})"><i class="fa-solid fa-pen-to-square"></i></button>` : ''}</div></td>
+        <td class="mono" data-label="ID">${g.link ? `<a href="${esc(g.link)}" target="_blank" rel="noopener noreferrer" title="Open in the Proxmox web UI">${esc(g.vpsid)}</a>` : esc(g.vpsid)}</td>
+        <td data-label="Guest"><div style="font-weight:600"><a href="#" class="gd-open" onclick="pveDetail(${Number(g.id)});return false">${esc(g.vps_name || g.hostname || '-')}</a>${typeBadge(g)}${g.has_notes ? ' <i class="fa-regular fa-note-sticky muted" title="Has notes"></i>' : ''}</div><div class="virt-sub">node ${esc(g.node || '?')}${g.pool ? ' <span style="margin-left:8px">pool ' + esc(g.pool) + '</span>' : ''}${g.os_name ? ' <span style="margin-left:8px">' + esc(g.os_name) + '</span>' : ''}</div>${tags}</td>
+        <td data-label="State">${stateBadge(g)}</td>
+        <td class="virt-res" data-label="Resources">${usage(g)}</td>
+        <td data-label="IPs">${addresses(g)}</td>
+        <td class="mono muted nowrap" style="font-size:11px" data-label="Synced">${fmtRel(g.last_synced_at)}</td>
+        <td><div class="pve-actions"><button class="btn btn-sm btn-ghost btn-icon" title="Stats, power, console, notes and tags" aria-label="Stats and power" onclick="pveDetail(${Number(g.id)})"><i class="fa-solid fa-chart-line"></i><span class="lbl-m">Stats &amp; power</span></button>${GuestPanel.consoleControl('proxmox', g, servers.find(s => Number(s.id) === Number(g.server_id)), canExecute)}${g.link ? `<a class="btn btn-sm btn-ghost btn-icon" data-open-provider="guest" href="${esc(g.link)}" target="_blank" rel="noopener noreferrer" title="Open in Proxmox (you sign in there)" aria-label="Open in Proxmox"><i class="fa-solid fa-arrow-up-right-from-square"></i><span class="lbl-m">Open in Proxmox</span></a>` : ''}${canWrite ? `<button class="btn btn-sm btn-ghost btn-icon" title="Set IPs by hand" aria-label="Set IPs" onclick="pveIps(${g.id})"><i class="fa-solid fa-pen-to-square"></i><span class="lbl-m">Set IPs</span></button>` : ''}</div></td>
       </tr>`;
     });
     box.innerHTML = html + '</tbody></table></div>';
@@ -226,7 +226,7 @@
 
   function renderOrphans(box, groups) {
     if (!groups.length) { box.innerHTML = '<div class="empty"><i class="fa-solid fa-link-slash"></i>No orphaned IPs. Every linked IP is on a guest Proxmox still reports.</div>'; return; }
-    let html = '<div class="table-wrap"><table class="grid"><thead><tr><th>ID</th><th>Last known guest</th><th>State</th><th>Orphaned IPs</th><th>Flagged</th></tr></thead><tbody>';
+    let html = '<div class="table-wrap"><table class="grid stack"><thead><tr><th>ID</th><th>Last known guest</th><th>State</th><th>Orphaned IPs</th><th>Flagged</th></tr></thead><tbody>';
     let group = null;
     groups.forEach(g => {
       if (g.server_name !== group) {
@@ -238,11 +238,11 @@
           <a class="ip-cell" href="/ip/detail?id=${i.id}">${esc(i.ip)}</a>${statusBadge(i.status)}
           ${canWrite ? `<button class="btn btn-sm btn-ghost" onclick="pveResolve(${i.id}, 'free')" title="Unlink and mark free">Free</button><button class="btn btn-sm btn-ghost" onclick="pveResolve(${i.id}, 'unlink')" title="Unlink, keep status">Unlink</button>` : ''}</div>`).join('');
       html += `<tr>
-        <td class="mono virt-gone">${esc(g.vmid)}</td>
-        <td><div style="font-weight:600">${esc((v && (v.vps_name || v.hostname)) || g.vname || '-')}${v ? typeBadge(v) : ''}</div>${v && v.removed_at ? `<div class="virt-sub">last seen ${fmtRel(v.last_synced_at)} on node ${esc(v.node || '?')}</div>` : (v ? '<div class="virt-sub">still running, without this address</div>' : '')}</td>
-        <td>${v ? stateBadge(v) : '<span class="badge badge-gray virt-gone">Gone</span>'}</td>
-        <td>${ips}</td>
-        <td class="mono muted nowrap" style="font-size:11px">${fmtRel(g.ips[0].orphaned_at)}</td>
+        <td class="mono virt-gone" data-label="ID">${esc(g.vmid)}</td>
+        <td data-label="Last known"><div style="font-weight:600">${esc((v && (v.vps_name || v.hostname)) || g.vname || '-')}${v ? typeBadge(v) : ''}</div>${v && v.removed_at ? `<div class="virt-sub">last seen ${fmtRel(v.last_synced_at)} on node ${esc(v.node || '?')}</div>` : (v ? '<div class="virt-sub">still running, without this address</div>' : '')}</td>
+        <td data-label="State">${v ? stateBadge(v) : '<span class="badge badge-gray virt-gone">Gone</span>'}</td>
+        <td data-label="Orphaned IPs">${ips}</td>
+        <td class="mono muted nowrap" style="font-size:11px" data-label="Flagged">${fmtRel(g.ips[0].orphaned_at)}</td>
       </tr>`;
     });
     box.innerHTML = html + '</tbody></table></div>';

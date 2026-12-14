@@ -138,6 +138,67 @@ await visit('/history', 'History', []);
 await visit('/', 'Dashboard', []);
 ok(dialogs.length === 0, `no alert() or other dialog opened (${dialogs.length})`);
 
+// Phones: every row action reachable without horizontal scrolling, the console control on every
+// guest row (enabled, or disabled with the reason shown), and the desktop layout left tabular.
+console.log('== Render check: phone widths');
+for (const [w, h] of [[390, 844], [360, 800]]) {
+  const phone = await browser.newContext({ viewport: { width: w, height: h }, isMobile: true, hasTouch: true });
+  await phone.addCookies([{ name: cookieName, value: rest.join('='), url: state.base }]);
+  const pp = await phone.newPage();
+  for (const [path, label, provider] of [['/proxmox', 'Proxmox', 'proxmox'], ['/virtualizor', 'Virtualizor', 'virtualizor']]) {
+    const resp = await pp.goto(state.base + path, { waitUntil: 'networkidle' });
+    ok(resp && resp.status() === 200, `${label} at ${w}px: answers 200`);
+    await pp.waitForTimeout(400);
+    const m = await pp.evaluate(() => {
+      const vw = document.documentElement.clientWidth;
+      const shown = e => { const r = e.getBoundingClientRect(); return r.width > 0 && r.height > 0 && getComputedStyle(e).visibility !== 'hidden'; };
+      const actions = [...document.querySelectorAll('#servers-list .cell-actions .btn, #guest-list .pve-actions .btn, #vps-list .pve-actions .btn, #synced-list .pve-actions .btn')];
+      const out = actions.filter(e => { const r = e.getBoundingClientRect(); return !shown(e) || r.left < -1 || r.right > vw + 1; }).map(e => (e.getAttribute('aria-label') || e.textContent).trim());
+      const unlabelled = actions.filter(e => shown(e) && !e.textContent.trim()).length;
+      const rows = [...document.querySelectorAll('#guest-list tbody tr:not(.virt-group), #vps-list tbody tr:not(.virt-group)')].filter(tr => tr.querySelector('.pve-actions'));
+      const consoles = rows.map(tr => {
+        const c = tr.querySelector('[data-row-console]');
+        if (!c || !shown(c)) return 'missing';
+        if (!c.disabled) return 'on';
+        const why = c.nextElementSibling;
+        return why && why.classList.contains('row-why') && shown(why) && why.textContent.trim().length > 10 ? 'off-explained' : 'off-silent';
+      });
+      return { sw: document.documentElement.scrollWidth, vw, n: actions.length, out, unlabelled, consoles,
+        thead: [...document.querySelectorAll('#guest-list thead, #vps-list thead')].some(shown), xss: window.__xss };
+    });
+    ok(m.sw <= m.vw, `${label} at ${w}px: no horizontal scrolling (${m.sw} <= ${m.vw})`);
+    ok(m.n > 0 && m.out.length === 0, `${label} at ${w}px: all ${m.n} row actions are on screen (${JSON.stringify(m.out)})`);
+    ok(m.unlabelled === 0, `${label} at ${w}px: every row action has a visible label (${m.unlabelled} without)`);
+    ok(m.consoles.length > 0 && !m.consoles.some(c => c === 'missing' || c === 'off-silent'), `${label} at ${w}px: every guest row shows its console, or why not (${JSON.stringify(m.consoles)})`);
+    ok(!m.thead, `${label} at ${w}px: the guest table is stacked`);
+    ok(m.xss === undefined, `${label} at ${w}px: no injected script ran`);
+    const gid = await pp.evaluate(() => { const a = document.querySelector('#guest-list .gd-open, #vps-list .gd-open'); return a ? Number((a.getAttribute('onclick').match(/\d+/) || [0])[0]) : 0; });
+    await pp.evaluate(([p, i]) => window.GuestPanel.open(p, i), [provider, gid]);
+    await pp.waitForSelector('.gd-drawer .gd-body', { timeout: 15000 }).catch(() => {});
+    await pp.waitForTimeout(300);
+    const d = await pp.evaluate(() => {
+      const dr = document.querySelector('.gd-drawer');
+      const vw = document.documentElement.clientWidth;
+      const r = dr ? dr.getBoundingClientRect() : null;
+      const wide = dr ? [...dr.querySelectorAll('*')].filter(e => { const b = e.getBoundingClientRect(); return b.width && b.right > vw + 1; }).length : -1;
+      return { left: r && r.left, right: r && r.right, vw, wide, console: !!dr && !!(dr.querySelector('[data-console]') || dr.querySelector('.gd-locked')) };
+    });
+    ok(d.left >= -1 && d.right <= d.vw + 1 && d.wide === 0, `${label} drawer at ${w}px: fits the screen (${d.left}..${d.right} of ${d.vw}, ${d.wide} wider elements)`);
+    ok(d.console, `${label} drawer at ${w}px: shows the console button or its reason`);
+    await pp.evaluate(() => window.GuestPanel.close());
+  }
+  await phone.close();
+}
+{
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await page.goto(state.base + '/proxmox', { waitUntil: 'networkidle' });
+  const dsk = await page.evaluate(() => ({
+    thead: !!document.querySelector('#guest-list thead') && getComputedStyle(document.querySelector('#guest-list thead')).display !== 'none',
+    labels: [...document.querySelectorAll('#guest-list .lbl-m, #guest-list .row-why')].filter(e => getComputedStyle(e).display !== 'none').length,
+  }));
+  ok(dsk.thead && dsk.labels === 0, `Desktop (1440px): the guest table keeps its header and icon-only actions (${dsk.labels} phone labels shown)`);
+}
+
 await browser.close();
 console.log(`\n${checks} render checks, ${failures.length} failed.`);
 process.exit(failures.length ? 1 : 0);
