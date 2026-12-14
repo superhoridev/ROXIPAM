@@ -106,24 +106,41 @@ final class Migration
 
     /**
      * Reverses version 6: env_slot and its unique key come back and marked servers get their slot
-     * again. False when there was nothing to reverse.
+     * again. Each step checks first, so a run interrupted half way resumes where it stopped.
+     * False when there was nothing left to reverse.
      */
     public static function down(callable $say): bool
     {
-        if (!Database::tableExists('virtualizor_servers') || self::columnExists('env_slot')) {
+        if (!Database::tableExists('virtualizor_servers')) {
+            return false;
+        }
+        $check = self::checkExists();
+        $column = self::columnExists('env_slot');
+        $index = $column && self::indexExists('uniq_virt_env_slot');
+        $marked = (int) Tenant::system(static fn () => Database::scalar(
+            "SELECT COUNT(*) FROM virtualizor_servers WHERE credentials LIKE CONCAT(?, '%')",
+            [self::ENV_SLOT_MARK]
+        ));
+        if (!$check && $column && $index && $marked === 0) {
             return false;
         }
         $say('→ Reversing schema version 6 (servers from the database only)...');
-        if (self::checkExists()) {
+        if ($check) {
             Database::exec('ALTER TABLE virtualizor_servers DROP CONSTRAINT chk_virt_source');
         }
-        Database::exec('ALTER TABLE virtualizor_servers ADD COLUMN env_slot INT NULL AFTER source, ADD UNIQUE KEY uniq_virt_env_slot (env_slot)');
+        if (!$column) {
+            Database::exec('ALTER TABLE virtualizor_servers ADD COLUMN env_slot INT NULL AFTER source, ADD UNIQUE KEY uniq_virt_env_slot (env_slot)');
+            $say('  added column virtualizor_servers.env_slot');
+        } elseif (!$index) {
+            Database::exec('ALTER TABLE virtualizor_servers ADD UNIQUE KEY uniq_virt_env_slot (env_slot)');
+            $say('  added index virtualizor_servers.uniq_virt_env_slot');
+        }
         $restored = Tenant::system(static fn (): int => Database::run(
             "UPDATE virtualizor_servers SET source = 'env', env_slot = CAST(SUBSTRING(credentials, ?) AS UNSIGNED), credentials = NULL
              WHERE credentials LIKE CONCAT(?, '%')",
             [strlen(self::ENV_SLOT_MARK) + 1, self::ENV_SLOT_MARK]
         )->changes);
-        $say("  added column virtualizor_servers.env_slot; {$restored} server(s) back on their .env slot");
+        $say("  {$restored} server(s) back on their .env slot");
         return true;
     }
 

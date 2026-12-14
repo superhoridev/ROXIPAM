@@ -406,6 +406,24 @@ $rc !== 0 ? $fail("up after --down 5 exited with {$rc}:\n{$out}") : null;
 $compare('down 5 + up vs first up', $s1, $snapshot());
 $checkV6('down 5 + up');
 
+echo "\n== 2a''. an interrupted --down 5 resumes\n";
+// The state a --down 5 leaves when it stops right after the column comes back (DDL commits at once).
+$q('ALTER TABLE virtualizor_servers DROP CONSTRAINT chk_virt_source');
+$q('ALTER TABLE virtualizor_servers ADD COLUMN env_slot INT NULL AFTER source');
+[$rc, $out] = $migrate($db, '--down 5');
+$back = $q('SELECT id, source, env_slot, name, host, credentials FROM virtualizor_servers ORDER BY id')->fetchAll();
+if ($rc !== 0 || (int) $q("SELECT value FROM schema_meta WHERE name = 'version'")->fetchColumn() !== 5 || $back !== $v1Servers) {
+    $fail("re-running an interrupted --down 5 (exit {$rc}) did not finish the restore (servers now " . json_encode($back) . "):\n{$out}");
+} else {
+    echo "  ok   re-running --down 5 after it stopped half way adds the unique key, puts Virt-1 back on slot 1 and stamps version 5\n";
+}
+$compare('resumed down 5 vs clean down 5', $down5, $snapshot());
+[$rc, $out] = $migrate($db, '--down 5');
+($rc !== 0 || str_contains($out, 'Reversing schema version 6')) ? $fail("a third --down 5 was not a no-op (exit {$rc}):\n{$out}") : print("  ok   a further --down 5 changes nothing\n");
+[$rc, $out] = $migrate($db);
+$rc !== 0 ? $fail("up after the resumed --down 5 exited with {$rc}:\n{$out}") : null;
+$compare('resumed down 5 + up vs first up', $s1, $snapshot());
+
 echo "\n== 2a'. down to version 3 (sign-in factors), then up\n";
 $tid = (int) $q('SELECT id FROM tenants ORDER BY id LIMIT 1')->fetchColumn();
 $uid = (int) $q('SELECT id FROM users WHERE tenant_id = ? ORDER BY id LIMIT 1', [$tid])->fetchColumn();

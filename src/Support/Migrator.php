@@ -187,7 +187,7 @@ final class Migrator
             if ($target === 1 && Database::tableExists('tenants')) {
                 TenancyMigration::assertReversible($say);
             }
-            if (VirtualizorMigration::down($say)) {
+            if (VirtualizorMigration::down($say) || self::storedVersion() > 5) {
                 self::stamp(5);
                 $say('✓ Schema is at version 5.');
             }
