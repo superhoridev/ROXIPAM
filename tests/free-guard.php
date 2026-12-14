@@ -503,6 +503,32 @@ $bAfter = Tenant::run($tB, static fn () => Database::get('SELECT status, notes F
 $ok($bAfter['status'] === $bBefore['status'], "tenant B's row is unchanged by A's requests");
 
 // ---------------------------------------------------------------------------------------------
+$renderState = null;
+foreach ($argv as $arg) {
+    if (str_starts_with($arg, '--render-state=')) {
+        $renderState = substr($arg, 15);
+    }
+}
+if ($renderState !== null) {
+    $step('Render check: waiting for Chromium (tests/free-guard-render-check.mjs)');
+    $resetLimit();
+    foreach ([$ids['192.0.2.20'], $ids['192.0.2.10'], $plain] as $id) {
+        Tenant::run($tA, static fn () => Database::run("UPDATE ip_addresses SET status = 'in_use', guest_alert = NULL WHERE id = ? AND tenant_id = @tenant", [$id]));
+    }
+    Tenant::run($tA, static fn () => Database::run("UPDATE ip_addresses SET hostname = 'app.example.test' WHERE id = ? AND tenant_id = @tenant", [$ids['192.0.2.20']]));
+    file_put_contents($renderState, json_encode(['base' => $base, 'cookie' => $cookie, 'subnet' => $sA,
+        'ips' => ['running' => $ids['192.0.2.10'], 'stopped' => $ids['192.0.2.20'], 'plain' => $plain]]));
+    for ($i = 0; $i < 360 && is_file($renderState) && filesize($renderState) > 0; $i++) {
+        usleep(500_000);
+        clearstatcache();
+    }
+    clearstatcache();
+    $ok(!is_file($renderState) || filesize($renderState) === 0, 'the render check finished within 3 minutes');
+    $ok($row($ids['192.0.2.10'])['vmid'] === '100' && $row($ids['192.0.2.10'])['status'] === 'in_use', 'after the browser: the running guest\'s address is unchanged');
+    $ok($row($ids['192.0.2.20'])['vmid'] === '102' && $row($ids['192.0.2.20'])['status'] === 'free' && str_starts_with((string) $row($ids['192.0.2.20'])['guest_alert'], 'expected:'), 'after the browser: the stopped guest\'s address is kept, offline, expected offline');
+    $ok($row($plain)['status'] === 'in_use', 'after the browser: the refused bulk changed nothing');
+}
+
 $step('The per-user check limit');
 $resetLimit();
 $codes = [];

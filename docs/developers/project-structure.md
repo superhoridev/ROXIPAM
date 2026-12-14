@@ -106,7 +106,8 @@ roxipam/
 │   │   ├── ActionLimit.php         rate limits for power, console, SSO and connection tests
 │   │   ├── Orphans.php             resolving an orphaned IP link
 │   │   ├── GuestState.php          an IP's allocation and guest power state, read from the sync
-│   │   └── GuestAlerts.php         what an offline or recovery means given the guest's power state
+│   │   ├── GuestAlerts.php         what an offline or recovery means given the guest's power state
+│   │   └── FreeGuard.php           setting an IP free asks its hypervisor first (running refuses, stopped keeps it offline)
 │   └── views/
 │       ├── app/                    page shell (layout.php), login, and one view per page
 │       └── setup/                  admin.php (the /setup form), status.php (database problems, upgrading)
@@ -137,6 +138,7 @@ roxipam/
 │   ├── check-tenant-isolation.sh   tenant isolation suite
 │   ├── check-proxmox.sh            Proxmox VE end to end
 │   ├── check-guest-alerts.sh       guest-aware alerting against the fake Proxmox API
+│   ├── check-free-guard.sh         setting an IP free asks the hypervisor first (fake Proxmox, Virtualizor stub)
 │   ├── check-hypervisor-security.sh  secret scan, hostile-hypervisor checks and the render check
 │   ├── check-sql-injection.sh      SQL injection fuzz of every route
 │   ├── docs/                       demo data, screenshot/GIF capture and the docs link checker
@@ -153,6 +155,7 @@ roxipam/
 │   ├── help-docs-check.php         /help path guards, link rewriting and cache (no database)
 │   ├── proxmox-e2e.php             run by check-proxmox.sh: Proxmox VE end to end against the fake API
 │   ├── guest-alerts.php            run by check-guest-alerts.sh: guest-aware alerting and flap coalescing
+│   ├── free-guard.php              run by check-free-guard.sh: setting an IP free asks the hypervisor first
 │   ├── fake-proxmox.php            fake Proxmox VE API (TLS server, fixture cluster, fault injection)
 │   ├── hypervisor-security.php     run by check-hypervisor-security.sh: the integrations against hostile APIs
 │   ├── hypervisor-render-check.mjs Chromium render of hostile hypervisor strings (Playwright)

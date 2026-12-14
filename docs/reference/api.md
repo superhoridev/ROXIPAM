@@ -171,8 +171,8 @@ See [Subnets and pools](../guides/subnets-and-pools.md) and [IP addresses](../gu
 | GET | `/api/ips/all` | ips:read | All IPs, paginated. Each carries `allocation` (`free`, `allocated`, `orphaned`), `power` (`running`, `stopped`, `unknown`, or null without a guest) and `guest` (name, vmid, server, provider, raw state, synced at, why power is unknown). | query `page`, `limit`, `status`, `os`, `search` |
 | GET | `/api/ips/{id}` | ips:read | One IP with detail, with `allocation`, `power` and `guest` as above, and `flapping` (the address's flapping alert group, or null; not for clients). Clients only for IPs in their group. | |
 | POST | `/api/ips` | ips:write | Add one IP. | `ip`, `subnet_id`, `hostname`, `notes` |
-| PUT | `/api/ips/{id}` | ips:write (clients: own IPs, hostname and notes only) | Edit an IP. | `status`, `hostname`, `notes`, `os` |
-| PUT | `/api/ips/bulk` | ips:write | Bulk-set status/notes. | `ids`, `status`, `notes` |
+| PUT | `/api/ips/{id}` | ips:write (clients: own IPs, hostname and notes only) | Edit an IP. `status` is `free`, `in_use` or `reserved` (anything else is 422). Asking for `free` on an address a guest holds asks its hypervisor first ([Setting an address free](../guides/ip-addresses.md#setting-an-address-free)): refused with 409 (429 past the check limit) and `{error, code, free_check}`, where `code` is `guest_running`, `unreachable`, `permission_refused`, `state_unknown` or `rate_limited`; otherwise the IP is returned with `free_check` (`outcome` `free` or `offline`, `code`, `reason`, `source` `live`/`sync`/`none`, `server`, `guest`, `error`). Send `status` only when you mean to change it. | `status`, `hostname`, `notes`, `os` |
+| PUT | `/api/ips/bulk` | ips:write | Bulk-set status/notes, all or nothing. With `status: free` every guest-linked address is checked first; if any is blocked nothing changes and the 409 lists `blocked` (one `free_check` each) and `checks`. On success: `updated`, `offline` (the addresses kept for stopped guests) and `checks`. | `ids`, `status`, `notes` |
 | POST | `/api/ips/import` | ips:write | Import a list of IPs into a subnet. | `subnet_id`, `ips` |
 | DELETE | `/api/ips/{id}` | ips:write | Delete an IP. | |
 | GET | `/api/search` | logged in | Search IPs and subnets; results limited to what you can read. | query `q` |
@@ -378,7 +378,7 @@ See [Virtualizor](../guides/virtualizor.md).
 | GET | `/api/virtualizor/vps/{id}` | virtualizor:read | One VPS. | |
 | GET | `/api/virtualizor/synced` | virtualizor:read | Synced IP links. | |
 | GET | `/api/virtualizor/ips/{ipId}` | virtualizor:read | VPS linked to an IP. | |
-| POST | `/api/virtualizor/orphans/{ipId}` | virtualizor:write | Resolve an orphaned link. | `action` (`free`, `unlink`) |
+| POST | `/api/virtualizor/orphans/{ipId}` | virtualizor:write | Resolve an orphaned link. `free` asks the server first like `PUT /api/ips/{id}` (409 with `code` and `free_check` when refused; `outcome: offline` when the VPS still exists and is stopped). | `action` (`free`, `unlink`) |
 | POST | `/api/virtualizor/sso/{id}` | virtualizor:execute | Single sign-on link into the panel for a VPS. | |
 
 ## Proxmox VE
@@ -402,7 +402,7 @@ See [Proxmox VE](../guides/proxmox.md). Token secrets are write-only: no endpoin
 | GET | `/console/proxmox/{id}` | session, proxmox:execute | The console page (vendored noVNC). Signed out: redirect to `/login`; refused: a page with the reason. | |
 | GET | `/console-relay/proxmox/{id}` | session, proxmox:execute | Websocket upgrade served by the console relay through nginx (same `Origin` only). Reaching PHP means nginx has no route: `503`. | |
 | GET | `/api/proxmox/ips/{ipId}` | proxmox:read | Guest linked to an IP. | |
-| POST | `/api/proxmox/orphans/{ipId}` | proxmox:write | Resolve an orphaned link. | `action` (`free`, `unlink`) |
+| POST | `/api/proxmox/orphans/{ipId}` | proxmox:write | Resolve an orphaned link. `free` asks Proxmox first like `PUT /api/ips/{id}` (409 with `code` and `free_check` when refused; `outcome: offline` when the guest still exists and is stopped). | `action` (`free`, `unlink`) |
 
 ## Tenants and platform (super-admin)
 

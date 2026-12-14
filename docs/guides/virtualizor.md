@@ -11,7 +11,7 @@ Connect ROXIPAM to your [Virtualizor](https://www.virtualizor.com/) hypervisors 
 - **Power state and usage:** CPU %, RAM, disk, bandwidth and the last network in/out sample are shown in the **Usage** column and on the IP page. A VPS at 80% of its bandwidth limit is flagged **Near limit** (**Over limit** at 100%). If the panel does not answer this part, the VPS reads **unknown** (never "stopped") and keeps its last sample.
 - **IPv6** addresses are kept on the VPS record and shown with it. ROXIPAM's subnets are IPv4-only, so IPv6 is not filed as IPs.
 - **Stale links:** after a server returns its **complete** VPS list, addresses still linked to a VPS it no longer reports (deleted VPS, removed IP) follow the **stale policy**:
-  - **Flag orphaned for review** (default): the link stays, the address gets an **Orphaned** badge, and the Orphaned filter lists them with **Free** / **Unlink** buttons.
+  - **Flag orphaned for review** (default): the link stays, the address gets an **Orphaned** badge, and the Orphaned filter lists them with **Free** / **Unlink** buttons. **Free** asks the server first and only frees the address when the VPS really no longer exists (see [Setting an address free](ip-addresses.md#setting-an-address-free)); **Unlink** drops the link and keeps the status.
   - **Unlink and mark free.**
   - **Leave linked:** nothing changes (the count shows in the sync result).
 
@@ -29,6 +29,8 @@ Connect ROXIPAM to your [Virtualizor](https://www.virtualizor.com/) hypervisors 
 A sync records which guest holds each address (**allocation**) and each guest's **power state**; it never changes an address's status, which is reachability and belongs to scans and the ping monitor (an address the sync adds starts as In Use). Both are shown as badges apart from the status on the IP list, the IP page and alerts (see [Allocation and guest power](ip-addresses.md#allocation-and-guest-power)), and are read live from the last sync.
 
 Before any offline, recovery or flap alert about a linked address, ROXIPAM reads the guest's power state at that moment, mapped the same way for every provider: `running` (vs_status 1) is **running**; `stopped` (0) and `suspended` (2, or the suspended flag) is **stopped**; anything else is **unknown**. A stopped guest's unreachable address is **expected offline** (no outage, no flap count; one info alert per change if the tenant chose *Notify and mark*), a stopped guest's answering address raises one warning, and a running guest's outage names the guest. Unknown, which includes a failing or incomplete sync of this server (a revoked token or missing permission too) and a state no sync confirmed within two sync intervals plus five minutes, never suppresses an alert. See [Stopped guests and guest power](notifications.md#stopped-guests-and-guest-power).
+
+**Setting a linked address free asks Virtualizor first.** ROXIPAM reads the VPS's power state (`act=vs&vs_status=<id>`): running (1) refuses the change, stopped (0) or suspended (2) keeps the address as offline, and anything else is refused. A VPS with no status entry is looked up in the full VPS list: it counts as gone, and the address is freed, only when it is absent from a **complete** list. No power, edit or delete call is ever sent. See [Setting an address free](ip-addresses.md#setting-an-address-free).
 
 ## Setup
 
