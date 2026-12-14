@@ -33,7 +33,7 @@ Notifications about the same subject (for example "ping 192.0.2.10", or "exposur
 Two settings under **Settings → Notification Grouping** control this:
 
 - **Burst Window (hours, default 24):** a new event joins its group's current entry if the group's last event was within this window; after a quiet period longer than that, it starts a new entry.
-- **Repeat Suppression (minutes, per type):** an identical repeat (same group, type and title) within this many minutes is counted on the existing notification instead of creating a new one. `0` turns it off. Ping alerts default to 10 minutes, because the monitor checks every 30 seconds and a flapping host could otherwise produce over a hundred alerts an hour.
+- **Repeat Suppression (minutes, per type):** an identical repeat (same group, type and title) within this many minutes is counted on the existing notification instead of creating a new one. `0` turns it off. Ping alerts default to 10 minutes, because the monitor checks every 30 seconds by default (the tenant's **Ping interval**) and a flapping host could otherwise produce over a hundred alerts an hour.
 
 ### Flapping
 

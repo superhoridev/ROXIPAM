@@ -293,7 +293,7 @@ See [Monitoring and tools](../guides/monitoring-and-tools.md).
 
 | Method | Path | Permission | Description | Notable params |
 |---|---|---|---|---|
-| GET | `/api/ping/targets` | ping:read | Monitored IPs. | |
+| GET | `/api/ping/targets` | ping:read | Monitored IPs. `interval_ms` is the tenant's `ping_monitor_interval` in milliseconds. | |
 | POST | `/api/ping/targets` | ping:write | Start monitoring an IP. | `ip_id` |
 | DELETE | `/api/ping/targets/{id}` | ping:write | Stop monitoring. | |
 | GET | `/api/ping/history/{ipId}` | ping:read | Ping results of an IP. | query `hours` |
@@ -323,7 +323,7 @@ All need a logged-in user who is not a client (clients get 403). See [Notificati
 | Method | Path | Permission | Description | Notable params |
 |---|---|---|---|---|
 | GET | `/api/settings` | settings:read | The tenant's settings (secrets masked). | |
-| PUT | `/api/settings` | settings:write | Change tenant settings. Unknown keys are ignored. See [Settings](settings.md). | any allowed key |
+| PUT | `/api/settings` | settings:write | Change tenant settings. Unknown keys are ignored; an invalid value of a validated key (for example `ping_monitor_interval` outside 10 to 3600 whole seconds) refuses the whole save with 400. See [Settings](settings.md). | any allowed key |
 | GET | `/api/settings/ignored-ranges` | settings:read | The tenant's ignored address ranges: the five built-in classes with their ranges and state, plus the custom CIDRs. | |
 | PUT | `/api/settings/ignored-ranges` | settings:write | Save the ignored address ranges. Anything that is not a CIDR is refused with `422` and the offending line. | `classes` (object of class to on/off), `custom` (text, one CIDR per line, or a list) |
 | DELETE | `/api/settings/ignored-ranges` | settings:write | Reset to the built-in defaults: every class on, no custom range (the tenant override is removed). | |
@@ -423,7 +423,7 @@ All need super-admin. See [Tenants](../guides/tenants.md) and [CLI: tenant.php](
 | GET | `/api/platform/users` | Users of every tenant (max 200). | query `q` |
 | PUT | `/api/platform/users/{id}/super-admin` | Promote or demote (never the last one). | `is_super_admin` |
 | GET | `/api/system/settings` | Install-wide settings with defaults and limits. | |
-| PUT | `/api/system/settings` | Change install-wide settings. See [Settings](settings.md#system-settings-super-admin). | `max_concurrent_scans`, `scan_timeout`, `ping_monitor_interval` |
+| PUT | `/api/system/settings` | Change install-wide settings. See [Settings](settings.md#system-settings-super-admin). | `max_concurrent_scans`, `scan_timeout` (`ping_monitor_interval` is a tenant setting now, refused here with 400) |
 
 ## HTML pages and other routes
 

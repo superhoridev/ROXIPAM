@@ -10,7 +10,6 @@ final class SystemSettings
     public const DEFAULTS = [
         'max_concurrent_scans' => '3',
         'scan_timeout' => '30',
-        'ping_monitor_interval' => '60',
     ];
 
     /**

@@ -36,7 +36,7 @@ The scan appears under **Recent Scans** and its progress bar fills as the worker
 
 - **Recent Scans → Info** opens the scan details: **Overview** (hosts up, open ports, OS breakdown), **Results** (each host with its open ports, services and latency), **Parameters** (exactly what was run) and, when available, the raw **Nmap Output**.
 - **Subnets → your subnet** now shows which addresses are **In Use** (something answered), with hostname, operating-system guess, open ports and response time. The bar on the Subnets list shows how full the range is.
-- **Click an IP** for its detail page: open ports with the service names, the change history, a **Traceroute** button, and a **Ping Monitor** switch that checks the address every 30 seconds.
+- **Click an IP** for its detail page: open ports with the service names, the change history, a **Traceroute** button, and a **Ping Monitor** switch that checks the address every 30 seconds (or the tenant's **Ping interval**).
 
 ![Scan results](../assets/scan-details.png)
 

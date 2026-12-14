@@ -3,6 +3,7 @@
 namespace App\Controllers;
 
 use App\Hypervisor\GuestAlerts;
+use App\Scanner\PingMonitor;
 use App\Support\Audit;
 use App\Support\Acl;
 use App\Support\Auth;
@@ -17,7 +18,7 @@ final class SettingsController
     private const ALLOWED = [
         'default_scan_type', 'timezone',
         'date_format', 'auto_scan_enabled', 'auto_scan_interval', 'auto_scan_time',
-        'site_url', 'alert_subnet_threshold', 'ping_monitor_enabled',
+        'site_url', 'alert_subnet_threshold', 'ping_monitor_enabled', PingMonitor::SETTING,
         'ripe_atlas_enabled', 'ripe_atlas_api_key', 'ripe_atlas_probe_count',
         'ripe_atlas_min_confirm', 'ripe_atlas_use_for_ambiguous', 'scanner_consensus',
         'notify_group_window_hours', 'notify_dedupe_minutes', GuestAlerts::SETTING,
@@ -76,6 +77,13 @@ final class SettingsController
         }
         if (array_key_exists(GuestAlerts::SETTING, $body) && !in_array($body[GuestAlerts::SETTING], GuestAlerts::MODES, true)) {
             Http::error(GuestAlerts::SETTING . ' must be one of: ' . implode(', ', GuestAlerts::MODES), 400);
+        }
+        if (array_key_exists(PingMonitor::SETTING, $body)) {
+            $interval = PingMonitor::interval($body[PingMonitor::SETTING]);
+            if ($interval === null) {
+                Http::error(PingMonitor::SETTING . ' must be a whole number of seconds from ' . PingMonitor::MIN_INTERVAL . ' to ' . PingMonitor::MAX_INTERVAL, 400);
+            }
+            $body[PingMonitor::SETTING] = (string) $interval;
         }
         if (isset($body['notify_group_window_hours'])) {
             $hours = filter_var($body['notify_group_window_hours'], FILTER_VALIDATE_INT);

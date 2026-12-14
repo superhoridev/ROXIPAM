@@ -29,7 +29,10 @@ Stored in the `tenant_settings` table, one row per tenant and key. A new tenant 
 
 | Key | Default | UI location | Read by | What it does |
 |---|---|---|---|---|
-| `ping_monitor_enabled` | `false` | Settings > Ping Monitor > Enable ping monitoring | ping monitor, web (dashboard) | When `true`, the ping monitor daemon pings this tenant's ping targets every 30 seconds. See [Monitoring and tools](../guides/monitoring-and-tools.md). |
+| `ping_monitor_enabled` | `false` | Settings > Ping Monitor > Enable ping monitoring | ping monitor, web (dashboard) | When `true`, the ping monitor daemon pings this tenant's ping targets, each once every `ping_monitor_interval` seconds. See [Monitoring and tools](../guides/monitoring-and-tools.md). |
+| `ping_monitor_interval` | `30` (not seeded; code default) | Settings > Ping Monitor > Ping interval (seconds or minutes) | ping monitor (every round, no restart), web (`GET /api/ping/targets`) | How often each of this tenant's monitored addresses is pinged, in whole seconds, 10 to 3600. Stored as seconds; anything else (0, negative, a fraction, `1e9`, text, a list) is refused with 400 and nothing is saved. Changing it pings nothing and raises nothing: each target's next ping is due this many seconds after its last one, from the next round on. A stored value outside the range (written by hand) runs as 30. |
+
+This is the only ping interval. Until this release `ping_monitor_interval` was also an install-wide system setting (default 60) that nothing read, and the monitor pinged every 30 seconds regardless: that system key is retired, gone from **System Settings** and refused by `PUT /api/system/settings`. Upgrading needs no migration and no action: every tenant keeps pinging every 30 seconds until someone changes its setting, and an old `ping_monitor_interval` row left in the `settings` table is ignored (delete it if you like: ``DELETE FROM settings WHERE `key` = 'ping_monitor_interval'``). A schema version 1 install that is upgraded moves its old value to the default tenant along with its other tenant settings. The `ping_targets.interval_ms` column is not read either: `GET /api/ping/targets` reports it as the tenant's interval in milliseconds.
 
 ### RIPE Atlas (external verification)
 
@@ -116,7 +119,6 @@ Stored in the global `settings` table and shared by all tenants. **Who can chang
 |---|---|---|---|---|---|
 | `max_concurrent_scans` | `3` | 1 to 50 | System Settings > Concurrent scans | worker (every loop) | How many scan jobs (and local multi-node assignments) the worker runs at once, across all tenants. |
 | `scan_timeout` | `30` | 1 to 1440 (minutes) | System Settings > Scan timeout | **nothing** | Stored only; the daemons do not read it. The real stuck-scan timeout is `STUCK_SCAN_TIMEOUT_MIN` in `.env` (default 30). |
-| `ping_monitor_interval` | `60` | 10 to 3600 (seconds) | System Settings > Ping interval | **nothing** | Stored only; the ping monitor always runs every 30 seconds. |
 | `max_foreign_running` | `2` (not seeded) | 0 or more | none | worker, web (node claims) | On a shared scanner node, the most assignments of *other* tenants that may run at once. Not in the UI or API; see below how to set it. |
 | `virtualizor_verify_tls` | `true` (not seeded) | `true` or `false` | none | web, worker | Verify each Virtualizor panel's TLS certificate. Only `false` turns it off (for Virtualizor's stock self-signed certificate). Applies to every tenant's servers. |
 | `virtualizor_vps_act` | `managevps` (not seeded) | lowercase letters and `_` | none | web | Virtualizor action name used in "manage VPS" links; anything else falls back to the default. |
@@ -134,4 +136,4 @@ INSERT INTO settings (`key`, value) VALUES ('virtualizor_verify_tls', 'false')
 
 Deleting the row (``DELETE FROM settings WHERE `key` = 'virtualizor_verify_tls'``) goes back to the default. Until schema version 6 the four `virtualizor_*` keys were `.env` variables; an upgrade does not copy them over (see [upgrading](../operations/upgrading.md#moving-virtualizor-servers-from-env-to-the-app)).
 
-The System Settings page itself labels `scan_timeout` and `ping_monitor_interval` as "not read yet".
+The System Settings page itself labels `scan_timeout` as "not read yet". The ping interval is a tenant setting: see [Ping monitor](#ping-monitor).

@@ -69,6 +69,7 @@ roxipam/
 │   │   ├── AutoScan.php            which nodes run a subnet's scheduled scan
 │   │   ├── ScanProfile.php         custom scan options
 │   │   ├── UdpScanner.php          UDP game-server probes
+│   │   ├── PingMonitor.php         the ping monitor's per-tenant interval and due-time schedule
 │   │   ├── PingRecorder.php        one ping monitor probe: history and its notification
 │   │   └── RipeAtlas.php           optional external checks through RIPE Atlas
 │   ├── Deploy/                     installing the agent on a node over SSH
