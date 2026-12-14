@@ -270,9 +270,15 @@
 
   window.pveResolve = async function (ipId, action) {
     const ok = await confirmAction(action === 'free' ? 'Free this IP?' : 'Unlink this IP?',
-      action === 'free' ? 'Removes the stale guest link and marks the IP free.' : 'Removes the stale guest link and keeps the current status.', action === 'free' ? 'Free' : 'Unlink', action === 'free');
+      action === 'free' ? 'Asks Proxmox whether the guest is really gone; if it is, removes the stale link and marks the IP free.' : 'Removes the stale guest link and keeps the current status.', action === 'free' ? 'Free' : 'Unlink', action === 'free');
     if (!ok) return;
-    try { await API.post('/api/proxmox/orphans/' + ipId, { action }); toast('Done', 'ok'); refresh(); } catch (e) { toast(e.message, 'err'); }
+    try {
+      const r = await API.post('/api/proxmox/orphans/' + ipId, { action });
+      if (r.outcome === 'offline') showFreeChecks('Kept, marked offline', `${esc(r.ip)} was not freed.`, [r.free_check]); else toast('Done', 'ok');
+      refresh();
+    } catch (e) {
+      if (e.data && e.data.free_check) showFreeChecks('Not freed', 'Nothing was changed.', [e.data.free_check]); else toast(e.message, 'err');
+    }
   };
 
   window.pveDetail = function (id) { GuestPanel.open('proxmox', id, { onChange: loadGuests }); };

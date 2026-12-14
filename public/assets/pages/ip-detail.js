@@ -12,7 +12,7 @@
       document.getElementById('ipd-sub').textContent = ip.hostname || 'No hostname';
       document.getElementById('ipd-info').innerHTML = `
         <dl class="kv">
-          <dt>Status</dt><dd>${statusBadge(ip.status)}${ip.flapping ? ` <a class="badge badge-amber" href="/alerts?group=${ip.flapping.id}" title="State changes inside the burst window are counted on one alert group"><i class="fa-solid fa-wave-square"></i>Flapping, ${Math.floor((ip.flapping.flaps + 1) / 2)} cycles</a>` : ''}</dd>
+          <dt>Status</dt><dd>${statusBadge(ip.status, ip)}${ip.flapping ? ` <a class="badge badge-amber" href="/alerts?group=${ip.flapping.id}" title="State changes inside the burst window are counted on one alert group"><i class="fa-solid fa-wave-square"></i>Flapping, ${Math.floor((ip.flapping.flaps + 1) / 2)} cycles</a>` : ''}</dd>
           <dt>Allocation</dt><dd>${allocationBadge(ip)}</dd>
           ${ip.power ? `<dt>Guest Power</dt><dd>${powerBadge(ip.power, ip.guest)} ${guestCondition(ip)}${ip.guest && ip.guest.synced_at ? `<div class="cell-meta">synced ${fmtRel(ip.guest.synced_at)}</div>` : ''}</dd>` : ''}
           <dt>Exposure</dt><dd id="ipd-exposure"><span class="muted">-</span></dd>
@@ -61,6 +61,14 @@
     if (accepted.length) parts.push(`<span class="badge badge-gray">Accepted</span> ${accepted.map(link).join(', ')}`);
     if (inner.length) parts.push(`<span class="badge badge-green">Internal only</span> ${inner.map(link).join(', ')}`);
     box.innerHTML = parts.length ? parts.join('<br>') : '<span class="muted">No findings (or no external scan yet)</span>';
+  }
+  function orphanDone(r) {
+    if (r.outcome === 'offline') showFreeChecks('Kept, marked offline', `${esc(r.ip)} was not freed.`, [r.free_check]);
+    else toast('Unlinked', 'ok');
+  }
+  function orphanFailed(e) {
+    if (e.data && e.data.free_check) showFreeChecks('Not freed', 'Nothing was changed.', [e.data.free_check]);
+    else toast(e.message, 'err');
   }
   const VPS_STATE = {
     running: ['badge-green', 'Running'], stopped: ['badge-gray', 'Stopped'], suspended: ['badge-red', 'Suspended'],
@@ -120,7 +128,7 @@
     const box = document.getElementById('ipd-vps');
     box.innerHTML = html;
     box.querySelectorAll('[data-orphan]').forEach(b => b.onclick = async () => {
-      try { await API.post('/api/virtualizor/orphans/' + id, { action: b.dataset.orphan }); toast('Unlinked', 'ok'); load(); } catch (e) { toast(e.message, 'err'); }
+      try { const r = await API.post('/api/virtualizor/orphans/' + id, { action: b.dataset.orphan }); orphanDone(r); load(); } catch (e) { orphanFailed(e); }
     });
   }
   const PVE_STATE = { running: ['badge-green', 'Running'], stopped: ['badge-gray', 'Stopped'], suspended: ['badge-amber', 'Suspended'], unknown: ['badge-gray', 'Unknown'] };
@@ -165,7 +173,7 @@
     const box = document.getElementById('ipd-pve');
     box.innerHTML = html;
     box.querySelectorAll('[data-pve-orphan]').forEach(b => b.onclick = async () => {
-      try { await API.post('/api/proxmox/orphans/' + id, { action: b.dataset.pveOrphan }); toast('Unlinked', 'ok'); load(); } catch (e) { toast(e.message, 'err'); }
+      try { const r = await API.post('/api/proxmox/orphans/' + id, { action: b.dataset.pveOrphan }); orphanDone(r); load(); } catch (e) { orphanFailed(e); }
     });
   }
   async function loadHistory() {

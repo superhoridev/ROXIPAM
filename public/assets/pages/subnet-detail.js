@@ -1,7 +1,8 @@
 'use strict';
 (function () {
   const id = new URLSearchParams(location.search).get('id');
-  let allIps = [], subnet = null;
+  let allIps = [], subnet = null, shown = [];
+  const selected = new Set();
   if (!id) { document.getElementById('ip-table').innerHTML = '<div class="empty">No subnet specified</div>'; return; }
 
   document.getElementById('sd-scan').onclick = async () => {
@@ -23,7 +24,9 @@
     const f = document.getElementById('sd-filter').value.toLowerCase();
     const st = document.getElementById('sd-status').value;
     const rows = allIps.filter(ip => {
-      if (st && ip.status !== st) return false;
+      if (st === 'offline') { if (!(ip.status === 'free' && guestHeld(ip))) return false; }
+      else if (st === 'free') { if (ip.status !== 'free' || guestHeld(ip)) return false; }
+      else if (st && ip.status !== st) return false;
       if (!f) return true;
       return ip.ip.includes(f)
         || (ip.hostname || '').toLowerCase().includes(f)
@@ -33,16 +36,18 @@
         || (ip.os || '').toLowerCase().includes(f);
     });
     const box = document.getElementById('ip-table');
-    if (!rows.length) { box.innerHTML = '<div class="empty"><i class="fa-solid fa-network-wired"></i>No matching IPs</div>'; return; }
-    let html = '<div class="table-wrap"><table class="grid"><thead><tr><th>IP</th><th>Server</th><th>VM ID</th><th>vName</th><th>Hostname</th><th>Status</th><th>Guest</th><th>OS</th><th>Open Ports</th><th>Tags</th><th>Last Seen</th><th style="text-align:right">Actions</th></tr></thead><tbody>';
+    shown = rows;
+    if (!rows.length) { box.innerHTML = '<div class="empty"><i class="fa-solid fa-network-wired"></i>No matching IPs</div>'; syncSelection(); return; }
+    let html = '<div class="table-wrap"><table class="grid"><thead><tr><th class="sel-col"><label class="sel-hit" title="Select all shown"><input type="checkbox" id="sd-sel-all" aria-label="Select all shown IPs"></label></th><th>IP</th><th>Server</th><th>VM ID</th><th>vName</th><th>Hostname</th><th>Status</th><th>Guest</th><th>OS</th><th>Open Ports</th><th>Tags</th><th>Last Seen</th><th style="text-align:right">Actions</th></tr></thead><tbody>';
     rows.forEach(ip => {
       html += `<tr>
+        <td class="sel-col"><label class="sel-hit"><input type="checkbox" class="sd-sel" data-sel="${ip.id}" aria-label="Select ${esc(ip.ip)}"></label></td>
         <td class="ip-cell clickable" onclick="window.location='/ip/detail?id=${ip.id}'">${esc(ip.ip)}${ip.ping_monitored ? ' <i class="fa-solid fa-heart-pulse" style="color:var(--magenta);font-size:11px" title="Ping monitored"></i>' : ''}</td>
         <td>${ip.vserver ? `<span class="badge badge-blue" style="font-size:11px">${esc(ip.vserver)}</span>` : '<span class="muted">-</span>'}</td>
         <td>${ip.vmid ? ((window.APP && window.APP.isAdmin) ? `<a href="#" onclick="vpsSSO(${ip.id}, event)" class="mono" style="font-size:12px;color:var(--cyan)" title="Open in Virtualizor">${esc(ip.vmid)}</a>` : `<span class="mono" style="font-size:12px;color:var(--cyan)">${esc(ip.vmid)}</span>`) : '<span class="muted">-</span>'}</td>
         <td>${ip.vname ? `<span style="color:var(--magenta)">${esc(ip.vname)}</span>` : '<span class="muted">-</span>'}</td>
         <td>${esc(ip.hostname || '') || '<span class="muted">-</span>'}</td>
-        <td>${statusBadge(ip.status)}</td>
+        <td>${statusBadge(ip.status, ip)}</td>
         <td class="nowrap">${guestBadges(ip, false)}</td>
         <td>${osBadge(ip.os)}</td>
         <td>${ports(ip.open_ports)}</td>
@@ -56,6 +61,73 @@
     });
     html += '</tbody></table></div>';
     box.innerHTML = html;
+    box.querySelectorAll('.sd-sel').forEach(cb => { cb.onchange = () => { if (cb.checked) selected.add(+cb.dataset.sel); else selected.delete(+cb.dataset.sel); syncSelection(); }; });
+    const all = document.getElementById('sd-sel-all');
+    all.onchange = () => { shown.forEach(ip => { if (all.checked) selected.add(ip.id); else selected.delete(ip.id); }); syncSelection(); };
+    syncSelection();
+  }
+
+  function syncSelection() {
+    const ids = new Set(allIps.map(i => i.id));
+    [...selected].forEach(i => { if (!ids.has(i)) selected.delete(i); });
+    document.querySelectorAll('#ip-table .sd-sel').forEach(cb => { cb.checked = selected.has(+cb.dataset.sel); cb.closest('tr').classList.toggle('is-selected', cb.checked); });
+    const all = document.getElementById('sd-sel-all');
+    if (all) {
+      const n = shown.filter(ip => selected.has(ip.id)).length;
+      all.checked = n > 0 && n === shown.length;
+      all.indeterminate = n > 0 && n < shown.length;
+    }
+    let bar = document.getElementById('sd-bulk');
+    if (!bar) {
+      bar = document.createElement('div');
+      bar.id = 'sd-bulk';
+      bar.className = 'bulk-bar';
+      bar.hidden = true;
+      bar.innerHTML = `
+        <div class="bulk-count" aria-live="polite"><span class="bulk-num" id="sd-bulk-count">0</span><span id="sd-bulk-noun">IPs selected</span></div>
+        <div class="bulk-actions">
+          <button class="btn btn-ghost" id="sd-bulk-reserve"><i class="fa-solid fa-lock"></i> Reserve</button>
+          <button class="btn btn-primary" id="sd-bulk-free"><i class="fa-solid fa-unlock"></i> Set free</button>
+        </div>
+        <button class="btn btn-ghost btn-sm bulk-clear" id="sd-bulk-clear"><i class="fa-solid fa-xmark"></i> Clear</button>`;
+      document.body.appendChild(bar);
+      bar.querySelector('#sd-bulk-free').onclick = () => bulkStatus('free');
+      bar.querySelector('#sd-bulk-reserve').onclick = () => bulkStatus('reserved');
+      bar.querySelector('#sd-bulk-clear').onclick = () => { selected.clear(); syncSelection(); };
+    }
+    const n = selected.size;
+    document.getElementById('sd-bulk-count').textContent = n;
+    document.getElementById('sd-bulk-noun').textContent = n === 1 ? 'IP selected' : 'IPs selected';
+    bar.hidden = n === 0;
+    document.body.classList.toggle('has-bulk-bar', n > 0);
+  }
+
+  async function bulkStatus(status) {
+    const ids = [...selected];
+    const picked = allIps.filter(i => selected.has(i.id));
+    const guests = picked.filter(guestHeld).length;
+    const lede = status === 'free'
+      ? `Set <b>${ids.length}</b> ${ids.length === 1 ? 'address' : 'addresses'} free?` + (guests ? ` ${guests} belong to hypervisor guests: their servers are asked first. A running guest blocks the whole change, and a stopped guest keeps its address as offline.` : '')
+      : `Reserve <b>${ids.length}</b> ${ids.length === 1 ? 'address' : 'addresses'}?`;
+    const ok = await new Promise(resolve => {
+      const m = Modal.open(status === 'free' ? 'Set free' : 'Reserve', `<p class="bulk-lede">${lede}</p>`,
+        `<button class="btn btn-ghost" id="bk-no">Cancel</button><button class="btn btn-primary" id="bk-yes">${status === 'free' ? 'Ask and set free' : 'Reserve'}</button>`);
+      m.querySelector('#bk-no').onclick = () => { Modal.close(); resolve(false); };
+      m.querySelector('#bk-yes').onclick = () => { Modal.close(); resolve(true); };
+    });
+    if (!ok) return;
+    try {
+      const r = await API.put('/api/ips/bulk', { ids, status });
+      selected.clear();
+      if (r.offline && r.offline.length) {
+        showFreeChecks('Set free: done, with exceptions', `${r.updated - r.offline.length} freed. <b>${r.offline.length}</b> stay allocated to stopped guests and are marked offline instead.`, r.offline);
+      } else toast(`${r.updated} updated`, 'ok');
+      load();
+    } catch (e) {
+      if (e.data && e.data.blocked) {
+        showFreeChecks('Nothing was changed', `<b>${e.data.blocked.length}</b> of ${ids.length} selected addresses cannot be set free, so none were. Fix or deselect these and try again:`, e.data.blocked);
+      } else toast(e.message, 'err');
+    }
   }
 
   async function load() {
@@ -81,15 +153,23 @@
   document.getElementById('sd-status').onchange = render;
 
   function ipForm(ip) {
+    const g = ip && ip.guest;
+    const held = guestHeld(ip);
+    const offline = held && ip.status === 'free';
+    const opts = offline
+      ? [['', 'offline (keep)'], ['free', 'free: release the address'], ['in_use', 'in_use'], ['reserved', 'reserved']]
+      : ['free', 'in_use', 'reserved'].map(s => [s, s]);
+    const note = held ? `<div class="ip-guest-note">This address belongs to <b>${esc(guestName(g))}</b>${g && g.server ? ' on ' + esc(g.server) : ''}. Setting it free asks ${esc(g && g.server ? g.server : 'its hypervisor')} first: a running guest keeps it, a stopped guest keeps it as offline, and only a guest that no longer exists lets it go.</div>` : '';
     return `
       <div class="field"><label>IP Address <span class="req">*</span></label><input class="input mono" id="ip-addr" value="${esc(ip?.ip || '')}" ${ip ? 'readonly' : ''}></div>
       <div class="field"><label>Hostname</label><input class="input" id="ip-host" value="${esc(ip?.hostname || '')}"></div>
       <div class="form-row">
         <div class="field"><label>Status</label><select class="select" id="ip-status">
-          ${['free', 'in_use', 'reserved'].map(s => `<option value="${s}" ${ip?.status === s ? 'selected' : ''}>${s}</option>`).join('')}
+          ${opts.map(([v, l]) => `<option value="${v}" ${(offline ? v === '' : ip?.status === v) ? 'selected' : ''}>${l}</option>`).join('')}
         </select></div>
         <div class="field"><label>OS</label><input class="input" id="ip-os" value="${esc(ip?.os && ip.os !== 'unknown' ? ip.os : '')}" placeholder="linux, windows..."></div>
       </div>
+      ${note}
       <div class="field"><label>Notes</label><textarea class="input" id="ip-notes">${esc(ip?.notes || '')}</textarea></div>`;
   }
   window.newIp = function () {
@@ -98,20 +178,28 @@
   };
   window.editIp = function (ip) {
     Modal.open('Edit ' + ip.ip, ipForm(ip), `<button class="btn btn-ghost" onclick="Modal.close()">Cancel</button><button class="btn btn-primary" id="ip-save">Save</button>`);
-    document.getElementById('ip-save').onclick = () => saveIp(ip.id);
+    document.getElementById('ip-save').onclick = () => saveIp(ip.id, ip);
   };
-  async function saveIp(ipId) {
+  async function saveIp(ipId, ip) {
+    const status = document.getElementById('ip-status').value;
     const body = {
       hostname: document.getElementById('ip-host').value.trim(),
-      status: document.getElementById('ip-status').value,
       os: document.getElementById('ip-os').value.trim() || 'unknown',
       notes: document.getElementById('ip-notes').value.trim(),
     };
+    if (status && (!ip || status !== ip.status || (status === 'free' && ip.vmid))) body.status = status;
     try {
-      if (ipId) await API.put('/api/ips/' + ipId, body);
-      else { body.ip = document.getElementById('ip-addr').value.trim(); body.subnet_id = Number(id); if (!body.ip) { toast('IP required', 'warn'); return; } await API.post('/api/ips', body); }
-      Modal.close(); toast('Saved', 'ok'); load();
-    } catch (e) { toast(e.message, 'err'); }
+      if (ipId) {
+        const r = await API.put('/api/ips/' + ipId, body);
+        Modal.close();
+        if (r.free_check && r.free_check.outcome === 'offline') showFreeChecks('Kept, marked offline', `${esc(r.ip)} was not freed.`, [r.free_check]);
+        else toast(r.free_check && r.free_check.code === 'guest_gone' ? r.free_check.reason : 'Saved', 'ok');
+      } else { body.ip = document.getElementById('ip-addr').value.trim(); body.subnet_id = Number(id); if (!body.ip) { toast('IP required', 'warn'); return; } await API.post('/api/ips', body); Modal.close(); toast('Saved', 'ok'); }
+      load();
+    } catch (e) {
+      if (e.data && e.data.free_check) { Modal.close(); showFreeChecks('Not freed', 'Nothing was changed.', [e.data.free_check]); }
+      else toast(e.message, 'err');
+    }
   }
   window.delIp = async function (ipId, ip) {
     if (!await confirmAction('Delete IP', `Remove ${ip} from this subnet?`, 'Delete')) return;

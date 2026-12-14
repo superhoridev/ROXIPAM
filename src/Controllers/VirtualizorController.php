@@ -441,7 +441,7 @@ final class VirtualizorController
         Scoped::findOr404('ip_addresses', (int) $ipId, 'IP', 'id');
         $r = Sync::resolveOrphan((int) $ipId, $action, (string) (self::username() ?? 'user'));
         if (!$r['ok']) {
-            Http::error($r['error'], 409);
+            Http::json(array_intersect_key($r, array_flip(['error', 'code', 'free_check'])), ($r['code'] ?? null) === 'rate_limited' ? 429 : 409);
         }
         Audit::log(Auth::id(), self::username(), 'virtualizor.orphan.' . $action, 'ip:' . $r['ip'], ['from' => $r['from'], 'status' => $r['status']]);
         Http::json($r);

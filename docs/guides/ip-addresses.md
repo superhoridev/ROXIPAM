@@ -21,10 +21,31 @@ Click any address (in a subnet, on the dashboard, in search) to open it.
 | Status | Set by | Meaning |
 |---|---|---|
 | In Use | scans, you (a hypervisor sync only for an address it adds) | Something answered. |
-| Free | scans, you | Nothing answered and nobody reserved it. |
+| Free | scans, you | Nothing answered and nobody reserved it. An address a hypervisor guest holds is shown as **Offline** instead: it does not answer, but it is not free. |
 | Reserved | you | Held on purpose. Scans and Virtualizor sync never change a reserved address. |
 
-When a scan finds nothing on an address that was In Use, it goes back to Free, its open ports and latency are cleared, and (if it was seen online before) an "went offline" alert is raised.
+When a scan finds nothing on an address that was In Use, it goes back to Free (Offline when a guest holds it), its open ports and latency are cleared, and (if it was seen online before) an "went offline" alert is raised.
+
+### Setting an address free
+
+An address linked to a [Virtualizor](virtualizor.md) VPS or a [Proxmox VE](proxmox.md) guest may still belong to that guest even when it does not answer: the guest may only be powered off. So every way of setting an address free (the edit form, the **Set free** button of the subnet's selection bar, `PUT /api/ips/{id}`, `PUT /api/ips/bulk` and the **Free** button of an orphan review) first asks the server that owns the guest, live:
+
+| The server says | What happens |
+|---|---|
+| no guest link | Freed. Nobody is asked. |
+| the guest is **running** | Refused (409), naming the server, the guest and its state. Nothing changes. |
+| the guest is **stopped** or **suspended** | Not freed. The address stays allocated to the guest and is marked **Offline** (*Expected offline*, so no outage is raised for it), and the answer says so. |
+| the guest **no longer exists** | Freed, and the dead link is dropped. |
+| the link points at a server no longer configured in ROXIPAM | Freed, and the leftover link is dropped: there is nobody left to ask. |
+| no answer, a refused token, or a state that is neither running nor stopped | Refused with the reason. ROXIPAM never frees an address on an unknown. |
+
+When the live question fails (the server is unreachable or refuses the token) and the last sync of that guest is recent enough to be trusted (two sync intervals plus five minutes, 30 minutes with manual syncs, and the server's last sync succeeded), that sync's state is used instead and the answer says *From the last sync, because the live check failed*. A fallback never frees an address: only a live answer can say a guest is gone.
+
+"In use" is decided on the guest, not on whether the address is in the guest's discovered address list: [ignored address ranges](proxmox.md#ignored-address-ranges) and a missing guest-agent privilege can legitimately leave an address out of that list while the guest still holds it.
+
+A bulk change is all or nothing: every selected address is checked first, and if any one cannot be freed nothing is changed, and the answer lists each blocked address with its reason. Each answer from a hypervisor is written to the audit log (`ip.free_check`, with what the server said), and each change to the address's history. Each user can make 30 of these checks per minute (one per edit or bulk change), and at most 200 guest-linked addresses per bulk change.
+
+Scans and the ping monitor never free an address: when it stops answering they record that (Free, shown as Offline for a guest's address), and the guest link stays.
 
 ### Allocation and guest power
 
@@ -71,6 +92,6 @@ Administration → **Audit Log** records who did what: logins, edits, scans, dep
 
 ## Advanced
 
-- Bulk changes: `PUT /api/ips/bulk` sets status or notes on many addresses at once.
+- Bulk changes: the subnet page's checkboxes open a selection bar (**Reserve**, **Set free**); `PUT /api/ips/bulk` sets status or notes on many addresses at once. Setting free asks the hypervisors first, see [Setting an address free](#setting-an-address-free).
 - Import: `POST /api/ips/import` with a `subnet_id` and a list of addresses (optionally with hostname, notes and status).
 - Permissions: `ips`, `groups`, `tags`, `history` and `audit` resources. See [Permissions](../reference/permissions.md).

@@ -22,7 +22,10 @@ const API = {
     else data = await res.text();
     if (!res.ok) {
       const msg = (data && data.error) ? data.error : (typeof data === 'string' && data ? data : `Request failed (${res.status})`);
-      throw new Error(msg);
+      const err = new Error(msg);
+      err.status = res.status;
+      err.data = data;
+      throw err;
     }
     return data;
   },
@@ -78,7 +81,31 @@ const STATUS_BADGE = {
   free: '<span class="badge badge-gray">Free</span>',
   reserved: '<span class="badge badge-amber">Reserved</span>',
 };
-function statusBadge(s) { return STATUS_BADGE[s] || `<span class="badge badge-gray">${esc(s)}</span>`; }
+/** A guest link is still on the address (allocated, or orphaned and not yet reviewed): not answering is offline, never free. */
+function guestHeld(ip) { return !!ip && (ip.allocation === 'allocated' || ip.allocation === 'orphaned'); }
+function statusBadge(s, ip) {
+  if (s === 'free' && guestHeld(ip)) return '<span class="badge badge-gray" title="Linked to a hypervisor guest and not answering: offline, not free"><span class="dot-status down"></span>Offline</span>';
+  return STATUS_BADGE[s] || `<span class="badge badge-gray">${esc(s)}</span>`;
+}
+
+const FREE_OUTCOME = {
+  free: ['badge-green', 'fa-circle-check', 'Freed'],
+  offline: ['badge-gray', 'fa-moon', 'Kept, offline'],
+  blocked: ['badge-red', 'fa-ban', 'Not freed'],
+};
+function freeCheckRows(checks) {
+  return '<ul class="free-checks">' + checks.map(c => {
+    const [cls, icon, label] = FREE_OUTCOME[c.outcome] || FREE_OUTCOME.blocked;
+    const why = c.outcome === 'blocked' && c.code !== 'guest_running' ? 'Unknown' : label;
+    const src = c.source === 'sync' ? `<div class="free-check-src"><i class="fa-solid fa-clock-rotate-left"></i>From the last sync, because the live check failed: ${esc(c.error || '')}</div>`
+      : (c.source === 'live' && c.server ? `<div class="free-check-src"><i class="fa-solid fa-satellite-dish"></i>Asked ${esc(c.server)} just now</div>` : '');
+    return `<li><span class="mono free-check-ip">${esc(c.ip)}</span><span class="badge ${cls}"><i class="fa-solid ${icon}"></i>${why}</span><p>${esc(c.reason)}</p>${src}</li>`;
+  }).join('') + '</ul>';
+}
+/** The outcome of setting addresses free: refused (nothing changed) or done with some kept as offline. */
+function showFreeChecks(title, lede, checks) {
+  Modal.open(title, `<p class="bulk-lede">${lede}</p>${freeCheckRows(checks)}`, '<button class="btn btn-primary" onclick="Modal.close()">OK</button>', { large: true });
+}
 
 const POWER_BADGE = { running: ['badge-green', 'Running'], stopped: ['badge-gray', 'Stopped'], unknown: ['badge-gray', 'Unknown'] };
 const POWER_UNKNOWN = {

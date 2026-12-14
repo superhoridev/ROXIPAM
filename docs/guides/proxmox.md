@@ -11,7 +11,7 @@ Connect ROXIPAM to your [Proxmox VE](https://www.proxmox.com/en/products/proxmox
 - **Nodes:** each server shows its nodes with their online state, CPU and memory. Guests on a node that is offline cannot be read; see [Incomplete syncs](#incomplete-and-failing-syncs).
 - **IPv6** addresses are kept on the guest record and shown with it. ROXIPAM's subnets are IPv4-only, so IPv6 is not filed as IPs.
 - **Stale links:** after a server is read **completely**, addresses still linked to a guest it no longer reports (deleted guest, removed IP) follow the same **stale policy** as Virtualizor:
-  - **Flag orphaned for review** (default): the link stays, the address gets an **Orphaned** badge, and the Orphaned filter lists them with **Free** / **Unlink** buttons.
+  - **Flag orphaned for review** (default): the link stays, the address gets an **Orphaned** badge, and the Orphaned filter lists them with **Free** / **Unlink** buttons. **Free** asks the server first and only frees the address when the guest really no longer exists (see [Setting an address free](ip-addresses.md#setting-an-address-free)); **Unlink** drops the link and keeps the status.
   - **Unlink and mark free.**
   - **Leave linked:** nothing changes (the count shows in the sync result).
 
@@ -34,6 +34,8 @@ Connect ROXIPAM to your [Proxmox VE](https://www.proxmox.com/en/products/proxmox
 A sync records which guest holds each address (**allocation**) and each guest's **power state**; it never changes an address's status, which is reachability and belongs to scans and the ping monitor (an address the sync adds starts as In Use). Both are shown as badges apart from the status on the IP list, the IP page and alerts (see [Allocation and guest power](ip-addresses.md#allocation-and-guest-power)), and are read live from the last sync.
 
 Before any offline, recovery or flap alert about a linked address, ROXIPAM reads the guest's power state at that moment, mapped the same way for every provider: `running` is **running**; `stopped` and `suspended` (hibernated) is **stopped**; anything else is **unknown**. A stopped guest's unreachable address is **expected offline** (no outage, no flap count; one info alert per change if the tenant chose *Notify and mark*), a stopped guest's answering address raises one warning, and a running guest's outage names the guest. Unknown, which includes a failing or incomplete sync of this server (a revoked token or missing permission too) and a state no sync confirmed within two sync intervals plus five minutes, never suppresses an alert. See [Stopped guests and guest power](notifications.md#stopped-guests-and-guest-power).
+
+**Setting a linked address free asks Proxmox first.** ROXIPAM reads `/cluster/resources?type=vm` (and, for a running VM, `status/current`, because a paused VM is still listed as running): a running guest refuses the change, a stopped or paused one keeps the address as offline, and the address is freed only when the guest is no longer listed **and** the token holds `VM.Audit` on `/` or `/vms` with Propagate (or on that guest). A token that only sees part of the cluster cannot tell a deleted guest from a hidden one, so the change is refused. Only GET requests are sent. See [Setting an address free](ip-addresses.md#setting-an-address-free).
 
 ## What you need on the Proxmox side
 

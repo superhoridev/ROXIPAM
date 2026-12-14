@@ -847,7 +847,7 @@ final class ProxmoxController
         Scoped::findOr404('ip_addresses', (int) $ipId, 'IP', 'id');
         $r = Orphans::resolve((int) $ipId, $action, (string) (self::username() ?? 'user'), 'Proxmox', 'proxmox');
         if (!$r['ok']) {
-            Http::error($r['error'], 409);
+            Http::json(array_intersect_key($r, array_flip(['error', 'code', 'free_check'])), ($r['code'] ?? null) === 'rate_limited' ? 429 : 409);
         }
         Audit::log(Auth::id(), self::username(), 'proxmox.orphan.' . $action, 'ip:' . $r['ip'], ['from' => $r['from'], 'status' => $r['status']]);
         Http::json($r);

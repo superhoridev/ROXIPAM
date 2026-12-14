@@ -158,6 +158,24 @@ final class GuestAlerts
         return [GuestState::label($state['guest']), $state['power']];
     }
 
+    /**
+     * After a person's "set free" was turned into "offline" because the guest is stopped (FreeGuard):
+     * holds the expected-offline condition for the guest without raising anything, exactly as if a
+     * probe had just found the address down, so a later start of the guest swallows the recovery and
+     * a guest that stays unreachable after starting raises its outage once. Only when the stored power
+     * reads stopped (the rule evaluate() applies): an unknown state never suppresses.
+     */
+    public static function holdExpected(int $ipId): bool
+    {
+        $state = GuestState::forIp($ipId);
+        if ($state === null || $state['power'] !== GuestState::STOPPED) {
+            return false;
+        }
+        $prev = $state['guest_alert'] ?? null;
+        $value = self::EXPECTED . ':' . ($state['virt_server_id'] ?? '') . ':' . $state['guest']['vmid'];
+        return $prev === $value || self::claim($ipId, $prev, $value);
+    }
+
     private static function claim(int $ipId, ?string $from, ?string $to): bool
     {
         return Database::run(

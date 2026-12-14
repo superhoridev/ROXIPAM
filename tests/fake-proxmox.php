@@ -31,7 +31,7 @@ declare(strict_types=1);
  * The request log adds the parameter names of every PUT/POST body: "PUT /path 200 [description,digest]".
  *
  * State keys besides the fixture: "faults" maps a regex over "METHOD /path" to one of
- *   "500", "timeout:<seconds>", "truncate", "garbage", "401"
+ *   "500", "timeout:<seconds>", "truncate", "garbage", "401", "403" (Permission check failed (/vms, VM.Audit))
  * so a test can break one endpoint (e.g. {"GET /cluster/resources": "500"}), or to one of the
  * hostile answers tests/hypervisor-security.php uses:
  *   "redirect:<url>"  302 to <url> (e.g. a cloud metadata address)
@@ -163,6 +163,9 @@ function fake_handle(string $file, string $method, string $path, string $auth, s
             }
             if ($fault === '500') {
                 return fake_json(500, null, 'Internal Server Error', 'internal error (fake fault)');
+            }
+            if ($fault === '403') {
+                return fake_denied('/vms', 'VM.Audit');
             }
             if ($fault === 'echo-reason') {
                 return [401, str_repeat('x', 185) . ' ' . (explode('=', $auth, 3)[2] ?? $auth), '{"data":null}'];

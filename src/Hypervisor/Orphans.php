@@ -5,11 +5,13 @@ declare(strict_types=1);
 namespace App\Hypervisor;
 
 use App\Support\Audit;
+use App\Support\Auth;
 use App\Support\Database;
 
 /**
  * The review action for an IP a sync flagged orphaned, shared by every provider: `free` releases
- * the IP, `unlink` keeps its status and drops the link. Reserved IPs are never changed, and the
+ * the IP once FreeGuard confirms the guest is gone (a guest that still exists keeps the address:
+ * running refuses, stopped marks it offline), `unlink` keeps its status and drops the link. Reserved IPs are never changed, and the
  * update only applies to the exact row the reviewer saw, so a sync that relinked it in between wins.
  */
 final class Orphans
@@ -36,6 +38,19 @@ final class Orphans
         if ($row['status'] === 'reserved') {
             return ['ok' => false, 'error' => "Reserved IPs are never changed by the {$label} integration"];
         }
+        $what = self::describe($row['vmid'], $row['vname'], $row['vserver'], $label === 'Virtualizor' ? 'VPS' : 'guest');
+        if ($action === 'free') {
+            $check = FreeGuard::decide([$row], Auth::id(), $actor)[$ipId];
+            if ($check['outcome'] === FreeGuard::BLOCKED) {
+                return ['ok' => false, 'error' => $check['reason'], 'code' => $check['code'], 'free_check' => $check];
+            }
+            if ($check['outcome'] === FreeGuard::OFFLINE) {
+                if (!FreeGuard::apply($row, $check, $actor, "{$label}: orphan review")) {
+                    return ['ok' => false, 'error' => 'This IP changed while you were reviewing it (a sync may have relinked it); reload and check again'];
+                }
+                return ['ok' => true, 'ip' => $row['ip'], 'status' => 'free', 'outcome' => FreeGuard::OFFLINE, 'message' => $check['reason'], 'from' => $what, 'free_check' => $check];
+            }
+        }
         $newStatus = $action === 'free' ? 'free' : $row['status'];
         $changed = Database::run(
             "UPDATE ip_addresses SET status = ?, vmid = NULL, vname = NULL, vserver = NULL, virtualizor_link = NULL,
@@ -46,9 +61,8 @@ final class Orphans
         if ($changed !== 1) {
             return ['ok' => false, 'error' => 'This IP changed while you were reviewing it (a sync may have relinked it); reload and check again'];
         }
-        $what = self::describe($row['vmid'], $row['vname'], $row['vserver'], $label === 'Virtualizor' ? 'VPS' : 'guest');
         Audit::logIpChange($ipId, $row['status'], $newStatus, $row['os'], $row['os'], $actor, "{$label}: orphan reviewed, unlinked from {$what}" . ($action === 'free' ? ' and freed' : ''));
-        return ['ok' => true, 'ip' => $row['ip'], 'status' => $newStatus, 'from' => $what];
+        return ['ok' => true, 'ip' => $row['ip'], 'status' => $newStatus, 'outcome' => $action === 'free' ? FreeGuard::FREE : 'unlinked', 'from' => $what, 'free_check' => $check ?? null];
     }
 
     public static function describe(?string $vmid, ?string $vname, ?string $server, string $noun = 'VPS'): string

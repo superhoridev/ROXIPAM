@@ -19,6 +19,7 @@ ROXIPAM has no unit-test framework. Its tests are end-to-end checks: each one bu
 | `scripts/check-tenant-isolation.sh` | No route, role, daemon or API key can read or change another tenant's data | same | about 60 s |
 | `scripts/check-ping-monitor.sh` | The per-tenant ping interval: due-time scheduling against a fake clock, tenants independent, changes without a restart, the setting's validation and audit, alerts unchanged, and the real daemon on its interval | same | about 35 s |
 | `scripts/check-guest-alerts.sh` | Alerts follow guest power state: stopped guests raise no outage, flapping folds into one group, per-tenant setting and isolation hold | same | about 15 s |
+| `scripts/check-free-guard.sh` | Setting an address free asks its hypervisor first: running refuses, stopped keeps it as offline, gone frees, unknown never frees; bulk is all or nothing; no route around it | same (uses port 4085 for the Virtualizor stub) | about 15 s |
 | `scripts/check-hypervisor-security.sh` | Hostile hypervisors cannot steer requests, leak credentials, inject markup, exhaust the worker or act past roles and rate limits; no credential-shaped strings in the tree | same, plus Playwright from `scripts/docs` | about 30 s |
 | `scripts/check-console-relay.sh` | The Proxmox console relay: every refusal, the console itself, a fresh ticket per connection, hostile viewers and a hostile Proxmox, re-checks that end open consoles, no credential anywhere; nginx with the shipped block; the console page rendered in Chromium | same, plus nginx and Playwright from `scripts/docs` | about 25 s |
 | `scripts/check-virtualizor-console.sh` | The Virtualizor console through the relay: every refusal, the console over Virtualizor's noVNC websocket and over the VNC port, fresh VNC details per connection, hostile viewers and a hostile Virtualizor, re-checks, the button and the page, no credential or VNC password anywhere; nginx with the shipped block | same, plus nginx; needs 127.0.0.1:4085 free | about 20 s |
@@ -226,6 +227,19 @@ One `TenantScopeError: unscoped subnets at tests/tenant-isolation.php:...` line 
 **Failure** prints `FAIL <what>` lines (for example `FAIL the classic scan left tenant B unchanged: ...` followed by the rows that differ) and ends with a non-zero failed count. The `php -S` server log is written to the system temp directory as `roxipam-isolation-server-<pid>.log`; look there for the PHP error behind a 500.
 
 It refuses to run with `TENANT_GUARD=log` and refuses to touch a database that already has tables. `ISOLATION_PORT` fixes the port of the app server if the random one clashes.
+
+## Free guard
+
+```bash
+scripts/check-free-guard.sh
+MARIADB_IMAGE=mariadb:11 scripts/check-free-guard.sh
+```
+
+Runs `tests/free-guard.php` against a throwaway MariaDB, the real app (`php -S`, guard enforcing), `tests/fake-proxmox.php` and the Virtualizor stub (TLS on `127.0.0.1:4085`, so never run it at the same time as another suite that starts the stub).
+
+**What it proves.** Setting an address free ([Setting an address free](../guides/ip-addresses.md#setting-an-address-free)) through `PUT /api/ips/{id}`, `PUT /api/ips/bulk`, both orphan reviews and an API key: no guest link frees without a request; a running Proxmox guest and a running Virtualizor VPS answer 409 naming server, guest and state, change nothing and leave an audit entry with the hypervisor's answer; stopped and suspended (a paused VM, a suspended VPS) keep the address allocated and mark it offline, raise no notification, and a later scan holds while a start swallows the recovery; a guest gone (live) is freed and unlinked, through the orphan review too; a link to a server no longer configured is freed without a request; HTTP 500, connection refused, a 403, a Virtualizor API error and a server whose credentials no longer open are refused when the sync state is stale, while a fresh sync state stands in and the answer says so; a token that cannot see every guest never turns a missing guest into a gone one; unknown states are refused; a bulk update with two running guests changes nothing (not even the notes) and lists both; import never overwrites a linked row; a source scan pins every writer of `ip_addresses.status`, so a new writer fails the run until it goes through `FreeGuard`; another tenant's IPs are 404 and a link carrying another tenant's server id never uses that server's token; past 30 checks a minute the answer is 429.
+
+**Time.** About 15 seconds. **Success** ends with `N checks, 0 failed.` **Failure** prints `FAIL <what>` lines with the HTTP answer.
 
 ## Proxmox VE end to end
 
