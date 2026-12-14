@@ -10,6 +10,10 @@ final class Scoped
     public static function find(string $table, int|string $id, string $columns = '*'): ?array
     {
         self::assertTable($table);
+        if (!is_int($id) && !ctype_digit($id)) {
+            return null;
+        }
+        $columns = Sql::columns($columns);
         return Database::get("SELECT {$columns} FROM `{$table}` WHERE id = ? AND tenant_id = @tenant", [$id]);
     }
 
@@ -21,6 +25,9 @@ final class Scoped
     public static function exists(string $table, int|string $id): bool
     {
         self::assertTable($table);
+        if (!is_int($id) && !ctype_digit($id)) {
+            return false;
+        }
         return Database::scalar("SELECT 1 FROM `{$table}` WHERE id = ? AND tenant_id = @tenant", [$id]) !== null;
     }
 

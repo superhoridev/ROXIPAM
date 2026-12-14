@@ -7,6 +7,7 @@ use App\Support\Database;
 use App\Support\Http;
 use App\Support\Scope;
 use App\Support\Scoped;
+use App\Support\Sql;
 
 final class HistoryController
 {
@@ -18,7 +19,7 @@ final class HistoryController
             Http::error('Access denied', 403);
         }
         Scoped::findOr404('ip_addresses', $ipId, 'IP', 'id');
-        $limit = (int) Http::query('limit', 50);
+        $limit = Sql::limit(Http::query('limit'), 50, 1000);
         Http::json(Database::all(
             'SELECT * FROM ip_history WHERE tenant_id = @tenant AND ip_id = ? ORDER BY created_at DESC LIMIT ?',
             [$ipId, $limit]
@@ -31,8 +32,8 @@ final class HistoryController
         if (Scope::isClient()) {
             Http::error('Access denied', 403);
         }
-        $page = max(1, (int) Http::query('page', 1));
-        $limit = max(1, (int) Http::query('limit', 30));
+        $page = Sql::page(Http::query('page'));
+        $limit = Sql::limit(Http::query('limit'), 30, 1000);
         $offset = ($page - 1) * $limit;
 
         $where = '1=1';
@@ -42,9 +43,9 @@ final class HistoryController
             $params[] = $subnetId;
         }
         if ($search = Http::query('search')) {
-            $where .= ' AND (ia.ip LIKE ? OR ia.hostname LIKE ?)';
-            $params[] = "%{$search}%";
-            $params[] = "%{$search}%";
+            $where .= " AND (ia.ip LIKE ? ESCAPE '!' OR ia.hostname LIKE ? ESCAPE '!')";
+            $params[] = Sql::contains($search);
+            $params[] = Sql::contains($search);
         }
         switch (Http::query('change_type')) {
             case 'status': $where .= ' AND ih.old_status != ih.new_status'; break;

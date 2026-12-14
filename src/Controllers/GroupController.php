@@ -131,6 +131,10 @@ final class GroupController
             Http::error('ip_ids array is required', 400);
         }
         $group = Scoped::findOr404('ip_groups', $id, 'Group');
+        $ipIds = array_values(array_unique(array_filter(array_map('intval', $ipIds), fn($v) => $v > 0)));
+        if (count($ipIds) === 0) {
+            Http::error('ip_ids array is required', 400);
+        }
         $placeholders = implode(',', array_fill(0, count($ipIds), '?'));
         Database::run("DELETE FROM ip_group_members WHERE tenant_id = @tenant AND group_id = ? AND ip_id IN ({$placeholders})", [$id, ...$ipIds]);
         Audit::log(Auth::id(), Auth::username(), 'group.remove_members', $group['name'], ['removed' => count($ipIds)]);

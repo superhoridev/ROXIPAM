@@ -8,6 +8,7 @@ use App\Support\Http;
 use App\Support\IpUtils;
 use App\Support\Scope;
 use App\Support\Settings;
+use App\Support\Sql;
 
 final class DashboardController
 {
@@ -118,7 +119,7 @@ final class DashboardController
         if (Scope::isClient()) {
             Http::error('Not available for client accounts', 403);
         }
-        $limit = (int) Http::query('limit', 20);
+        $limit = Sql::limit(Http::query('limit'), 20, 200);
 
         $audit = Database::all(
             "SELECT 'audit' AS source, id, username AS actor, action AS event_type, target, details, created_at

@@ -2,14 +2,15 @@
 
 namespace App\Controllers;
 
-use App\Support\Audit;
 use App\Support\Acl;
+use App\Support\Audit;
 use App\Support\Auth;
 use App\Support\Database;
 use App\Support\Http;
 use App\Support\IpUtils;
 use App\Support\Scope;
 use App\Support\Scoped;
+use App\Support\Sql;
 
 final class IpController
 {
@@ -18,8 +19,8 @@ final class IpController
     {
         Acl::require('ips', 'read');
 
-        $page = max(1, (int) Http::query('page', 1));
-        $limit = min(200, max(1, (int) Http::query('limit', 50)));
+        $page = Sql::page(Http::query('page'));
+        $limit = Sql::limit(Http::query('limit'), 50, 200);
         $offset = ($page - 1) * $limit;
 
         $where = '';
@@ -34,8 +35,9 @@ final class IpController
             $params[] = $os;
         }
         if ($search = Http::query('search')) {
-            $where .= ' AND (ia.ip LIKE ? OR ia.hostname LIKE ? OR ia.os LIKE ? OR ia.open_ports LIKE ? OR ia.vname LIKE ? OR ia.vmid LIKE ? OR ia.vserver LIKE ?)';
-            $like = "%{$search}%";
+            $where .= " AND (ia.ip LIKE ? ESCAPE '!' OR ia.hostname LIKE ? ESCAPE '!' OR ia.os LIKE ? ESCAPE '!' OR ia.open_ports LIKE ? ESCAPE '!'"
+                . " OR ia.vname LIKE ? ESCAPE '!' OR ia.vmid LIKE ? ESCAPE '!' OR ia.vserver LIKE ? ESCAPE '!')";
+            $like = Sql::contains($search);
             $params = array_merge($params, [$like, $like, $like, $like, $like, $like, $like]);
         }
         $client = Scope::clientIps('ia');
@@ -67,8 +69,8 @@ final class IpController
         Acl::require('ips', 'read');
         $subnet = Scoped::findOr404('subnets', $subnetId, 'Subnet');
 
-        $page = max(1, (int) Http::query('page', 1));
-        $limit = max(1, (int) Http::query('limit', 50));
+        $page = Sql::page(Http::query('page'));
+        $limit = Sql::limit(Http::query('limit'), 50, 65536);
         $offset = ($page - 1) * $limit;
 
         $where = ' AND ia.subnet_id = ?';
@@ -83,9 +85,9 @@ final class IpController
             $params[] = $os;
         }
         if ($search = Http::query('search')) {
-            $where .= ' AND (ia.ip LIKE ? OR ia.hostname LIKE ?)';
-            $params[] = "%{$search}%";
-            $params[] = "%{$search}%";
+            $where .= " AND (ia.ip LIKE ? ESCAPE '!' OR ia.hostname LIKE ? ESCAPE '!')";
+            $params[] = Sql::contains($search);
+            $params[] = Sql::contains($search);
         }
         if ($tag = Http::query('tag')) {
             $where .= ' AND ia.id IN (SELECT it.ip_id FROM ip_tags it WHERE it.tenant_id = @tenant AND it.tag_id = ?)';

@@ -134,6 +134,7 @@ roxipam/
 │   ├── check-tenant-isolation.sh   tenant isolation suite
 │   ├── check-proxmox.sh            Proxmox VE end to end
 │   ├── check-hypervisor-security.sh  secret scan, hostile-hypervisor checks and the render check
+│   ├── check-sql-injection.sh      SQL injection fuzz of every route
 │   ├── docs/                       demo data, screenshot/GIF capture and the docs link checker
 │   └── brand/                      make-logo.py and sheen.json: regenerate the default logo and favicon
 ├── tests/
@@ -142,6 +143,9 @@ roxipam/
 │   ├── tenant-split-check.php      run by check-tenant-split.sh
 │   ├── tenant-isolation.php        run by check-tenant-isolation.sh; holds the per-route case table
 │   ├── tenant-sql-lint.php         static tenant check of every SQL statement (no database)
+│   ├── sql-injection-lint.php      static check that SQL strings splice in nothing but reviewed parts (no database)
+│   ├── sql-injection-fuzz.php      run by check-sql-injection.sh; holds the per-route fuzz case table
+│   ├── lib/sql-statements.php      the SQL tokeniser both lints share
 │   ├── help-docs-check.php         /help path guards, link rewriting and cache (no database)
 │   ├── proxmox-e2e.php             run by check-proxmox.sh: Proxmox VE end to end against the fake API
 │   ├── fake-proxmox.php            fake Proxmox VE API (TLS server, fixture cluster, fault injection)
@@ -174,7 +178,7 @@ roxipam/
 
 | You want to | Look in |
 |---|---|
-| Add or change an API endpoint | `src/routes.php`, then the controller in `src/Controllers/`; add an isolation case in `tests/tenant-isolation.php` ([Tenant guard](tenant-guard.md)) |
+| Add or change an API endpoint | `src/routes.php`, then the controller in `src/Controllers/`; add an isolation case in `tests/tenant-isolation.php` ([Tenant guard](tenant-guard.md)) and a fuzz case in `tests/sql-injection-fuzz.php` |
 | Change a page | `src/views/app/<page>.php` and `public/assets/pages/<page>.js`; the menu is in `src/views/app/layout.php` |
 | Change the database | `database/schema.sql` and `src/Support/Migrator.php` ([Migrations](migrations.md)) |
 | Change how scans run | `src/Scanner/Scanner.php` (single node), `src/Scanner/FanOut.php` and `Consensus.php` (multi-node), `bin/worker.php` (the loop) |

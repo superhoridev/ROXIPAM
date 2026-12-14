@@ -118,7 +118,8 @@ ROXIPAM is plain PHP 8.1+ with a small vanilla-JS front end: no Node build step.
 
 - [Architecture](docs/developers/architecture.md), with diagrams of the request, scan and exposure pipelines
 - [Local development](docs/developers/local-dev.md): MariaDB in Docker and `php -S`
-- [Tests and checks](docs/developers/testing.md): fresh install, tenancy migration, tenant isolation, SQL lint
+- [Tests and checks](docs/developers/testing.md): fresh install, tenancy migration, tenant isolation, SQL lint, SQL injection lint and fuzz
+- [SQL safety](docs/developers/architecture.md#sql-safety): values are always bound parameters; `php tests/sql-injection-lint.php` and `scripts/check-sql-injection.sh` keep it that way
 - [Adding routes and tables safely](docs/developers/tenant-guard.md) and [migrations](docs/developers/migrations.md)
 - [Project structure](docs/developers/project-structure.md) and [contributing](docs/developers/contributing.md)
 

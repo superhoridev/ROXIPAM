@@ -207,8 +207,9 @@ final class FanOut
              JOIN scan_jobs j ON j.id = a.job_id AND j.tenant_id = a.tenant_id
              WHERE n.is_local = 1 AND (a.tenant_id = n.tenant_id OR n.is_shared = 1)
                AND a.status = 'pending' AND j.status IN ('pending','running')"
-            . ($capped ? ' AND (a.tenant_id = n.tenant_id OR a.node_id NOT IN (' . implode(',', $capped) . '))' : '') . '
-             ORDER BY a.id ASC LIMIT 20'
+            . ($capped ? ' AND (a.tenant_id = n.tenant_id OR a.node_id NOT IN (' . implode(',', array_fill(0, count($capped), '?')) . '))' : '') . '
+             ORDER BY a.id ASC LIMIT 20',
+            $capped
         ));
         foreach ($candidates as $a) {
             $claimed = Tenant::run((int) $a['tenant_id'], static function () use ($a): bool {
