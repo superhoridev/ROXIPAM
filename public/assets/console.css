@@ -1,9 +1,10 @@
 /* The guest console page (/console/proxmox/{id}): the guest's screen fills the window, a thin bar
-   above it names the guest and carries the keys a phone keyboard lacks. */
+   above it names the guest and carries the keys a phone keyboard lacks. On a phone the keys fold
+   behind one Controls button into a dropdown, so the bar stays one line and the screen keeps the room. */
 html, body.con-body { height: 100%; margin: 0; background: #050307; overflow: hidden; }
 body.con-body::before, body.con-body::after { display: none; }
 .con { display: flex; flex-direction: column; height: 100vh; height: 100dvh; color: var(--paper); font-family: var(--font-body, system-ui), system-ui, sans-serif; }
-.con-bar { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px 16px; padding: 8px 12px; padding-top: max(8px, env(safe-area-inset-top));
+.con-bar { position: relative; z-index: 20; display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px 16px; padding: 8px 12px; padding-top: max(8px, env(safe-area-inset-top));
     background: var(--ink); border-bottom: 1px solid color-mix(in srgb, var(--brand-primary) 35%, transparent); }
 .con-id { display: flex; align-items: center; gap: 10px; min-width: 0; }
 .con-dot { width: 9px; height: 9px; border-radius: 50%; background: #c9a227; flex: none; }
@@ -17,6 +18,12 @@ body.con-body::before, body.con-body::after { display: none; }
 .con-btn:hover, .con-btn:focus-visible { border-color: var(--brand-primary); outline: none; }
 .con-btn-end { border-color: color-mix(in srgb, #ff4d6d 55%, transparent); }
 .con-btn[disabled] { opacity: .45; cursor: default; }
+.con-menu { display: none; flex: none; gap: 8px; }
+.con-menu::before { content: ""; width: 14px; height: 10px; flex: none;
+    background: linear-gradient(currentColor 0 0) top / 100% 2px no-repeat, linear-gradient(currentColor 0 0) center / 100% 2px no-repeat, linear-gradient(currentColor 0 0) bottom / 100% 2px no-repeat; }
+.con-menu[aria-expanded="true"] { border-color: var(--brand-primary); background: color-mix(in srgb, var(--brand-primary) 22%, var(--ink-3)); }
+.con-scrim { position: fixed; inset: 0; z-index: 10; background: rgba(0, 0, 0, .35); }
+.con-scrim[hidden] { display: none; }
 .con-screen { flex: 1; min-height: 0; position: relative; background: #000; }
 .con-kbd { position: fixed; left: -100px; top: 0; width: 1px; height: 1px; opacity: 0; border: 0; padding: 0; resize: none; }
 .con-note { position: absolute; inset: auto 12px 16px 12px; margin: 0 auto; max-width: 560px; padding: 14px 16px; background: var(--ink-2);
@@ -25,5 +32,15 @@ body.con-body::before, body.con-body::after { display: none; }
 .con-note-actions { display: flex; gap: 8px; margin-top: 12px !important; flex-wrap: wrap; }
 @media (max-width: 600px) {
     .con-btn[data-key="full"] { display: none; }
-    .con-name { max-width: 90vw; }
+    .con-bar { flex-wrap: nowrap; gap: 10px; padding: 6px 8px 6px 12px; padding-top: max(6px, env(safe-area-inset-top)); }
+    .con-id { flex: 1; }
+    .con-id > div { min-width: 0; }
+    .con-name { max-width: 100%; }
+    .con-meta { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+    .con-menu { display: inline-flex; min-height: 40px; }
+    .con-keys { display: none; position: absolute; top: calc(100% + 4px); right: 8px; flex-direction: column; flex-wrap: nowrap; gap: 4px;
+        width: min(240px, calc(100vw - 16px)); padding: 6px; background: var(--ink-2); border-radius: 6px;
+        border: 1px solid color-mix(in srgb, var(--brand-primary) 40%, transparent); box-shadow: 0 10px 30px rgba(0, 0, 0, .55); }
+    .con[data-menu="open"] .con-keys { display: flex; }
+    .con-keys .con-btn { width: 100%; min-height: 44px; font-size: 15px; justify-content: flex-start; }
 }

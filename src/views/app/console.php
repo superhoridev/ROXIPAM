@@ -25,7 +25,8 @@
                 <div class="con-meta">VM <?= e($c['vmid']) ?> on <?= e($c['server']) ?> · <span id="con-state" role="status" aria-live="polite">Connecting</span></div>
             </div>
         </div>
-        <nav class="con-keys" aria-label="Console keys">
+        <button type="button" class="con-btn con-menu" id="con-menu" aria-controls="con-keys" aria-expanded="false" aria-label="Console controls">Controls</button>
+        <nav class="con-keys" id="con-keys" aria-label="Console keys">
             <button type="button" class="con-btn" data-key="kbd" title="Show the on-screen keyboard" aria-label="Keyboard">Keyboard</button>
             <button type="button" class="con-btn" data-key="esc" title="Send Escape">Esc</button>
             <button type="button" class="con-btn" data-key="tab" title="Send Tab">Tab</button>
@@ -34,6 +35,7 @@
             <button type="button" class="con-btn con-btn-end" data-key="end" title="Close the console">Disconnect</button>
         </nav>
     </header>
+    <div class="con-scrim" id="con-scrim" hidden></div>
     <section class="con-screen" id="con-screen" aria-label="Guest screen"></section>
     <textarea class="con-kbd" id="con-kbd" autocapitalize="off" autocomplete="off" autocorrect="off" spellcheck="false" aria-label="Type into the console"></textarea>
     <div class="con-note" id="con-note" hidden>
