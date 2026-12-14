@@ -215,12 +215,12 @@
     } catch (e) { toast(e.message, 'err'); btn.disabled = false; }
   }
 
-  async function openConsole(btn) {
+  async function openConsole(btn, p = cur) {
     const tab = window.open('', '_blank');
     if (tab) tab.opener = null;
     btn.disabled = true;
     try {
-      const r = await API.post(base(cur) + '/console', {});
+      const r = await API.post(base(p) + '/console', {});
       if (!r || typeof r.url !== 'string' || !/^https:\/\//i.test(r.url)) throw new Error('The hypervisor did not return a usable console address');
       if (tab) tab.location = r.url; else window.open(r.url, '_blank', 'noopener,noreferrer');
       if (!r.console) toast('Opening the guest page instead of a console session' + (r.reason ? ': ' + r.reason : ''), 'warn');
@@ -251,7 +251,28 @@
     cur = null;
   }
 
+  /**
+   * The console control of a guest row: the same rule as the panel's (the server's console switch,
+   * the user's execute right, a guest the hypervisor still reports on a server whose credentials
+   * open), with the reason on a disabled button when it does not hold.
+   */
+  function consoleControl(provider, g, srv, canExecute) {
+    const unit = provider === 'proxmox' ? 'guest' : 'VPS';
+    const reason = !srv || !srv.console_enabled ? 'Console access is turned off for this server. An admin can turn it on in the server\'s settings.'
+      : !canExecute ? 'Your role cannot open consoles.'
+      : g.removed_at || srv.credential_problem ? `This ${unit} cannot be reached now.` : null;
+    if (!reason) {
+      return `<button class="btn btn-sm btn-ghost" data-row-console="${Number(g.id)}" title="Open the console" aria-label="Open console" onclick="GuestPanel.console('${provider}', ${Number(g.id)}, this)"><i class="fa-solid fa-terminal"></i><span class="lbl-m">Console</span></button>`;
+    }
+    return `<button class="btn btn-sm btn-ghost" data-row-console="${Number(g.id)}" disabled title="${esc(reason)}" aria-label="Console unavailable: ${esc(reason)}"><i class="fa-solid fa-terminal"></i><span class="lbl-m">Console off</span></button><div class="row-why">${esc(reason)}</div>`;
+  }
+
   window.GuestPanel = {
+    consoleControl,
+    console(provider, id, btn) {
+      if (!PROVIDER[provider]) return;
+      openConsole(btn, { provider, id: Number(id) });
+    },
     open(provider, id, opts = {}) {
       close();
       if (!PROVIDER[provider]) return;

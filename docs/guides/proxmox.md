@@ -185,7 +185,7 @@ Or set the addresses by hand: the pencil button on the guest's row opens **IPs o
 
 ## Guest detail
 
-Click a guest's name on the Proxmox VE page (or the chart button at the end of its row). The panel shows:
+Click a guest's name on the Proxmox VE page (or the chart button at the end of its row). Each row also has a console button: it opens the console when the server's console switch is on, your role may run actions and the guest is reachable, and otherwise is greyed out with the reason in its tooltip. On a phone (or any screen up to 960 px wide) each guest is a card with labelled buttons: **Stats & power**, **Console** (or **Console off** with the reason underneath), **Open in Proxmox** and **Set IPs**. The panel shows:
 
 - **State, uptime and node**, and whether the figures are live, served from the cache (with their age), or from the last sync because the live read failed.
 - **CPU** (percent of its vCPUs), **memory** and **disk** used against their size, **network** in and out: the current rate and the totals since the guest started.
