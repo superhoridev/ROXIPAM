@@ -46,6 +46,10 @@
             </div>
           </div>
         </div></div>
+        <div class="panel" id="guest-alerts" style="margin-top:18px"><div class="panel-head"><div class="panel-title"><i class="fa-solid fa-power-off"></i> Stopped Guests</div></div><div class="panel-body">
+          <p class="muted" style="margin-top:0">When an address belongs to a Virtualizor or Proxmox guest that the last sync saw stopped, the address not answering is expected: it raises no outage and no flap count. A stopped guest whose address answers always raises one warning per change. A guest whose state is unknown (failing sync, stale, locked) is alerted on as usual.</p>
+          <div class="field" style="max-width:420px"><label>Stopped guest, address unreachable</label>${sel('s_guest_stopped_alerts', N.guest_stopped_alerts || 'suppress', [['suppress', 'Suppress (mark the address expected offline)'], ['notify', 'Notify and mark (one info alert per change)']])}<small>Either way the address shows an Expected offline badge. Notify adds one info-level alert each time a guest's address goes expected offline, never one per probe.</small></div>
+        </div></div>
         <div class="panel" style="margin-top:18px"><div class="panel-head"><div class="panel-title"><i class="fa-solid fa-plug"></i> Custom Ports</div></div><div class="panel-body">
           <p class="muted" style="margin-top:0">Define port to service mappings the scanner uses to label open ports. Accepts a single port (80) or a range (22005-22006).</p>
           <div class="form-row" style="align-items:flex-end">
@@ -57,7 +61,7 @@
           <div id="cp-list"><div class="loading"><span class="spinner"></span> Loading ports</div></div>
         </div></div>`;
       loadPorts();
-      if (location.hash === '#notifications') document.getElementById('notifications').scrollIntoView();
+      if (location.hash === '#notifications' || location.hash === '#guest-alerts') document.getElementById(location.hash.slice(1)).scrollIntoView();
       document.getElementById('cp-add').onclick = addPort;
     } catch (e) { toast(e.message, 'err'); }
   }
@@ -116,6 +120,7 @@
       ripe_atlas_probe_count: g('s_ripe_atlas_probe_count').value,
       ripe_atlas_min_confirm: g('s_ripe_atlas_min_confirm').value,
       notify_group_window_hours: g('s_notify_group_window_hours').value,
+      guest_stopped_alerts: g('s_guest_stopped_alerts').value,
       notify_dedupe_minutes: Object.fromEntries([...document.querySelectorAll('[data-dedupe]')].map(i => [i.dataset.dedupe, Number(i.value) || 0])),
     };
     try { await API.put('/api/settings', body); toast('Settings saved', 'ok'); } catch (e) { toast(e.message, 'err'); }

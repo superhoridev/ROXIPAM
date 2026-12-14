@@ -186,6 +186,8 @@ CREATE TABLE IF NOT EXISTS notifications (
     dismissed  TINYINT NOT NULL DEFAULT 0,
     created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
     last_event_at DATETIME NULL,
+    guest      VARCHAR(191) NULL,
+    guest_power VARCHAR(16) NULL,
     KEY idx_notif_tenant_group (tenant_id, group_key),
     KEY idx_notif_tenant_occ (tenant_id, occurrence_id, last_event_at),
     CONSTRAINT fk_notifications_tenant FOREIGN KEY (tenant_id)

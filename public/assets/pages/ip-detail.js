@@ -12,7 +12,9 @@
       document.getElementById('ipd-sub').textContent = ip.hostname || 'No hostname';
       document.getElementById('ipd-info').innerHTML = `
         <dl class="kv">
-          <dt>Status</dt><dd>${statusBadge(ip.status)}</dd>
+          <dt>Status</dt><dd>${statusBadge(ip.status)}${ip.flapping ? ` <a class="badge badge-amber" href="/alerts?group=${ip.flapping.id}" title="State changes inside the burst window are counted on one alert group"><i class="fa-solid fa-wave-square"></i>Flapping, ${Math.floor((ip.flapping.flaps + 1) / 2)} cycles</a>` : ''}</dd>
+          <dt>Allocation</dt><dd>${allocationBadge(ip)}</dd>
+          ${ip.power ? `<dt>Guest Power</dt><dd>${powerBadge(ip.power, ip.guest)} ${guestCondition(ip)}${ip.guest && ip.guest.synced_at ? `<div class="cell-meta">synced ${fmtRel(ip.guest.synced_at)}</div>` : ''}</dd>` : ''}
           <dt>Exposure</dt><dd id="ipd-exposure"><span class="muted">-</span></dd>
           <dt>Server</dt><dd>${ip.vserver ? `<span class="badge badge-blue"><i class="fa-solid fa-server" style="margin-right:5px"></i>${esc(ip.vserver)}</span>` : '<span class="muted">-</span>'}</dd>
           <dt>VM ID</dt><dd id="ipd-vmid">${ip.vmid ? ((window.APP && window.APP.isAdmin) ? `<a href="#" onclick="vpsSSO(${ip.id}, event)" class="mono" title="Open in Virtualizor (managevps)">${esc(ip.vmid)} <i class="fa-solid fa-up-right-from-square" style="font-size:10px"></i></a>` : `<span class="mono">${esc(ip.vmid)}</span>`) : '<span class="muted">-</span>'}</dd>

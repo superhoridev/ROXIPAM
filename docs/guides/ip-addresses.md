@@ -8,7 +8,7 @@ Click any address (in a subnet, on the dashboard, in search) to open it.
 
 ![IP detail](../assets/ip-detail.png)
 
-- **Details:** status, hostname, operating-system guess, last seen, response time, notes. Edit them from the subnet page's pencil.
+- **Details:** status, allocation and guest power, hostname, operating-system guess, last seen, response time, notes. Edit them from the subnet page's pencil.
 - **Open Ports:** what the last scan found, with service and product names. Names come from nmap and from your **Custom Ports** (Settings).
 - **Change History:** every change to this address: status, hostname, ports, Virtualizor links.
 - **Exposure:** findings for this address (see [Exposure analysis](exposure.md)).
@@ -20,11 +20,26 @@ Click any address (in a subnet, on the dashboard, in search) to open it.
 
 | Status | Set by | Meaning |
 |---|---|---|
-| In Use | scans, Virtualizor, you | Something answered, or a VPS holds it. |
+| In Use | scans, you (a hypervisor sync only for an address it adds) | Something answered. |
 | Free | scans, you | Nothing answered and nobody reserved it. |
 | Reserved | you | Held on purpose. Scans and Virtualizor sync never change a reserved address. |
 
 When a scan finds nothing on an address that was In Use, it goes back to Free, its open ports and latency are cleared, and (if it was seen online before) an "went offline" alert is raised.
+
+### Allocation and guest power
+
+Status is reachability only. Two more facts come from the [Virtualizor](virtualizor.md) and [Proxmox VE](proxmox.md) syncs and are shown as their own badges on the subnet's IP list (the **Guest** column), on the IP page and on alerts:
+
+| Badge | Meaning |
+|---|---|
+| Guest name · server (blue) | **Allocated:** a VPS or guest on that server holds the address. |
+| Orphaned (amber) | The sync no longer reports the guest or the address on it (see the stale policy in the hypervisor guides). |
+| Unallocated (gray) | No guest holds it. |
+| Running / Stopped / Unknown | The guest's **power state**, as the last sync saw it. Unknown when the state is neither, the server's sync is failing, the guest was removed, or no sync confirmed it recently (hover for the reason). |
+| Expected offline | The guest is stopped and the address does not answer: no outage is raised. |
+| Answers while stopped (amber) | The guest is stopped but the address answers: it may be in use elsewhere. |
+
+They are read from the sync when the page loads, so a sync that changes a guest's state changes the badge without a rescan, and they never change the status. How they change alerts: [Stopped guests and guest power](notifications.md#stopped-guests-and-guest-power).
 
 ## Groups
 

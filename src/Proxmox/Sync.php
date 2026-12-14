@@ -21,7 +21,8 @@ use App\Virtualizor\Sync as VirtualizorSync;
  *  1. read every server completely (Inventory); a server is ok, partial or failed;
  *  2. upsert guest records (virtualizor_vps), apply operator IP overrides, and link every IPv4 a
  *     guest holds to its ip_addresses row (adding rows inside known subnets; an IP no subnet or
- *     pool owns is counted `unowned` and listed);
+ *     pool owns is counted `unowned` and listed). A link never changes an existing IP's status,
+ *     which is reachability; allocation and power state are read from the link (GuestState);
  *  3. only for servers that came back ok: mark guests that disappeared removed and reconcile links
  *     to guests/IPs no longer reported under the shared stale policy (virtualizor_stale_policy).
  *     A guest whose addresses could not be discovered this run keeps its links.
@@ -370,20 +371,19 @@ final class Sync
                     $stats[$sid]['conflicts']++;
                     continue;
                 }
-                $newStatus = 'in_use';
                 $rowOs = $os ?? (string) $row['os'];
                 $hostname = trim((string) ($row['hostname'] ?? '')) === '' ? $guestHostname : (string) $row['hostname'];
                 $moved = $wasLinked && ((string) $row['vmid'] !== $vmid || (int) ($row['virt_server_id'] ?? 0) !== $sid);
-                $changed = $row['status'] !== $newStatus || $row['os'] !== $rowOs || $row['virtualizor_link'] !== $link
+                $changed = $row['os'] !== $rowOs || $row['virtualizor_link'] !== $link
                     || (string) $row['vmid'] !== $vmid || $row['vname'] !== $vname || $row['vserver'] !== $vserver
                     || (int) ($row['virt_server_id'] ?? 0) !== $sid || $wasOrphan || (string) ($row['hostname'] ?? '') !== $hostname;
                 if (!$changed) {
                     continue;
                 }
                 Database::run(
-                    'UPDATE ip_addresses SET status = ?, os = ?, virtualizor_link = ?, vmid = ?, vname = ?, vserver = ?,
+                    'UPDATE ip_addresses SET os = ?, virtualizor_link = ?, vmid = ?, vname = ?, vserver = ?,
                         virt_server_id = ?, virt_orphaned_at = NULL, hostname = ? WHERE id = ? AND tenant_id = @tenant',
-                    [$newStatus, $rowOs, $link, $vmid, $vname, $vserver, $sid, $hostname, $row['id']]
+                    [$rowOs, $link, $vmid, $vname, $vserver, $sid, $hostname, $row['id']]
                 );
                 $target = Orphans::describe($vmid, $vname, $vserver, 'guest');
                 if ($moved) {
@@ -399,8 +399,8 @@ final class Sync
                     $stats[$sid]['updated']++;
                     $detail = null;
                 }
-                if ($detail !== null || $row['status'] !== $newStatus) {
-                    Audit::logIpChange((int) $row['id'], $row['status'], $newStatus, $row['os'], $rowOs, self::ACTOR, $detail ?? ('Proxmox: ' . $target . ' is live'));
+                if ($detail !== null) {
+                    Audit::logIpChange((int) $row['id'], $row['status'], $row['status'], $row['os'], $rowOs, self::ACTOR, $detail);
                 }
             }
         }

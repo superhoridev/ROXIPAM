@@ -2,6 +2,7 @@
 
 namespace App\Scanner;
 
+use App\Hypervisor\GuestAlerts;
 use App\Support\Audit;
 use App\Support\Database;
 use App\Support\IpUtils;
@@ -784,8 +785,14 @@ final class Scanner
                 if ($oldStatus !== $targetStatus || ($host['os'] !== 'unknown' && $oldOs !== $host['os'])) {
                     Audit::logIpChange((int) $existing['id'], $oldStatus, $targetStatus, $oldOs, $host['os'] !== 'unknown' ? $host['os'] : $oldOs, 'scanner', "Scan #{$jobId} (confidence: " . ($host['_score'] ?? 0) . ')');
                 }
-                if ($oldStatus === 'in_use' && $targetStatus === 'free') {
-                    Audit::notify('ip_offline', "{$host['ip']} went offline", 'Previously online IP is now unreachable (confidence: ' . ($host['_score'] ?? 0) . ')', 'warning', "/ip/detail?id={$existing['id']}", "scan:subnet:{$subnetId}:offline", $host['ip']);
+                $offline = static function (?array $guest) use ($host, $existing, $subnetId): void {
+                    [$label, $power] = GuestAlerts::tag($guest);
+                    Audit::notify('ip_offline', "{$host['ip']} went offline", 'Previously online IP is now unreachable (confidence: ' . ($host['_score'] ?? 0) . ')' . GuestAlerts::suffix($guest), 'warning', "/ip/detail?id={$existing['id']}", "scan:subnet:{$subnetId}:offline", $host['ip'], null, $label, $power);
+                };
+                if (GuestAlerts::applies($existing)) {
+                    GuestAlerts::evaluate((int) $existing['id'], $host['ip'], $host['status'] === 'in_use', $oldStatus === 'in_use', $offline, null);
+                } elseif ($oldStatus === 'in_use' && $targetStatus === 'free') {
+                    $offline(null);
                 }
 
                 $sets = ['status = ?', 'last_seen = ?', 'open_ports = ?', 'latency = ?', 'scan_reason = ?'];

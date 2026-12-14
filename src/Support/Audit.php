@@ -65,10 +65,12 @@ final class Audit
         string $targetUrl = '',
         ?string $groupKey = null,
         ?string $subject = null,
-        ?string $state = null
+        ?string $state = null,
+        ?string $guest = null,
+        ?string $guestPower = null
     ): void {
         try {
-            Notifications::create($type, $title, $message, $severity, $targetUrl, $groupKey, $subject, $state);
+            Notifications::create($type, $title, $message, $severity, $targetUrl, $groupKey, $subject, $state, null, $guest, $guestPower);
         } catch (\Throwable $e) {
             error_log('[Notification] Failed to create: ' . $e->getMessage());
         }

@@ -2,6 +2,7 @@
 
 namespace App\Controllers;
 
+use App\Hypervisor\GuestAlerts;
 use App\Support\Audit;
 use App\Support\Acl;
 use App\Support\Auth;
@@ -18,7 +19,7 @@ final class SettingsController
         'site_url', 'alert_subnet_threshold', 'ping_monitor_enabled',
         'ripe_atlas_enabled', 'ripe_atlas_api_key', 'ripe_atlas_probe_count',
         'ripe_atlas_min_confirm', 'ripe_atlas_use_for_ambiguous', 'scanner_consensus',
-        'notify_group_window_hours', 'notify_dedupe_minutes',
+        'notify_group_window_hours', 'notify_dedupe_minutes', GuestAlerts::SETTING,
     ];
 
     /** Tenant secrets: write-only in the API, shown masked to their last 4 characters. */
@@ -36,6 +37,9 @@ final class SettingsController
         $body = Http::body();
         if (isset($body['scanner_consensus']) && !in_array($body['scanner_consensus'], \App\Scanner\Consensus::MODES, true)) {
             Http::error('scanner_consensus must be one of: ' . implode(', ', \App\Scanner\Consensus::MODES), 400);
+        }
+        if (array_key_exists(GuestAlerts::SETTING, $body) && !in_array($body[GuestAlerts::SETTING], GuestAlerts::MODES, true)) {
+            Http::error(GuestAlerts::SETTING . ' must be one of: ' . implode(', ', GuestAlerts::MODES), 400);
         }
         if (isset($body['notify_group_window_hours'])) {
             $hours = filter_var($body['notify_group_window_hours'], FILTER_VALIDATE_INT);

@@ -10,6 +10,12 @@ namespace App\Support;
  * occurrence while the group's last event is within the burst window, otherwise it starts a new occurrence.
  * `notification_groups` holds one summary row per occurrence, recomputed from its items after every write, so
  * the list and the bell read a few rows instead of aggregating the whole table.
+ *
+ * Host flapping is coalesced inside the occurrence (so inside the burst window, with no timer of its own):
+ * for a group about one address (ping, scan and guest alerts), from the second state change on, every
+ * further change is folded into one "<address> is flapping" item that counts the events and state changes instead of adding an item each. Folding never marks the
+ * group unread again, so a flapping host stops relighting the bell, and the group stays listed (and is
+ * found with the `flapping` filter even when dismissed) with its cycle count.
  */
 final class Notifications
 {
@@ -18,7 +24,9 @@ final class Notifications
     public const MAX_DEDUPE_MINUTES = 1440;
     /** The ping monitor checks every 30 s and notifies on every transition, so a flapping host emits up to 120 rows an hour. */
     public const DEFAULT_DEDUPE = ['ping_failed' => 10, 'ping_recovered' => 10];
-    public const KNOWN_TYPES = ['ping_failed', 'ping_recovered', 'ip_offline', 'virtualizor', 'proxmox', 'exposure'];
+    public const KNOWN_TYPES = ['ping_failed', 'ping_recovered', 'ip_offline', 'guest_anomaly', 'guest_stopped', 'virtualizor', 'proxmox', 'exposure'];
+    /** State changes an occurrence takes one item each before further changes fold into its flapping item. */
+    public const COALESCE_AFTER = 1;
     public const ITEMS_LIMIT = 200;
 
     private const RANK_SQL = "CASE severity WHEN 'danger' THEN 3 WHEN 'warning' THEN 2 WHEN 'success' THEN 0 ELSE 1 END";
@@ -34,7 +42,9 @@ final class Notifications
         ?string $groupKey = null,
         ?string $subject = null,
         ?string $state = null,
-        ?string $at = null
+        ?string $at = null,
+        ?string $guest = null,
+        ?string $guestPower = null
     ): ?int {
         [$derivedKey, $derivedSubject, $derivedState] = self::derive($type, $title);
         $key = self::clampKey($groupKey !== null && $groupKey !== '' ? $groupKey : $derivedKey);
@@ -47,6 +57,14 @@ final class Notifications
             $now = $at ?? (string) Database::scalar('SELECT NOW()');
             [$occurrence, $prevState] = self::currentOccurrence($key, $now);
             $flap = $occurrence !== null && $state !== null && $prevState !== null && $prevState !== $state ? 1 : 0;
+            $guest = $guest === null || $guest === '' ? null : mb_strcut($guest, 0, 191);
+
+            if ($flap === 1 && $subject !== null && filter_var($subject, FILTER_VALIDATE_IP) !== false) {
+                $folded = self::coalesce((int) $occurrence, $type, $key, $subject, $state, $now, $guest, $guestPower);
+                if ($folded !== null) {
+                    return $folded;
+                }
+            }
 
             $minutes = $occurrence !== null ? self::dedupeMinutes($type) : 0;
             if ($minutes > 0) {
@@ -66,11 +84,11 @@ final class Notifications
                 }
             }
 
-            $insert = static function () use ($type, $title, $message, $severity, $targetUrl, $key, $subject, $state, $flap, $now, $occurrence): int {
+            $insert = static function () use ($type, $title, $message, $severity, $targetUrl, $key, $subject, $state, $flap, $now, $occurrence, $guest, $guestPower): int {
                 $id = Database::run(
-                    'INSERT INTO notifications (tenant_id, type, title, message, severity, target_url, group_key, subject, state, flaps, occurrence_id, created_at, last_event_at)
-                     VALUES (@tenant, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
-                    [$type, $title, $message, $severity, $targetUrl, $key, $subject, $state, $flap, $occurrence, $now, $now]
+                    'INSERT INTO notifications (tenant_id, type, title, message, severity, target_url, group_key, subject, state, flaps, occurrence_id, created_at, last_event_at, guest, guest_power)
+                     VALUES (@tenant, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
+                    [$type, $title, $message, $severity, $targetUrl, $key, $subject, $state, $flap, $occurrence, $now, $now, $guest, $guestPower]
                 )->lastInsertRowid;
                 if ($occurrence === null) {
                     Database::run('UPDATE notifications SET occurrence_id = ? WHERE id = ? AND tenant_id = @tenant', [$id, $id]);
@@ -83,6 +101,47 @@ final class Notifications
         } finally {
             Database::scalar('SELECT RELEASE_LOCK(?)', [$lock]);
         }
+    }
+
+    public static function flapTitle(?string $subject, string $key): string
+    {
+        return mb_strcut(($subject ?? $key) . ' is flapping', 0, 255);
+    }
+
+    /**
+     * Folds a state change into the occurrence's flapping item once the occurrence has already changed
+     * state COALESCE_AFTER times; creates that item on the first fold. Null when it is too early to fold.
+     */
+    private static function coalesce(int $occurrence, string $type, string $key, ?string $subject, string $state, string $now, ?string $guest, ?string $guestPower): ?int
+    {
+        $flaps = (int) Database::scalar('SELECT COALESCE(SUM(flaps), 0) FROM notifications WHERE tenant_id = @tenant AND occurrence_id = ?', [$occurrence], 0);
+        if ($flaps < self::COALESCE_AFTER) {
+            return null;
+        }
+        $title = self::flapTitle($subject, $key);
+        $message = 'Up/down changes inside the burst window are counted on this item instead of raising one alert each. Last state: ' . $state . '.';
+        $row = Database::scalar(
+            'SELECT id FROM notifications WHERE tenant_id = @tenant AND occurrence_id = ? AND title = ? ORDER BY id DESC LIMIT 1',
+            [$occurrence, $title]
+        );
+        if ($row !== null) {
+            self::write(static fn () => Database::run(
+                'UPDATE notifications SET repeats = repeats + 1, flaps = flaps + 1, state = ?, message = ?, last_event_at = GREATEST(last_event_at, ?),
+                    guest = COALESCE(?, guest), guest_power = COALESCE(?, guest_power)
+                 WHERE id = ? AND tenant_id = @tenant',
+                [$state, $message, $now, $guest, $guestPower, $row]
+            ));
+            self::refresh($occurrence);
+            return (int) $row;
+        }
+        $id = self::write(static fn () => Database::run(
+            'INSERT INTO notifications (tenant_id, type, title, message, severity, target_url, group_key, subject, state, flaps, occurrence_id, created_at, last_event_at, guest, guest_power)
+             SELECT @tenant, ?, ?, ?, \'warning\', target_url, group_key, subject, ?, 1, occurrence_id, ?, ?, ?, ?
+             FROM notifications WHERE tenant_id = @tenant AND occurrence_id = ? ORDER BY id DESC LIMIT 1',
+            [$type, $title, $message, $state, $now, $now, $guest, $guestPower, $occurrence]
+        )->lastInsertRowid);
+        self::refresh($occurrence);
+        return $id;
     }
 
     /**
@@ -306,6 +365,9 @@ final class Notifications
         if (!empty($filters['unread'])) {
             $where .= ' AND g.unread > 0';
         }
+        if (!empty($filters['flapping'])) {
+            $where = 'g.flaps >= 2' . (empty($filters['unread']) ? '' : ' AND g.unread > 0');
+        }
         $match = [];
         if (!empty($filters['severity'])) {
             $match[] = 'severity = ?';
@@ -351,10 +413,16 @@ final class Notifications
             }
             return $r;
         }, Database::all(
-            'SELECT id, type, title, message, severity, `read`, dismissed, target_url, group_key, subject, state, repeats, flaps, occurrence_id, created_at, last_event_at
+            'SELECT id, type, title, message, severity, `read`, dismissed, target_url, group_key, subject, state, repeats, flaps, occurrence_id, created_at, last_event_at, guest, guest_power
              FROM notifications WHERE tenant_id = @tenant AND occurrence_id = ? ORDER BY last_event_at DESC, id DESC LIMIT ?',
             [$occurrence, $limit]
         ));
+    }
+
+    /** Flapping groups, dismissed ones included: the list's "Flapping" filter shows them all. */
+    public static function flappingCount(): int
+    {
+        return (int) Database::scalar('SELECT COUNT(*) FROM notification_groups WHERE tenant_id = @tenant AND flaps >= 2', [], 0);
     }
 
     /** Unread groups by their highest unread severity; the bell shows the sum. */
@@ -374,7 +442,7 @@ final class Notifications
         }
         $heads = [];
         foreach (Database::all(
-            'SELECT id, type, title, message, severity, target_url, group_key, subject, state FROM notifications WHERE tenant_id = @tenant AND id IN ('
+            'SELECT id, type, title, message, severity, target_url, group_key, subject, state, guest, guest_power FROM notifications WHERE tenant_id = @tenant AND id IN ('
                 . implode(',', array_fill(0, count($rows), '?')) . ')',
             array_map(static fn ($r) => (int) $r['head_id'], $rows)
         ) as $h) {
@@ -413,6 +481,9 @@ final class Notifications
                 'state_label' => $state === null ? null : self::stateLabel($key, $state),
                 'flaps' => $flaps,
                 'flapping' => $state !== null && $flaps >= 2,
+                'cycles' => intdiv($flaps + 1, 2),
+                'guest' => $h['guest'],
+                'guest_power' => $h['guest_power'],
             ];
         }
         return $out;
@@ -420,6 +491,9 @@ final class Notifications
 
     private static function stateLabel(string $key, string $state): string
     {
+        if (str_starts_with($key, 'guest:')) {
+            return $state === 'anomaly' ? 'answering while stopped' : 'expected offline';
+        }
         if (str_starts_with($key, 'virtualizor:') || str_starts_with($key, 'proxmox:')) {
             return $state === 'up' ? 'recovered' : 'failing';
         }

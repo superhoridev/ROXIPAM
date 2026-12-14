@@ -2,6 +2,7 @@
 
 namespace App\Controllers;
 
+use App\Hypervisor\GuestState;
 use App\Support\Acl;
 use App\Support\Audit;
 use App\Support\Auth;
@@ -46,13 +47,15 @@ final class IpController
 
         $total = (int) Database::scalar("SELECT COUNT(*) FROM ip_addresses ia WHERE ia.tenant_id = @tenant{$where}", $params, 0);
         $rows = Database::all(
-            "SELECT ia.id, ia.ip, ia.hostname, ia.status, ia.os, ia.vmid, ia.vname, ia.vserver, s.name AS subnet_name
+            "SELECT ia.id, ia.ip, ia.hostname, ia.status, ia.os, ia.vmid, ia.vname, ia.vserver, ia.virt_orphaned_at, s.name AS subnet_name, " . GuestState::COLUMNS . "
              FROM ip_addresses ia
-             LEFT JOIN subnets s ON s.id = ia.subnet_id AND s.tenant_id = ia.tenant_id
+             LEFT JOIN subnets s ON s.id = ia.subnet_id AND s.tenant_id = ia.tenant_id" . GuestState::JOINS . "
              WHERE ia.tenant_id = @tenant{$where}
              ORDER BY INET_ATON(ia.ip) ASC LIMIT ? OFFSET ?",
             [...$params, $limit, $offset]
         );
+        $fresh = GuestState::freshMinutes();
+        $rows = array_map(static fn (array $r): array => GuestState::decorate($r, $fresh), $rows);
 
         Http::json([
             'ips' => $rows,
@@ -96,11 +99,13 @@ final class IpController
 
         $total = (int) Database::scalar("SELECT COUNT(*) FROM ip_addresses ia WHERE ia.tenant_id = @tenant{$where}", $params, 0);
         $rows = Database::all(
-            "SELECT ia.* FROM ip_addresses ia WHERE ia.tenant_id = @tenant{$where} ORDER BY INET_ATON(ia.ip) ASC LIMIT ? OFFSET ?",
+            'SELECT ia.*, ' . GuestState::COLUMNS . ' FROM ip_addresses ia' . GuestState::JOINS . " WHERE ia.tenant_id = @tenant{$where} ORDER BY INET_ATON(ia.ip) ASC LIMIT ? OFFSET ?",
             [...$params, $limit, $offset]
         );
 
-        $ips = array_map(function ($ip) {
+        $fresh = GuestState::freshMinutes();
+        $ips = array_map(function ($ip) use ($fresh) {
+            $ip = GuestState::decorate($ip, $fresh);
             $ip['tags'] = $this->tagsOf((int) $ip['id']);
             $ip['ping_monitored'] = $this->pingMonitored((int) $ip['id']);
             return $ip;
@@ -120,14 +125,20 @@ final class IpController
             Acl::require('ips', 'read');
         }
         $ip = Database::get(
-            'SELECT ia.*, s.name AS subnet_name, s.cidr AS subnet_cidr
-             FROM ip_addresses ia JOIN subnets s ON s.id = ia.subnet_id AND s.tenant_id = ia.tenant_id
+            'SELECT ia.*, s.name AS subnet_name, s.cidr AS subnet_cidr, ' . GuestState::COLUMNS . '
+             FROM ip_addresses ia JOIN subnets s ON s.id = ia.subnet_id AND s.tenant_id = ia.tenant_id' . GuestState::JOINS . '
              WHERE ia.id = ? AND ia.tenant_id = @tenant',
             [$id]
         );
         if (!$ip) {
             Http::error('IP not found', 404);
         }
+        $ip = GuestState::decorate($ip);
+        $ip['flapping'] = Scope::isClient() ? null : Database::get(
+            "SELECT occurrence_id AS id, flaps, last_at FROM notification_groups WHERE tenant_id = @tenant AND flaps >= 2 AND subject_min = ? AND subject_max = ?
+             ORDER BY last_at DESC LIMIT 1",
+            [$ip['ip'], $ip['ip']]
+        );
 
         $this->assertClientOwnsIp((int) $ip['id']);
 
