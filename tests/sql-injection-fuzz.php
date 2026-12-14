@@ -419,6 +419,9 @@ $r = $http('POST', '/api/proxmox/sync', null, $admin, 60);
 $ok($r['status'] === 200 || $r['status'] === 502, "a first Proxmox sync runs ({$r['status']})");
 $guestLive = (int) $q('SELECT id FROM virtualizor_vps WHERE tenant_id = ? AND server_id = ? ORDER BY id LIMIT 1', [$tidA, $pveLive])->fetchColumn();
 $q("UPDATE ip_addresses SET vmid = '501', vname = 'vm-a', vserver = 'stub', virt_server_id = ? WHERE id = ?", [$virtLive, $A['ips'][5]]);
+$http('POST', '/api/virtualizor/sync', null, $admin, 60);
+$vpsLive = (int) $q('SELECT id FROM virtualizor_vps WHERE tenant_id = ? AND server_id = ? ORDER BY id LIMIT 1', [$tidA, $virtLive])->fetchColumn();
+$q('UPDATE virtualizor_servers SET power_enabled = 1, console_enabled = 1 WHERE id IN (?, ?)', [$virtLive, $pveLive]);
 
 // ---------------------------------------------------------------------------------------------
 /*
@@ -644,6 +647,14 @@ $cases = [
     'PUT /api/proxmox/guests/(\d+)/ips' => ['PUT', "/api/proxmox/guests/{$a['guest']}/ips", ['ips' => ['192.0.2.6']], 'admin', []],
     'POST /api/proxmox/guests/(\d+)/power' => ['POST', "/api/proxmox/guests/{$guestLive}/power", ['action' => 'start'], 'admin', ['noTiming' => true, 'reset' => static fn () => $q('DELETE FROM auth_throttle')]],
     'POST /api/proxmox/guests/(\d+)/console' => ['POST', "/api/proxmox/guests/{$guestLive}/console", null, 'admin', ['noTiming' => true]],
+    'GET /api/proxmox/guests/(\d+)/detail' => ['GET', "/api/proxmox/guests/{$guestLive}/detail?timeframe=hour", null, 'admin', ['noTiming' => true, 'reset' => static fn () => $q('DELETE FROM auth_throttle')]],
+    'PUT /api/proxmox/guests/(\d+)/notes' => ['PUT', "/api/proxmox/guests/{$guestLive}/notes", ['notes' => 'fuzz note'], 'admin', ['noTiming' => true, 'reset' => static fn () => $q('DELETE FROM auth_throttle')]],
+    'PUT /api/proxmox/guests/(\d+)/tags' => ['PUT', "/api/proxmox/guests/{$guestLive}/tags", ['tags' => ['fuzz']], 'admin', ['noTiming' => true, 'reset' => static fn () => $q('DELETE FROM auth_throttle')]],
+    'GET /api/virtualizor/guests/(\d+)/detail' => ['GET', "/api/virtualizor/guests/{$vpsLive}/detail?timeframe=hour", null, 'admin', ['noTiming' => true, 'reset' => static fn () => $q('DELETE FROM auth_throttle')]],
+    'POST /api/virtualizor/guests/(\d+)/power' => ['POST', "/api/virtualizor/guests/{$vpsLive}/power", ['action' => 'start'], 'admin', ['noTiming' => true, 'reset' => static fn () => $q('DELETE FROM auth_throttle')]],
+    'POST /api/virtualizor/guests/(\d+)/console' => ['POST', "/api/virtualizor/guests/{$vpsLive}/console", null, 'admin', ['noTiming' => true]],
+    'PUT /api/virtualizor/guests/(\d+)/notes' => ['PUT', "/api/virtualizor/guests/{$vpsLive}/notes", ['notes' => 'fuzz note'], 'admin', ['reset' => static fn () => $q('DELETE FROM auth_throttle')]],
+    'PUT /api/virtualizor/guests/(\d+)/tags' => ['PUT', "/api/virtualizor/guests/{$vpsLive}/tags", ['tags' => ['fuzz']], 'admin', ['reset' => static fn () => $q('DELETE FROM auth_throttle')]],
     'GET /api/proxmox/ips/(\d+)' => ['GET', "/api/proxmox/ips/{$a['ips'][6]}", null, 'admin', []],
     'POST /api/proxmox/orphans/(\d+)' => ['POST', "/api/proxmox/orphans/{$a['ips'][6]}", ['action' => 'unlink'], 'admin', ['before' => static fn () => $q("UPDATE ip_addresses SET vmid = '300', vname = 'guest', vserver = 'pve', virt_server_id = ?, virt_orphaned_at = UTC_TIMESTAMP() WHERE id = ?", [$a['pve'], $a['ips'][6]])]],
 
