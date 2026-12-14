@@ -62,7 +62,7 @@ The same key also encrypts remembered [scanner deploy credentials](scanner-nodes
 
 ## VPS detail
 
-Click a VPS's hostname on the Virtualizor page (or the chart button at the end of its row). The panel shows:
+Click a VPS's hostname on the Virtualizor page (or the chart button at the end of its row). Each row also has a console button with the same rule as the panel's; on a phone each VPS is a card with labelled buttons (**Stats & power**, **Console** or **Console off** with the reason, **Open in Virtualizor**). The panel shows:
 
 - **State**, and whether the figures are live, from the cache (with their age), or from the last sync because the live read failed.
 - **CPU**, **memory** and **disk** use, the last **network** in/out sample and the month's **bandwidth** against its limit, from `act=vs&vs_status=<id>`.
