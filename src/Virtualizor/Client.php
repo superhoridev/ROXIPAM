@@ -366,10 +366,20 @@ final class Client
     {
         $res = self::call($server, ['act' => 'vnc', 'novnc' => $vpsid], 15);
         if (!$res['ok']) {
-            return ['ok' => false, 'error' => $res['error']];
+            $error = (string) $res['error'];
+            $api = str_starts_with($error, 'API error: ') ? substr($error, 11) : '';
+            if ($api !== '' && self::vncPermissionText($api)) {
+                return ['ok' => false, 'error' => self::vncPermissionError($api, $server)];
+            }
+            return ['ok' => false, 'error' => $error];
         }
-        $info = $res['json']['info'] ?? null;
-        if (!is_array($info)) {
+        $json = $res['json'];
+        $message = self::vncFatalText($json);
+        if ($message !== null) {
+            return ['ok' => false, 'error' => self::vncPermissionError($message, $server)];
+        }
+        $info = $json['info'] ?? null;
+        if (!is_array($info) || $info === []) {
             return ['ok' => false, 'error' => 'the vnc answer has no VNC details (is VNC enabled for this VPS?)'];
         }
         $host = trim((string) (is_scalar($info['vnc_hostname'] ?? null) && (string) $info['vnc_hostname'] !== '' ? $info['vnc_hostname'] : (is_scalar($info['ip'] ?? null) ? $info['ip'] : '')));
@@ -379,6 +389,73 @@ final class Client
             return ['ok' => false, 'error' => 'the vnc answer has no usable VNC port or host'];
         }
         return ['ok' => true, 'host' => trim($host, '[]'), 'port' => $port, 'password' => $password];
+    }
+
+    /**
+     * The server's message when an act=vnc answer is a fatal/Access Denied page rather than a VNC
+     * answer, else null. Virtualizor answers a missing Launch VNC privilege with HTTP 200 and
+     * {"title":"Access Denied","fatal_error_text":"..."}; a clean success with an empty info block
+     * is not fatal. An explicit error field with access-denied wording counts too.
+     */
+    private static function vncFatalText(array $json): ?string
+    {
+        $fatal = self::scalarText($json['fatal_error_text'] ?? null);
+        $title = self::scalarText($json['title'] ?? null);
+        if ($fatal !== '') {
+            return $fatal;
+        }
+        if ($title !== '' && (self::vncPermissionText($title) || preg_match('/\b(?:error|fatal)\b/i', $title))) {
+            return $title;
+        }
+        foreach (['msg', 'message', 'fatal_error'] as $key) {
+            $explicit = self::scalarText($json[$key] ?? null);
+            if ($explicit !== '' && self::vncPermissionText($explicit)) {
+                return $explicit;
+            }
+        }
+        return null;
+    }
+
+    private static function vncPermissionText(string $text): bool
+    {
+        return (bool) preg_match('/\b(?:access\s+denied|denied|forbidden|unauthori[sz]ed|permission|privileg(?:e|es)|not\s+allowed|refused)\b/i', $text);
+    }
+
+    /** The text of a JSON field that may be a string or a list of strings. */
+    private static function scalarText(mixed $value): string
+    {
+        if (is_scalar($value)) {
+            return trim((string) $value);
+        }
+        if (!is_array($value)) {
+            return '';
+        }
+        $parts = [];
+        foreach ($value as $part) {
+            if (is_scalar($part) && trim((string) $part) !== '') {
+                $parts[] = trim((string) $part);
+            }
+        }
+        return implode('; ', $parts);
+    }
+
+    /**
+     * An act=vnc access refusal: names the missing Virtualizor privilege and where to grant it,
+     * quoting the scrubbed server message. Kept within the 123 bytes a WebSocket close frame can
+     * carry, so the console page displays the whole reason and the audit .denied line matches it.
+     */
+    private static function vncPermissionError(string $message, #[\SensitiveParameter] array $server): string
+    {
+        $hint = "Grant Launch VNC in Virtualizor admin (API key user permissions)";
+        $quoted = self::scrub($message, $server);
+        if ($quoted === '') {
+            return $hint . '.';
+        }
+        $room = 123 - strlen($hint) - 4;
+        if (strlen($quoted) > $room) {
+            $quoted = mb_strcut($quoted, 0, max(0, $room - 3), 'UTF-8') . '...';
+        }
+        return $hint . ': "' . $quoted . '"';
     }
 
     /** Admin SSO session URL, or null when the panel did not hand one out. */
