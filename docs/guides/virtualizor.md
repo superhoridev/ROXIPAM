@@ -66,6 +66,7 @@ These are install-wide [system settings](../reference/settings.md#system-setting
 - **Self-signed panel certificate:** set `virtualizor_verify_tls` to `false`.
 - **"Manage VPS" link opens the wrong page:** set `virtualizor_vps_act` to `vpsmanage` (the default is `managevps`; it differs between Virtualizor versions).
 - **Sync marked Incomplete:** the server has more VPS than `virtualizor_page_size` × `virtualizor_max_pages` (50 × 100 by default); raise the page cap.
+- **"Virtualizor returned an empty VPS list … Nothing was reconciled":** the panel answered without an error but listed no VPS, while VPS from earlier syncs are stored. A sync never removes everything on one empty read, so the stored VPS, their links and the **VPS** count on the server row are kept. Check that the panel really has no VPS and that the API key belongs to an admin who can list them. The **VPS** and **Linked IPs** figures always count what ROXIPAM has stored for the server.
 
 ## Permissions
 

@@ -35,6 +35,7 @@ use App\Support\TenantGuard;
 
 const PASSWORD = 'hv-security-pass-1';
 const SECRET = '11111111-2222-4333-8444-555555555555';
+const NARROW_SECRET = '33333333-4444-4555-8666-777777777777';
 const VKEY = 'vkeyHostileTest01';
 const VPASS = 'vpassHostileTest02';
 const XSS = '<img src=x onerror="window.__xss=(window.__xss||0)+1">';
@@ -698,6 +699,24 @@ $q("UPDATE virtualizor_servers SET failing_since = NULL WHERE id = ?", [$sid]);
 $as('POST', '/api/proxmox/sync');
 
 // ---------------------------------------------------------------------------------------------
+$step('A permission gap on a server with a hostile name: named, counted from stored rows');
+$setState(static function (array &$s): void { $s['tokens']['narrow@pve!agent'] = ['secret' => NARROW_SECRET, 'privs' => ['VM.GuestAgent.Audit']]; });
+$permForm = static fn (array $over = []) => $form($over + ['name' => 'perm' . XSS, 'host' => "localhost:{$fakePort}"]);
+$r = $as('POST', '/api/proxmox/servers', $permForm());
+$permId = (int) ($r['json']['id'] ?? 0);
+$ok($r['status'] === 201 && $q('SELECT name FROM virtualizor_servers WHERE id = ?', [$permId])->fetchColumn() === 'perm' . XSS, "a server named with markup is stored verbatim ({$r['status']})");
+$as('POST', '/api/proxmox/sync');
+$stored = (int) $q('SELECT COUNT(*) FROM virtualizor_vps WHERE server_id = ? AND removed_at IS NULL', [$permId])->fetchColumn();
+$r = $as('PUT', "/api/proxmox/servers/{$permId}", $permForm(['token_id' => 'narrow@pve!agent', 'secret' => NARROW_SECRET]));
+$ok($r['status'] === 200 && $stored > 0, "switched to a token without VM.Audit after a sync stored {$stored} guests");
+$r = $as('POST', '/api/proxmox/sync');
+$perm = array_values(array_filter($r['json']['servers'] ?? [], static fn ($x) => (int) $x['id'] === $permId))[0] ?? [];
+$ok(($perm['status'] ?? '') === 'failed' && ($perm['problem']['privilege'] ?? '') === 'VM.Audit', 'the sync names the missing VM.Audit: ' . ($perm['error'] ?? $r['body']));
+$row = array_values(array_filter($as('GET', '/api/proxmox/servers')['json']['servers'] ?? [], static fn ($x) => (int) $x['id'] === $permId))[0] ?? [];
+$ok(($row['name'] ?? '') === 'perm' . XSS && ($row['guest_count'] ?? null) === $stored && (int) $q('SELECT vps_count FROM virtualizor_servers WHERE id = ?', [$permId])->fetchColumn() === $stored,
+    'the server row returns the name verbatim (escaped only at render) and still counts its stored guests: ' . json_encode([$row['guest_count'] ?? null, $stored]));
+
+// ---------------------------------------------------------------------------------------------
 $step('Tenant guard');
 $guard = is_file($guardLog) ? (string) file_get_contents($guardLog, false, null, $guardLogStart) : '';
 $ok(!str_contains($guard, 'TenantScopeError'), 'the guard log holds no TenantScopeError');
@@ -706,6 +725,8 @@ if ($renderState !== null) {
     $step('Leaving the app up for the render check, with hostile strings in every hypervisor field');
     $setVps([VKEY => [['vpsid' => 301, 'hostname' => 'host' . XSS, 'vps_name' => 'v' . XSS, 'os_name' => 'ubuntu' . XSS, 'os_distro' => 'd' . XSS,
         'suspend_reason' => 'r' . XSS, 'email' => 'e' . XSS . '@example.com', 'ips' => ['192.0.2.60'], 'state' => 'suspended']]]);
+    $as('POST', '/api/virtualizor/sync');
+    $setVps([VKEY => []]);
     $as('POST', '/api/virtualizor/sync');
     $fault(['GET /nodes/pve2/lxc/200/config' => 'echo-auth']);
     $as('POST', '/api/proxmox/sync');

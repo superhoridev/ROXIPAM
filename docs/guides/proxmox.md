@@ -55,15 +55,15 @@ What each privilege is for:
 
 | Privilege | Needed for | Without it |
 |---|---|---|
-| `VM.Audit` | Listing guests, reading their config, LXC interfaces | Guests are not listed (Proxmox only lists what the token may audit) |
-| `Sys.Audit` | The node list and node state | No nodes shown; a warning on the server row |
+| `VM.Audit` | Listing guests, reading their config, LXC interfaces | Guests are not listed (Proxmox only lists what the token may audit). With no guest visible at all, the sync fails as **No permission** and names `VM.Audit` |
+| `Sys.Audit` | Node CPU, memory and uptime | Nodes are listed without figures; a warning names `Sys.Audit` |
 | `VM.GuestAgent.Audit` (PVE 9) / `VM.Monitor` (PVE 8) | Addresses from the QEMU guest agent | VMs fall back to cloud-init; a warning names the privilege |
 | `VM.PowerMgmt` | Start, shut down, reboot, stop | The action fails with a 403 naming `VM.PowerMgmt` |
 | `VM.Console` | The console link | The guest's page opens instead |
 
 You can use the built-in **PVEAuditor** role instead of the custom read-only role: it has `VM.Audit` and `Sys.Audit`, which is enough for sync with LXC config and cloud-init addresses. Guest agent addresses need the guest agent privilege on top, and power actions need **PVEVMUser** (or `VM.PowerMgmt` in a custom role).
 
-To sync only part of a cluster, grant the role on a pool (`/pool/<name>`) or on single guests (`/vms/<vmid>`) instead of `/`. ROXIPAM sees exactly what the token may see. If you later narrow it, the guests that drop out of view count as gone and their addresses are flagged orphaned.
+To sync only part of a cluster, grant the role on a pool (`/pool/<name>`) or on single guests (`/vms/<vmid>`) instead of `/`. ROXIPAM sees exactly what the token may see. If you later narrow it, the guests that drop out of view count as gone and their addresses are flagged orphaned. If you narrow it so far that no guest is visible at all, nothing is removed: see [0 guests but the box has VMs](#0-guests-but-the-box-has-vms).
 
 If you prefer a privilege-separated token (`--privsep 1`, the Proxmox default), the token gets nothing by itself: grant the role to the token as well (`pveum acl modify / -token 'roxipam@pve!sync' -role ROXIPAM`). A privilege-separated token can never have more than its user.
 
@@ -170,6 +170,10 @@ The full threat model, and what was and was not tested, is in [Hypervisor securi
 
 - **Failing:** nothing usable came back (unreachable, refused, timed out, not JSON). Nothing changes in ROXIPAM: no guest, link or address is touched. The error is on the server row.
 - **Incomplete:** the guest list came back, but some guests could not be read (an offline node, an error on one guest) or there were more guests than `PROXMOX_MAX_GUESTS`. Guests that were read are updated, but nothing is marked removed and no address is orphaned or freed until a complete sync.
+- **No permission:** the guest list came back empty and the token has no `VM.Audit` on `/vms`. This is treated as a failure, never as an empty cluster: nothing changes, and the server row shows the privilege and the commands that grant it.
+- **An empty list:** a sync never removes guests or orphans addresses because one read came back empty. If the token does hold `VM.Audit`, the sync is **OK** and the row says nothing was reconciled and why. If the permissions cannot be checked and guests are stored, the sync is **Incomplete**.
+
+The **Guests** figure, the VMs and CTs under it, and **Linked IPs** on a server row count what ROXIPAM has stored for that server, so they match the guest list below even when the last sync failed or was incomplete.
 
 Every call has a timeout (`PROXMOX_TIMEOUT`, 15 seconds) and a read is retried once, so a slow or unreachable Proxmox never holds up the rest of ROXIPAM: the sync runs in the worker's background process, and a manual sync answers with the error.
 
@@ -179,14 +183,41 @@ Every call has a timeout (`PROXMOX_TIMEOUT`, 15 seconds) and a read is retried o
 |---|---|---|
 | `Proxmox rejected the API token (HTTP 401 …)` | Wrong token ID or secret, or the token or user was removed or expired. | Check the ID is `user@realm!tokenid` and paste the secret again. `pveum user token list roxipam@pve` shows the tokens. |
 | `The API token … lacks the VM.PowerMgmt privilege on /vms/101 (HTTP 403)` | The token is not allowed to do that. The message names the privilege and the path. | `pveum role modify ROXIPAM -append 1 -privs "VM.PowerMgmt"`, or grant it under **Datacenter → Permissions → Add → API Token Permission**. With a privilege-separated token the user needs it too. |
-| A 403 naming `Sys.Audit` | The node list is not allowed. | Add `Sys.Audit` to the role. Sync still works without nodes. |
 | A warning naming `VM.GuestAgent.Audit` or `VM.Monitor` | Guest agent addresses are not allowed. | Add the privilege for your Proxmox version (see the table above). |
-| `Test` shows 0 guests | The token sees no guest: no `VM.Audit` on `/` (or the pool). | Check `pveum user token permissions roxipam@pve sync`. |
+| `Test` shows 0 guests | The token sees no guest: no `VM.Audit` on `/` (or the pool). Test says so when it can check. | See [0 guests but the box has VMs](#0-guests-but-the-box-has-vms). |
+| **No permission**: `The API token … lacks VM.Audit on /vms and on every pool and guest` | Proxmox answers an empty list instead of a 403 when the token may not see guests. | See [0 guests but the box has VMs](#0-guests-but-the-box-has-vms). |
+| A warning `node figures: … lacks Sys.Audit on /nodes` | The node list comes back without CPU, memory and uptime. | `pveum acl modify /nodes --tokens 'roxipam@pve!sync' --roles PVEAuditor` (and `--users roxipam@pve` with a privilege-separated token). Sync works without it. |
 | `TLS certificate check failed … self-signed certificate` | Verification is on and Proxmox uses its self-signed certificate. | Turn off **Verify the TLS certificate**, or install a trusted certificate. |
 | `Cannot connect to 192.0.2.10:8006` / `No answer from … within 15s` | Port 8006 blocked by a firewall, wrong host or port, or `pveproxy` not running. | From the ROXIPAM server: `curl -k https://192.0.2.10:8006/api2/json/version` should answer `401`. On the node: `systemctl status pveproxy`. |
 | `… is not Proxmox API JSON` | Something other than the Proxmox API answered on that port (a reverse proxy login page, another service). | Point the host at the node itself, or check the proxy. |
 | A guest says *no agent, static IP or cloud-init* | No agent, no cloud-init, no static LXC address. | See [When it finds none](#when-it-finds-none). |
 | Sync marked **Incomplete**: `node pve2 is offline` | A node of the cluster is down; its guests cannot be read. | Nothing is removed or orphaned meanwhile. Bring the node back, or remove its guests in Proxmox. |
+
+### 0 guests but the box has VMs
+
+Proxmox filters `/cluster/resources` by the token's permissions and answers **HTTP 200 with an empty list** when the token may not see any guest. It does not answer 403, so the list alone cannot tell an empty cluster from a token without permission. When a sync gets an empty list (not even a template), ROXIPAM asks Proxmox which privileges the token has (`GET /access/permissions`, which every token may ask about itself):
+
+- **`VM.Audit` reaches no guest:** not on `/` or `/vms` with **Propagate** on, and not on any pool or single guest. A non-propagating grant on `/vms` reaches no guest either. The sync is marked **No permission** with the message `The API token … lacks VM.Audit on /vms …` and the commands below. Nothing is read or reconciled. The stored guests, their links and the counters on the server row stay as they were.
+- **`VM.Audit` reaches guests somewhere** (on `/`, `/vms`, a pool or a guest): the cluster, or the part of it the token may see, really is empty. A token scoped to a pool whose guests were all deleted lands here, not under No permission. With nothing stored, the row reads 0 guests and **OK**, with no warning. With guests stored from earlier syncs, they are kept, and the row says the list was empty although the token can see guests, and that nothing was reconciled.
+- **The check itself fails:** with guests stored, the sync is **Incomplete** and nothing is reconciled. With nothing stored, it is **OK** with a warning that it could not tell.
+
+To fix it, grant the read-only privileges. On any node, as root (use your token ID; `roxipam@pve!sync` is the example from above):
+
+```bash
+# See what the token has now
+pveum user token permissions roxipam@pve sync
+
+# VM.Audit on /vms lists the guests; Sys.Audit on /nodes gives node CPU, memory and uptime.
+# PVEAuditor holds both. Granting on / instead covers both paths at once.
+pveum acl modify /vms --tokens 'roxipam@pve!sync' --roles PVEAuditor
+pveum acl modify /nodes --tokens 'roxipam@pve!sync' --roles PVEAuditor
+
+# A privilege-separated token never has more than its user, so the user needs them too
+pveum acl modify /vms --users roxipam@pve --roles PVEAuditor
+pveum acl modify /nodes --users roxipam@pve --roles PVEAuditor
+```
+
+Or in the web UI: **Datacenter → Permissions → Add → API Token Permission**, path `/vms` (and `/nodes`, or just `/`), the token, role **PVEAuditor**, **Propagate** on. If you use the custom `ROXIPAM` role from above, grant that instead of PVEAuditor: it also carries the guest agent privilege. Then run **Sync** again.
 
 ## Permissions
 
