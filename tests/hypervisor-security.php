@@ -973,6 +973,10 @@ $setState(static function (array &$s) use ($flood): void {
     foreach ($s['guests'] as &$g) {
         if ((int) $g['vmid'] === 100) {
             $g['agent'] = [['name' => 'eth0', 'ip-addresses' => array_map(static fn ($ip) => ['ip-address' => $ip, 'ip-address-type' => 'ipv6', 'prefix' => 64], $flood)]];
+            // The config still reads fine, so name and OS follow it even though the address read is
+            // capped and incomplete.
+            $g['name'] = 'flood-renamed';
+            $g['config']['ostype'] = 'win11';
         }
     }
 });
@@ -981,13 +985,18 @@ $p = $q('SELECT s.last_sync_status, s.last_sync_error, v.ipv4, v.ipv6 FROM virtu
 $kept = count(json_decode((string) ($p['ipv4'] ?? '[]'), true) ?: []) + count(json_decode((string) ($p['ipv6'] ?? '[]'), true) ?: []);
 $ok($p && $p['last_sync_status'] === 'partial' && str_contains((string) $p['last_sync_error'], 'more than 1024') && $kept === 1024,
     'a guest agent reporting 1500 addresses keeps the first 1024 and makes the sync incomplete: ' . json_encode([$p['last_sync_status'] ?? null, $p['last_sync_error'] ?? null, $kept]) . ' ' . substr($r['body'], 0, 400));
+$meta = $q("SELECT hostname, os_name FROM virtualizor_vps WHERE server_id = ? AND vpsid = '100'", [$sid])->fetch();
+$ok($meta['hostname'] === 'flood-renamed' && $meta['os_name'] === 'win11', 'a capped address read still takes the name and OS its config reports: ' . json_encode($meta));
 $setState(static function (array &$s): void {
     foreach ($s['guests'] as &$g) {
         if ((int) $g['vmid'] === 100) {
             $g['agent'] = [['name' => 'eth0', 'ip-addresses' => [['ip-address' => '192.0.2.10', 'ip-address-type' => 'ipv4', 'prefix' => 24]]]];
+            $g['name'] = 'web' . XSS;
+            $g['config']['ostype'] = 'l26' . XSS;
         }
     }
 });
+$as('POST', '/api/proxmox/sync');
 $setVps([VKEY => [['vpsid' => 301, 'hostname' => 'vps301.example.com', 'ips' => ['192.0.2.60']]]]);
 
 // ---------------------------------------------------------------------------------------------

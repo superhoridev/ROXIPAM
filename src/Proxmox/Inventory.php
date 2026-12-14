@@ -161,6 +161,7 @@ final class Inventory
                 continue;
             }
             $config = $cfg['data'];
+            $guest['config_ok'] = true;
             $guest['os_name'] = is_string($config['ostype'] ?? null) ? mb_substr($config['ostype'], 0, 128) : null;
             if (is_string($config['hostname'] ?? null) && $config['hostname'] !== '') {
                 $guest['hostname'] = mb_substr($config['hostname'], 0, 255);
@@ -314,6 +315,7 @@ final class Inventory
             'ip_source' => 'none',
             'ip_known' => false,
             'ip_complete' => false,
+            'config_ok' => false,
             'error' => null,
         ];
     }

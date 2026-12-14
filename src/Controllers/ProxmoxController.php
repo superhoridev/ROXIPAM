@@ -382,10 +382,11 @@ final class ProxmoxController
             }
         }
         $r['ip_read_at'] = $r['ip_read_at'] ?? null;
-        // The exemption follows the override that exists now, not the source stored with the set: once
-        // an override is cleared, the addresses it left behind age like any other set.
-        $source = $override ? 'override' : ($r['ip_source'] ?? null);
-        $cached = $source === 'override' ? 'cached' : $source;
+        // The exemption follows the override that exists now, not the source stored with the set: an
+        // active override is always current, and once it is cleared the addresses it left behind age
+        // like any other set.
+        $stored = $r['ip_source'] ?? null;
+        $cached = $override ? 'override' : ($stored === 'override' ? 'cached' : $stored);
         $r['ip_stale'] = AddressCache::isStale($r['ip_read_at'] === null ? null : (string) $r['ip_read_at'], $cached);
         $r['ip_age_seconds'] = AddressCache::ageSeconds($r['ip_read_at'] === null ? null : (string) $r['ip_read_at'], $cached);
         foreach (['id', 'ram_mb', 'cores', 'server_id', 'linked_ips', 'orphaned_ips', 'ram_used_mb', 'net_in', 'net_out'] as $k) {

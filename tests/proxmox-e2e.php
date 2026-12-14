@@ -901,6 +901,19 @@ $ok(str_contains($detail['body'], '10.0.0.5'), 'and the guest panel shows it: ' 
 $http('PUT', "/api/proxmox/guests/{$guestId('104')}/ips", ['ips' => null]);
 $http('POST', '/api/proxmox/sync');
 
+// 4b2. An active override is always current: its age never makes it stale, because a set the operator
+// typed was not read at all.
+$http('PUT', "/api/proxmox/guests/{$guestId('103')}/ips", ['ips' => ['192.0.2.61']]);
+$http('POST', '/api/proxmox/sync');
+$q("UPDATE virtualizor_vps SET ip_read_at = UTC_TIMESTAMP() - INTERVAL 30 HOUR WHERE server_id = ? AND vpsid = '103'", [$sid]);
+$http('PUT', '/api/proxmox/settings', ['ip_stale_hours' => 1]);
+$g = array_column($http('GET', '/api/proxmox/guests')['json']['guests'] ?? [], null, 'vpsid');
+$ok(($g['103']['ip_stale'] ?? true) === false && array_key_exists('ip_age_seconds', $g['103'] ?? []) && $g['103']['ip_age_seconds'] === null && ($g['103']['addresses'][0]['ip'] ?? null) === '192.0.2.61',
+    'an active override is never stale and has no age, however old its stored read time: ' . json_encode($g['103'] ?? null));
+$http('PUT', '/api/proxmox/settings', ['ip_stale_hours' => 24]);
+$http('PUT', "/api/proxmox/guests/{$guestId('103')}/ips", ['ips' => null]);
+$http('POST', '/api/proxmox/sync');
+
 // 4c. A guest with no address source is still a guest whose name and OS follow its config: the
 // address cache decides only about addresses.
 $setState(static function (array &$s): void {

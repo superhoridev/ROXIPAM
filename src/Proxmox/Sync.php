@@ -260,7 +260,7 @@ final class Sync
         // source answered with addresses, possibly an empty list (the set replaces the cache and the
         // read is stamped). 'none' means nothing answered, so the cached set and its timestamp stay
         // as they are (AddressCache) while the rest of the row still follows the config.
-        $readMeta = $g['error'] === null || $g['ip_source'] === 'override';
+        $readMeta = (bool) ($g['config_ok'] ?? false) || $g['ip_source'] === 'override';
         $readAddr = $g['ip_source'] !== 'none';
         $usage = $g['cpu_percent'] !== null || $g['ram_used_mb'] !== null;
         Database::run(
