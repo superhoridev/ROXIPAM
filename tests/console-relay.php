@@ -17,8 +17,8 @@ declare(strict_types=1);
  *   the guest, an XVP power message does not, one open and one close in the audit log;
  *   a fresh ticket per connection; a reused ticket is refused by the stub;
  *   hostile input: an oversized frame, an unknown RFB message, a text frame, an unmasked frame;
- *   a hostile Proxmox: a 401 that echoes the token and ticket, a frame carrying them, a 64 MiB
- *   frame, a refused VNC password;
+ *   a hostile Proxmox: a 401 that echoes the token and ticket, a frame carrying them, the secret
+ *   split over two frames or cut short, a 64 MiB frame, a refused VNC password;
  *   re-checks: logging out, turning the switch off and revoking the role's execute right each
  *   end an open console;
  *   the Console button (relay up, relay down, a container) and the console page (render, CSP,
@@ -511,7 +511,7 @@ $ok(count(array_filter($closes, static fn ($r) => str_contains((string) $r['deta
 $resetLimits();
 
 // ---------------------------------------------------------------------------------------------
-$step('Hostile Proxmox: a 401 echoing the credentials, a frame carrying them, a 64 MiB frame, a refused password');
+$step('Hostile Proxmox: a 401 echoing the credentials, a frame carrying them, the secret split over frames or cut short, a 64 MiB frame, a refused password');
 $fault(['ws_echo' => true]);
 $r = $refused($vm, $admin);
 $ok(($r['close']['code'] ?? 0) === 4502 && str_contains((string) $r['close']['reason'], 'HTTP 401') && !str_contains((string) $r['close']['reason'], SECRET) && !str_contains((string) $r['close']['reason'], 'PVEVNC'),
@@ -521,6 +521,19 @@ $fault(['frame_echo' => true]);
 $name = $c?->rfb();
 $c?->pump(3);
 $ok($c !== null && ($c->closed['code'] ?? 0) === 1011 && !str_contains($c->all, SECRET) && !str_contains($c->all, 'PVEVNC'), 'a frame from Proxmox carrying the token and ticket: the session ends (1011), the viewer never gets them: ' . json_encode($c?->closed));
+$fault(['split_echo' => true]);
+[$c] = $console($vm, $admin);
+$c?->rfb();
+$c?->pump(3);
+$ok($c !== null && ($c->closed['code'] ?? 0) === 1011 && !str_contains($c->all, substr(SECRET, 0, 4)),
+    'the token secret split over two frames: the session ends (1011) and not even its first four characters reach the viewer: ' . json_encode($c?->closed));
+$fault(['partial_echo' => true]);
+[$c] = $console($vm, $admin);
+$c?->rfb();
+$t0 = microtime(true);
+$c?->pump(5);
+$ok($c !== null && ($c->closed['code'] ?? 0) === 1011 && !str_contains($c->all, substr(SECRET, 0, 4)) && microtime(true) - $t0 < 4.5,
+    'the start of the token secret with nothing after it: held back, then the session ends (1011) instead of passing it on: ' . json_encode($c?->closed));
 $fault(['huge_frame' => true]);
 [$c] = $console($vm, $admin);
 $c?->rfb();

@@ -43,6 +43,10 @@ final class Relay
     public const BANNER = 'roxipam-console-relay';
 
     private const UPSTREAM_MAX_FRAME = 16777216;
+    /** The shortest start of a credential held back at the end of a frame from Proxmox. */
+    private const HOLD_MIN = 4;
+    /** How long held-back bytes may wait for the frame that shows they are not a credential. */
+    private const HOLD_SECONDS = 2.0;
 
     /** @var resource */
     private $client;
@@ -58,6 +62,11 @@ final class Relay
     /** @var list<string> */
     private array $secrets = [];
     private string $tail = '';
+    private string $held = '';
+    private float $heldSince = 0.0;
+
+    /** @var list<resource> Streams a write gave up on: part of a frame may be out, so nothing more goes to them. */
+    private array $broken = [];
 
     private ?string $sid = null;
     private int $guestId = 0;
@@ -418,8 +427,11 @@ final class Relay
         $nextCheck = microtime(true) + self::recheckSeconds();
         $until = $this->openedAt + self::maxSeconds();
         if ($this->uData !== '') {
-            $this->toBrowser($this->uData);
+            $data = $this->uData;
             $this->uData = '';
+            if (!$this->toBrowser($data)) {
+                return;
+            }
         }
         if ($this->cData !== '') {
             [$pass, $why] = $filter->feed($this->cData);
@@ -428,9 +440,21 @@ final class Relay
                 $this->end(1008, 'The viewer sent a message the console does not relay.', $why);
                 return;
             }
-            $this->sendUpstream($pass);
+            if (!$this->sendUpstream($pass)) {
+                $this->end(1011, 'The console relay could not reach Proxmox in time.', 'write to Proxmox failed');
+                return;
+            }
         }
         while (true) {
+            if ($this->broken !== []) {
+                $toBrowser = in_array($this->client, $this->broken, true);
+                $this->end(1011, $toBrowser ? '' : 'The console relay could not reach Proxmox in time.', $toBrowser ? 'write to the browser failed' : 'write to Proxmox failed');
+                return;
+            }
+            if ($this->held !== '' && microtime(true) - $this->heldSince > self::HOLD_SECONDS) {
+                $this->end(1011, 'The console was closed: Proxmox sent something the relay will not pass on.', 'start of a credential in a frame from Proxmox');
+                return;
+            }
             if (self::$stopping) {
                 $this->end(1001, 'The console relay is restarting.', 'relay stopping');
                 return;
@@ -487,8 +511,8 @@ final class Relay
                             return;
                         }
                         [$pass, $why] = $filter->feed($f['payload']);
-                        if ($pass !== '') {
-                            $this->sendUpstream($pass);
+                        if ($pass !== '' && !$this->sendUpstream($pass)) {
+                            break;
                         }
                         if ($why !== null) {
                             $this->end(1008, 'The viewer sent a message the console does not relay.', $why);
@@ -526,19 +550,43 @@ final class Relay
         }
     }
 
-    /** Forwards Proxmox's bytes, unless they carry a credential; false when the session was ended. */
+    /**
+     * Forwards Proxmox's bytes, unless they carry a credential; false when the session was ended.
+     * Bytes that end with the start of a credential (HOLD_MIN bytes or more) are held back until
+     * the next frame shows whether the rest follows, so a credential split across frames never
+     * leaves the relay in part. Held bytes that no frame completes within HOLD_SECONDS end the
+     * session rather than going out.
+     */
     private function toBrowser(string $data): bool
     {
-        $window = $this->tail . $data;
+        $seen = $this->tail . $data;
         foreach ($this->secrets as $s) {
-            if ($s !== '' && str_contains($window, $s)) {
+            if ($s !== '' && str_contains($seen, $s)) {
                 $this->end(1011, 'The console was closed: Proxmox sent something the relay will not pass on.', 'credential in a frame from Proxmox');
                 return false;
             }
         }
         $keep = max(array_map('strlen', $this->secrets ?: [''])) - 1;
-        $this->tail = $keep > 0 ? substr($window, -$keep) : '';
-        $this->sendClient($data);
+        $this->tail = $keep > 0 ? substr($seen, -$keep) : '';
+        $window = $this->held . $data;
+        $hold = 0;
+        foreach ($this->secrets as $s) {
+            for ($k = min(strlen($s) - 1, strlen($window)); $k >= self::HOLD_MIN && $k > $hold; $k--) {
+                if (substr_compare($window, substr($s, 0, $k), -$k) === 0) {
+                    $hold = $k;
+                    break;
+                }
+            }
+        }
+        if ($hold > 0 && $this->held === '') {
+            $this->heldSince = microtime(true);
+        }
+        $this->held = $hold > 0 ? substr($window, -$hold) : '';
+        $out = $hold > 0 ? substr($window, 0, -$hold) : $window;
+        if ($out !== '' && !$this->sendClient($out)) {
+            $this->end(1011, '', 'write to the browser failed');
+            return false;
+        }
         return true;
     }
 
@@ -620,42 +668,56 @@ final class Relay
         return $out;
     }
 
-    private function sendUpstream(string $bytes): void
+    private function sendUpstream(string $bytes): bool
     {
         foreach (str_split($bytes, 65536) as $part) {
             if ($part === '') {
                 continue;
             }
             $this->toGuest += strlen($part);
-            $this->write($this->upstream, WebSocket::encode(WebSocket::OP_BINARY, $part, true));
+            if (!$this->write($this->upstream, WebSocket::encode(WebSocket::OP_BINARY, $part, true))) {
+                return false;
+            }
         }
+        return true;
     }
 
-    private function sendClient(string $bytes): void
+    private function sendClient(string $bytes): bool
     {
         foreach (str_split($bytes, 1048576) as $part) {
             if ($part === '') {
                 continue;
             }
             $this->toBrowser += strlen($part);
-            $this->write($this->client, WebSocket::encode(WebSocket::OP_BINARY, $part, false));
+            if (!$this->write($this->client, WebSocket::encode(WebSocket::OP_BINARY, $part, false))) {
+                return false;
+            }
         }
+        return true;
     }
 
-    /** @param resource|null $s Writes everything within 30 s or gives up on the stream. */
+    /**
+     * @param resource|null $s Writes everything within 30 s, or gives up on the stream for good:
+     * part of a frame may already be out, so any later byte would corrupt it.
+     */
     private function write($s, string $data): bool
     {
+        if (!is_resource($s) || in_array($s, $this->broken, true)) {
+            return false;
+        }
         $deadline = microtime(true) + 30;
-        while ($data !== '' && is_resource($s)) {
+        while ($data !== '') {
             $n = @fwrite($s, $data);
-            if ($n === false) {
+            if ($n === false || ($n === 0 && !is_resource($s))) {
+                $this->broken[] = $s;
                 return false;
             }
             $data = (string) substr($data, $n);
             if ($data === '') {
                 break;
             }
-            if (microtime(true) > $deadline) {
+            if (microtime(true) > $deadline || !is_resource($s)) {
+                $this->broken[] = $s;
                 return false;
             }
             $r = $e = null;
@@ -698,9 +760,7 @@ final class Relay
         if ($this->openedAt <= 0) {
             return;
         }
-        if (is_resource($this->upstream)) {
-            $this->write($this->upstream, WebSocket::close(1000, '', true));
-        }
+        $this->write($this->upstream, WebSocket::close(1000, '', true));
         $this->sendClose($code, $reason);
         $this->audit('proxmox.guest.console.close', $this->detail + [
             'reason' => $this->scrub($why), 'seconds' => (int) round(microtime(true) - $this->openedAt), 'bytes_to_guest' => $this->toGuest, 'bytes_to_browser' => $this->toBrowser,

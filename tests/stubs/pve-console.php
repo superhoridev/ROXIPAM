@@ -18,7 +18,9 @@ declare(strict_types=1);
  * Faults (state file, "faults"): "ws_echo" answers the upgrade with a 401 whose reason phrase,
  * headers and body echo the Authorization header and the ticket; "frame_echo" sends the token
  * and ticket in a websocket frame right after ServerInit; "huge_frame" announces a 64 MiB frame;
- * "rfb_refuse" fails VNC authentication.
+ * "rfb_refuse" fails VNC authentication; "split_echo" sends the token secret split over two
+ * frames, all but its last character in the first; "partial_echo" sends the secret's first 12
+ * characters and then nothing more.
  * Every event goes to the log as one JSON line: mint, ws (accepted or why not), auth, msg (each
  * client RFB message type and, for keys, the keysym), close.
  *
@@ -271,6 +273,17 @@ function rfb($c, string $in, string $password, array $faults, string $logFile, s
     $send(pack('nn', 64, 48) . pack('CCCCnnnCCC', 32, 24, 0, 1, 255, 255, 255, 16, 8, 0) . "\0\0\0" . pack('N', strlen($name)) . $name);
     if (!empty($faults['frame_echo'])) {
         $send("\x03\x00\x00\x00\x00\x00\x00\x20" . $auth . ' ' . $ticket);
+    }
+    $sec = substr($auth, strrpos($auth, '=') + 1);
+    if (!empty($faults['split_echo'])) {
+        $send("\x03\x00\x00\x00\x00\x00\x00\x20" . substr($sec, 0, -1));
+        usleep(300000);
+        $send(substr($sec, -1));
+    }
+    if (!empty($faults['partial_echo'])) {
+        $send("\x03\x00\x00\x00\x00\x00\x00\x20" . substr($sec, 0, 12));
+        sleep(6);
+        return;
     }
     if (!empty($faults['huge_frame'])) {
         fwrite($c, "\x82\x7f" . pack('J', 64 * 1048576));
