@@ -26,6 +26,9 @@ final class Throttle
         'passkey-user-ip' => [5, 900, true],
         'passkey-ip'      => [20, 900, true],
         'passkey-user'    => [10, 900, false],
+        'hv-action-user'  => [20, 60, true],
+        'hv-action-guest' => [1, 10, true],
+        'hv-test-user'    => [20, 300, true],
     ];
 
     /** Delay before answering a failure once a soft bucket has reached its limit. */

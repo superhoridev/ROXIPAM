@@ -2,6 +2,8 @@
 
 namespace App\Controllers;
 
+use App\Hypervisor\ActionLimit;
+use App\Hypervisor\Egress;
 use App\Support\Acl;
 use App\Support\Audit;
 use App\Support\Auth;
@@ -60,7 +62,7 @@ final class VirtualizorController
 
     public function status(): void
     {
-        Auth::requireAuth();
+        Acl::require('virtualizor', 'read');
         Http::json(['lastSync' => Settings::get('virtualizor_last_sync')]);
     }
 
@@ -128,11 +130,20 @@ final class VirtualizorController
         $host = Servers::normalizeHost($hostIn);
         $key = trim((string) Http::input('key', ''));
         $pass = (string) Http::input('pass', '');
-        if ($name === '' || mb_strlen($name) > 64) {
-            Http::error('Name is required (up to 64 characters)', 422);
+        if ($name === '' || mb_strlen($name) > 64 || preg_match('/[\x00-\x1F\x7F]/u', $name)) {
+            Http::error('Name is required (up to 64 characters, no control characters)', 422);
         }
         if ($host === null) {
             Http::error('Host must be a hostname or IP address (the panel is reached on port 4085)', 422);
+        }
+        $egress = Egress::hostProblem($host, Client::PORT);
+        if ($egress !== null) {
+            Http::error(Egress::refusal($egress), 422);
+        }
+        foreach (['API key' => $key, 'API password' => $pass] as $label => $v) {
+            if ($v !== '' && (strlen($v) > 128 || !preg_match('/^[\x21-\x7E]+$/', $v))) {
+                Http::error("The {$label} is up to 128 printable characters without spaces (copy it from Virtualizor -> Configuration -> API Credentials)", 422);
+            }
         }
         return [$name, $host, $key === '' ? null : $key, $pass === '' ? null : $pass];
     }
@@ -213,6 +224,9 @@ final class VirtualizorController
         Acl::require('virtualizor', 'write');
         Acl::require('virtualizor', 'execute');
         [$name, $host, $key, $pass] = self::serverInput();
+        if (($limited = ActionLimit::test()) !== null) {
+            Http::error($limited, 429);
+        }
         $existingId = (int) Http::input('id', 0);
         if (($key === null || $pass === null) && $existingId > 0) {
             $row = Servers::row($existingId);
@@ -240,6 +254,9 @@ final class VirtualizorController
         $srv = Servers::runtime((int) $id);
         if (!$srv) {
             Http::error('Server not found', 404);
+        }
+        if (($limited = ActionLimit::test()) !== null) {
+            Http::error($limited, 429);
         }
         $r = isset($srv['credential_problem']) ? ['ok' => false, 'error' => $srv['credential_problem']] : Client::test($srv);
         Audit::log(Auth::id(), self::username(), 'virtualizor.server.test', $srv['name'], ['id' => (int) $srv['id'], 'ok' => $r['ok'], 'vps_count' => $r['vps_count'] ?? null]);
@@ -422,6 +439,9 @@ final class VirtualizorController
         $server = $ip['virt_server_id'] ? Servers::runtime((int) $ip['virt_server_id']) : null;
         if ($server === null) {
             Http::error('No configured Virtualizor server matches this IP; run a sync or add the server', 400);
+        }
+        if (($limited = ActionLimit::action()) !== null) {
+            Http::error($limited, 429);
         }
         $manage = Client::manageUrl((string) $server['host'], $vmid);
         $url = isset($server['credential_problem']) ? null : Client::sso($server);

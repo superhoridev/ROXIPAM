@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace App\Virtualizor;
 
+use App\Hypervisor\Transport;
 use App\Support\SystemSettings;
 
 /**
@@ -50,7 +51,7 @@ final class Client
     }
 
     /** Removes the server's credentials (raw and URL-encoded) and any auth query parameters. */
-    public static function scrub(string $text, array $server): string
+    public static function scrub(string $text, #[\SensitiveParameter] array $server): string
     {
         foreach (['key', 'pass'] as $f) {
             $secret = (string) ($server[$f] ?? '');
@@ -67,7 +68,7 @@ final class Client
     /**
      * @return array{ok: bool, json?: array, error?: string, status?: int}
      */
-    private static function call(array $server, array $params, int $timeout = 25, bool $allowText = false): array
+    private static function call(#[\SensitiveParameter] array $server, array $params, int $timeout = 25, bool $allowText = false): array
     {
         if (($server['key'] ?? '') === '' || ($server['pass'] ?? '') === '') {
             return ['ok' => false, 'error' => $server['credential_problem'] ?? 'no API credentials'];
@@ -79,32 +80,24 @@ final class Client
             'apipass'      => $server['pass'],
         ]);
         $url = self::baseUrl((string) $server['host']) . 'index.php?' . http_build_query($query, '', '&', PHP_QUERY_RFC3986);
-        $verify = self::verifyTls();
-        $ch = curl_init($url);
-        unset($url, $query);
-        curl_setopt_array($ch, [
-            CURLOPT_RETURNTRANSFER => true,
-            CURLOPT_FOLLOWLOCATION => false,
-            CURLOPT_PROTOCOLS      => CURLPROTO_HTTPS,
-            CURLOPT_TIMEOUT        => $timeout,
-            CURLOPT_CONNECTTIMEOUT => 10,
-            CURLOPT_SSL_VERIFYPEER => $verify,
-            CURLOPT_SSL_VERIFYHOST => $verify ? 2 : 0,
-            CURLOPT_USERAGENT      => 'ROXIPAM',
-        ]);
-        $body = curl_exec($ch);
-        $status = (int) curl_getinfo($ch, CURLINFO_HTTP_CODE);
-        $errno = curl_errno($ch);
-        $curlErr = curl_error($ch);
-        curl_close($ch);
+        unset($query);
+        $sent = Transport::send(['host' => (string) $server['host'], 'port' => self::PORT, 'url' => $url, 'timeout' => $timeout, 'connect_timeout' => 10, 'verify' => self::verifyTls()]);
+        unset($url);
+        ['body' => $body, 'status' => $status, 'errno' => $errno, 'error' => $curlErr] = $sent;
 
+        if ($sent['kind'] === 'blocked') {
+            return ['ok' => false, 'error' => $sent['error']];
+        }
+        if ($sent['kind'] !== null) {
+            return ['ok' => false, 'error' => 'connection failed: ' . $sent['error']];
+        }
         if ($body === false || $errno !== 0) {
             return ['ok' => false, 'error' => 'connection failed: ' . self::scrub($curlErr !== '' ? $curlErr : "curl error {$errno}", $server)];
         }
         if ($status >= 300) {
             return ['ok' => false, 'status' => $status, 'error' => "HTTP {$status}"];
         }
-        $json = json_decode((string) $body, true);
+        $json = Transport::json((string) $body);
         if (!is_array($json) && $allowText) {
             return ['ok' => true, 'status' => $status, 'json' => [], 'text' => trim((string) $body)];
         }
@@ -129,7 +122,7 @@ final class Client
      *
      * @return array{status: string, error: ?string, vps: array<string,array>, pages: int, power: array}
      */
-    public static function fetchAll(array $server, bool $withPower = true): array
+    public static function fetchAll(#[\SensitiveParameter] array $server, bool $withPower = true): array
     {
         $size = self::pageSize();
         $max = self::maxPages();
@@ -205,6 +198,12 @@ final class Client
             $vps[(string) $id] = Parser::normalize($v, $plans, $power['entries'][(string) $id] ?? null);
         }
         unset($power['entries']);
+        $truncated = array_keys(array_filter($vps, static fn ($v) => $v['ips_truncated']));
+        if ($truncated) {
+            $why = 'VPS ' . implode(', ', array_slice($truncated, 0, 5)) . ' report more than ' . Parser::MAX_ADDRESSES . ' addresses; only the first ' . Parser::MAX_ADDRESSES . ' are kept';
+            $error = $error === null ? $why : "{$error}; {$why}";
+            $status = 'partial';
+        }
         return ['status' => $status, 'error' => $error, 'vps' => $vps, 'pages' => $pages, 'power' => $power];
     }
 
@@ -222,7 +221,7 @@ final class Client
      * @param list<string> $ids
      * @return array{status: string, error: ?string, known: int, unknown: int, requests: int, entries: array<string, array>}
      */
-    public static function fetchPower(array $server, array $ids): array
+    public static function fetchPower(#[\SensitiveParameter] array $server, array $ids): array
     {
         $entries = [];
         $error = null;
@@ -257,7 +256,7 @@ final class Client
     /**
      * @return array{ok: bool, vps_count?: int, complete?: bool, error?: string}
      */
-    public static function test(array $server): array
+    public static function test(#[\SensitiveParameter] array $server): array
     {
         $r = self::fetchAll($server, false);
         if ($r['status'] === 'failed') {
@@ -267,7 +266,7 @@ final class Client
     }
 
     /** Admin SSO session URL, or null when the panel did not hand one out. */
-    public static function sso(array $server): ?string
+    public static function sso(#[\SensitiveParameter] array $server): ?string
     {
         $res = self::call($server, ['act' => 'sso'], 20, true);
         if (!$res['ok']) {
@@ -284,7 +283,7 @@ final class Client
             }
         }
         foreach ($candidates as $url) {
-            if (str_starts_with($url, 'http') && !self::containsSecret($url, $server)) {
+            if (self::onServer($url, (string) $server['host']) && !self::containsSecret($url, $server)) {
                 return $url;
             }
         }
@@ -294,7 +293,21 @@ final class Client
         return null;
     }
 
-    private static function containsSecret(string $text, array $server): bool
+    /**
+     * Whether an SSO URL the panel handed out points back at that panel over https. Anything else
+     * (another host, another scheme) is never passed to the browser: a hostile or compromised
+     * panel could otherwise send users to a page of its choosing.
+     */
+    public static function onServer(string $url, string $host): bool
+    {
+        $parts = parse_url(trim($url));
+        if (!is_array($parts) || strtolower((string) ($parts['scheme'] ?? '')) !== 'https' || isset($parts['user']) || isset($parts['pass'])) {
+            return false;
+        }
+        return Servers::normalizeHost(trim((string) ($parts['host'] ?? ''), '[]')) === Servers::normalizeHost($host);
+    }
+
+    private static function containsSecret(string $text, #[\SensitiveParameter] array $server): bool
     {
         foreach (['key', 'pass'] as $f) {
             $secret = (string) ($server[$f] ?? '');

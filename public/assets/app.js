@@ -91,11 +91,12 @@ function osBadge(os) {
 async function vpsSSO(ipId, ev) {
   if (ev) { ev.preventDefault(); ev.stopPropagation(); }
   const tab = window.open('', '_blank');
+  if (tab) tab.opener = null;
   if (tab) tab.document.write('<p style="font-family:monospace;padding:20px">Opening Virtualizor session...</p>');
   try {
     const r = await API.post('/api/virtualizor/sso/' + ipId, {});
     if (r && r.url) {
-      if (tab) tab.location = r.url; else window.open(r.url, '_blank');
+      if (tab) tab.location = r.url; else window.open(r.url, '_blank', 'noopener');
       if (typeof toast === 'function') toast(r.sso ? 'Opening Virtualizor session' : 'Opening Virtualizor (login required)', 'ok');
     } else {
       if (tab) tab.close();

@@ -11,13 +11,16 @@ use App\Support\IpUtils;
  */
 final class Parser
 {
+    /** Most addresses kept per VPS and family; a VPS reporting more makes the sync incomplete. */
+    public const MAX_ADDRESSES = 1024;
+
     public const STATES = ['running', 'stopped', 'suspended', 'network-suspended', 'bandwidth-suspended', 'locked', 'rescue', 'unknown'];
 
     /**
      * Accepts every shape `ips` has been seen in: a map of ipid => address, a list, a comma or
      * whitespace separated string, nested arrays carrying an `ip` key, and v6 entries with a prefix.
      *
-     * @return array{v4: list<string>, v6: list<string>}
+     * @return array{v4: list<string>, v6: list<string>, truncated: bool}
      */
     public static function ips(mixed $raw): array
     {
@@ -43,7 +46,10 @@ final class Parser
                 $v6[$canon] = true;
             }
         }
-        return ['v4' => array_keys($v4), 'v6' => array_keys($v6)];
+        return [
+            'v4' => array_slice(array_keys($v4), 0, self::MAX_ADDRESSES), 'v6' => array_slice(array_keys($v6), 0, self::MAX_ADDRESSES),
+            'truncated' => count($v4) > self::MAX_ADDRESSES || count($v6) > self::MAX_ADDRESSES,
+        ];
     }
 
     private static function collect(mixed $raw, array &$out): void
@@ -91,6 +97,9 @@ final class Parser
             }
             if (!isset($vps['vpsid']) || (string) $vps['vpsid'] === '') {
                 $vps['vpsid'] = (string) $key;
+            }
+            if (!preg_match('/^[0-9]{1,20}$/', (string) $vps['vpsid'])) {
+                continue;
             }
             $out[] = $vps;
         }
@@ -229,6 +238,7 @@ final class Parser
             'mac'                => self::str($vps['mac'] ?? null, 64),
             'ipv4'               => $ips['v4'],
             'ipv6'               => $ips['v6'],
+            'ips_truncated'      => $ips['truncated'],
             'label'              => $hostname ?? self::str($vps['vps_name'] ?? null, 255) ?? (string) $vps['vpsid'],
         ];
     }

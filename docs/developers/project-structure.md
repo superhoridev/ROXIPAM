@@ -99,6 +99,10 @@ roxipam/
 │   │   ├── ServerRegistry.php      interface: one provider's servers
 │   │   ├── SyncProvider.php        interface: what the scheduler needs from a provider
 │   │   ├── Scheduler.php           starts due syncs from the worker
+│   │   ├── Backoff.php             scheduled syncs wait longer for a failing server
+│   │   ├── Egress.php              where hypervisor requests may go (metadata, loopback, allowlists)
+│   │   ├── Transport.php           the one HTTPS request path: pinning, no redirects, size and time caps
+│   │   ├── ActionLimit.php         rate limits for power, console, SSO and connection tests
 │   │   └── Orphans.php             resolving an orphaned IP link
 │   └── views/
 │       ├── app/                    page shell (layout.php), login, and one view per page
@@ -128,6 +132,8 @@ roxipam/
 │   ├── check-tenancy-migration.sh  schema up / down / up check on the version 1 fixture
 │   ├── check-tenant-split.sh       tenant split rehearsal with the example plan
 │   ├── check-tenant-isolation.sh   tenant isolation suite
+│   ├── check-proxmox.sh            Proxmox VE end to end
+│   ├── check-hypervisor-security.sh  secret scan, hostile-hypervisor checks and the render check
 │   ├── docs/                       demo data, screenshot/GIF capture and the docs link checker
 │   └── brand/                      make-logo.py and sheen.json: regenerate the default logo and favicon
 ├── tests/
@@ -139,6 +145,9 @@ roxipam/
 │   ├── help-docs-check.php         /help path guards, link rewriting and cache (no database)
 │   ├── proxmox-e2e.php             run by check-proxmox.sh: Proxmox VE end to end against the fake API
 │   ├── fake-proxmox.php            fake Proxmox VE API (TLS server, fixture cluster, fault injection)
+│   ├── hypervisor-security.php     run by check-hypervisor-security.sh: the integrations against hostile APIs
+│   ├── hypervisor-render-check.mjs Chromium render of hostile hypervisor strings (Playwright)
+│   ├── hypervisor-secret-scan.php  credential-shaped strings in the tracked tree (no database)
 │   ├── virtualizor-snapshot.php    Virtualizor behaviour snapshot, to diff two checkouts
 │   ├── fixtures/
 │   │   ├── v1-sample.sql           synthetic schema-version-1 database (documentation IP ranges, made-up names)

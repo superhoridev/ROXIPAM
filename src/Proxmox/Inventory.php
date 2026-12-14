@@ -44,7 +44,7 @@ final class Inventory
                 }
                 return $fail('the guest list (/cluster/resources) has malformed entries');
             }
-            if (!isset($g['vmid']) || !ctype_digit((string) $g['vmid']) || !is_string($g['node'] ?? null) || !preg_match('/^[A-Za-z0-9][A-Za-z0-9.\-]{0,62}$/', $g['node'])) {
+            if (!isset($g['vmid']) || !is_scalar($g['vmid']) || !is_string($g['node'] ?? null) || Client::guestPath($g['node'], (string) $g['type'], (string) $g['vmid']) === null) {
                 return $fail('the guest list (/cluster/resources) has malformed entries');
             }
             if (!empty($g['template'])) {
@@ -97,7 +97,7 @@ final class Inventory
         foreach ($raw as $vmid => $g) {
             $guest = self::normalize($g);
             $node = (string) $g['node'];
-            $base = "/nodes/{$node}/{$g['type']}/{$vmid}";
+            $base = (string) Client::guestPath($node, (string) $g['type'], (string) $vmid);
             if (isset($offline[$node]) || ($g['status'] ?? '') === 'unknown') {
                 $guest['error'] = "node {$node} is offline or not answering";
                 $unread[] = $guest['error'];
@@ -171,6 +171,12 @@ final class Inventory
                 }
             }
             $split = Discovery::split($addrs);
+            if (count($split['ipv4']) + count($split['ipv6']) > Discovery::MAX_ADDRESSES) {
+                $split = ['ipv4' => array_slice($split['ipv4'], 0, Discovery::MAX_ADDRESSES), 'ipv6' => array_slice($split['ipv6'], 0, max(0, Discovery::MAX_ADDRESSES - count($split['ipv4'])))];
+                $complete = false;
+                $guest['error'] = 'reports more than ' . Discovery::MAX_ADDRESSES . ' addresses; only the first ' . Discovery::MAX_ADDRESSES . ' are kept';
+                $unread[] = "guest {$vmid}: " . $guest['error'];
+            }
             $guest['ipv4'] = $split['ipv4'];
             $guest['ipv6'] = $split['ipv6'];
             $guest['ip_source'] = $split['ipv4'] || $split['ipv6'] ? $source : 'none';

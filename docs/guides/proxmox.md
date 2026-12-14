@@ -158,6 +158,13 @@ Proxmox runs each action as a task; ROXIPAM shows the new state as soon as Proxm
 - **Why not a root token:** a token of `root@pam`, or any token without privilege separation of a user with **Administrator**, can do everything on the cluster: delete VMs, change the firewall, run commands on the nodes. Anyone who got hold of ROXIPAM's database and `.env` would own the cluster. A dedicated user with a small role limits what a leak can do, and you can revoke it with `pveum user token remove roxipam@pve sync` without touching anything else.
 - **TLS:** with verification off, a machine that can intercept the traffic between ROXIPAM and Proxmox could read the token. Keep the API on a management network or VPN, or give Proxmox a trusted certificate and turn verification on.
 - **Console:** the console link opens the Proxmox web UI, where you sign in with your own Proxmox account. ROXIPAM's token is never passed to the browser.
+- **Scope the token to a pool** when ROXIPAM should only see some guests: grant the role on the pool instead of `/` (`pveum acl modify /pool/roxipam --tokens 'roxipam@pve!sync' --roles ROXIPAM`, plus `Sys.Audit` on `/nodes` if you want the node list). The sync then reads, links and powers only the guests in that pool. Never use a token of `root@pam`.
+- **Guest-agent addresses come from inside the guest.** Whoever has root in a VM decides what its agent reports. If guests belong to people you do not trust, leave the guest-agent privilege out of the role and use cloud-init, static container addresses or an IP override instead.
+- **What ROXIPAM will connect to:** only HTTPS, with no redirects. It never connects to loopback, link-local or cloud metadata addresses, multicast or reserved ranges, so a server cannot be pointed at `169.254.169.254`. Private networks are allowed. To restrict further, set `HYPERVISOR_ALLOWED_NETWORKS` and `HYPERVISOR_ALLOWED_PORTS` ([Configuration](../reference/configuration.md#hypervisor-integrations)). Answers larger than 16 MiB are refused, and one server's sync stops after 10 minutes.
+- **What to open on the Proxmox side:** only port 8006 (or your proxy's port), and only from the ROXIPAM server's address. ROXIPAM needs nothing else on the nodes.
+- **Limits:** one power action per guest every 10 seconds, 20 power or console actions per user per minute, and 20 connection tests per user per 5 minutes. A server whose scheduled syncs keep failing is retried less and less often (up to every 6 hours) until it answers again. A manual **Sync** always tries.
+
+The full threat model, and what was and was not tested, is in [Hypervisor security](../developers/hypervisor-security.md).
 
 ## Incomplete and failing syncs
 

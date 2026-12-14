@@ -4,7 +4,9 @@ declare(strict_types=1);
 
 namespace App\Proxmox;
 
+use App\Hypervisor\Backoff;
 use App\Hypervisor\Orphans;
+use App\Hypervisor\Transport;
 use App\Support\Audit;
 use App\Support\Database;
 use App\Support\IpUtils;
@@ -80,9 +82,13 @@ final class Sync
     private static function runLocked(string $trigger): array
     {
         Settings::set('proxmox_sync_started_at', gmdate('c'));
-        $servers = Servers::runtimeAll();
-        if (!$servers) {
+        $all = Servers::runtimeAll();
+        if (!$all) {
             return ['success' => false, 'error' => 'No Proxmox servers configured', 'servers' => []];
+        }
+        $servers = Backoff::filter($all, $trigger);
+        if (!$servers) {
+            return ['success' => false, 'error' => 'Every Proxmox server is failing and backing off; the next scheduled attempt waits longer (a manual sync tries now)', 'servers' => []];
         }
         $policy = VirtualizorSync::policy();
 
@@ -92,7 +98,7 @@ final class Sync
             try {
                 $f = isset($srv['credential_problem'])
                     ? ['status' => 'failed', 'error' => $srv['credential_problem'], 'guests' => [], 'nodes' => [], 'warnings' => [], 'requests' => 0, 'templates' => 0]
-                    : Inventory::fetch($srv);
+                    : Transport::withBudget(Transport::syncBudget(), static fn () => Inventory::fetch($srv));
             } catch (\Throwable $e) {
                 error_log("[Proxmox] fetch of server {$sid} failed: " . $e->getMessage());
                 $f = ['status' => 'failed', 'error' => 'unexpected error reading the server (' . get_class($e) . ')', 'guests' => [], 'nodes' => [], 'warnings' => [], 'requests' => 0, 'templates' => 0];

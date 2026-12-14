@@ -26,6 +26,10 @@ declare(strict_types=1);
  * front on :4085, e.g. `php -S 127.0.0.1:14085 tests/stubs/virtualizor-api.php` plus
  * `socat openssl-listen:4085,reuseaddr,fork,cert=stub.pem,verify=0 tcp:127.0.0.1:14085`.
  *
+ * A top-level "_fault" in the config turns every answer hostile, for
+ * tests/hypervisor-security.php: "redirect:<url>" (a 302 to <url>), "giant" (a 40 MiB body),
+ * "echo" (an API error that repeats the whole request line, credentials included).
+ *
  * Pointing a server at it: turn TLS verification off for the self-signed certificate (the system
  * setting virtualizor_verify_tls = 'false', a row in `settings`). A server's host is the stub's
  * address without scheme or port (127.0.0.1, or any name resolving to it: two servers in one
@@ -141,7 +145,20 @@ function stub_tls_server(string $listen): never
         }
         $target = explode(' ', strtok($head, "\r\n") ?: '')[1] ?? '/';
         parse_str((string) parse_url($target, PHP_URL_QUERY), $q);
-        [$status, $body] = stub_handle($q);
+        $fault = (string) (stub_config()['_fault'] ?? '');
+        if (str_starts_with($fault, 'redirect:')) {
+            @fwrite($conn, "HTTP/1.1 302 Found\r\nLocation: " . substr($fault, 9) . "\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
+            @fclose($conn);
+            continue;
+        }
+        if ($fault === 'giant') {
+            @fwrite($conn, "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nConnection: close\r\n\r\n{\"vs\":\"");
+            for ($i = 0; $i < 40 && @fwrite($conn, str_repeat('A', 1048576)) !== false; $i++) {
+            }
+            @fclose($conn);
+            continue;
+        }
+        [$status, $body] = $fault === 'echo' ? [200, ['error' => ['Invalid request ' . $target, 'from https://panel.example.com:4085/index.php?' . parse_url($target, PHP_URL_QUERY)]]] : stub_handle($q);
         $json = (string) json_encode($body, JSON_UNESCAPED_SLASHES);
         @fwrite($conn, "HTTP/1.1 {$status} OK\r\nContent-Type: application/json\r\nContent-Length: " . strlen($json) . "\r\nConnection: close\r\n\r\n" . $json);
         @fclose($conn);
