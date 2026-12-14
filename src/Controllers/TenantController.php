@@ -8,6 +8,7 @@ use App\Support\Audit;
 use App\Support\Auth;
 use App\Support\Database;
 use App\Support\Http;
+use App\Support\Sql;
 use App\Support\Tenant;
 use App\Support\TenantMover;
 use App\Support\Tenants;
@@ -209,8 +210,8 @@ final class TenantController
     public function audit(): void
     {
         Auth::requireSuperAdmin();
-        $limit = min(200, max(1, (int) Http::query('limit', 50)));
-        $offset = max(0, (int) Http::query('offset', 0));
+        $limit = Sql::limit(Http::query('limit'), 50, 200);
+        $offset = Sql::offset(Http::query('offset'));
         Http::json(Tenant::system(static fn () => [
             'total' => (int) Database::scalar('SELECT COUNT(*) FROM audit_log WHERE tenant_id IS NULL'),
             'logs' => Database::all('SELECT id, user_id, username, action, target, details, created_at FROM audit_log WHERE tenant_id IS NULL ORDER BY id DESC LIMIT ? OFFSET ?', [$limit, $offset]),

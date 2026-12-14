@@ -6,6 +6,7 @@ use App\Support\Acl;
 use App\Support\Database;
 use App\Support\Http;
 use App\Support\Scope;
+use App\Support\Sql;
 
 final class AuditController
 {
@@ -15,23 +16,23 @@ final class AuditController
         if (Scope::isClient()) {
             Http::error('Access denied', 403);
         }
-        $page = max(1, (int) Http::query('page', 1));
-        $limit = max(1, (int) Http::query('limit', 50));
+        $page = Sql::page(Http::query('page'));
+        $limit = Sql::limit(Http::query('limit'), 50, 1000);
         $offset = ($page - 1) * $limit;
 
         $where = '1=1';
         $params = [];
         if ($a = Http::query('action')) {
-            $where .= ' AND action LIKE ?';
-            $params[] = "%{$a}%";
+            $where .= " AND action LIKE ? ESCAPE '!'";
+            $params[] = Sql::contains($a);
         }
         if ($u = Http::query('username')) {
-            $where .= ' AND username LIKE ?';
-            $params[] = "%{$u}%";
+            $where .= " AND username LIKE ? ESCAPE '!'";
+            $params[] = Sql::contains($u);
         }
         if ($t = Http::query('target')) {
-            $where .= ' AND target LIKE ?';
-            $params[] = "%{$t}%";
+            $where .= " AND target LIKE ? ESCAPE '!'";
+            $params[] = Sql::contains($t);
         }
         if ($from = Http::query('from')) {
             $where .= ' AND created_at >= ?';
@@ -99,12 +100,12 @@ final class AuditController
         $where = 'created_at >= DATE_SUB(UTC_DATE(), INTERVAL ? DAY)';
         $params = [$days];
         if ($a = Http::query('action')) {
-            $where .= ' AND action LIKE ?';
-            $params[] = "%{$a}%";
+            $where .= " AND action LIKE ? ESCAPE '!'";
+            $params[] = Sql::contains($a);
         }
         if ($u = Http::query('username')) {
-            $where .= ' AND username LIKE ?';
-            $params[] = "%{$u}%";
+            $where .= " AND username LIKE ? ESCAPE '!'";
+            $params[] = Sql::contains($u);
         }
 
         $logs = Database::all("SELECT * FROM audit_log WHERE tenant_id = @tenant AND {$where} ORDER BY created_at DESC", $params);

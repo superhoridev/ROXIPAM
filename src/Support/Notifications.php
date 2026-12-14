@@ -177,10 +177,10 @@ final class Notifications
     private static function firstIp(string $text): ?string
     {
         if (preg_match_all('#([0-9A-Fa-f:.]*[:.][0-9A-Fa-f:.]*)(/\d{1,3}\b)?#', $text, $m, PREG_SET_ORDER)) {
-            foreach ($m as $match) {
-                $token = rtrim($match[1], ':.');
+            foreach ($m as $hit) {
+                $token = rtrim($hit[1], ':.');
                 if (filter_var($token, FILTER_VALIDATE_IP) !== false) {
-                    return $token . (isset($match[2]) && $token === $match[1] ? $match[2] : '');
+                    return $token . (isset($hit[2]) && $token === $hit[1] ? $hit[2] : '');
                 }
             }
         }
@@ -316,8 +316,8 @@ final class Notifications
             $params[] = (string) $filters['type'];
         }
         if (!empty($filters['search'])) {
-            $match[] = '(title LIKE ? OR message LIKE ? OR group_key LIKE ?)';
-            $like = '%' . addcslashes((string) $filters['search'], '%_\\') . '%';
+            $match[] = "(title LIKE ? ESCAPE '!' OR message LIKE ? ESCAPE '!' OR group_key LIKE ? ESCAPE '!')";
+            $like = Sql::contains($filters['search']);
             array_push($params, $like, $like, $like);
         }
         if ($match) {

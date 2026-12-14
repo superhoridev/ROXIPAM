@@ -47,6 +47,7 @@ Run at least the checks that cover your change. [Testing](testing.md#which-check
 # Always
 find . -path ./vendor -prune -o -name '*.php' -print0 | xargs -0 -n1 php -l | grep -v '^No syntax errors'
 php tests/tenant-sql-lint.php
+php tests/sql-injection-lint.php
 
 # Changed JavaScript
 for f in public/assets/*.js public/assets/pages/*.js; do node --check "$f" || echo "FAIL $f"; done
@@ -56,6 +57,7 @@ bash -n install.sh && shellcheck install.sh scripts/*.sh
 
 # Changed SQL, routes, controllers or daemons
 scripts/check-tenant-isolation.sh
+scripts/check-sql-injection.sh
 
 # Changed the schema or the migrator
 scripts/check-fresh-install.sh && scripts/check-tenancy-migration.sh

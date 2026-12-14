@@ -9,6 +9,8 @@ ROXIPAM has no unit-test framework. Its tests are end-to-end checks: each one bu
 | Check | Proves | Needs | Time* |
 |---|---|---|---|
 | `php tests/tenant-sql-lint.php` | Every SQL statement in the code is tied to the current tenant | PHP, `composer install` | under 1 s |
+| `php tests/sql-injection-lint.php` | No SQL string in the code splices in anything but literals and reviewed parts | PHP | under 1 s |
+| `scripts/check-sql-injection.sh` | No route can be made to run SQL: every input fuzzed with SQL meta-characters | Docker, PHP, `composer install` | about 70 s |
 | `scripts/check-fresh-install.sh` | A new install starts empty; the first admin creates exactly one tenant and its defaults | Docker, PHP, `composer install` | 7-10 s |
 | `scripts/check-tenancy-migration.sh` | Schema upgrades and downgrades are lossless and repeatable; `schema.sql` matches the migrated schema | same | 22-25 s |
 | `scripts/check-tenancy-migration.sh --scale=live` | The same at production size, with timings | same | about 27 s |
@@ -62,6 +64,50 @@ src/Controllers/WidgetController.php:42 unscoped widgets: SELECT * FROM widgets 
 ```
 
 How to fix each kind of message is explained in [Tenant guard](tenant-guard.md#the-rule-and-how-to-satisfy-it).
+
+## SQL injection lint
+
+```bash
+php tests/sql-injection-lint.php
+php tests/sql-injection-lint.php --inventory    # also lists every spliced part with its verdict
+```
+
+**What it proves.** It reuses the tokeniser of the tenant SQL lint (`tests/lib/sql-statements.php`) and looks at everything in an SQL string under `src/`, `bin/`, `public/` and `database/` that is not a literal: interpolations (`"... {$where}"`), concatenated operands (`'... IN (' . $marks . ')'`) and the SQL argument of every `Database::get/scalar/all/run/exec` and `->query/->exec/->prepare` call. Each part must be
+
+- safe by shape: an `(int)` cast, a number, a class constant, `implode(',', array_fill(0, count($x), '?'))`, a ternary or concatenation of safe parts, a sanitizer (`Sql::columns()`, `Scope::clientIps()`);
+- or listed in `ALLOW` at the top of the file, keyed by file and exact expression, with the reason it cannot carry request input.
+
+For an allowlisted variable (`$where`, `$sets`, ...) it also follows every assignment to it in that file (`=`, `.=`, `[] =`, `+=`, `foreach ... as`), which must be built the same way, so a builder cannot quietly start collecting input. It fails closed: a new unexplained part fails, and so does an `ALLOW` entry that no longer matches anything. No database needed.
+
+**Success:**
+
+```text
+115 SQL strings with 157 spliced parts checked, 80 allowlist entries, 0 findings.
+```
+
+**Failure** names the file, line and part, then exits 1:
+
+```text
+src/Controllers/ScanController.php:84 splices Http::query('sort') into SQL: SELECT * FROM scan_jobs WHERE tenant_id = @tenant ORDER BY __x__ DESC LIMIT ?
+```
+
+Fix the code (bind the value as `?`, or map it through a whitelist to a literal). Add an `ALLOW` entry only for a part that is built from code, never from input, and write down why.
+
+## SQL injection fuzz
+
+```bash
+scripts/check-sql-injection.sh
+MARIADB_IMAGE=mariadb:11 scripts/check-sql-injection.sh
+scripts/check-sql-injection.sh --quick      # three payloads instead of fifteen, about 25 s
+```
+
+Runs `tests/sql-injection-fuzz.php` against a throwaway MariaDB, the real app (`php -S`, guard enforcing), the fake Proxmox API and the Virtualizor stub, with two tenants.
+
+**What it proves.** Every route in `src/routes.php` (a new route without a case fails the run) gets, in every input it reads (query string, JSON body, form fields, path ids) and in the auth headers (`X-Api-Key`, `X-Tenant`, the agent token, `Host`, `X-Forwarded-For`, the session cookie), each of: `'`, `''`, `\`, `-- `, `#`, `/* */`, `'; SELECT SLEEP(1); -- `, `x' OR SLEEP(1) OR '`, `" OR "1"="1`, `1 OR 1=1`, `%_`, an 8 KB string, a NUL byte, invalid UTF-8 and a JSON object where a string is expected. It checks that no answer is a 5xx, none is more than 300 ms slower than the route's baseline (SLEEP never ran), a GET never returns more rows than without the parameter and never shows tenant B's rows, unknown `sort`/`order`/`dir`/`column`/`filter` parameters change nothing, free-text fields store and return each payload byte for byte, searches take `%`, `_`, `!` and `\` literally, tenant B's rows are unchanged, and no table was dropped or created.
+
+**Time.** About 70 seconds (about 7,000 requests). **Success** ends with `OK: N checks, M fuzz requests`.
+
+**Failure** prints `FAIL <route> <input>=<payload>: ...` lines and, at the end, the distinct PHP errors from the app log, which name the file and line behind a 500.
 
 ## Fresh-install check
 
@@ -245,8 +291,8 @@ It needs a free `127.0.0.1:4085` for the Virtualizor stub. **Time.** About 30 se
 
 | You changed | Run at least |
 |---|---|
-| Any SQL, a controller, a daemon | Tenant SQL lint, tenant isolation suite |
-| A route in `src/routes.php` | Tenant isolation suite (and add the case) |
+| Any SQL, a controller, a daemon | Tenant SQL lint, SQL injection lint, tenant isolation suite, SQL injection fuzz |
+| A route in `src/routes.php` | Tenant isolation suite and SQL injection fuzz (and add the case to both) |
 | `database/schema.sql`, `Migrator`, `TenancyMigration` | Fresh-install check, tenancy migration check (also `--scale=live` for big tables), tenant isolation suite |
 | `bin/tenant.php`, `TenantMover` | Tenant split check, tenant isolation suite |
 | `install.sh`, `bin/create-admin.php`, setup pages | Fresh-install check, `bash -n` and ShellCheck |
@@ -258,12 +304,14 @@ When in doubt, run all of them: together they take about three minutes.
 
 ```bash
 php tests/tenant-sql-lint.php \
+  && php tests/sql-injection-lint.php \
   && scripts/check-fresh-install.sh \
   && scripts/check-tenancy-migration.sh \
   && scripts/check-tenant-split.sh \
   && scripts/check-tenant-isolation.sh \
   && scripts/check-proxmox.sh \
-  && scripts/check-hypervisor-security.sh
+  && scripts/check-hypervisor-security.sh \
+  && scripts/check-sql-injection.sh
 ```
 
 ## Troubleshooting the checks

@@ -240,6 +240,20 @@ If the database itself is missing and the database user may create it, `Setup` c
 
 Running daemons watch for new code too: on every loop the worker and the ping monitor read `Migrator::VERSION` from the file on disk (`Migrator::diskVersion()`). When a deploy has put a newer version in place, they finish what they are doing and exit, and systemd or Docker starts them again on the new code. Details in [Migrations](migrations.md).
 
+## SQL safety
+
+Every value reaches MariaDB as a parameter of a prepared statement, never as SQL text:
+
+- **Prepared statements everywhere.** `Database::get/scalar/all/run` prepare the statement and bind the values (`?`). The connection turns emulated prepares off (`PDO::ATTR_EMULATE_PREPARES => false`), so MariaDB itself receives the statement and the values separately, and throws on any error (`ERRMODE_EXCEPTION`). `Database::exec()` runs SQL text without parameters; only the schema migrations and fixed `SET` statements call it.
+- **Charset.** The DSN sets the connection charset (`DB_CHARSET`, default `utf8mb4`); nothing runs `SET NAMES`. With real prepares the values never pass through string escaping, so a GBK-style multibyte trick has nothing to break, and the client and server agree on the charset from the handshake.
+- **Identifiers are never input.** A table, column, `ORDER BY` or `LIMIT` cannot be a parameter. The code builds those parts only from literals and class constants: `Scoped` checks the table against `TenantGuard::TABLES` and the column list with `Sql::columns()`, the tenant mover and migrations read names from their own constants or `INFORMATION_SCHEMA`. No route takes a sort or column name from the request; if one ever needs to, map the request value through a whitelist of allowed values to literals and fall back to a default, never splice the value.
+- **Lists.** An `IN (...)` list is `implode(',', array_fill(0, count($ids), '?'))` with the ids as parameters.
+- **LIKE.** Search text goes through `Sql::contains()` into `LIKE ? ESCAPE '!'`, so `%`, `_` and `!` in the text match literally (backslash is not special under `ESCAPE '!'`, and the clause does not depend on `NO_BACKSLASH_ESCAPES`).
+- **LIMIT / OFFSET** from the request go through `Sql::limit()`, `Sql::page()` and `Sql::offset()`: integers, clamped.
+- **Bad input is a 4xx.** `public/index.php` answers 400 when MariaDB refuses a bound value as data (SQLSTATE class 22 or a strict-mode truncation), when a list or object arrives where text is expected, or when a password holds a NUL byte, and 409 for a duplicate key.
+
+Two checks keep it that way: `tests/sql-injection-lint.php` reads the source and fails on any SQL string that splices in something that is not a literal, a safe shape or an entry of its small, commented allowlist (fail closed), and `scripts/check-sql-injection.sh` fuzzes every route with SQL meta-characters at run time. See [Testing](testing.md#sql-injection-lint).
+
 ## History: the port from Node.js
 
 ROXIPAM started as a Node.js/Express application and was rewritten in PHP.
