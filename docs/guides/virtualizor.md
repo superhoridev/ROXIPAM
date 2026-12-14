@@ -94,7 +94,7 @@ ROXIPAM counts an action as done only when the panel answers with `done`, then r
 
 **Open console** on a VPS's panel, or **Console** on its row (users with `virtualizor` **execute**, on a server whose console switch is on, for a VPS Virtualizor still reports), opens the VPS's VNC console in a new tab **on ROXIPAM's own address**, with no Virtualizor login: the same console relay and page as [Proxmox's](proxmox.md#console) carry it. The tab shows the VPS's screen and the keys a phone lacks (**Keyboard**, **Esc**, **Tab**, **Ctrl+Alt+Del**, **Full screen**, **Disconnect**; on a phone they fold behind **Controls**). There are no power or configuration buttons in it.
 
-When the relay cannot be used (it is not installed or not running, or the VPS is a container: OpenVZ, Virtuozzo or LXC have no VNC), the button falls back to what it did before: a Virtualizor admin session (SSO) on that panel in a new tab, without a link back to ROXIPAM (`noopener`), and says why. From there, open the VPS and its VNC console. The SSO link is used once and never stored or logged.
+When the relay cannot be used (it is not installed or not running, or the VPS is a container: OpenVZ, Virtuozzo containers or LXC have no VNC; Virtuozzo KVM is a VM and is relayed), the button falls back to what it did before: a Virtualizor admin session (SSO) on that panel in a new tab, without a link back to ROXIPAM (`noopener`), and says why. From there, open the VPS and its VNC console. The SSO link is used once and never stored or logged.
 
 ### How Virtualizor's console is reached
 

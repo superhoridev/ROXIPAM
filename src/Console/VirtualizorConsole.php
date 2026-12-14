@@ -28,8 +28,8 @@ final class VirtualizorConsole
     /** The websocket path, under which nginx hands requests to the relay; the VPS's row id follows. */
     public const PATH = '/console-relay/virtualizor/';
 
-    /** Virtualizor's container types: no VNC console exists for them. */
-    public const CONTAINERS = ['openvz', 'vzo', 'vzk', 'lxc', 'proxo', 'proxl'];
+    /** Virtualizor's container types (OpenVZ, Virtuozzo containers, LXC, Proxmox containers): no VNC console exists for them. Virtuozzo KVM (vzk) is a VM. */
+    public const CONTAINERS = ['openvz', 'vzo', 'lxc', 'proxo', 'proxl'];
 
     /**
      * Whether the signed-in user may open VPS row $id's console through the relay now, in the

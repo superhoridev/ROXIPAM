@@ -416,7 +416,8 @@ final class Relay
         if (!$vnc['ok']) {
             return $problem;
         }
-        $same = array_values(array_intersect($vnc['addresses'], $dest['addresses']));
+        $packed = array_map(static fn (string $ip) => (string) inet_pton($ip), $dest['addresses']);
+        $same = array_values(array_filter($vnc['addresses'], static fn (string $ip) => in_array((string) inet_pton($ip), $packed, true)));
         if ($same === []) {
             return $problem . ' Its VNC port is on another host, which the relay does not dial.';
         }

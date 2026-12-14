@@ -130,6 +130,7 @@ $vps = static function (string $vpsid, string $virt, string $name, ?int $server 
 };
 $vm = $vps('101', 'kvm', 'web-<b>1</b>');
 $ct = $vps('201', 'openvz', 'ct-1');
+$vzk = $vps('301', 'vzk', 'vzk-1');
 $q("INSERT INTO tenants (slug, name, status) VALUES ('tenant-b', 'Tenant B', 'active')");
 $tidB = (int) $pdo->lastInsertId();
 $q("INSERT INTO virtualizor_servers (tenant_id, source, provider, name, host, console_enabled) VALUES (?, 'ui', 'virtualizor', 'vz-b', '127.0.0.1', 1)", [$tidB]);
@@ -553,6 +554,8 @@ $ok($r['status'] === 200 && ($r['json']['console'] ?? false) === true && ($r['js
 $ok($noSecret($r['body']) && !str_contains($r['body'], 'password'), 'the answer carries no credential and no VNC password');
 $btn = $audit('virtualizor.vps.console');
 $ok(str_contains((string) end($btn)['details'], '"opened":"relay"'), 'the click is audited as opened through the relay');
+$r = $http('POST', "/api/virtualizor/guests/{$vzk}/console", [], $admin);
+$ok(($r['json']['relay'] ?? false) === true && ($r['json']['url'] ?? '') === "/console/virtualizor/{$vzk}", 'a Virtuozzo KVM (vzk) VPS is a VM: the button opens the relay console: ' . $r['body']);
 $r = $http('POST', "/api/virtualizor/guests/{$ct}/console", [], $admin);
 $ok($r['status'] === 200 && ($r['json']['relay'] ?? true) === false && str_contains((string) ($r['json']['reason'] ?? ''), 'no VNC console') && str_starts_with((string) ($r['json']['url'] ?? ''), 'https://127.0.0.1:4085/'),
     'a container: Virtualizor\'s SSO session or its page, with why: ' . $r['body']);
