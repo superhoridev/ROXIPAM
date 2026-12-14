@@ -976,11 +976,12 @@ $setState(static function (array &$s) use ($flood): void {
         }
     }
 });
+$prevGuest = $q('SELECT ipv4, ipv6 FROM virtualizor_vps WHERE server_id = ? AND vpsid = ?', [$sid, '100'])->fetch();
 $r = $as('POST', '/api/proxmox/sync');
 $p = $q('SELECT s.last_sync_status, s.last_sync_error, v.ipv4, v.ipv6 FROM virtualizor_servers s JOIN virtualizor_vps v ON v.server_id = s.id AND v.vpsid = ? WHERE s.id = ?', ['100', $sid])->fetch();
-$kept = count(json_decode((string) ($p['ipv4'] ?? '[]'), true) ?: []) + count(json_decode((string) ($p['ipv6'] ?? '[]'), true) ?: []);
-$ok($p && $p['last_sync_status'] === 'partial' && str_contains((string) $p['last_sync_error'], 'more than 1024') && $kept === 1024,
-    'a guest agent reporting 1500 addresses keeps 1024 and makes the sync incomplete: ' . json_encode([$p['last_sync_status'] ?? null, $p['last_sync_error'] ?? null, $kept]) . ' ' . substr($r['body'], 0, 400));
+$ok($p && $p['last_sync_status'] === 'partial' && str_contains((string) $p['last_sync_error'], 'more than 1024')
+    && $p['ipv4'] === $prevGuest['ipv4'] && $p['ipv6'] === $prevGuest['ipv6'],
+    'a guest agent reporting 1500 addresses makes the sync incomplete and leaves the stored set alone: ' . json_encode([$p['last_sync_status'] ?? null, $p['last_sync_error'] ?? null, $p['ipv4'] ?? null, $p['ipv6'] ?? null]) . ' ' . substr($r['body'], 0, 400));
 $setState(static function (array &$s): void {
     foreach ($s['guests'] as &$g) {
         if ((int) $g['vmid'] === 100) {
