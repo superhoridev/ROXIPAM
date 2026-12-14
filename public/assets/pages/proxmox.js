@@ -8,6 +8,7 @@
   let servers = [];
   let manage = { enabled: false, reason: '' };
   let data = { guests: [], orphans: [] };
+  let guestsLoaded = false;
   let filter = FILTERS.includes(params.get('filter')) ? params.get('filter') : 'all';
 
   const STATE = {
@@ -105,6 +106,7 @@
       sel.innerHTML = '<option value="">All servers</option>' + servers.map(s => `<option value="${s.id}">${esc(s.name)}</option>`).join('');
       sel.value = cur;
       renderServers();
+      if (guestsLoaded) renderGuests();
       renderSettings(d.settings);
     } catch (e) { toast(e.message, 'err'); }
   }
@@ -169,7 +171,7 @@
   }
 
   async function loadGuests() {
-    try { data = await API.get('/api/proxmox/guests'); renderGuests(); } catch (e) { toast(e.message, 'err'); }
+    try { data = await API.get('/api/proxmox/guests'); guestsLoaded = true; renderGuests(); } catch (e) { toast(e.message, 'err'); }
   }
 
   function matches(g, q) {

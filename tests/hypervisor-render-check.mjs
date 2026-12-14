@@ -172,6 +172,14 @@ for (const [w, h] of [[390, 844], [360, 800]]) {
     ok(m.consoles.length > 0 && !m.consoles.some(c => c === 'missing' || c === 'off-silent'), `${label} at ${w}px: every guest row shows its console, or why not (${JSON.stringify(m.consoles)})`);
     ok(!m.thead, `${label} at ${w}px: the guest table is stacked`);
     ok(m.xss === undefined, `${label} at ${w}px: no injected script ran`);
+    await pp.route('**/api/' + provider + '/servers', async route => { await new Promise(r => setTimeout(r, 1500)); await route.continue(); });
+    await pp.goto(state.base + path, { waitUntil: 'networkidle' });
+    await pp.waitForTimeout(400);
+    const late = await pp.evaluate(() => [...document.querySelectorAll('#guest-list tbody tr:not(.virt-group), #vps-list tbody tr:not(.virt-group)')]
+      .filter(tr => tr.querySelector('.pve-actions')).map(tr => { const c = tr.querySelector('[data-row-console]'); return !c ? 'missing' : c.disabled ? 'off' : 'on'; }));
+    await pp.unroute('**/api/' + provider + '/servers');
+    const early = m.consoles.map(c => c === 'on' ? 'on' : c === 'missing' ? 'missing' : 'off');
+    ok(early.includes('on') && JSON.stringify(late) === JSON.stringify(early), `${label} at ${w}px: guests answering before the servers end with the same console controls (${JSON.stringify(late)} vs ${JSON.stringify(early)})`);
     const gid = await pp.evaluate(() => { const a = document.querySelector('#guest-list .gd-open, #vps-list .gd-open'); return a ? Number((a.getAttribute('onclick').match(/\d+/) || [0])[0]) : 0; });
     await pp.evaluate(([p, i]) => window.GuestPanel.open(p, i), [provider, gid]);
     await pp.waitForSelector('.gd-drawer .gd-body', { timeout: 15000 }).catch(() => {});

@@ -7,6 +7,7 @@
   let servers = [];
   let manage = { enabled: false, reason: '' };
   let vpsData = { vps: [], orphans: [] };
+  let vpsLoaded = false;
   let filter = ['all', 'running', 'stopped', 'suspended', 'unknown', 'orphaned'].includes(params.get('filter')) ? params.get('filter') : 'all';
   const SUSPENDED = ['suspended', 'network-suspended', 'bandwidth-suspended'];
 
@@ -103,6 +104,7 @@
       sel.value = cur;
 
       renderServers();
+      if (vpsLoaded) renderVps();
       renderSettings(d.settings);
     } catch (e) { toast(e.message, 'err'); }
   }
@@ -165,6 +167,7 @@
   async function loadVps() {
     try {
       vpsData = await API.get('/api/virtualizor/vps');
+      vpsLoaded = true;
       renderVps();
     } catch (e) { toast(e.message, 'err'); }
   }
