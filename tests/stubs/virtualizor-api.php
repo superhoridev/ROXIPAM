@@ -43,10 +43,10 @@ declare(strict_types=1);
  * "_vnc_issued"), so a password from an earlier call no longer opens the console. A websocket
  * upgrade of /novnc/?virttoken=<vpsid> plays Virtualizor's noVNC proxy (nginx + websockify): a
  * child process bridges the websocket to "_vnc"[vpsid]'s port (tests/stubs/vnc-server.php) in
- * binary frames. "_novnc" makes it hostile: "off" (404, as with noVNC disabled), "echo" (a 401
- * whose reason and body carry that VPS's VNC password), "huge" (a 64 MiB frame header right after
- * ServerInit), "garbage" (101 without a valid Sec-WebSocket-Accept). STUB_LOG gets "novnc
- * <virttoken> <outcome>" per upgrade.
+ * binary frames. "_novnc" makes it hostile: "off" (404, as with noVNC disabled), "forbidden"
+ * (403), "echo" (a 401 whose reason and body carry that VPS's VNC password), "huge" (a 64 MiB
+ * frame header right after ServerInit), "garbage" (101 without a valid Sec-WebSocket-Accept).
+ * STUB_LOG gets "novnc <virttoken> <outcome>" per upgrade.
  *
  * Pointing a server at it: turn TLS verification off for the self-signed certificate (the system
  * setting virtualizor_verify_tls = 'false', a row in `settings`). A server's host is the stub's
@@ -239,6 +239,12 @@ function stub_novnc($conn, string $head, string $token): void
     if ($mode === 'off' || !is_array($vnc) || !isset($km[1])) {
         stub_log("novnc {$token} refused");
         @fwrite($conn, "HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
+        @fclose($conn);
+        return;
+    }
+    if ($mode === 'forbidden') {
+        stub_log("novnc {$token} forbidden");
+        @fwrite($conn, "HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
         @fclose($conn);
         return;
     }

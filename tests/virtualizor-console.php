@@ -21,6 +21,10 @@ declare(strict_types=1);
  *   the VNC password, a bad websocket handshake, a 64 MiB frame, a frame carrying the API key,
  *   pass and VNC password, the pass split over writes or cut short, a refused password, VNC
  *   details pointing at a metadata address or a non-VNC port);
+ *   act=vnc answer shapes: Access Denied names the Launch VNC permission and quotes the scrubbed
+ *   server message in the console close reason and the audit .denied line, an empty info block
+ *   keeps the "is VNC enabled" wording, a normal answer carries host/port/password, a refusal on
+ *   the fallback path names Launch VNC, and a 403 from noVNC falls back to the VNC port;
  *   re-checks: sign-out, the switch off, the grant revoked, the VPS removed end an open console;
  *   the rate limit shared with the button; the Console button and the console page;
  *   no API key, pass or VNC password in any answer, log, audit row or rendered page.
@@ -497,6 +501,66 @@ $ok($c !== null && ($c->closed['code'] ?? 0) === 1011 && !str_contains($c->all, 
 $setCfg(['_vnc_faults' => ['rfb_refuse' => true]]);
 $r = $refused($vm, $admin);
 $ok(($r['close']['code'] ?? 0) === 4502 && str_contains((string) $r['close']['reason'], 'refused the console password'), 'the VNC server refusing the password: 4502: ' . json_encode($r['close']));
+// ---------------------------------------------------------------------------------------------
+$step('act=vnc answers: Access Denied names Launch VNC, empty info says VNC enabled, normal has host/port/password');
+putenv('HYPERVISOR_ALLOW_LOOPBACK=true');
+$vzServer = ['host' => '127.0.0.1', 'key' => API_KEY, 'pass' => API_PASS];
+$setCfg([]);
+$v = \App\Virtualizor\Client::vnc($vzServer, '101');
+$ok(($v['ok'] ?? false) === true && ($v['host'] ?? '') === '127.0.0.1' && ($v['port'] ?? 0) === $vncPort && ($v['password'] ?? '') === $currentPw(),
+    'normal act=vnc answer: host, port and the current VNC password: ' . json_encode($v));
+
+$setCfg(['_faults' => ['vnc' => 'json:{"title":"Virtualizor","info":{}}']]);
+$v = \App\Virtualizor\Client::vnc($vzServer, '101');
+$ok(($v['ok'] ?? true) === false && str_contains((string) ($v['error'] ?? ''), 'is VNC enabled for this VPS') && !str_contains((string) ($v['error'] ?? ''), 'Launch VNC'),
+    'clean success with an empty info block: the "is VNC enabled" wording: ' . json_encode($v));
+
+$accessDeniedBody = '{"title":"Access Denied","fatal_error_text":"You do not have enough access privileges for this page."}';
+$wantPermission = 'Grant Launch VNC in Virtualizor admin (API key user permissions): "You do not have enough access privileges for this page."';
+$setCfg(['_faults' => ['vnc' => 'json:' . $accessDeniedBody]]);
+$v = \App\Virtualizor\Client::vnc($vzServer, '101');
+$ok(($v['ok'] ?? true) === false && ($v['error'] ?? '') === $wantPermission && strlen($wantPermission) <= 123,
+    'Access Denied shape: a permission error naming Launch VNC, where to grant it and quoting the server: ' . json_encode($v));
+
+$setCfg(['_faults' => ['vnc' => 'json:{"title":"Virtualizor","msg":"Access Denied: you lack the privileges to launch VNC"}']]);
+$v = \App\Virtualizor\Client::vnc($vzServer, '101');
+$ok(($v['ok'] ?? true) === false && str_contains((string) ($v['error'] ?? ''), 'Launch VNC') && str_contains((string) ($v['error'] ?? ''), 'you lack the privileges'),
+    'an explicit access-denied message: also reported as Launch VNC: ' . json_encode($v));
+
+$setCfg(['_faults' => ['vnc' => 'json:{"error":["You do not have enough access privileges for this page."]}']]);
+$v = \App\Virtualizor\Client::vnc($vzServer, '101');
+$ok(($v['ok'] ?? true) === false && str_contains((string) ($v['error'] ?? ''), 'Launch VNC') && str_contains((string) ($v['error'] ?? ''), 'You do not have enough access privileges for this page.'),
+    'an explicit error field with an access refusal: also reported as Launch VNC: ' . json_encode($v));
+
+$setCfg(['_faults' => ['vnc' => 'json:{"title":"Access Denied","fatal_error_text":"Denied for key ' . API_KEY . ' pass ' . API_PASS . '"}']]);
+$v = \App\Virtualizor\Client::vnc($vzServer, '101');
+$ok(($v['ok'] ?? true) === false && $noSecret((string) ($v['error'] ?? '')) && str_contains((string) ($v['error'] ?? ''), '[redacted]'),
+    'the quoted server message is scrubbed of the API key and pass: ' . json_encode($v));
+
+$setCfg(['_faults' => ['vnc' => 'json:' . $accessDeniedBody]]);
+$r = $refused($vm, $admin);
+$den = $lastDetail('virtualizor.vps.console.denied');
+$ok(($r['close']['code'] ?? 0) === 4502 && ($r['close']['reason'] ?? '') === $wantPermission && ($den['reason'] ?? '') === $wantPermission,
+    'relay: 4502 with the full Launch VNC reason on the page close and the audit .denied line: ' . json_encode(['close' => $r['close'], 'denied' => $den]));
+$ok(!str_contains(json_encode($den), 'is VNC enabled') && $noSecret(json_encode($den)), 'the denied line names Launch VNC, not VNC enabled, and carries no credential');
+
+$setCfg(['_faults' => ['vnc' => 'json:{"title":"Virtualizor","info":{}}']]);
+$r = $refused($vm, $admin);
+$ok(($r['close']['code'] ?? 0) === 4502 && str_contains((string) ($r['close']['reason'] ?? ''), 'is VNC enabled for this VPS'),
+    'relay with clean success and empty info: still the "is VNC enabled" wording: ' . json_encode($r['close']));
+
+$setCfg(['_faults' => ['vnc' => 'json:' . $accessDeniedBody], '_novnc' => 'off']);
+$vncConns0 = count($vncEvents('conn'));
+$r = $refused($vm, $admin);
+$ok(($r['close']['code'] ?? 0) === 4502 && ($r['close']['reason'] ?? '') === $wantPermission && count($vncEvents('conn')) === $vncConns0,
+    'fallback (noVNC off) with Launch VNC refused: the permission reason, no VNC port dialled: ' . json_encode($r['close']));
+
+$setCfg(['_novnc' => 'forbidden']);
+$c = $open($admin);
+$det = $lastDetail('virtualizor.vps.console.open');
+$ok($c !== null && ($det['upstream'] ?? '') === 'vnc', 'noVNC refusing with 403: the relay falls back to the VNC port: ' . json_encode($det));
+$c?->close();
+
 $setCfg([]);
 $resetLimits();
 

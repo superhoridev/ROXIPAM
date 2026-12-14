@@ -391,7 +391,8 @@ final class Relay
         $vpsid = (string) $g['vpsid'];
         $info = VirtualizorClient::vnc($srv, $vpsid);
         if (!$info['ok']) {
-            return 'Virtualizor did not hand out the console: ' . $this->scrub((string) $info['error']);
+            $why = $this->scrub((string) $info['error']);
+            return str_contains($why, 'Launch VNC') ? $why : 'Virtualizor did not hand out the console: ' . $why;
         }
         $password = $info['password'];
         if (strlen($password) >= 6) {
