@@ -39,8 +39,9 @@ body.con-body::before, body.con-body::after { display: none; }
     .con-meta { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
     .con-menu { display: inline-flex; min-height: 40px; }
     .con-keys { display: none; position: absolute; top: calc(100% + 4px); right: 8px; flex-direction: column; flex-wrap: nowrap; gap: 4px;
-        width: min(240px, calc(100vw - 16px)); padding: 6px; background: var(--ink-2); border-radius: 6px;
+        width: min(240px, calc(100vw - 16px)); max-height: calc(100vh - 72px); max-height: calc(100dvh - 72px); overflow-y: auto; overscroll-behavior: contain;
+        padding: 6px; background: var(--ink-2); border-radius: 6px;
         border: 1px solid color-mix(in srgb, var(--brand-primary) 40%, transparent); box-shadow: 0 10px 30px rgba(0, 0, 0, .55); }
     .con[data-menu="open"] .con-keys { display: flex; }
-    .con-keys .con-btn { width: 100%; min-height: 44px; font-size: 15px; justify-content: flex-start; }
+    .con-keys .con-btn { flex: none; width: 100%; min-height: 44px; font-size: 15px; justify-content: flex-start; }
 }

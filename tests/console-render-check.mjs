@@ -127,6 +127,26 @@ try {
     await context.close();
   }
 
+  console.log('== Render check: the dropdown in a short landscape phone (568x240)');
+  {
+    const context = await browser.newContext({ viewport: { width: 568, height: 240 }, hasTouch: true, isMobile: true });
+    await context.addCookies([{ name: cookieName, value: rest.join('='), url: state.base }]);
+    const page = await context.newPage();
+    await page.goto(`${state.base}/console/proxmox/${state.guest}`);
+    await page.waitForFunction(() => document.getElementById('con').dataset.state === 'on', null, { timeout: 15000 }).catch(() => {});
+    await page.tap('#con-menu');
+    const box = await page.$eval('#con-keys', e => { const r = e.getBoundingClientRect(); return [r.top, r.bottom, e.scrollHeight, e.clientHeight]; });
+    ok(box[1] <= 240 && box[2] > box[3], `landscape: the dropdown stays inside the screen and scrolls (top/bottom/scroll/client ${JSON.stringify(box)})`);
+    if (shots) await page.screenshot({ path: `${shots}/console-phone-landscape-menu.png` });
+    await page.$eval('[data-key="end"]', e => e.scrollIntoView({ block: 'nearest' }));
+    const end = await page.$eval('[data-key="end"]', e => { const r = e.getBoundingClientRect(); return [r.top, r.bottom]; });
+    ok(end[0] >= 0 && end[1] <= 240, `landscape: Disconnect can be scrolled into view (${JSON.stringify(end)})`);
+    await page.tap('[data-key="end"]');
+    await page.waitForTimeout(500);
+    ok(await page.$eval('#con-note', e => !e.hidden), 'landscape: Disconnect from the scrolled dropdown closes the session');
+    await context.close();
+  }
+
   console.log('== Render check: a missing nginx route');
   const context = await browser.newContext({ viewport: { width: 390, height: 844 } });
   await context.addCookies([{ name: cookieName, value: rest.join('='), url: state.appBase }]);
