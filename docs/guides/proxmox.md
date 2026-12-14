@@ -156,6 +156,16 @@ An address inside an enabled range is dropped **as it is read** from the guest a
 
 The setting is per tenant and stored as one `ignored_ranges` row in `tenant_settings`; there is no schema change. **Virtualizor's API-declared primary VPS address is never filtered** — only addresses read from guests and interfaces are — so a private-addressed VPS keeps its one real entry.
 
+### When Proxmox cannot read a guest
+
+Proxmox reports a guest's addresses only when it can read them: the agent may be absent, stopped or slow, an ACL can refuse the read, or the config can be unreadable. A guest therefore keeps its **last known address set**, with the source that reported it and the time of that read. When a read fails or reports nothing at all, the stored set and its timestamp stay exactly as they were, and the row keeps working from it.
+
+- A read that **answers** replaces the set immediately, so an address the guest no longer has disappears in that same run and its link follows the stale policy.
+- An explicit **empty answer from a working agent** is a real empty set: the guest has no address, the previous set is replaced, and its links follow the policy.
+- An **operator override** always wins over discovery and survives every refresh.
+
+The guest row shows where the set came from and how old it is (`from guest agent · reported 3h ago`), and the guest panel shows the same next to **Addresses**, so a cached answer is visibly not a live one. A set older than the staleness window (Proxmox VE page, **Addresses older than (hours)**, default 24, `0` never) is marked **stale**. Cached addresses are filtered again whenever they are shown, so an address that an ignored range excludes can never reappear from the cache when you switch a class back on.
+
 ### When it finds none
 
 The **No IPs** filter lists guests with no address. For a VM, the usual fix is the guest agent:

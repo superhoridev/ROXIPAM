@@ -825,12 +825,184 @@ $ok($g103['ipv4'] === '["192.0.2.60"]' && $g103['ipv6'] === '[]' && $g104['ip_so
     'reset to the defaults filters again: one address on 103, 104 ignored, one unowned: ' . $g103['ipv4'] . ' ' . $g104['ip_source'] . ' / ' . ($srv['skipped'] ?? 'null'));
 
 // ---------------------------------------------------------------------------------------------
+$step('Address cache: a guest keeps its last known set, a real read replaces it, an override wins');
+$guestId = static fn (string $vmid) => (int) $q('SELECT id FROM virtualizor_vps WHERE server_id = ? AND vpsid = ?', [$sid, $vmid])->fetchColumn();
+$row100 = static fn () => $q("SELECT ipv4, ipv6, ip_source, ip_read_at FROM virtualizor_vps WHERE server_id = ? AND vpsid = '100'", [$sid])->fetch();
+$link100 = static fn (string $ip) => $links()[$ip] ?? '';
+$setAgent100 = static function (?array $interfaces) use ($setState): void {
+    $setState(static function (array &$s) use ($interfaces): void {
+        foreach ($s['guests'] as &$g) {
+            if ((int) $g['vmid'] === 100) {
+                $g['config']['agent'] = '1';
+                if ($interfaces === null) {
+                    unset($g['agent'], $g['config']['agent']);
+                } else {
+                    $g['agent'] = $interfaces;
+                }
+            }
+        }
+    });
+};
+$eth = static fn (string $ip) => [['name' => 'eth0', 'ip-addresses' => [['ip-address' => $ip, 'ip-address-type' => 'ipv4', 'prefix' => 24]]]];
+$r = $http('POST', '/api/proxmox/sync');
+$base = $row100();
+$ok($base['ipv4'] === '["192.0.2.10"]' && $base['ip_source'] === 'agent' && $base['ip_read_at'] !== null,
+    'the fixture read is stored with its source and the time it was read: ' . json_encode($base));
+
+// 1. The agent is gone: nothing was read, so the cached set and its timestamp stay exactly as they were.
+$setAgent100(null);
+$r = $http('POST', '/api/proxmox/sync');
+$after = $row100();
+$ok($after['ipv4'] === $base['ipv4'] && $after['ipv6'] === $base['ipv6'] && $after['ip_read_at'] === $base['ip_read_at'],
+    'agent absent: the last known set and its read time are kept, not cleared: ' . json_encode($after));
+$ok($link100('192.0.2.10') === "100@{$sid}", 'agent absent: the link is kept');
+$guestRow = array_column($http('GET', '/api/proxmox/guests')['json']['guests'] ?? [], null, 'vpsid');
+$ok(($guestRow['100']['ip_read_at'] ?? null) === $base['ip_read_at'] && ($guestRow['100']['ip_stale'] ?? true) === false,
+    'the guest list serves the cached set with its age: ' . json_encode($guestRow['100'] ?? null));
+
+// 2. A working agent answers with an explicit empty list: that is a real empty set, not a failed read.
+sleep(1);
+$setAgent100([]);
+$r = $http('POST', '/api/proxmox/sync');
+$after = $row100();
+$ok($after['ipv4'] === '[]' && $after['ipv6'] === '[]' && $after['ip_source'] === 'agent' && $after['ip_read_at'] !== $base['ip_read_at'],
+    'an explicit empty agent answer replaces the set and moves the read time: ' . json_encode($after));
+$ok($link100('192.0.2.10') === "100@{$sid}!orphan", 'and the address it no longer reports is orphaned in that same run: ' . json_encode($links()));
+
+// 3. A new set replaces it at once, and an address no longer reported disappears in that run.
+$setAgent100($eth('192.0.2.77'));
+$r = $http('POST', '/api/proxmox/sync');
+$after = $row100();
+$ok($after['ipv4'] === '["192.0.2.77"]' && $after['ip_source'] === 'agent', 'a new set replaces the previous one at once: ' . json_encode($after));
+$ok($link100('192.0.2.77') === "100@{$sid}", 'the new address is linked');
+
+// 4. An operator override always wins and survives a refresh.
+$r = $http('PUT', "/api/proxmox/guests/{$guestId('100')}/ips", ['ips' => ['192.0.2.99']]);
+$ok($r['status'] === 200, 'the override is saved');
+$http('POST', '/api/proxmox/sync');
+$after = $row100();
+$ok($after['ipv4'] === '["192.0.2.99"]' && $after['ip_source'] === 'override', 'the override wins over what the agent reports: ' . json_encode($after));
+$http('POST', '/api/proxmox/sync');
+$ok($row100()['ipv4'] === '["192.0.2.99"]', 'a second sync does not drop it');
+$http('PUT', "/api/proxmox/guests/{$guestId('100')}/ips", ['ips' => null]);
+$http('POST', '/api/proxmox/sync');
+$ok($row100()['ipv4'] === '["192.0.2.77"]' && $row100()['ip_source'] === 'agent', 'clearing the override returns to discovery');
+
+// 4b. An override is what the operator typed, so the ignored ranges never hide it — even in private
+// space, where discovery would drop the same address.
+$r = $http('PUT', "/api/proxmox/guests/{$guestId('104')}/ips", ['ips' => ['10.0.0.5']]);
+$ok($r['status'] === 200, "a private override is accepted ({$r['status']}): " . substr($r['body'], 0, 200));
+$http('POST', '/api/proxmox/sync');
+$g = array_column($http('GET', '/api/proxmox/guests')['json']['guests'] ?? [], null, 'vpsid');
+$ok(($g['104']['addresses'][0]['ip'] ?? null) === '10.0.0.5' && ($g['104']['ip_source'] ?? '') === 'override',
+    'the serve-time filter leaves an operator override alone: ' . json_encode($g['104'] ?? null));
+$detail = $http('GET', "/api/proxmox/guests/{$guestId('104')}/detail");
+$ok(str_contains($detail['body'], '10.0.0.5'), 'and the guest panel shows it: ' . substr($detail['body'], 0, 300));
+$http('PUT', "/api/proxmox/guests/{$guestId('104')}/ips", ['ips' => null]);
+$http('POST', '/api/proxmox/sync');
+
+// 4b2. An active override is always current: its age never makes it stale, because a set the operator
+// typed was not read at all.
+$http('PUT', "/api/proxmox/guests/{$guestId('103')}/ips", ['ips' => ['192.0.2.61']]);
+$http('POST', '/api/proxmox/sync');
+$q("UPDATE virtualizor_vps SET ip_read_at = UTC_TIMESTAMP() - INTERVAL 30 HOUR WHERE server_id = ? AND vpsid = '103'", [$sid]);
+$http('PUT', '/api/proxmox/settings', ['ip_stale_hours' => 1]);
+$g = array_column($http('GET', '/api/proxmox/guests')['json']['guests'] ?? [], null, 'vpsid');
+$ok(($g['103']['ip_stale'] ?? true) === false && array_key_exists('ip_age_seconds', $g['103'] ?? []) && $g['103']['ip_age_seconds'] === null && ($g['103']['addresses'][0]['ip'] ?? null) === '192.0.2.61',
+    'an active override is never stale and has no age, however old its stored read time: ' . json_encode($g['103'] ?? null));
+$http('PUT', '/api/proxmox/settings', ['ip_stale_hours' => 24]);
+$http('PUT', "/api/proxmox/guests/{$guestId('103')}/ips", ['ips' => null]);
+$http('POST', '/api/proxmox/sync');
+
+// 4c. A guest with no address source is still a guest whose name and OS follow its config: the
+// address cache decides only about addresses.
+$setState(static function (array &$s): void {
+    $s['guests'][] = ['vmid' => 105, 'type' => 'qemu', 'node' => 'pve1', 'name' => 'bare-guest', 'status' => 'running', 'maxcpu' => 2, 'cpu' => 0.0,
+        'maxmem' => 1073741824, 'mem' => 0, 'maxdisk' => 10737418240, 'disk' => 0,
+        'config' => ['name' => 'bare-guest', 'ostype' => 'l26', 'net0' => 'virtio=BC:24:11:00:01:05,bridge=vmbr0']];
+});
+$http('POST', '/api/proxmox/sync');
+$before105 = $q("SELECT hostname, os_name, ipv4, ip_source FROM virtualizor_vps WHERE server_id = ? AND vpsid = '105'", [$sid])->fetch();
+$ok(($before105['ip_source'] ?? null) === 'none' && ($before105['hostname'] ?? null) === 'bare-guest',
+    'the new fixture guest has a name and no address source at all: ' . json_encode($before105));
+$setState(static function (array &$s): void {
+    foreach ($s['guests'] as &$g) {
+        if ((int) $g['vmid'] === 105) {
+            $g['name'] = 'bare-renamed';
+            $g['config']['name'] = 'bare-renamed';
+            $g['config']['ostype'] = 'win11';
+        }
+    }
+});
+$http('POST', '/api/proxmox/sync');
+$after105 = $q("SELECT hostname, os_name, ipv4, ip_source FROM virtualizor_vps WHERE server_id = ? AND vpsid = '105'", [$sid])->fetch();
+$ok(($after105['hostname'] ?? null) === 'bare-renamed' && ($after105['os_name'] ?? null) === 'win11'
+    && $after105['ipv4'] === $before105['ipv4'] && $after105['ip_source'] === 'none',
+    'a guest with no address source still takes a new name and OS from its config, and its address set stays empty: ' . json_encode([$before105, $after105]));
+$setState(static function (array &$s): void {
+    $s['guests'] = array_values(array_filter($s['guests'], static fn ($g) => (int) $g['vmid'] !== 105));
+});
+$http('POST', '/api/proxmox/sync');
+
+// 5. The staleness window: older than the window is marked stale, 0 never is.
+$r = $http('PUT', '/api/proxmox/settings', ['ip_stale_hours' => 1]);
+$ok($r['status'] === 200 && ($r['json']['settings']['ip_stale_hours'] ?? null) === 1, 'the staleness window is saved');
+$q("UPDATE virtualizor_vps SET ip_read_at = UTC_TIMESTAMP() - INTERVAL 3 HOUR WHERE server_id = ? AND vpsid = '100'", [$sid]);
+$g = array_column($http('GET', '/api/proxmox/guests')['json']['guests'] ?? [], null, 'vpsid');
+$ok(($g['100']['ip_stale'] ?? false) === true && ($g['100']['ip_age_seconds'] ?? 0) >= 10800, 'a set read 3h ago is stale past a 1h window: ' . json_encode($g['100'] ?? null));
+$http('PUT', '/api/proxmox/settings', ['ip_stale_hours' => 0]);
+$g = array_column($http('GET', '/api/proxmox/guests')['json']['guests'] ?? [], null, 'vpsid');
+$ok(($g['100']['ip_stale'] ?? true) === false, '0 = never stale');
+// 6. A set left behind by a cleared override ages like any other: the exemption follows the override
+// that exists now, not the source stored on the row.
+$q("UPDATE virtualizor_vps SET ip_override = NULL, ip_source = 'override', ip_read_at = UTC_TIMESTAMP() - INTERVAL 30 HOUR WHERE server_id = ? AND vpsid = '104'", [$sid]);
+$http('PUT', '/api/proxmox/settings', ['ip_stale_hours' => 1]);
+$g = array_column($http('GET', '/api/proxmox/guests')['json']['guests'] ?? [], null, 'vpsid');
+$ok(($g['104']['ip_stale'] ?? false) === true && ($g['104']['ip_age_seconds'] ?? 0) >= 86400,
+    'a set left by a cleared override goes stale past the window: ' . json_encode($g['104'] ?? null));
+$http('PUT', '/api/proxmox/settings', ['ip_stale_hours' => 24]);
+$http('PUT', '/api/proxmox/settings', ['ip_stale_hours' => 24]);
+$r = $http('PUT', '/api/proxmox/settings', ['ip_stale_hours' => -1]);
+$ok($r['status'] === 422, "a negative window is refused ({$r['status']})");
+
+// 6. A guest that disappears is still removed and its addresses orphaned, cache and all.
+$cached = $row100();
+$setState(static function (array &$s): void {
+    $s['guests'] = array_values(array_filter($s['guests'], static fn ($g) => (int) $g['vmid'] !== 100));
+});
+$r = $http('POST', '/api/proxmox/sync');
+$srv = $r['json']['servers'][0] ?? [];
+$ok($q('SELECT removed_at FROM virtualizor_vps WHERE server_id = ? AND vpsid = ?', [$sid, '100'])->fetchColumn() !== null
+    && ($links()['192.0.2.77'] ?? '') === "100@{$sid}!orphan" && ($srv['vps_removed'] ?? 0) === 1,
+    'a vanished guest is removed and its cached address orphaned: ' . json_encode(array_intersect_key($srv, array_flip(['status', 'vps_removed', 'orphaned']))));
+$setState(static function (array &$s) use ($eth): void {
+    $s['guests'][] = ['vmid' => 100, 'type' => 'qemu', 'node' => 'pve1', 'name' => 'web-agent', 'status' => 'running', 'maxcpu' => 4, 'cpu' => 0.031,
+        'maxmem' => 4294967296, 'mem' => 1800 * 1048576, 'maxdisk' => 42949672960, 'disk' => 0, 'netin' => 123456789, 'netout' => 98765432, 'tags' => 'web',
+        'config' => ['name' => 'web-agent', 'ostype' => 'l26', 'agent' => '1', 'net0' => 'virtio=BC:24:11:00:01:00,bridge=vmbr0'],
+        'agent' => [
+            ['name' => 'lo', 'ip-addresses' => [['ip-address' => '127.0.0.1', 'ip-address-type' => 'ipv4', 'prefix' => 8], ['ip-address' => '::1', 'ip-address-type' => 'ipv6', 'prefix' => 128]]],
+            ['name' => 'eth0', 'ip-addresses' => [
+                ['ip-address' => '192.0.2.10', 'ip-address-type' => 'ipv4', 'prefix' => 24],
+                ['ip-address' => '2001:db8::10', 'ip-address-type' => 'ipv6', 'prefix' => 64],
+                ['ip-address' => 'fe80::be24:11ff:fe00:100', 'ip-address-type' => 'ipv6', 'prefix' => 64],
+            ]],
+        ]];
+});
+$http('POST', '/api/proxmox/sync');
+$ok($row100()['ipv4'] === '["192.0.2.10"]' && $link100('192.0.2.10') === "100@{$sid}", 'the guest comes back: read again and relinked');
+
+// ---------------------------------------------------------------------------------------------
 $step('Filtered links: a removed guest and a vanished public address still follow the stale policy');
 $q("INSERT INTO subnets (tenant_id, cidr, name) VALUES (?, '10.1.2.0/24', 'DOCKER')", [$tid]);
 $r = $put(['classes' => array_merge($allOn, ['private_ipv4' => false]), 'custom' => '']);
 $r = $http('POST', '/api/proxmox/sync');
 $ok(($links()['10.1.2.3'] ?? '') === "104@{$sid}", 'private IPv4 off: the private address inside a subnet is added and linked');
 $r = $put(['classes' => $allOn, 'custom' => '']);
+// The stored set still holds 10.1.2.3 (the cache); the filter is applied again when it is served, so
+// switching the class on hides it at once, without waiting for a sync.
+$g104 = array_column($http('GET', '/api/proxmox/guests')['json']['guests'] ?? [], null, 'vpsid')['104'] ?? [];
+$ok(($g104['ipv4'] ?? null) === [] && ($g104['unowned'] ?? -1) === 0 && str_contains((string) $q("SELECT ipv4 FROM virtualizor_vps WHERE server_id = ? AND vpsid = '104'", [$sid])->fetchColumn(), '10.1.2.3'),
+    'an address cached while the class was off is hidden the moment it is switched on, before any sync: ' . json_encode($g104));
 $r = $http('POST', '/api/proxmox/sync');
 $ok(($links()['10.1.2.3'] ?? '') === "104@{$sid}", 'private IPv4 back on: the guest still reports it, so the link is kept (not orphaned)');
 $setState(static function (array &$s): void {

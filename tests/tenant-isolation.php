@@ -1806,7 +1806,9 @@ $ok($st === 200 && $ip === '198.51.100.7', "trusted hops in X-Forwarded-For are 
 [$st, $ip] = $loginIp('127.0.0.3', 'not-an-address');
 $ok($st === 200 && $ip === '127.0.0.3', "a garbage X-Forwarded-For from a trusted proxy falls back to the proxy ({$st} {$ip})");
 
-$plainPort = $port + 1;
+$probe = stream_socket_server('tcp://127.0.0.1:0');
+$plainPort = (int) substr((string) strrchr((string) stream_socket_get_name($probe, false), ':'), 1);
+fclose($probe);
 $plainEnv = $envPrefix . 'TRUSTED_PROXIES= ';
 $plainLog = sys_get_temp_dir() . '/roxipam-isolation-plain-' . getmypid() . '.log';
 $plain = proc_open(
@@ -1818,6 +1820,7 @@ $plain = proc_open(
 for ($i = 0; $i < 50 && !@fsockopen('127.0.0.1', $plainPort); $i++) {
     usleep(100_000);
 }
+$ok(@fsockopen('127.0.0.1', $plainPort) !== false, "the second app answers on {$plainPort}: " . substr((string) @file_get_contents($plainLog), 0, 800)) || exit(1);
 [$st, $ip] = $loginIp('127.0.0.3', '203.0.113.9', ['base' => "http://127.0.0.1:{$plainPort}"]);
 $ok($st === 200 && $ip === '127.0.0.3', "without TRUSTED_PROXIES even that peer's X-Forwarded-For is ignored ({$st} {$ip})");
 proc_terminate($plain);

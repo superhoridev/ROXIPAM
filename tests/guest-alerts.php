@@ -101,7 +101,7 @@ $tmp = sys_get_temp_dir() . '/roxipam-guest-alerts-' . getmypid();
 $step('Install: migrate, first admin (tenant A), tenant B, one TEST-NET subnet each');
 [$code, $out] = $sh('database/migrate.php');
 $ok($code === 0, "migrate.php exited {$code}: " . trim($out)) || exit(1);
-$ok(Tenant::system(Migrator::storedVersion(...)) === 8, 'fresh install is schema version 8');
+$ok(Tenant::system(Migrator::storedVersion(...)) === Migrator::VERSION, 'fresh install is schema version ' . Migrator::VERSION);
 [$code, $out] = $sh('bin/create-admin.php ga-admin', PASSWORD . "\n");
 $ok($code === 0, "create-admin exited {$code}: " . trim($out)) || exit(1);
 $tA = (int) $q('SELECT id FROM tenants ORDER BY id LIMIT 1')->fetchColumn();

@@ -8,6 +8,7 @@ use App\Hypervisor\ActionLimit;
 use App\Hypervisor\Egress;
 use App\Hypervisor\GuestFeatures;
 use App\Hypervisor\Orphans;
+use App\Proxmox\AddressCache;
 use App\Proxmox\Client;
 use App\Proxmox\Discovery;
 use App\Proxmox\GuestDetail;
@@ -18,9 +19,11 @@ use App\Support\Audit;
 use App\Support\Auth;
 use App\Support\Database;
 use App\Support\Http;
+use App\Support\IgnoredAddresses;
 use App\Support\IpUtils;
 use App\Support\Scoped;
 use App\Support\Settings;
+use App\Support\Tenant;
 use App\Virtualizor\Sync as VirtualizorSync;
 
 final class ProxmoxController
@@ -90,7 +93,7 @@ final class ProxmoxController
             'servers'  => array_map(static fn ($r) => self::serverOut($r, $counts, $stored), Servers::rows()),
             'lastSync' => Settings::get('proxmox_last_sync'),
             'running'  => !Sync::lockFree(),
-            'settings' => ['interval' => VirtualizorSync::intervalMinutes(), 'stale_policy' => VirtualizorSync::policy()],
+            'settings' => ['interval' => VirtualizorSync::intervalMinutes(), 'stale_policy' => VirtualizorSync::policy(), 'ip_stale_hours' => AddressCache::staleHours()],
             'manage'   => ['can_write' => Acl::can('proxmox', 'write'), 'can_execute' => Acl::can('proxmox', 'execute'), 'enabled' => $problem === null, 'reason' => $problem],
             'guest_totals' => Database::get(
                 "SELECT COUNT(*) AS total, COALESCE(SUM(v.state = 'running'), 0) AS running, COALESCE(SUM(v.state = 'stopped'), 0) AS stopped,
@@ -294,8 +297,17 @@ final class ProxmoxController
             Settings::set('virtualizor_stale_policy', (string) $policy);
             $changes['stale_policy'] = $policy;
         }
+        $window = Http::input('ip_stale_hours');
+        if ($window !== null) {
+            $hours = filter_var($window, FILTER_VALIDATE_INT);
+            if ($hours === false || $hours < 0 || $hours > AddressCache::MAX_HOURS) {
+                Http::error('ip_stale_hours must be a whole number of hours from 0 (never stale) to ' . AddressCache::MAX_HOURS, 422);
+            }
+            Settings::set(AddressCache::SETTING, (string) $hours);
+            $changes['ip_stale_hours'] = $hours;
+        }
         Audit::log(Auth::id(), self::username(), 'proxmox.settings', 'proxmox', $changes);
-        Http::json(['ok' => true, 'settings' => ['interval' => VirtualizorSync::intervalMinutes(), 'stale_policy' => VirtualizorSync::policy()]]);
+        Http::json(['ok' => true, 'settings' => ['interval' => VirtualizorSync::intervalMinutes(), 'stale_policy' => VirtualizorSync::policy(), 'ip_stale_hours' => AddressCache::staleHours()]]);
     }
 
     // ---- guests ----------------------------------------------------------------------------------
@@ -357,6 +369,26 @@ final class ProxmoxController
         foreach (['ipv4', 'ipv6', 'ip_override'] as $k) {
             $r[$k] = $r[$k] !== null && $r[$k] !== '' ? (json_decode((string) $r[$k], true) ?: []) : ($k === 'ip_override' ? null : []);
         }
+        // An operator override is what the operator typed, so it is never filtered and never stale.
+        // Everything else is filtered again here on the way out, so an address excluded by an ignored
+        // range disappears the moment the class is switched on, without waiting for a sync.
+        $override = !empty($r['ip_override']);
+        if (!$override) {
+            $ignore = self::ignoreFilter();
+            foreach (['ipv4', 'ipv6'] as $k) {
+                if ($r[$k]) {
+                    $r[$k] = array_values(array_filter($r[$k], static fn (string $ip): bool => !$ignore->matches($ip)));
+                }
+            }
+        }
+        $r['ip_read_at'] = $r['ip_read_at'] ?? null;
+        // The exemption follows the override that exists now, not the source stored with the set: an
+        // active override is always current, and once it is cleared the addresses it left behind age
+        // like any other set.
+        $stored = $r['ip_source'] ?? null;
+        $cached = $override ? 'override' : ($stored === 'override' ? 'cached' : $stored);
+        $r['ip_stale'] = AddressCache::isStale($r['ip_read_at'] === null ? null : (string) $r['ip_read_at'], $cached);
+        $r['ip_age_seconds'] = AddressCache::ageSeconds($r['ip_read_at'] === null ? null : (string) $r['ip_read_at'], $cached);
         foreach (['id', 'ram_mb', 'cores', 'server_id', 'linked_ips', 'orphaned_ips', 'ram_used_mb', 'net_in', 'net_out'] as $k) {
             if (array_key_exists($k, $r) && $r[$k] !== null) {
                 $r[$k] = (int) $r[$k];
@@ -377,6 +409,19 @@ final class ProxmoxController
         unset($r['bandwidth_limit_gb'], $r['bandwidth_used_gb'], $r['owner_uid'], $r['owner_email'], $r['plan_id'], $r['plan_name'], $r['cpu_units'], $r['os_distro'],
             $r['notes'], $r['stats_cache'], $r['stats_at']);
         return $r;
+    }
+
+    private static ?IgnoredAddresses $ignoreFilter = null;
+    private static ?int $ignoreFilterTenant = null;
+
+    private static function ignoreFilter(): IgnoredAddresses
+    {
+        $tenant = Tenant::id();
+        if (self::$ignoreFilter === null || self::$ignoreFilterTenant !== $tenant) {
+            self::$ignoreFilter = IgnoredAddresses::fromSettings();
+            self::$ignoreFilterTenant = $tenant;
+        }
+        return self::$ignoreFilter;
     }
 
     private static function guestRows(?int $serverId): array
@@ -612,6 +657,7 @@ final class ProxmoxController
                 'node' => $g['node'], 'pool' => $g['pool'], 'server' => ['id' => (int) $srv['id'], 'name' => $srv['name']],
                 'removed_at' => $g['removed_at'], 'last_synced_at' => $g['last_synced_at'],
                 'addresses' => $row['addresses'], 'ipv6' => $row['ipv6'], 'ip_source' => $g['ip_source'],
+                'ip_read_at' => $row['ip_read_at'] ?? null, 'ip_stale' => $row['ip_stale'] ?? false, 'ip_age_seconds' => $row['ip_age_seconds'] ?? null,
                 'link' => $row['link'] ?? null,
             ],
             'stats' => $data,

@@ -81,6 +81,7 @@ Changed on the **Virtualizor** page (`PUT /api/virtualizor/settings`, needs `vir
 |---|---|---|---|
 | `virtualizor_sync_interval` | `15` (not seeded) | worker | Minutes between automatic syncs; `0` turns automatic sync off. 0 to 1440. |
 | `virtualizor_stale_policy` | `orphan` (not seeded) | worker, web | What happens to an IP whose VPS link disappeared after a complete sync: `orphan` (flag for review), `free` (release the IP), `leave` (do nothing). |
+| `proxmox_ip_stale_hours` | `24` (not seeded; code default) | web | Proxmox VE page > Addresses older than (hours). How old a guest's cached address set may be before the guest list and the guest panel mark it stale. `0` never marks one stale. Changed with `PUT /api/proxmox/settings` (needs `proxmox` write). |
 
 ### Seeded but unused
 
