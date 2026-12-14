@@ -18,7 +18,7 @@
   };
   const SOURCE = {
     agent: 'guest agent', 'lxc-config': 'container config', 'lxc-interfaces': 'container interfaces',
-    'cloud-init': 'cloud-init', override: 'set by hand', none: 'none found',
+    'cloud-init': 'cloud-init', override: 'set by hand', none: 'no source',
   };
   const ADDR = {
     linked: ['linked', 'Linked to this guest in IPAM'],
@@ -63,7 +63,7 @@
     });
     const v6 = (g.ipv6 || []).map(a => `<div class="pve-addr"><span class="muted" title="IPv6 (kept on the guest record; ROXIPAM's IPAM is IPv4-only)">${esc(a)}</span></div>`);
     const src = g.ip_source || 'none';
-    const label = `<div class="pve-src${src === 'override' ? ' override' : ''}">from ${esc(SOURCE[src] || src)}</div>`;
+    const label = `<div class="pve-src${src === 'override' ? ' override' : ''}">${src === 'none' ? 'no agent, static IP or cloud-init' : 'from ' + esc(SOURCE[src] || src)}</div>`;
     if (!v4.length && !v6.length) return `<span class="muted">-</span>${label}`;
     return v4.join('') + v6.join('') + label;
   }
@@ -85,7 +85,7 @@
       const unowned = servers.reduce((a, s) => a + ((s.last_sync_summary || {}).skipped || 0), 0);
       document.getElementById('pve-stats').innerHTML = `
         <div class="stat${failing ? ' accent-red' : ''}"><div class="stat-label"><i class="fa-solid fa-server"></i> Servers</div><div class="stat-value sm">${servers.length}</div><div class="stat-foot">${failing ? failing + ' not syncing cleanly' : nodes + ' node' + (nodes === 1 ? '' : 's')}</div></div>
-        <div class="stat"><div class="stat-label"><i class="fa-solid fa-cubes-stacked"></i> Guests</div><div class="stat-value sm">${t.total || 0}</div><div class="stat-foot">${t.qemu || 0} VMs, ${t.lxc || 0} containers; ${t.running || 0} running</div></div>
+        <div class="stat"><div class="stat-label"><i class="fa-solid fa-cubes-stacked"></i> Guests</div><div class="stat-value sm">${t.total || 0}</div><div class="stat-foot">${+t.qemu || 0} VM${+t.qemu === 1 ? '' : 's'}, ${+t.lxc || 0} container${+t.lxc === 1 ? '' : 's'}; ${t.running || 0} running</div></div>
         <div class="stat accent-green"><div class="stat-label"><i class="fa-solid fa-link"></i> Linked IPs</div><div class="stat-value sm">${linked}</div><div class="stat-foot">IPv4 only</div></div>
         <div class="stat clickable" onclick="pveFilter('unowned')"><div class="stat-label"><i class="fa-solid fa-circle-question"></i> Not in IPAM</div><div class="stat-value sm" style="${unowned ? 'color:var(--amber)' : ''}">${unowned}</div><div class="stat-foot">guest IPs no subnet or pool owns</div></div>
         <div class="stat clickable" onclick="pveFilter('orphaned')"><div class="stat-label"><i class="fa-solid fa-link-slash"></i> Orphaned IPs</div><div class="stat-value sm" style="${orphaned ? 'color:var(--amber)' : ''}">${orphaned}</div><div class="stat-foot">stale links awaiting review</div></div>`;
@@ -323,7 +323,7 @@
     return `
       <div class="form-row">
         <div class="field"><label>Name <span class="req">*</span></label><input class="input" id="pf-name" value="${esc(s.name)}" placeholder="pve-cluster"></div>
-        <div class="field"><label>Host <span class="req">*</span></label><input class="input mono" id="pf-host" value="${esc(s.address)}" placeholder="pve1.example.com or 192.0.2.10:8006"><small>Any node of the cluster. Port 8006 unless you give another.</small></div>
+        <div class="field"><label>Host <span class="req">*</span></label><input class="input mono" id="pf-host" value="${esc(s.address)}" placeholder="pve1.example.com"><small>Any node of the cluster. Port 8006 unless you give another.</small></div>
       </div>
       <div class="form-row">
         <div class="field"><label>API token ID <span class="req">*</span></label><input class="input mono" id="pf-token" value="${esc(s.token_id || '')}" autocomplete="off" placeholder="roxipam@pve!sync"><small>user@realm!tokenid</small></div>

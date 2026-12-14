@@ -97,7 +97,9 @@ $q("INSERT INTO tenant_settings (tenant_id, `key`, value) VALUES (?, 'virtualizo
 
 // ---------------------------------------------------------------------------------------------
 $step('Start the fake Proxmox API and the app');
-$fakePort = random_int(41000, 49000);
+$probe = stream_socket_server('tcp://127.0.0.1:0');
+$fakePort = (int) substr((string) strrchr((string) stream_socket_get_name($probe, false), ':'), 1);
+fclose($probe);
 $state = "{$tmp}/state.json";
 $reqLog = "{$tmp}/requests.log";
 $fake = proc_open(
@@ -127,7 +129,7 @@ register_shutdown_function(static function () use ($server, $fake, $tmp): void {
     array_map('unlink', glob("{$tmp}/*") ?: []);
     @rmdir($tmp);
 });
-for ($i = 0; $i < 50 && (!@fsockopen('127.0.0.1', $port) || !@fsockopen('127.0.0.1', $fakePort)); $i++) {
+for ($i = 0; $i < 200 && (!@fsockopen('127.0.0.1', $port) || !@fsockopen('127.0.0.1', $fakePort)); $i++) {
     usleep(100_000);
 }
 

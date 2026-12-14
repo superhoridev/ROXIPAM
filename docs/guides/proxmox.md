@@ -16,6 +16,9 @@ Connect ROXIPAM to your [Proxmox VE](https://www.proxmox.com/en/products/proxmox
   - **Leave linked:** nothing changes (the count shows in the sync result).
 
   A guest whose addresses could not be found this time (for example a VM with only the guest agent, while it is stopped) **keeps** its links; the server row says how many were kept.
+
+  ![The Orphaned filter: a removed container's address with Free and Unlink](../assets/proxmox/orphans.png)
+
 - **Reserved addresses are never changed** by sync: not their status, link or hostname. An address that is linked to a Virtualizor VPS is not taken over either; it is counted as a conflict.
 - **Power actions:** **Start**, **Shut down** (clean, through ACPI or the container's init), **Reboot** and **Stop** (immediate power off) for VMs and containers, from the guest's row.
 - **Console:** opens the guest's noVNC (VM) or xterm.js (container) console in the Proxmox web UI. If the token is not allowed to open a console, ROXIPAM opens the guest's page in the Proxmox web UI instead and says why. Either way you sign in to Proxmox in that tab as usual; ROXIPAM never hands its token to the browser.
@@ -93,6 +96,10 @@ Servers can be edited, tested and removed on the same page. Changing the host or
 
 A hibernated VM (suspended to disk) is shown as suspended too.
 
+An IP's page shows the guest it belongs to: server and node, state, resources, tags, where the address came from and the guest's IPv6 addresses.
+
+![An IP's page with its Proxmox guest panel](../assets/proxmox/ip-detail.png)
+
 ## IP discovery
 
 Each guest's addresses come from the best source that answers, in this order:
@@ -102,7 +109,7 @@ Each guest's addresses come from the best source that answers, in this order:
 3. **VMs without the agent:** the cloud-init `ipconfig0`…`ipconfigN` (`ip=` / `ip6=`) from the config. DHCP entries carry no address and are skipped.
 4. **Set by hand:** an operator override replaces all of the above for that guest.
 
-The guest row says where its addresses came from (*guest agent*, *container config*, *container interfaces*, *cloud-init*, *set by hand*, *none found*).
+The guest row says where its addresses came from (*guest agent*, *container config*, *container interfaces*, *cloud-init*, *set by hand*, or *no agent, static IP or cloud-init* when it found nothing).
 
 ### When it finds none
 
@@ -171,7 +178,7 @@ Every call has a timeout (`PROXMOX_TIMEOUT`, 15 seconds) and a read is retried o
 | `TLS certificate check failed … self-signed certificate` | Verification is on and Proxmox uses its self-signed certificate. | Turn off **Verify the TLS certificate**, or install a trusted certificate. |
 | `Cannot connect to 192.0.2.10:8006` / `No answer from … within 15s` | Port 8006 blocked by a firewall, wrong host or port, or `pveproxy` not running. | From the ROXIPAM server: `curl -k https://192.0.2.10:8006/api2/json/version` should answer `401`. On the node: `systemctl status pveproxy`. |
 | `… is not Proxmox API JSON` | Something other than the Proxmox API answered on that port (a reverse proxy login page, another service). | Point the host at the node itself, or check the proxy. |
-| A guest's addresses say *none found* | No agent, no cloud-init, no static LXC address. | See [When it finds none](#when-it-finds-none). |
+| A guest says *no agent, static IP or cloud-init* | No agent, no cloud-init, no static LXC address. | See [When it finds none](#when-it-finds-none). |
 | Sync marked **Incomplete**: `node pve2 is offline` | A node of the cluster is down; its guests cannot be read. | Nothing is removed or orphaned meanwhile. Bring the node back, or remove its guests in Proxmox. |
 
 ## Permissions

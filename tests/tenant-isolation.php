@@ -1387,7 +1387,9 @@ proc_terminate($stub);
 // ---------------------------------------------------------------------------------------------
 $step('Proxmox: a sync against the fake API links only tenant A\'s IPs');
 $pveState = sys_get_temp_dir() . '/roxipam-isolation-pve-' . getmypid() . '.json';
-$pvePort = random_int(41000, 49000);
+$probe = stream_socket_server('tcp://127.0.0.1:0');
+$pvePort = (int) substr((string) strrchr((string) stream_socket_get_name($probe, false), ':'), 1);
+fclose($probe);
 file_put_contents($pveState, json_encode([
     'tokens' => ['roxipam@pve!sync' => ['secret' => '11111111-2222-4333-8444-555555555555', 'privs' => ['VM.Audit', 'Sys.Audit', 'VM.GuestAgent.Audit', 'VM.PowerMgmt', 'VM.Console']]],
     'nodes' => [['node' => 'pve1', 'status' => 'online']],
@@ -1400,9 +1402,10 @@ $pve = proc_open(
     $pvePipes,
     $root
 );
-for ($i = 0; $i < 50 && !@fsockopen('127.0.0.1', $pvePort); $i++) {
+for ($i = 0; $i < 200 && !@fsockopen('127.0.0.1', $pvePort); $i++) {
     usleep(100_000);
 }
+$ok((bool) @fsockopen('127.0.0.1', $pvePort), "the fake Proxmox API listens on {$pvePort}: " . trim((string) @file_get_contents($serverLog . '.pve')));
 $before = $checksum($tidB);
 $r = $http('POST', '/api/proxmox/servers', ['name' => 'pve-fake', 'host' => "127.0.0.1:{$pvePort}", 'token_id' => 'roxipam@pve!sync', 'secret' => '11111111-2222-4333-8444-555555555555', 'verify_tls' => false], $identities['admin/session']);
 $ok($r['status'] === 201, "A adds a Proxmox server pointing at the fake API ({$r['status']} " . substr($r['body'], 0, 200) . ')');

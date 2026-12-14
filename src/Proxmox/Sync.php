@@ -316,7 +316,7 @@ final class Sync
             if (!isset($rowsByIp[$ip])) {
                 $subnets ??= array_values(array_filter(
                     Database::all('SELECT id, cidr FROM subnets WHERE tenant_id = @tenant ORDER BY id'),
-                    static fn ($s) => !str_starts_with((string) $s['cidr'], 'custom:')
+                    static fn ($s) => IpUtils::isValidCidr((string) $s['cidr'])
                 ));
                 $subnetId = null;
                 foreach ($subnets as $s) {
