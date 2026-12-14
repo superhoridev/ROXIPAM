@@ -42,7 +42,7 @@ final class SubnetController
         $name = Http::input('name');
         $cidr = Http::input('cidr');
         $description = Http::input('description', '');
-        $vlanId = Http::input('vlan_id');
+        $vlanId = self::vlan(Http::input('vlan_id'));
 
         if (!$name || !$cidr) {
             Http::error('Name and CIDR required', 400);
@@ -84,14 +84,14 @@ final class SubnetController
         $subnet = Scoped::findOr404('subnets', $id, 'Subnet');
         $name = Http::input('name');
         $description = Http::input('description');
-        $vlanId = Http::input('vlan_id');
+        $vlanId = Http::input('vlan_id') === null ? $subnet['vlan_id'] : self::vlan(Http::input('vlan_id'));
 
         Database::run(
             'UPDATE subnets SET name = ?, description = ?, vlan_id = ? WHERE id = ? AND tenant_id = @tenant',
             [
                 $name ?: $subnet['name'],
                 $description !== null ? $description : $subnet['description'],
-                $vlanId !== null ? $vlanId : $subnet['vlan_id'],
+                $vlanId,
                 $id,
             ]
         );
@@ -106,5 +106,17 @@ final class SubnetController
         Database::run('DELETE FROM subnets WHERE id = ? AND tenant_id = @tenant', [$id]);
         Audit::log(Auth::id(), Auth::username(), 'subnet.delete', $subnet['name']);
         Http::json(['ok' => true]);
+    }
+
+    /** A VLAN id from the request: null when empty, else a whole number from 1 to 4094 (400 otherwise). */
+    private static function vlan(mixed $value): ?int
+    {
+        if ($value === null || $value === '' || $value === 0 || $value === '0') {
+            return null;
+        }
+        if (!(is_int($value) || (is_string($value) && ctype_digit($value))) || (int) $value < 1 || (int) $value > 4094) {
+            Http::error('vlan_id must be a whole number from 1 to 4094', 400);
+        }
+        return (int) $value;
     }
 }

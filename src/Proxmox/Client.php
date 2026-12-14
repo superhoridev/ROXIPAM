@@ -28,6 +28,9 @@ final class Client
      */
     public const ROLE = 'ROXIPAM';
 
+    /** Read-only privileges the built-in PVEAuditor role holds, so a hint may point at it. */
+    private const AUDITOR = ['VM.Audit', 'Sys.Audit', 'Pool.Audit', 'Datastore.Audit'];
+
     /** What each privilege ROXIPAM uses is for, for the 403 hint. */
     private const PRIVILEGE_USE = [
         'VM.Audit'            => 'the guest list and stats',
@@ -116,14 +119,14 @@ final class Client
         return (bool) preg_match('/^[A-Za-z0-9\-]{8,128}$/', $secret);
     }
 
-    public static function scrub(string $text, #[\SensitiveParameter] array $server): string
+    public static function scrub(string $text, #[\SensitiveParameter] array $server, int $max = 400): string
     {
         $secret = (string) ($server['secret'] ?? '');
         if ($secret !== '') {
             $text = str_replace([$secret, rawurlencode($secret)], '[redacted]', $text);
         }
         $text = (string) preg_replace('/PVEAPIToken=\S+/i', 'PVEAPIToken=[redacted]', $text);
-        return mb_substr(trim($text), 0, 400);
+        return mb_substr(trim($text), 0, $max);
     }
 
     private static function endpoint(#[\SensitiveParameter] array $server): string
@@ -252,50 +255,111 @@ final class Client
                 'error' => 'Proxmox denied the request (HTTP 403' . ($detail !== '' ? ": {$detail}" : '') . "). Check the permissions of {$token} under Datacenter -> Permissions."];
         }
         $first = trim(explode('|', $priv)[0]);
-        $use = isset(self::PRIVILEGE_USE[$first]) ? ' (needed for ' . self::PRIVILEGE_USE[$first] . ')' : '';
+        $use = isset(self::PRIVILEGE_USE[$first]) ? ' It is needed for ' . self::PRIVILEGE_USE[$first] . '.' : '';
         $grant = str_starts_with($path, '/vms') ? '/vms' : (str_starts_with($path, '/nodes') ? '/nodes' : $path);
         return ['ok' => false, 'status' => 403, 'kind' => 'permission', 'privilege' => $priv, 'perm_path' => $path,
-            'error' => "The API token {$token} lacks the {$priv} privilege on {$path}{$use} (HTTP 403). Grant it in Datacenter -> Permissions -> Add -> API Token Permission: path {$grant} (or /), token {$token}, role " . self::ROLE . " with {$first} (Help, Proxmox VE, Required privileges lists exactly what to put in it), Propagate on. With Privilege Separation on, the token's user needs the privilege too."];
+            'error' => "The API token {$token} lacks the {$priv} privilege on {$path} (HTTP 403).{$use} " . self::grantHint($server, $first, $grant)];
     }
 
     /**
-     * The token's effective privileges, from /access/permissions (which any token may read about
-     * itself), checked against FEATURE_PRIVILEGES: a privilege counts when it is on the path
-     * itself, or on a parent with propagation. Grants through pools are not followed, so a
-     * "missing" may be held per guest through a pool.
+     * Where and how to grant one privilege to the server's token: the web UI path and the pveum
+     * commands, or (short) only the commands, for a line that has to stay under 400 characters.
+     * Read-only privileges point at the built-in PVEAuditor role (it holds nothing else); every
+     * other one at the custom ROXIPAM role of the guide's Required privileges table, never at a
+     * built-in role that also carries backup, snapshot, disk or allocation rights.
+     */
+    public static function grantHint(#[\SensitiveParameter] array $server, string $privilege, string $path, bool $short = false): string
+    {
+        $token = (string) ($server['token_id'] ?? 'the token');
+        $user = str_contains($token, '!') ? explode('!', $token, 2)[0] : null;
+        $cli = in_array($privilege, self::AUDITOR, true) ? 'PVEAuditor' : self::ROLE;
+        $role = $cli === 'PVEAuditor' ? 'PVEAuditor' : self::ROLE . " with {$privilege}";
+        if ($short) {
+            return "Grant it: pveum acl modify {$path} --tokens '{$token}' --roles {$cli}"
+                . ($user !== null ? " (with Privilege Separation on, also --users '{$user}')." : '.');
+        }
+        return "Grant it in Datacenter -> Permissions -> Add -> API Token Permission: path {$path} (or /), token {$token}, role {$role}, Propagate on"
+            . " (on the Proxmox host: pveum acl modify {$path} --tokens '{$token}' --roles {$cli})."
+            . ' With Privilege Separation on, the token\'s user needs the privilege too'
+            . ($user !== null ? " (pveum acl modify {$path} --users '{$user}' --roles {$cli})." : '.')
+            . ' Help, Proxmox VE, Required privileges lists exactly what the ' . self::ROLE . ' role holds.';
+    }
+
+    /**
+     * The token's effective permissions on every path Proxmox considers (GET /access/permissions,
+     * which every token may ask about itself): {"<path>": {"<privilege>": <propagate 0|1>}}.
      *
-     * @return array{ok: bool, error?: string, checks?: list<array{feature: string, privilege: string, path: string, ok: bool}>}
+     * @return array{ok: bool, acl?: array<string, array<string, bool>>, error?: string, attempts: int}
      */
     public static function permissions(#[\SensitiveParameter] array $server): array
     {
         $r = self::request($server, 'GET', '/access/permissions');
         if (!$r['ok']) {
-            return ['ok' => false, 'error' => $r['error']];
+            return ['ok' => false, 'error' => $r['error'], 'attempts' => $r['attempts']];
         }
         if (!is_array($r['data'])) {
-            return ['ok' => false, 'error' => 'the permission list (/access/permissions) is not a map'];
+            return ['ok' => false, 'error' => 'the permission list (/access/permissions) is not an object', 'attempts' => $r['attempts']];
         }
-        $acl = $r['data'];
-        $checks = [];
-        foreach (self::FEATURE_PRIVILEGES as $f) {
-            $held = false;
-            $segments = explode('/', trim($f['path'], '/'));
-            $candidates = ['/' => true];
-            $p = '';
-            foreach ($segments as $i => $seg) {
-                $p .= '/' . $seg;
-                $candidates[$p] = $i === count($segments) - 1;
+        $acl = [];
+        foreach ($r['data'] as $path => $privs) {
+            if (!is_string($path) || !is_array($privs)) {
+                return ['ok' => false, 'error' => 'the permission list (/access/permissions) is malformed', 'attempts' => $r['attempts']];
             }
-            foreach ($candidates as $path => $exact) {
-                $privs = $acl[$path] ?? null;
-                if (is_array($privs) && array_key_exists($f['privilege'], $privs) && ($exact || !empty($privs[$f['privilege']]))) {
-                    $held = true;
-                    break;
+            foreach ($privs as $priv => $propagate) {
+                if (is_string($priv) && preg_match('/^[A-Za-z.]{1,64}$/', $priv)) {
+                    $acl[$path][$priv] = (bool) $propagate;
                 }
             }
-            $checks[] = $f + ['ok' => $held];
         }
-        return ['ok' => true, 'checks' => $checks];
+        return ['ok' => true, 'acl' => $acl, 'attempts' => $r['attempts']];
+    }
+
+    /**
+     * Whether the permissions let the token use $priv on anything under $roots: a grant on a
+     * guest, node or pool counts whether or not it propagates, a grant on / or a root path only
+     * when it propagates (a non-propagating /vms grant reaches no guest).
+     */
+    public static function reaches(array $acl, string $priv, array $roots): bool
+    {
+        foreach ($acl as $path => $privs) {
+            if (!array_key_exists($priv, $privs)) {
+                continue;
+            }
+            $path = (string) $path;
+            if ($path === '/' || in_array($path, $roots, true)) {
+                if ($privs[$priv]) {
+                    return true;
+                }
+                continue;
+            }
+            foreach ($roots as $root) {
+                if (str_starts_with($path, $root . '/')) {
+                    return true;
+                }
+            }
+        }
+        return false;
+    }
+
+    /** VM.Audit somewhere it reaches guests: / or /vms (propagating), a pool or a single guest. */
+    public static function seesGuests(array $acl): bool
+    {
+        return self::reaches($acl, 'VM.Audit', ['/vms', '/pool']);
+    }
+
+    /**
+     * FEATURE_PRIVILEGES checked against the token's permissions: held when it reaches anything
+     * under the feature's path (guest privileges also through a pool).
+     *
+     * @return list<array{feature: string, privilege: string, path: string, ok: bool}>
+     */
+    public static function featureChecks(array $acl): array
+    {
+        $out = [];
+        foreach (self::FEATURE_PRIVILEGES as $f) {
+            $out[] = $f + ['ok' => self::reaches($acl, $f['privilege'], $f['path'] === '/vms' ? ['/vms', '/pool'] : [$f['path']])];
+        }
+        return $out;
     }
 
     /** One sentence per missing privilege, saying what it turns off and where to grant it. */
@@ -324,11 +388,16 @@ final class Client
         $list = is_array($r['data']) ? $r['data'] : [];
         $guests = array_filter($list, static fn ($g) => is_array($g) && in_array($g['type'] ?? '', ['qemu', 'lxc'], true) && empty($g['template']));
         $nodes = self::request($server, 'GET', '/nodes');
-        $perm = self::permissions($server);
-        $missing = $perm['ok'] ? self::missingHints($perm['checks'], (string) ($server['token_id'] ?? 'the token')) : [];
         $warning = $nodes['ok'] ? null : $nodes['error'];
-        if (!$guests && $perm['ok'] && !$perm['checks'][0]['ok']) {
-            $warning = 'Proxmox reported no guests, and the token has no VM.Audit on /vms: Proxmox hides every guest a token cannot audit.';
+        $perm = self::permissions($server);
+        $checks = $perm['ok'] ? self::featureChecks($perm['acl']) : null;
+        $missing = $checks !== null ? self::missingHints($checks, (string) ($server['token_id'] ?? 'the token')) : [];
+        if (!$list) {
+            if ($perm['ok'] && !self::seesGuests($perm['acl'])) {
+                $warning = "No guests are visible because the API token {$server['token_id']} lacks VM.Audit on /vms (and on every pool and guest); Proxmox hides guests from it instead of refusing. " . self::grantHint($server, 'VM.Audit', '/vms');
+            } elseif (!$perm['ok']) {
+                $warning = 'No guests are visible and the token\'s permissions could not be checked (' . $perm['error'] . '); an empty cluster and a token without VM.Audit on /vms look the same.';
+            }
         }
         return [
             'ok' => true,
@@ -336,7 +405,7 @@ final class Client
             'guests' => count($guests),
             'nodes' => $nodes['ok'] && is_array($nodes['data']) ? count($nodes['data']) : null,
             'warning' => $warning,
-            'permissions' => $perm['ok'] ? $perm['checks'] : null,
+            'permissions' => $checks,
             'permissions_error' => $perm['ok'] ? null : $perm['error'],
             'missing' => $missing,
         ];

@@ -408,8 +408,8 @@ final class TenantMover
     /** Moves branding_d_<domain>_* from whichever tenant holds them into $to as its own branding_*. */
     private function adoptBranding(string $domain, array $to): void
     {
-        $like = 'branding\\_d\\_' . str_replace(['\\', '_', '%'], ['\\\\', '\\_', '\\%'], $domain) . '\\_%';
-        $rows = Database::all('SELECT tenant_id, `key`, value FROM tenant_settings WHERE `key` LIKE ? AND tenant_id <> ?', [$like, $to['id']]);
+        $like = 'branding!_d!_' . Sql::likeLiteral($domain) . '!_%';
+        $rows = Database::all("SELECT tenant_id, `key`, value FROM tenant_settings WHERE `key` LIKE ? ESCAPE '!' AND tenant_id <> ?", [$like, $to['id']]);
         $prefix = 'branding_d_' . $domain . '_';
         $dir = base_path(Branding::UPLOAD_DIR);
         foreach ($rows as $row) {
@@ -596,7 +596,7 @@ final class TenantMover
 
         // Users.
         foreach ($sel['users'] as $u) {
-            if ((int) $u['is_super_admin'] === 1 && (int) Database::scalar('SELECT COUNT(*) FROM users WHERE is_super_admin = 1 AND id NOT IN (' . implode(',', $U) . ')') === 0) {
+            if ((int) $u['is_super_admin'] === 1 && (int) Database::scalar('SELECT COUNT(*) FROM users WHERE is_super_admin = 1 AND id NOT IN (' . implode(',', array_fill(0, count($U), '?')) . ')', $U) === 0) {
                 $conflicts[] = "'{$u['username']}' is the last super-admin; moving clears the flag, so promote another user first";
             }
             if ($u['group_id'] !== null && !in_array((int) $u['group_id'], $G, true)) {
@@ -669,8 +669,8 @@ final class TenantMover
             }
         }
         if ($V) {
-            $where = $I ? ' AND id NOT IN (' . implode(',', $I) . ')' : '';
-            foreach ($this->rows('SELECT id, ip, virt_server_id FROM ip_addresses WHERE tenant_id = ? AND virt_server_id IN (%s)' . $where, [$S], $V) as $r) {
+            $where = $I ? ' AND id NOT IN (%s)' : '';
+            foreach ($this->rows('SELECT id, ip, virt_server_id FROM ip_addresses WHERE tenant_id = ? AND virt_server_id IN (%s)' . $where, [$S], $V, ...($I ? [$I] : [])) as $r) {
                 $msg = "Virtualizor server '{$servers[(int) $r['virt_server_id']]['name']}' moves but its linked IP {$r['ip']} stays in '{$srcT['slug']}'";
                 if ($options['unlink_vps'] ?? false) {
                         $fix['unlink_ips'][] = (int) $r['id'];
@@ -689,8 +689,8 @@ final class TenantMover
             }
         }
         if ($N) {
-            $where = $SB ? ' AND subnet_id NOT IN (' . implode(',', $SB) . ')' : '';
-            foreach ($this->rows('SELECT node_id, subnet_id FROM scanner_perspectives WHERE tenant_id = ? AND node_id IN (%s)' . $where, [$S], $N) as $p) {
+            $where = $SB ? ' AND subnet_id NOT IN (%s)' : '';
+            foreach ($this->rows('SELECT node_id, subnet_id FROM scanner_perspectives WHERE tenant_id = ? AND node_id IN (%s)' . $where, [$S], $N, ...($SB ? [$SB] : [])) as $p) {
                 $fix['delete_perspectives'][] = [(int) $p['node_id'], (int) $p['subnet_id']];
             }
         }
@@ -793,14 +793,15 @@ final class TenantMover
 
         // Conflict resolutions the plan opted into.
         foreach (array_chunk($fix['drop_members'], 500) as $chunk) {
-            $this->count('deleted', 'ip_group_members', Database::run('DELETE FROM ip_group_members WHERE id IN (' . implode(',', $chunk) . ')')->changes);
+            $this->count('deleted', 'ip_group_members', Database::run('DELETE FROM ip_group_members WHERE id IN (' . implode(',', array_fill(0, count($chunk), '?')) . ')', $chunk)->changes);
         }
         foreach (array_chunk(array_unique($fix['clear_user_groups']), 500) as $chunk) {
-            $this->count('updated', 'users', Database::run('UPDATE users SET group_id = NULL WHERE id IN (' . implode(',', $chunk) . ')')->changes);
+            $this->count('updated', 'users', Database::run('UPDATE users SET group_id = NULL WHERE id IN (' . implode(',', array_fill(0, count($chunk), '?')) . ')', $chunk)->changes);
         }
         foreach (array_chunk(array_unique($fix['unlink_ips']), 500) as $chunk) {
             $this->count('updated', 'ip_addresses', Database::run(
-                'UPDATE ip_addresses SET virt_server_id = NULL, vmid = NULL, vname = NULL, vserver = NULL, virtualizor_link = NULL, virt_orphaned_at = NULL WHERE id IN (' . implode(',', $chunk) . ')'
+                'UPDATE ip_addresses SET virt_server_id = NULL, vmid = NULL, vname = NULL, vserver = NULL, virtualizor_link = NULL, virt_orphaned_at = NULL WHERE id IN (' . implode(',', array_fill(0, count($chunk), '?')) . ')',
+                $chunk
             )->changes);
         }
         $this->fixAutoScanNodes($S, $N, $D, $nodesAfter, $SB);
@@ -1033,8 +1034,8 @@ final class TenantMover
                     $target[$tagId] = (int) $existing;
                 } else {
                     $elsewhere = (int) Database::scalar(
-                        'SELECT COUNT(*) FROM ip_tags WHERE tag_id = ? AND tenant_id = ? AND ip_id NOT IN (' . implode(',', $I) . ')',
-                        [$tagId, $S]
+                        'SELECT COUNT(*) FROM ip_tags WHERE tag_id = ? AND tenant_id = ? AND ip_id NOT IN (' . implode(',', array_fill(0, count($I), '?')) . ')',
+                        [$tagId, $S, ...$I]
                     );
                     if ($elsewhere === 0) {
                         $this->count('moved', 'tags', Database::run('UPDATE tags SET tenant_id = ? WHERE id = ? AND tenant_id = ?', [$D, $tagId, $S])->changes);

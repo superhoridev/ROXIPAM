@@ -39,7 +39,8 @@
   function syncBadge(s) {
     if (!s.last_sync_status) return '<span class="badge badge-gray">Never</span>';
     const map = { ok: ['badge-green', 'OK'], partial: ['badge-amber', 'Incomplete'], failed: ['badge-red', 'Failing'] };
-    const [cls, label] = map[s.last_sync_status] || ['badge-gray', s.last_sync_status];
+    const denied = s.last_sync_status === 'failed' && ((s.last_sync_summary || {}).problem || {}).kind === 'permission';
+    const [cls, label] = denied ? ['badge-red', 'No permission'] : (map[s.last_sync_status] || ['badge-gray', esc(s.last_sync_status)]);
     return `<span class="badge ${cls}">${label}</span> <span class="mono muted" style="font-size:11px">${fmtRel(s.last_sync_at)}</span>`;
   }
   function gb(n) { return n == null ? '-' : (n >= 1024 ? (n / 1024).toFixed(1) + ' TB' : (Math.round(n * 10) / 10) + ' GB'); }
@@ -115,10 +116,12 @@
       const sum = s.last_sync_summary || {};
       const nodes = (sum.nodes || []).map(n => `<span class="pve-node ${n.status === 'online' ? 'up' : 'down'}" title="${esc(n.status)}${n.cpu != null ? ', CPU ' + n.cpu + '%' : ''}${n.maxmem_mb ? ', RAM ' + ram(n.mem_mb) + ' / ' + ram(n.maxmem_mb) : ''}">${esc(n.node)}</span>`).join('');
       const tls = s.verify_tls ? '' : '<span class="pill-tag" style="color:var(--amber);border-color:rgba(255,138,85,0.35)" title="TLS certificate is not verified for this server">TLS unverified</span>';
-      const detail = s.last_sync_status && s.last_sync_status !== 'failed' && sum.guests != null
-        ? `<div class="virt-sub">${sum.qemu || 0} VMs, ${sum.lxc || 0} CTs, ${sum.ipv4 || 0} IPv4, ${sum.ipv6 || 0} IPv6${sum.kept ? ', ' + sum.kept + ' link(s) kept (addresses not fully read)' : ''}</div>` : '';
+      const st = s.stored || {};
+      const detail = s.guest_count != null
+        ? `<div class="virt-sub">${+st.qemu || 0} VMs, ${+st.lxc || 0} CTs, ${+st.ipv4 || 0} IPv4, ${+st.ipv6 || 0} IPv6${sum.kept ? ', ' + (+sum.kept) + ' link(s) kept (addresses not fully read)' : ''}</div>` : '';
       const warn = (sum.warnings || []).length ? `<div class="pve-warn" title="${esc(sum.warnings.join('\n'))}"><i class="fa-solid fa-triangle-exclamation"></i> ${esc(sum.warnings[0])}</div>` : '';
       const err = s.credential_problem || s.last_sync_error || sum.guard || '';
+      const fix = !s.credential_problem && sum.problem && sum.problem.fix ? `<div class="virt-sub pve-fix">${esc(sum.problem.fix)}</div>` : '';
       const since = s.failing_since ? `<div class="virt-sub">failing since ${fmtRel(s.failing_since)}</div>` : '';
       const ctl = `<div class="gd-ctl"><span class="${s.power_enabled ? 'on' : ''}" title="Power controls ${s.power_enabled ? 'on' : 'off'} (server settings)"><i class="fa-solid fa-power-off"></i> power ${s.power_enabled ? 'on' : 'off'}</span><span class="${s.console_enabled ? 'on' : ''}" title="Console ${s.console_enabled ? 'on' : 'off'} (server settings)"><i class="fa-solid fa-terminal"></i> console ${s.console_enabled ? 'on' : 'off'}</span></div>`;
       html += `<tr>
@@ -127,7 +130,7 @@
         <td class="mono">${s.guest_count == null ? '<span class="muted">-</span>' : s.guest_count}</td>
         <td><span class="badge badge-green">${s.linked_ips}</span></td>
         <td>${s.orphaned_ips ? `<a href="#" onclick="pveFilter('orphaned', ${s.id});return false"><span class="badge badge-amber">${s.orphaned_ips}</span></a>` : '<span class="muted">0</span>'}</td>
-        <td>${syncBadge(s)}${detail}${since}${err ? `<div class="virt-err">${esc(err)}</div>` : ''}${warn}</td>
+        <td>${syncBadge(s)}${detail}${since}${err ? `<div class="virt-err">${esc(err)}</div>` : ''}${fix}${warn}</td>
         <td><div class="cell-actions">
           ${canExecute ? `<button class="btn btn-sm btn-ghost" onclick="pveTest(${s.id}, this)"><i class="fa-solid fa-plug-circle-check"></i> Test</button>` : ''}
           <button class="btn btn-sm btn-ghost btn-icon" title="Show this server's guests" onclick="pveFilter('all', ${s.id})"><i class="fa-solid fa-cubes-stacked"></i></button>

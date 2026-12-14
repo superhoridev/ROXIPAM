@@ -1,6 +1,8 @@
 // Renders the pages that show hypervisor-supplied strings, in Chromium, with the hostile values
 // tests/hypervisor-security.php left in the database (guest, node, tag, pool, OS, hostname and
-// e-mail fields, error messages and warnings carrying <img onerror>, <svg onload> and <script>),
+// e-mail fields, a server name, error messages and warnings carrying <img onerror>, <svg onload> and
+// <script>; a Proxmox server whose token lacks VM.Audit and a Virtualizor server that answered an
+// empty list, so the permission message, its fix, the guard and the stored counters render too),
 // and asserts that none of it becomes markup: window.__xss stays unset, no injected element
 // exists, and the hostile text is visible as text. Run by scripts/check-hypervisor-security.sh:
 //
@@ -58,7 +60,15 @@ const openLinks = async (label, provider, kinds) => {
 };
 
 console.log('== Render check: hypervisor strings in Chromium');
-await visit('/proxmox', 'Proxmox page', ['web<img src=x onerror=', 'pve9<img src=x onerror=']);
+await visit('/proxmox', 'Proxmox page', ['web<img src=x onerror=', 'pve9<img src=x onerror=', 'perm<img src=x onerror=',
+  'lacks VM.Audit on /vms', "pveum acl modify /vms --tokens 'narrow@pve!agent' --roles PVEAuditor"]);
+const permRow = await page.evaluate(() => {
+  const tr = [...document.querySelectorAll('#servers-list tr')].find(r => r.innerText.includes('perm<img'));
+  return tr ? [...tr.cells].map(c => c.innerText.trim()) : null;
+});
+ok(permRow && /^[1-9]\d*$/.test(permRow[2]), `Proxmox page: the server without VM.Audit still shows its stored guest count (${permRow && permRow[2]})`);
+ok(permRow && /no permission/i.test(permRow[5]), `Proxmox page: its sync badge reads No permission`);
+ok(permRow && /[1-9]\d* VMs, [1-9]\d* CTs/.test(permRow[5]), `Proxmox page: and its stored VMs and CTs (${permRow && permRow[5].split('\n').slice(0, 3).join(' / ')})`);
 await openLinks('Proxmox page', 'Proxmox', ['server', 'guest']);
 for (const id of state.guest_ids) {
   await page.evaluate(gid => window.pveIps && window.pveIps(gid), id);
@@ -115,7 +125,7 @@ for (const [provider, id] of state.details || []) {
   }
   await page.evaluate(() => window.GuestPanel.close());
 }
-await visit('/virtualizor', 'Virtualizor page', ['host<img src=x onerror=']);
+await visit('/virtualizor', 'Virtualizor page', ['host<img src=x onerror=', 'Virtualizor returned an empty VPS list', 'Nothing was reconciled']);
 await openLinks('Virtualizor page', 'Virtualizor', ['server', 'guest']);
 await page.evaluate(() => document.querySelectorAll('.tab, [data-tab]').forEach(t => t.click()));
 await inspect('Virtualizor page, every tab');

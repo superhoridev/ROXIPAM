@@ -9,6 +9,7 @@ use App\Support\Auth;
 use App\Support\Database;
 use App\Support\Http;
 use App\Support\Provisioner;
+use App\Support\Sql;
 use App\Support\SystemSettings;
 use App\Support\Tenant;
 
@@ -41,8 +42,8 @@ final class PlatformController
     {
         Auth::requireSuperAdmin();
         $q = trim((string) Http::query('q', ''));
-        $where = $q === '' ? '' : 'WHERE u.username LIKE ? OR t.name LIKE ? OR t.slug LIKE ?';
-        $like = '%' . str_replace(['\\', '%', '_'], ['\\\\', '\\%', '\\_'], $q) . '%';
+        $where = $q === '' ? '' : "WHERE u.username LIKE ? ESCAPE '!' OR t.name LIKE ? ESCAPE '!' OR t.slug LIKE ? ESCAPE '!'";
+        $like = Sql::contains($q);
         Http::json([
             'users' => Tenant::system(static fn () => Database::all(
                 "SELECT u.id, u.username, u.role, u.is_super_admin, u.last_login_at, u.tenant_id, t.slug AS tenant_slug, t.name AS tenant_name

@@ -6,6 +6,7 @@ require dirname(__DIR__) . '/bootstrap.php';
 
 use App\Support\Auth;
 use App\Support\Csrf;
+use App\Support\Http;
 use App\Support\Setup;
 use Bramus\Router\Router;
 
@@ -83,4 +84,34 @@ if (PHP_SAPI === 'cli-server') {
 
 require base_path('src/routes.php');
 
-$router->run();
+try {
+    $router->run();
+} catch (PDOException $e) {
+    // MariaDB refused a bound value as data: SQLSTATE class 22 (not a number, too long, bad date or
+    // encoding) or a strict-mode truncation. The value was a parameter, so this is bad input.
+    $state = (string) ($e->errorInfo[0] ?? $e->getCode());
+    $code = (int) ($e->errorInfo[1] ?? 0);
+    if ($code === 1062) {
+        error_log('Rejected input: ' . $e->getMessage());
+        Http::error('An entry with that value already exists', 409);
+    }
+    if (!str_starts_with($state, '22') && !in_array($code, [1265, 1292, 1366, 1406], true)) {
+        throw $e;
+    }
+    error_log('Rejected input: ' . $e->getMessage());
+    Http::error('A value in the request is not valid for its field (wrong type, too long or malformed)', 400);
+} catch (ValueError $e) {
+    // password_hash() refuses a NUL byte.
+    if (!str_contains($e->getMessage(), 'null character') && !str_contains($e->getMessage(), 'null byte')) {
+        throw $e;
+    }
+    error_log('Rejected input: ' . $e->getMessage());
+    Http::error('A value in the request contains a NUL byte', 400);
+} catch (TypeError $e) {
+    // A list or object sent where the code expects text or a number.
+    if (!str_contains($e->getMessage(), ', array given')) {
+        throw $e;
+    }
+    error_log('Rejected input: ' . $e->getMessage());
+    Http::error('A value in the request has the wrong type (a list or object where text or a number is expected)', 400);
+}

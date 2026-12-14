@@ -5,13 +5,14 @@ namespace App\Controllers;
 use App\Scanner\FanOut;
 use App\Scanner\Nodes;
 use App\Scanner\Scanner;
-use App\Support\Audit;
 use App\Support\Acl;
+use App\Support\Audit;
 use App\Support\Auth;
 use App\Support\Database;
 use App\Support\Http;
 use App\Support\IpUtils;
 use App\Support\Scoped;
+use App\Support\Sql;
 
 final class ScanController
 {
@@ -79,7 +80,7 @@ final class ScanController
     public function index(): void
     {
         Acl::require('scans', 'read');
-        $limit = (int) Http::query('limit', 20);
+        $limit = Sql::limit(Http::query('limit'), 20, 1000);
         Http::json(Database::all('SELECT * FROM scan_jobs WHERE tenant_id = @tenant ORDER BY id DESC LIMIT ?', [$limit]));
     }
 

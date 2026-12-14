@@ -8,14 +8,15 @@ use App\Support\Http;
 use App\Support\Notifications;
 use App\Support\Scope;
 use App\Support\Scoped;
+use App\Support\Sql;
 
 final class NotificationController
 {
     public function index(): void
     {
         self::guard();
-        $page = max(1, (int) Http::query('page', 1));
-        $limit = min(200, max(1, (int) Http::query('limit', 30)));
+        $page = Sql::page(Http::query('page'));
+        $limit = Sql::limit(Http::query('limit'), 30, 200);
         $filters = [
             'unread' => Http::query('unread') === 'true',
             'dismissed' => Http::query('dismissed') === 'true',

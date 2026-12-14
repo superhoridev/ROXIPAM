@@ -340,8 +340,10 @@ final class Sync
         $stale = array_values(array_filter($rows, static fn ($r) => !isset($claims[$r['ip']])));
 
         if (!$vpsList) {
-            if ($stale) {
-                $stat['guard'] = 'the server reported no VPS at all; reconciliation skipped as a safety guard';
+            $stored = self::storedVps($sid);
+            if ($stale || $stored > 0) {
+                $stat['guard'] = "Virtualizor returned an empty VPS list (HTTP 200, no error). Nothing was reconciled: {$stored} stored VPS and "
+                    . count($stale) . ' linked IP(s) are kept, because a sync never removes everything on one empty read. If the panel does have VPS, check that the API key belongs to an admin who can list them.';
             }
             return [];
         }
@@ -389,6 +391,11 @@ final class Sync
         return $changed;
     }
 
+    private static function storedVps(int $sid): int
+    {
+        return (int) Database::scalar('SELECT COUNT(*) FROM virtualizor_vps WHERE tenant_id = @tenant AND server_id = ? AND removed_at IS NULL', [$sid], 0);
+    }
+
     private static function recordServerState(array $srv, array $stat): void
     {
         $row = Database::get('SELECT failing_since FROM virtualizor_servers WHERE id = ? AND tenant_id = @tenant', [$srv['id']]);
@@ -400,13 +407,13 @@ final class Sync
         $summary = array_intersect_key($stat, array_flip(['pages', 'vps', 'ipv4', 'ipv6', 'added', 'linked', 'relinked', 'updated', 'skipped', 'reserved', 'conflicts', 'orphaned', 'freed', 'left', 'vps_removed', 'guard', 'power', 'power_error', 'power_unknown']));
         Database::run(
             'UPDATE virtualizor_servers SET last_sync_at = UTC_TIMESTAMP(), last_sync_status = ?, last_sync_error = ?, last_sync_summary = ?,
-                vps_count = IF(? = \'failed\', vps_count, ?),
+                vps_count = ?,
                 last_success_at = IF(? = \'ok\', UTC_TIMESTAMP(), last_success_at),
                 failing_since = IF(?, COALESCE(failing_since, UTC_TIMESTAMP()), NULL)
              WHERE id = ? AND tenant_id = @tenant',
             [
                 $stat['status'], $stat['error'] === null ? null : mb_substr((string) $stat['error'], 0, 255), json_encode($summary),
-                $stat['status'], $stat['vps'], $stat['status'], $failing ? 1 : 0, $srv['id'],
+                self::storedVps((int) $srv['id']), $stat['status'], $failing ? 1 : 0, $srv['id'],
             ]
         );
         if ($failing && !$wasFailing) {

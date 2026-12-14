@@ -7,6 +7,7 @@ use App\Support\Auth;
 use App\Support\Database;
 use App\Support\Http;
 use App\Support\Scope;
+use App\Support\Sql;
 
 final class SearchController
 {
@@ -17,7 +18,7 @@ final class SearchController
         if ($query === '') {
             Http::json(['subnets' => [], 'ips' => []]);
         }
-        $s = "%{$query}%";
+        $s = Sql::contains($query);
 
         if (Scope::isClient()) {
             if (!Auth::groupId()) {
@@ -25,10 +26,11 @@ final class SearchController
             }
             $client = Scope::clientIps('ia');
             $ips = Database::all(
-                'SELECT ia.id, ia.ip, ia.hostname, ia.status, ia.os, ia.open_ports, ia.vname, ia.vmid, ia.vserver
+                "SELECT ia.id, ia.ip, ia.hostname, ia.status, ia.os, ia.open_ports, ia.vname, ia.vmid, ia.vserver
                  FROM ip_addresses ia
-                 WHERE ia.tenant_id = @tenant AND (ia.ip LIKE ? OR ia.hostname LIKE ? OR ia.os LIKE ? OR ia.open_ports LIKE ?
-                    OR ia.vname LIKE ? OR ia.vmid LIKE ? OR ia.vserver LIKE ?)' . $client['sql'] . '
+                 WHERE ia.tenant_id = @tenant AND (ia.ip LIKE ? ESCAPE '!' OR ia.hostname LIKE ? ESCAPE '!' OR ia.os LIKE ? ESCAPE '!'
+                    OR ia.open_ports LIKE ? ESCAPE '!' OR ia.vname LIKE ? ESCAPE '!' OR ia.vmid LIKE ? ESCAPE '!'
+                    OR ia.vserver LIKE ? ESCAPE '!')" . $client['sql'] . '
                  LIMIT 15',
                 [$s, $s, $s, $s, $s, $s, $s, ...$client['params']]
             );
@@ -39,15 +41,15 @@ final class SearchController
         $subnets = [];
         if (Acl::can('ips', 'read')) {
             $ips = Database::all(
-                'SELECT id, ip, hostname, status, os, open_ports, vname, vmid, vserver FROM ip_addresses
-                 WHERE tenant_id = @tenant AND (ip LIKE ? OR hostname LIKE ? OR os LIKE ? OR open_ports LIKE ?
-                    OR vname LIKE ? OR vmid LIKE ? OR vserver LIKE ?) LIMIT 15',
+                "SELECT id, ip, hostname, status, os, open_ports, vname, vmid, vserver FROM ip_addresses
+                 WHERE tenant_id = @tenant AND (ip LIKE ? ESCAPE '!' OR hostname LIKE ? ESCAPE '!' OR os LIKE ? ESCAPE '!'
+                    OR open_ports LIKE ? ESCAPE '!' OR vname LIKE ? ESCAPE '!' OR vmid LIKE ? ESCAPE '!' OR vserver LIKE ? ESCAPE '!') LIMIT 15",
                 [$s, $s, $s, $s, $s, $s, $s]
             );
         }
         if (Acl::can('subnets', 'read')) {
             $subnets = Database::all(
-                'SELECT id, name, cidr, description FROM subnets WHERE tenant_id = @tenant AND (name LIKE ? OR cidr LIKE ?) LIMIT 5',
+                "SELECT id, name, cidr, description FROM subnets WHERE tenant_id = @tenant AND (name LIKE ? ESCAPE '!' OR cidr LIKE ? ESCAPE '!') LIMIT 5",
                 [$s, $s]
             );
         }

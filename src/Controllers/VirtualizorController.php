@@ -68,7 +68,7 @@ final class VirtualizorController
         Http::json(['lastSync' => Settings::get('virtualizor_last_sync')]);
     }
 
-    private static function serverOut(array $row, array $counts): array
+    private static function serverOut(array $row, array $counts, array $stored): array
     {
         $problem = Servers::credentialProblem($row);
         $id = (int) $row['id'];
@@ -82,7 +82,7 @@ final class VirtualizorController
             'panel_url'         => GuestFeatures::outLink((string) $row['host'], Client::PORT, Client::baseUrl((string) $row['host'])),
             'linked_ips'        => (int) ($counts[$id]['linked'] ?? 0),
             'orphaned_ips'      => (int) ($counts[$id]['orphaned'] ?? 0),
-            'vps_count'         => $row['vps_count'] === null ? null : (int) $row['vps_count'],
+            'vps_count'         => !isset($stored[$id]) && $row['last_sync_status'] === null ? null : (int) ($stored[$id] ?? 0),
             'last_sync_at'      => $row['last_sync_at'],
             'last_sync_status'  => $row['last_sync_status'],
             'last_sync_error'   => $row['last_sync_error'],
@@ -105,7 +105,15 @@ final class VirtualizorController
         ) as $r) {
             $counts[(int) $r['sid']] = $r;
         }
-        $servers = array_map(static fn ($r) => self::serverOut($r, $counts), Servers::rows());
+        $stored = [];
+        foreach (Database::all(
+            "SELECT v.server_id AS sid, COUNT(*) AS total FROM virtualizor_vps v
+             JOIN virtualizor_servers s ON s.id = v.server_id AND s.tenant_id = v.tenant_id AND s.provider = 'virtualizor'
+             WHERE v.tenant_id = @tenant AND v.removed_at IS NULL GROUP BY v.server_id"
+        ) as $r) {
+            $stored[(int) $r['sid']] = (int) $r['total'];
+        }
+        $servers = array_map(static fn ($r) => self::serverOut($r, $counts, $stored), Servers::rows());
         $problem = Servers::manageProblem();
         Http::json([
             'servers'  => $servers,

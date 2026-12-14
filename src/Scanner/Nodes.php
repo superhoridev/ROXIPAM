@@ -3,6 +3,7 @@
 namespace App\Scanner;
 
 use App\Support\Database;
+use App\Support\Sql;
 use App\Support\Tenant;
 use RuntimeException;
 
@@ -81,6 +82,7 @@ final class Nodes
      */
     public static function assignmentsOf(int $jobId, string $columns = 'a.*'): array
     {
+        $columns = Sql::columns($columns);
         $rows = Database::all("SELECT {$columns}, a.node_id AS node_id FROM scan_assignments a WHERE a.tenant_id = @tenant AND a.job_id = ? ORDER BY a.id", [$jobId]);
         $nodes = self::byIds(array_column($rows, 'node_id'));
         foreach ($rows as &$r) {
