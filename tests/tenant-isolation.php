@@ -270,6 +270,15 @@ $seed = static function (int $tid, string $mark, string $side) use ($ins, $q): a
 
     $t['virt'] = $ins('virtualizor_servers', ['tenant_id' => $tid, 'source' => 'ui', 'name' => "virt-{$low}", 'host' => "virt-{$side}.invalid", 'last_sync_status' => 'ok']);
     $t['vps'] = $ins('virtualizor_vps', ['tenant_id' => $tid, 'server_id' => $t['virt'], 'vpsid' => '101', 'vps_name' => 'v101', 'hostname' => "vps-{$low}", 'state' => 'running', 'ipv4' => '["10.20.30.4"]']);
+    $t['pve'] = $ins('virtualizor_servers', [
+        'tenant_id' => $tid, 'source' => 'ui', 'provider' => 'proxmox', 'name' => "pve-{$low}", 'host' => "pve-{$side}.invalid",
+        'token_name' => 'roxipam@pve!sync', 'verify_tls' => 0, 'last_sync_status' => 'ok',
+    ]);
+    $t['guest'] = $ins('virtualizor_vps', [
+        'tenant_id' => $tid, 'server_id' => $t['pve'], 'vpsid' => '300', 'vps_name' => "guest-{$low}", 'hostname' => "guest-{$low}", 'state' => 'running',
+        'virt' => 'qemu', 'node' => 'pve1', 'ip_source' => 'agent', 'ipv4' => '["10.20.30.6"]',
+    ]);
+    $q("UPDATE ip_addresses SET vmid = '300', vname = ?, vserver = ?, virt_server_id = ?, virt_orphaned_at = UTC_TIMESTAMP() WHERE id = ?", ["guest-{$low}", "pve-{$low}", $t['pve'], $t['ips'][6]]);
 
     $t['domain_name'] = "{$t['side']}-only.example.test";
     $t['domain'] = $ins('domains', ['tenant_id' => $tid, 'domain' => $t['domain_name'], 'is_primary' => 0]);
@@ -464,7 +473,7 @@ $step('Positive controls: each tenant sees its own rows, never the other\'s');
 $positive = ['/api/subnets', '/api/ips/all?limit=200', '/api/groups', '/api/tags', '/api/users', '/api/scanners', '/api/exposure/findings',
     '/api/exposure/policy', '/api/audit', '/api/history/recent', '/api/notifications', '/api/ping/targets', '/api/ports',
     '/api/virtualizor/servers', '/api/search?q=host1', '/api/acl', '/api/apikeys', '/api/domains', '/api/history/export/all?format=csv',
-    '/api/dashboard', '/api/scans', '/api/virtualizor/vps', '/api/exposure/coverage'];
+    '/api/dashboard', '/api/scans', '/api/virtualizor/vps', '/api/exposure/coverage', '/api/proxmox/servers', '/api/proxmox/guests'];
 $needles = ['/api/tags' => ['tag-only-a', 'tag-only-b'], '/api/domains' => [$A['domain_name'], $B['domain_name']]];
 foreach ($positive as $path) {
     [$needleA, $needleB] = $needles[$path] ?? [MARK_A, MARK_B];
@@ -744,6 +753,21 @@ $cases = [
     'PUT /api/virtualizor/servers/(\d+)' => [['PUT', "/api/virtualizor/servers/{$b['virt']}", ['name' => 'hijack', 'host' => 'hijack.invalid'], 'deny']],
     'DELETE /api/virtualizor/servers/(\d+)' => [['DELETE', "/api/virtualizor/servers/{$b['virt']}", null, 'deny']],
 
+    'GET /api/proxmox/servers' => [['GET', '/api/proxmox/servers', null, 'any']],
+    'POST /api/proxmox/servers/test' => [['POST', '/api/proxmox/servers/test', ['id' => $b['pve'], 'name' => 'probe', 'host' => 'pve-b.invalid', 'token_id' => 'roxipam@pve!sync'], 'denyBody']],
+    'POST /api/proxmox/servers' => [['POST', '/api/proxmox/servers', ['name' => 'pve-shared', 'host' => 'pve-shared.invalid', 'token_id' => 'roxipam@pve!sync', 'secret' => '11111111-2222-4333-8444-555555555555'], 'any']],
+    'PUT /api/proxmox/servers/(\d+)' => [['PUT', "/api/proxmox/servers/{$b['pve']}", ['name' => 'hijack', 'host' => 'hijack.invalid', 'token_id' => 'roxipam@pve!sync'], 'deny']],
+    'DELETE /api/proxmox/servers/(\d+)' => [['DELETE', "/api/proxmox/servers/{$b['pve']}", null, 'deny']],
+    'POST /api/proxmox/test/(\d+)' => [['POST', "/api/proxmox/test/{$b['pve']}", null, 'deny']],
+    'POST /api/proxmox/sync' => [['POST', '/api/proxmox/sync', null, 'upstream']],
+    'PUT /api/proxmox/settings' => [['PUT', '/api/proxmox/settings', ['interval' => '0', 'stale_policy' => 'orphan'], 'any']],
+    'GET /api/proxmox/guests' => [['GET', '/api/proxmox/guests', null, 'any'], ['GET', "/api/proxmox/guests?server={$b['pve']}", null, 'deny']],
+    'PUT /api/proxmox/guests/(\d+)/ips' => [['PUT', "/api/proxmox/guests/{$b['guest']}/ips", ['ips' => ['10.20.30.5']], 'deny']],
+    'POST /api/proxmox/guests/(\d+)/power' => [['POST', "/api/proxmox/guests/{$b['guest']}/power", ['action' => 'stop'], 'deny']],
+    'POST /api/proxmox/guests/(\d+)/console' => [['POST', "/api/proxmox/guests/{$b['guest']}/console", null, 'deny']],
+    'GET /api/proxmox/ips/(\d+)' => [['GET', "/api/proxmox/ips/{$b['ips'][6]}", null, 'deny']],
+    'POST /api/proxmox/orphans/(\d+)' => [['POST', "/api/proxmox/orphans/{$b['ips'][6]}", ['action' => 'free'], 'deny']],
+
     'GET /admin' => [['GET', '/admin', null, 'any']],
     'GET /admin/login' => [['GET', '/admin/login', null, 'any']],
     'GET /admin/branding' => [['GET', '/admin/branding', null, 'any']],
@@ -759,7 +783,7 @@ $cases = [
     'GET /setup' => [['GET', '/setup', null, 'any']],
     'POST /setup' => [['POST', '/setup', ['__form' => ['username' => 'intruder', 'password' => 'long-enough-1', 'password_confirm' => 'long-enough-1']], 'any']],
 ];
-foreach (['/login', '/', '/subnets', '/scan', '/groups', '/history', '/alerts', '/settings', '/users', '/permissions', '/tags', '/audit', '/virtualizor', '/branding', '/scanners', '/exposure', '/tenants', '/domains', '/super-admins', '/system', '/security', '/help'] as $page) {
+foreach (['/login', '/', '/subnets', '/scan', '/groups', '/history', '/alerts', '/settings', '/users', '/permissions', '/tags', '/audit', '/virtualizor', '/proxmox', '/branding', '/scanners', '/exposure', '/tenants', '/domains', '/super-admins', '/system', '/security', '/help'] as $page) {
     $cases["GET {$page}"] = [['GET', $page, null, 'any']];
 }
 $cases['GET /subnets/detail'] = [['GET', "/subnets/detail?id={$b['subnet']}", null, 'any']];
@@ -1359,6 +1383,40 @@ $ok($before === $checksum($tidB), "the A sync left tenant B (which also holds 10
 proc_terminate($stub);
 @unlink($vpsFile);
 @unlink($serverLog . '.stub');
+
+// ---------------------------------------------------------------------------------------------
+$step('Proxmox: a sync against the fake API links only tenant A\'s IPs');
+$pveState = sys_get_temp_dir() . '/roxipam-isolation-pve-' . getmypid() . '.json';
+$pvePort = random_int(41000, 49000);
+file_put_contents($pveState, json_encode([
+    'tokens' => ['roxipam@pve!sync' => ['secret' => '11111111-2222-4333-8444-555555555555', 'privs' => ['VM.Audit', 'Sys.Audit', 'VM.GuestAgent.Audit', 'VM.PowerMgmt', 'VM.Console']]],
+    'nodes' => [['node' => 'pve1', 'status' => 'online']],
+    'guests' => [['vmid' => 300, 'type' => 'lxc', 'node' => 'pve1', 'name' => 'ct-a', 'status' => 'running', 'config' => ['hostname' => 'ct-a', 'net0' => 'name=eth0,bridge=vmbr0,ip=10.20.30.3/24']]],
+    'faults' => [],
+]));
+$pve = proc_open(
+    [PHP_BINARY, 'tests/fake-proxmox.php', "--listen=127.0.0.1:{$pvePort}", "--state={$pveState}"],
+    [0 => ['file', '/dev/null', 'r'], 1 => ['file', $serverLog . '.pve', 'a'], 2 => ['file', $serverLog . '.pve', 'a']],
+    $pvePipes,
+    $root
+);
+for ($i = 0; $i < 50 && !@fsockopen('127.0.0.1', $pvePort); $i++) {
+    usleep(100_000);
+}
+$before = $checksum($tidB);
+$r = $http('POST', '/api/proxmox/servers', ['name' => 'pve-fake', 'host' => "127.0.0.1:{$pvePort}", 'token_id' => 'roxipam@pve!sync', 'secret' => '11111111-2222-4333-8444-555555555555', 'verify_tls' => false], $identities['admin/session']);
+$ok($r['status'] === 201, "A adds a Proxmox server pointing at the fake API ({$r['status']} " . substr($r['body'], 0, 200) . ')');
+$r = $http('POST', '/api/proxmox/sync', null, $identities['admin/session'], 60);
+$pveResult = array_values(array_filter(json_decode($r['body'], true)['servers'] ?? [], static fn ($x) => ($x['name'] ?? '') === 'pve-fake'))[0] ?? [];
+$ok(in_array($r['status'], [200, 502], true) && ($pveResult['status'] ?? '') === 'ok', "A Proxmox sync of the fake server is ok ({$r['status']} " . json_encode($pveResult) . ')');
+$linkedA = $q("SELECT vmid FROM ip_addresses WHERE tenant_id = ? AND ip = '10.20.30.3'", [$tidA])->fetchColumn();
+$ok((string) $linkedA === '300', "the sync linked A's 10.20.30.3 to guest 300 (vmid " . var_export($linkedA, true) . ')');
+$ok($before === $checksum($tidB), "the A sync left tenant B (which also holds 10.20.30.3) unchanged: " . $diff($before, $checksum($tidB)));
+$r = $http('GET', '/api/proxmox/guests', null, $bAdmin);
+$ok($r['status'] === 200 && !str_contains($r['body'], 'ct-a') && !str_contains($r['body'], 'pve-fake'), "B's guest list shows none of A's guests");
+proc_terminate($pve);
+@unlink($pveState);
+@unlink($serverLog . '.pve');
 
 // ---------------------------------------------------------------------------------------------
 $step('Phase 4: platform admin API (tenants, domains, super-admins, system settings, moves)');

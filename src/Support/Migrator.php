@@ -15,10 +15,26 @@ use RuntimeException;
  */
 final class Migrator
 {
-    public const VERSION = 4;
+    public const VERSION = 5;
 
     /** Tables added by schema version 4 (sign-in factors), dropped by --down 3. */
     public const V4_TABLES = ['webauthn_credentials', 'user_recovery_codes', 'user_totp', 'auth_throttle'];
+
+    /**
+     * Columns added by schema version 5 (Proxmox VE servers live in virtualizor_servers with
+     * provider = 'proxmox', their guests in virtualizor_vps), dropped by --down 4.
+     */
+    public const V5_COLUMNS = [
+        ['virtualizor_servers', 'provider', "VARCHAR(16) NOT NULL DEFAULT 'virtualizor'"],
+        ['virtualizor_servers', 'api_port', 'INT NULL'],
+        ['virtualizor_servers', 'token_name', 'VARCHAR(191) NULL'],
+        ['virtualizor_servers', 'verify_tls', 'TINYINT(1) NULL'],
+        ['virtualizor_vps', 'node', 'VARCHAR(64) NULL'],
+        ['virtualizor_vps', 'tags', 'VARCHAR(255) NULL'],
+        ['virtualizor_vps', 'pool', 'VARCHAR(64) NULL'],
+        ['virtualizor_vps', 'ip_source', 'VARCHAR(16) NULL'],
+        ['virtualizor_vps', 'ip_override', 'TEXT NULL'],
+    ];
 
     private const COLUMNS = [
         ['scan_jobs', 'scan_params', 'TEXT NULL'],
@@ -103,7 +119,7 @@ final class Migrator
         }
         $say("  schema OK ({$applied} statements applied)");
 
-        foreach (self::COLUMNS as [$table, $column, $definition]) {
+        foreach ([...self::COLUMNS, ...self::V5_COLUMNS] as [$table, $column, $definition]) {
             if (!self::columnExists($table, $column)) {
                 Database::exec("ALTER TABLE {$table} ADD COLUMN {$column} {$definition}");
                 $say("  added column {$table}.{$column}");
@@ -171,7 +187,8 @@ final class Migrator
     }
 
     /**
-     * Reverses the schema to $target: 4 -> 3 drops the sign-in factor tables (TOTP, recovery codes,
+     * Reverses the schema to $target: 5 -> 4 deletes every Proxmox VE server (its guests, and the
+     * links of its IPs) and drops the provider columns, 4 -> 3 drops the sign-in factor tables (TOTP, recovery codes,
      * passkeys and the sign-in throttle), 3 -> 2 drops shared scanner nodes (every shared node is
      * unshared first, which fails other tenants' queued work on it), 2 -> 1 drops tenancy. The code
      * on disk must be put back to a release of that version right after, or the next request
@@ -179,14 +196,17 @@ final class Migrator
      */
     public static function down(callable $say, int $target): void
     {
-        if (!in_array($target, [1, 2, 3], true)) {
-            throw new RuntimeException("Only --down 3, --down 2 or --down 1 is supported (schema version {$target} requested)");
+        if (!in_array($target, [1, 2, 3, 4], true)) {
+            throw new RuntimeException("Only --down 4, --down 3, --down 2 or --down 1 is supported (schema version {$target} requested)");
         }
         Tenant::system(static function () use ($say, $target): void {
             if ($target === 1 && Database::tableExists('tenants')) {
                 TenancyMigration::assertReversible($say);
             }
-            $v4 = array_values(array_filter(self::V4_TABLES, static fn (string $t): bool => Database::tableExists($t)));
+            if (self::columnExists('virtualizor_servers', 'provider')) {
+                self::downV5($say);
+            }
+            $v4 = array_values(array_filter(self::V4_TABLES, static fn (string $t): bool => $target <= 3 && Database::tableExists($t)));
             if ($v4) {
                 $say('→ Reversing schema version 4 (sign-in factors)...');
                 foreach ($v4 as $table) {
@@ -217,6 +237,40 @@ final class Migrator
             }
             $say("Check out a release of schema version {$target} now.");
         });
+    }
+
+    /**
+     * 5 -> 4: Proxmox servers go first (their IPs are unlinked, guests and rows deleted), then the
+     * v5 columns, so no Proxmox row is ever left behind looking like a Virtualizor one.
+     */
+    private static function downV5(callable $say): void
+    {
+        $say('→ Reversing schema version 5 (Proxmox VE)...');
+        Tenant::system(static fn () => Database::transaction(static function () use ($say): void {
+            $ids = array_map('intval', array_column(Database::all("SELECT id FROM virtualizor_servers WHERE provider <> 'virtualizor'"), 'id'));
+            if ($ids) {
+                $in = implode(',', $ids);
+                $ips = Database::run(
+                    "UPDATE ip_addresses SET vmid = NULL, vname = NULL, vserver = NULL, virtualizor_link = NULL, virt_server_id = NULL, virt_orphaned_at = NULL
+                     WHERE virt_server_id IN ({$in})"
+                )->changes;
+                $guests = Database::run("DELETE FROM virtualizor_vps WHERE server_id IN ({$in})")->changes;
+                Database::run("DELETE FROM virtualizor_servers WHERE id IN ({$in})");
+                $say('  deleted ' . count($ids) . " Proxmox server(s), {$guests} guest record(s), unlinked {$ips} IP(s)");
+            }
+            $settings = Database::run("DELETE FROM tenant_settings WHERE `key` LIKE 'proxmox\\_%'")->changes;
+            if ($settings) {
+                $say("  deleted {$settings} Proxmox tenant setting(s)");
+            }
+        }));
+        foreach (array_reverse(self::V5_COLUMNS) as [$table, $column]) {
+            if (self::columnExists($table, $column)) {
+                Database::exec("ALTER TABLE {$table} DROP COLUMN {$column}");
+                $say("  dropped column {$table}.{$column}");
+            }
+        }
+        self::stamp(4);
+        $say('✓ Schema is at version 4.');
     }
 
     /** The version recorded by the last complete run; 0 when none was recorded. */

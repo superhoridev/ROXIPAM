@@ -68,7 +68,7 @@ Used by **Scanners > Deploy**. See [Scanner nodes](../guides/scanner-nodes.md).
 
 | Name | Default | What it does | Read by | Restart needed |
 |---|---|---|---|---|
-| `DEPLOY_SECRET_KEY` | empty | 32 random bytes, base64. Encrypts SSH credentials you choose to "Remember for redeploys" and the API credentials of Virtualizor servers added in the UI. Empty (or not exactly 32 bytes) means those features are off. Generate one with `php -r 'echo base64_encode(random_bytes(32)), PHP_EOL;'`. Back it up separately from database dumps: losing it makes stored credentials unreadable. Needs the PHP `sodium` extension. | web, deploy runner, worker | web: next request; worker restart |
+| `DEPLOY_SECRET_KEY` | empty | 32 random bytes, base64. Encrypts SSH credentials you choose to "Remember for redeploys", the API credentials of Virtualizor servers added in the UI and the API tokens of Proxmox VE servers. Empty (or not exactly 32 bytes) means those features are off. Generate one with `php -r 'echo base64_encode(random_bytes(32)), PHP_EOL;'`. Back it up separately from database dumps: losing it makes stored credentials unreadable. Needs the PHP `sodium` extension. | web, deploy runner, worker | web: next request; worker restart |
 | `PHP_CLI_PATH` | auto | PHP command-line binary used to start `bin/deploy.php` from the web app. When empty: the running PHP if it is the CLI, else `php` next to it, `/usr/bin/php`, `/usr/local/bin/php`. | web | next request |
 | `TAILSCALE_PATH` | auto | `tailscale` binary for tailnet address detection and Tailscale SSH deploys. When empty it is searched in `PATH`, `/usr/bin`, `/usr/local/bin`, `/usr/sbin`. | web, deploy runner | next request |
 | `DEPLOY_HEARTBEAT_TIMEOUT` | `120` (minimum 30) | Seconds a deploy waits for the newly installed agent's first heartbeat. | deploy runner | next deploy |
@@ -89,6 +89,16 @@ See [Virtualizor guide](../guides/virtualizor.md). Servers can be defined here (
 | `VIRTUALIZOR_VPS_ACT` | `managevps` | Virtualizor action name used in "manage VPS" links. Lowercase letters and `_` only; anything else falls back to the default. | web | next request |
 | `VIRTUALIZOR_PAGE_SIZE` | `50` (clamped 5 to 500) | VPS per Admin API page during sync. | web, worker | as above |
 | `VIRTUALIZOR_MAX_PAGES` | `100` (clamped 1 to 1000) | Page cap per server per sync. Hitting it marks that server's sync incomplete so stale links are not reconciled. | web, worker | as above |
+
+## Proxmox VE
+
+See [Proxmox VE guide](../guides/proxmox.md). Servers are added in the UI only (needs `DEPLOY_SECRET_KEY`); these settings tune every server.
+
+| Name | Default | What it does | Read by | Restart needed |
+|---|---|---|---|---|
+| `PROXMOX_TIMEOUT` | `15` (clamped 2 to 120) | Seconds each Proxmox API call may take (connecting at most 10 of them). A read that times out, fails to connect, comes back cut off or answers 5xx is retried once. | web, worker | web next request; worker restart |
+| `PROXMOX_MAX_GUESTS` | `2000` (clamped 1 to 20000) | Guests read per server per sync. More guests than this marks the server's sync incomplete, so stale links are not reconciled. | web, worker | as above |
+| `PROXMOX_CA_FILE` | empty | A PEM file of CA certificates to verify Proxmox servers against when their **Verify the TLS certificate** box is on (for example your own CA). Empty uses the system CA store. | web, worker | as above |
 
 ## Domain auto-provisioning
 

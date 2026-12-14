@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace App\Virtualizor;
 
+use App\Hypervisor\Orphans;
 use App\Support\Audit;
 use App\Support\Database;
 use App\Support\IpUtils;
@@ -423,28 +424,6 @@ final class Sync
     /** Review action for an orphaned IP: `free` releases it, `unlink` keeps its status and drops the link. */
     public static function resolveOrphan(int $ipId, string $action, string $actor): array
     {
-        $row = Database::get('SELECT id, ip, status, os, vmid, vname, vserver, virt_server_id, virt_orphaned_at FROM ip_addresses WHERE id = ? AND tenant_id = @tenant', [$ipId]);
-        if (!$row) {
-            return ['ok' => false, 'error' => 'IP not found'];
-        }
-        if ($row['virt_orphaned_at'] === null) {
-            return ['ok' => false, 'error' => 'This IP is not flagged orphaned'];
-        }
-        if ($row['status'] === 'reserved') {
-            return ['ok' => false, 'error' => 'Reserved IPs are never changed by the Virtualizor integration'];
-        }
-        $newStatus = $action === 'free' ? 'free' : $row['status'];
-        $changed = Database::run(
-            "UPDATE ip_addresses SET status = ?, vmid = NULL, vname = NULL, vserver = NULL, virtualizor_link = NULL,
-                virt_server_id = NULL, virt_orphaned_at = NULL
-             WHERE id = ? AND tenant_id = @tenant AND virt_orphaned_at = ? AND status = ? AND status != 'reserved' AND vmid <=> ? AND virt_server_id <=> ?",
-            [$newStatus, $ipId, $row['virt_orphaned_at'], $row['status'], $row['vmid'], $row['virt_server_id']]
-        )->changes;
-        if ($changed !== 1) {
-            return ['ok' => false, 'error' => 'This IP changed while you were reviewing it (a sync may have relinked it); reload and check again'];
-        }
-        $what = self::describe($row['vmid'], $row['vname'], $row['vserver']);
-        Audit::logIpChange($ipId, $row['status'], $newStatus, $row['os'], $row['os'], $actor, "Virtualizor: orphan reviewed, unlinked from {$what}" . ($action === 'free' ? ' and freed' : ''));
-        return ['ok' => true, 'ip' => $row['ip'], 'status' => $newStatus, 'from' => $what];
+        return Orphans::resolve($ipId, $action, $actor, 'Virtualizor');
     }
 }

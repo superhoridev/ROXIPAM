@@ -1,6 +1,6 @@
 # Virtualizor integration
 
-Connect ROXIPAM to your [Virtualizor](https://www.virtualizor.com/) hypervisors so every VPS address is filed automatically, with its VPS name, state and usage, and admins get a one-click login into the panel. Optional: skip this page if you do not run Virtualizor.
+Connect ROXIPAM to your [Virtualizor](https://www.virtualizor.com/) hypervisors so every VPS address is filed automatically, with its VPS name, state and usage, and admins get a one-click login into the panel. Optional: skip this page if you do not run Virtualizor. Running Proxmox VE? See [Proxmox VE integration](proxmox.md); both can be used side by side.
 
 ![The Virtualizor page](../assets/virtualizor.png)
 

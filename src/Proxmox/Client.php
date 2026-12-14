@@ -1,0 +1,226 @@
+<?php
+
+declare(strict_types=1);
+
+namespace App\Proxmox;
+
+/**
+ * Proxmox VE API transport (/api2/json) with API-token authentication only:
+ * `Authorization: PVEAPIToken=<user@realm!tokenid>=<secret>`. The secret travels in that header
+ * alone; it is never part of a URL, a log line or an error, and errors are scrubbed of it anyway.
+ *
+ * Every call has a connect timeout and a total timeout (PROXMOX_TIMEOUT); a GET that fails on
+ * the network, times out, comes back cut off or not JSON, or answers 5xx is retried once.
+ * Errors are classified (auth, permission, tls, connect, timeout, http, garbage) and carry a
+ * message that says what to do; a 403 names the missing privilege and where to grant it.
+ */
+final class Client
+{
+    public const DEFAULT_PORT = 8006;
+
+    /** Role that contains each privilege ROXIPAM uses, for the 403 hint. */
+    private const ROLE_HINT = [
+        'VM.Audit'            => 'PVEAuditor',
+        'Sys.Audit'           => 'PVEAuditor',
+        'Pool.Audit'          => 'PVEAuditor',
+        'VM.PowerMgmt'        => 'PVEVMUser',
+        'VM.Console'          => 'PVEVMUser',
+        'VM.Monitor'          => 'PVEVMUser',
+        'VM.GuestAgent.Audit' => 'a custom role with VM.GuestAgent.Audit',
+    ];
+
+    public static function timeout(): int
+    {
+        return max(2, min(120, (int) env('PROXMOX_TIMEOUT', 15)));
+    }
+
+    /** Most guests read per server and sync; past it the sync is incomplete and nothing is reconciled. */
+    public static function maxGuests(): int
+    {
+        return max(1, min(20000, (int) env('PROXMOX_MAX_GUESTS', 2000)));
+    }
+
+    public static function baseUrl(string $host, ?int $port): string
+    {
+        $h = str_contains($host, ':') ? '[' . $host . ']' : $host;
+        return 'https://' . $h . ':' . ($port ?: self::DEFAULT_PORT) . '/';
+    }
+
+    /** The guest's page in the Proxmox web UI. */
+    public static function guestUrl(string $host, ?int $port, string $type, string $vmid): string
+    {
+        return self::baseUrl($host, $port) . '#v1:0:=' . rawurlencode($type . '/' . $vmid) . ':4:::::::';
+    }
+
+    /** The noVNC (QEMU) or xterm.js (LXC) console page of the Proxmox web UI. */
+    public static function consoleUrl(string $host, ?int $port, string $type, string $vmid, string $node, string $name): string
+    {
+        return self::baseUrl($host, $port) . '?' . http_build_query([
+            'console' => $type === 'lxc' ? 'lxc' : 'kvm',
+            ($type === 'lxc' ? 'xtermjs' : 'novnc') => 1,
+            'vmid' => $vmid, 'vmname' => $name, 'node' => $node, 'resize' => 'off', 'cmd' => '',
+        ], '', '&', PHP_QUERY_RFC3986);
+    }
+
+    /** `user@realm!tokenid`, as Proxmox shows it under Datacenter -> Permissions -> API Tokens. */
+    public static function validTokenId(string $id): bool
+    {
+        return (bool) preg_match('/^[A-Za-z0-9._\-]+@[A-Za-z0-9._\-]+![A-Za-z][A-Za-z0-9._\-]*$/', $id) && strlen($id) <= 191;
+    }
+
+    public static function validSecret(string $secret): bool
+    {
+        return (bool) preg_match('/^[A-Za-z0-9\-]{8,128}$/', $secret);
+    }
+
+    public static function scrub(string $text, array $server): string
+    {
+        $secret = (string) ($server['secret'] ?? '');
+        if ($secret !== '') {
+            $text = str_replace([$secret, rawurlencode($secret)], '[redacted]', $text);
+        }
+        $text = (string) preg_replace('/PVEAPIToken=\S+/i', 'PVEAPIToken=[redacted]', $text);
+        return mb_substr(trim($text), 0, 400);
+    }
+
+    private static function endpoint(array $server): string
+    {
+        return ($server['host'] ?? '?') . ':' . (($server['api_port'] ?? null) ?: self::DEFAULT_PORT);
+    }
+
+    /**
+     * One API call. $path is relative to /api2/json (e.g. `/cluster/resources?type=vm`).
+     *
+     * @return array{ok: bool, status: int, data?: mixed, error?: string, kind?: string, privilege?: ?string, perm_path?: ?string, attempts: int}
+     */
+    public static function request(array $server, string $method, string $path, array $form = [], ?bool $retry = null, ?int $timeout = null): array
+    {
+        if (($server['token_id'] ?? '') === '' || ($server['secret'] ?? '') === '') {
+            return ['ok' => false, 'status' => 0, 'kind' => 'auth', 'error' => $server['credential_problem'] ?? 'no API token configured', 'attempts' => 0];
+        }
+        $retry ??= $method === 'GET';
+        $res = self::once($server, $method, $path, $form, $timeout ?? self::timeout());
+        $res['attempts'] = 1;
+        if (!$res['ok'] && $retry && in_array($res['kind'] ?? '', ['connect', 'timeout', 'garbage', 'http'], true) && ($res['kind'] !== 'http' || $res['status'] >= 500)) {
+            usleep(250_000);
+            $res = self::once($server, $method, $path, $form, $timeout ?? self::timeout());
+            $res['attempts'] = 2;
+        }
+        return $res;
+    }
+
+    private static function once(array $server, string $method, string $path, array $form, int $timeout): array
+    {
+        $url = rtrim(self::baseUrl((string) $server['host'], isset($server['api_port']) ? (int) $server['api_port'] : null), '/') . '/api2/json' . $path;
+        $verify = !array_key_exists('verify_tls', $server) || $server['verify_tls'] === null || (bool) (int) $server['verify_tls'];
+        $reason = '';
+        $ch = curl_init($url);
+        $opts = [
+            CURLOPT_RETURNTRANSFER => true,
+            CURLOPT_FOLLOWLOCATION => false,
+            CURLOPT_PROTOCOLS      => CURLPROTO_HTTPS,
+            CURLOPT_TIMEOUT        => $timeout,
+            CURLOPT_CONNECTTIMEOUT => min(10, $timeout),
+            CURLOPT_SSL_VERIFYPEER => $verify,
+            CURLOPT_SSL_VERIFYHOST => $verify ? 2 : 0,
+            CURLOPT_USERAGENT      => 'ROXIPAM',
+            CURLOPT_HTTPHEADER     => ['Authorization: PVEAPIToken=' . $server['token_id'] . '=' . $server['secret'], 'Accept: application/json'],
+            CURLOPT_HEADERFUNCTION => static function ($ch, string $line) use (&$reason): int {
+                if (preg_match('#^HTTP/\S+\s+\d{3}\s*(.*)$#', rtrim($line), $m)) {
+                    $reason = trim($m[1]);
+                }
+                return strlen($line);
+            },
+        ];
+        $ca = trim((string) env('PROXMOX_CA_FILE', ''));
+        if ($verify && $ca !== '') {
+            $opts[CURLOPT_CAINFO] = $ca;
+        }
+        if ($method !== 'GET') {
+            $opts[CURLOPT_CUSTOMREQUEST] = $method;
+            $opts[CURLOPT_POSTFIELDS] = http_build_query($form, '', '&');
+        }
+        curl_setopt_array($ch, $opts);
+        $body = curl_exec($ch);
+        $status = (int) curl_getinfo($ch, CURLINFO_HTTP_CODE);
+        $errno = curl_errno($ch);
+        $curlErr = curl_error($ch);
+        curl_close($ch);
+        $where = self::endpoint($server);
+
+        if ($body === false || $errno !== 0) {
+            $msg = self::scrub($curlErr !== '' ? $curlErr : "curl error {$errno}", $server);
+            if (in_array($errno, [51, 58, 60, 77], true) || stripos($msg, 'certificate') !== false) {
+                return ['ok' => false, 'status' => 0, 'kind' => 'tls', 'error' => "TLS certificate check failed for {$where} ({$msg}). Proxmox VE ships a self-signed certificate: turn off \"Verify TLS certificate\" for this server, or give Proxmox a certificate this server trusts (Datacenter -> ACME, or a custom certificate) and keep verification on."];
+            }
+            if ($errno === 28) {
+                return ['ok' => false, 'status' => 0, 'kind' => 'timeout', 'error' => "No answer from {$where} within {$timeout}s ({$msg}). The API is slow or unreachable; check that port " . (($server['api_port'] ?? null) ?: self::DEFAULT_PORT) . " is open from this ROXIPAM server and that pveproxy is running."];
+            }
+            if ($errno === 18 || $errno === 56) {
+                return ['ok' => false, 'status' => $status, 'kind' => 'garbage', 'error' => "The answer from {$where} was cut off ({$msg})."];
+            }
+            return ['ok' => false, 'status' => 0, 'kind' => 'connect', 'error' => "Cannot connect to {$where} ({$msg}). Check the host and port, that port " . (($server['api_port'] ?? null) ?: self::DEFAULT_PORT) . " is reachable from this ROXIPAM server (firewall), and that pveproxy is running."];
+        }
+
+        $json = json_decode((string) $body, true);
+        $message = is_array($json) && is_string($json['message'] ?? null) ? trim($json['message']) : '';
+        $detail = self::scrub($message !== '' ? $message : $reason, $server);
+        if ($status === 401) {
+            return ['ok' => false, 'status' => 401, 'kind' => 'auth', 'error' => "Proxmox rejected the API token (HTTP 401" . ($detail !== '' ? ": {$detail}" : '') . "). Check the token ID (user@realm!tokenid) and its secret, and that the token and its user still exist and have not expired (Datacenter -> Permissions -> API Tokens)."];
+        }
+        if ($status === 403) {
+            return self::permissionError($server, $detail);
+        }
+        if ($status >= 300 || $status === 0) {
+            return ['ok' => false, 'status' => $status, 'kind' => 'http', 'error' => "HTTP {$status} from {$where}" . ($detail !== '' ? ": {$detail}" : '')];
+        }
+        if (!is_array($json) || !array_key_exists('data', $json)) {
+            return ['ok' => false, 'status' => $status, 'kind' => 'garbage', 'error' => "The answer from {$where} is not Proxmox API JSON (cut off, or not a Proxmox VE API on this port)."];
+        }
+        return ['ok' => true, 'status' => $status, 'data' => $json['data']];
+    }
+
+    /** A 403 with the missing privilege and where to grant it, parsed from "Permission check failed (/vms/101, VM.PowerMgmt)". */
+    public static function permissionError(array $server, string $detail): array
+    {
+        $priv = null;
+        $path = null;
+        if (preg_match('/Permission check failed \(([^,()]+),\s*([A-Za-z.]+(?:\s*\|\s*[A-Za-z.]+)*)\)/', $detail, $m)) {
+            $path = trim($m[1]);
+            $priv = trim($m[2]);
+        }
+        $token = (string) ($server['token_id'] ?? 'the token');
+        if ($priv === null) {
+            return ['ok' => false, 'status' => 403, 'kind' => 'permission', 'privilege' => null, 'perm_path' => null,
+                'error' => 'Proxmox denied the request (HTTP 403' . ($detail !== '' ? ": {$detail}" : '') . "). Check the permissions of {$token} under Datacenter -> Permissions."];
+        }
+        $first = trim(explode('|', $priv)[0]);
+        $role = self::ROLE_HINT[$first] ?? "a role with {$first}";
+        $grant = str_starts_with($path, '/vms') ? '/vms' : (str_starts_with($path, '/nodes') ? '/nodes' : $path);
+        return ['ok' => false, 'status' => 403, 'kind' => 'permission', 'privilege' => $priv, 'perm_path' => $path,
+            'error' => "The API token {$token} lacks the {$priv} privilege on {$path} (HTTP 403). Grant it in Datacenter -> Permissions -> Add -> API Token Permission: path {$grant} (or /), token {$token}, role {$role}, Propagate on. With Privilege Separation on, the token's user needs the privilege too."];
+    }
+
+    /** Version and a guest count for the add/edit form's Test button and the server list's. */
+    public static function test(array $server): array
+    {
+        $v = self::request($server, 'GET', '/version');
+        if (!$v['ok']) {
+            return ['ok' => false, 'error' => $v['error']];
+        }
+        $r = self::request($server, 'GET', '/cluster/resources?type=vm');
+        if (!$r['ok']) {
+            return ['ok' => false, 'error' => $r['error'], 'version' => is_array($v['data']) ? ($v['data']['version'] ?? null) : null];
+        }
+        $list = is_array($r['data']) ? $r['data'] : [];
+        $guests = array_filter($list, static fn ($g) => is_array($g) && in_array($g['type'] ?? '', ['qemu', 'lxc'], true) && empty($g['template']));
+        $nodes = self::request($server, 'GET', '/nodes');
+        return [
+            'ok' => true,
+            'version' => is_array($v['data']) ? (string) ($v['data']['version'] ?? '') : '',
+            'guests' => count($guests),
+            'nodes' => $nodes['ok'] && is_array($nodes['data']) ? count($nodes['data']) : null,
+            'warning' => $nodes['ok'] ? null : $nodes['error'],
+        ];
+    }
+}

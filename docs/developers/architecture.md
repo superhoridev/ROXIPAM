@@ -31,6 +31,7 @@ flowchart LR
     Worker -->|"nmap, ping, TCP"| Targets["Scanned networks"]
     Agent -->|"nmap, ping, TCP"| Targets
     Worker -->|"HTTPS :4085"| Virt["Virtualizor panels"]
+    Worker -->|"HTTPS :8006"| PVE["Proxmox VE API"]
 ```
 
 ## Code layers
@@ -45,6 +46,8 @@ Everything under `src/` is autoloaded as the `App\` namespace (see `composer.jso
 - **Scanner** (`src/Scanner/`). `Scanner` runs and scores a single-node scan (nmap, then a TCP and ping check, optionally RIPE Atlas). `FanOut` splits a multi-node scan into per-node assignments and reconciles them; `Consensus` decides what is true when nodes disagree; `Exposure`, `ExposurePolicy`, `Perspective` and `PerspectiveMap` do the inside-versus-outside analysis; `Nodes` decides which nodes a tenant may use; `AutoScan` plans scheduled scans; `ScanProfile` validates custom scan options.
 - **Deploy** (`src/Deploy/`). Installing the agent on a node over SSH: `Launcher` starts `bin/deploy.php`, `Deployer` runs it, `SshSession` (phpseclib) connects, `RemoteScript` is the script it runs on the node, and `Credentials` optionally keeps encrypted credentials for redeploys.
 - **Virtualizor** (`src/Virtualizor/`). `Client` talks to the Virtualizor Admin API, `Parser` normalises its answers, `Sync` links VPS records to IP addresses, `Scheduler` decides when each tenant's sync is due, `Servers` manages the server list, and `Migration` is its part of the schema upgrade.
+- **Proxmox VE** (`src/Proxmox/`). `Client` talks to the Proxmox VE API with an API token and turns its errors into instructions, `Inventory` reads one server (nodes, guests, each guest's addresses), `Discovery` parses addresses out of guest configs and the guest agent, `Sync` links guests to IP addresses, `Servers` manages the server list.
+- **Hypervisor** (`src/Hypervisor/`). What both integrations share: `Sealer` (credentials at rest), `ServerRegistry` (one provider's servers), `SyncProvider` and `Scheduler` (the worker starts each provider's due syncs), `Orphans` (resolving an orphaned link). Both keep their servers in `virtualizor_servers` (column `provider`) and guests in `virtualizor_vps`.
 
 ## How a request finds its tenant
 
@@ -146,7 +149,7 @@ On every loop the worker also:
 - heartbeats the `local` scanner node so it shows as online;
 - queues subnets whose auto-scan interval has passed (`AutoScan::plan()` picks the nodes);
 - runs `Deployer::sweepStale()` for deploys that never finished;
-- starts due Virtualizor syncs (`Virtualizor\Scheduler::tick()`).
+- starts due Virtualizor and Proxmox VE syncs (`Hypervisor\Scheduler::tick()`, one forked child per provider and tenant).
 
 On start it marks scans left `running` by a previous worker as failed ("worker restarted"). It forks one child per running scan when the `pcntl` extension is available, so several scans run at once; without `pcntl` it runs them one after another.
 
@@ -211,6 +214,8 @@ flowchart LR
 ```
 
 Reserved IPs are never changed by a sync. Credentials of servers added in the UI are encrypted with `DEPLOY_SECRET_KEY`; `.env` credentials are read from the environment and never stored. See [Virtualizor](../guides/virtualizor.md).
+
+A Proxmox VE sync (`Proxmox\Sync::run()`, its own per-tenant lock) follows the same shape: `Inventory` reads `/cluster/resources`, `/nodes` and each guest's config (plus the guest agent or LXC interfaces), a server is ok, partial or failed, guests are upserted into `virtualizor_vps`, IPv4s linked, and only a server that came back ok is reconciled. A guest whose addresses could not be discovered keeps its links. See [Proxmox VE](../guides/proxmox.md).
 
 ## Schema auto-migration on boot
 

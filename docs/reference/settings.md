@@ -12,7 +12,7 @@ Settings saved in the app apply without a restart: the daemons read them from th
 
 ## Tenant settings
 
-Stored in the `tenant_settings` table, one row per tenant and key. A new tenant gets the seeded defaults below. **Who can change:** users with the `settings` write permission (the `admin` role by default; see [Permissions](permissions.md)), through **Settings** in the app or `PUT /api/settings` (see [API](api.md#settings-users-roles-and-api-keys)). The two Virtualizor keys need `virtualizor` write instead. A super-admin can copy keys between tenants with `php bin/tenant.php copy-settings` ([CLI](cli.md#copy-settings)).
+Stored in the `tenant_settings` table, one row per tenant and key. A new tenant gets the seeded defaults below. **Who can change:** users with the `settings` write permission (the `admin` role by default; see [Permissions](permissions.md)), through **Settings** in the app or `PUT /api/settings` (see [API](api.md#settings-users-roles-and-api-keys)). The two Virtualizor keys need `virtualizor` (or `proxmox`) write instead. A super-admin can copy keys between tenants with `php bin/tenant.php copy-settings` ([CLI](cli.md#copy-settings)).
 
 ### Scanning and automation
 
@@ -50,11 +50,11 @@ See [Notifications](../guides/notifications.md).
 | Key | Default | UI location | Read by | What it does |
 |---|---|---|---|---|
 | `notify_group_window_hours` | `24` (not seeded; code default) | Settings > Notification Grouping > Burst Window | web, worker, ping monitor | A new notification joins its group's current entry when the group's last event is within this many hours; later it starts a new entry. 1 to 720. |
-| `notify_dedupe_minutes` | `{"ping_failed": 10, "ping_recovered": 10}` (not seeded; code default) | Settings > Notification Grouping > Repeat Suppression | web, worker, ping monitor | JSON object of notification type to minutes (0 to 1440; 0 = off) during which a repeat of the same event is suppressed. Types: `ping_failed`, `ping_recovered`, `ip_offline`, `virtualizor`, `exposure`. |
+| `notify_dedupe_minutes` | `{"ping_failed": 10, "ping_recovered": 10}` (not seeded; code default) | Settings > Notification Grouping > Repeat Suppression | web, worker, ping monitor | JSON object of notification type to minutes (0 to 1440; 0 = off) during which a repeat of the same event is suppressed. Types: `ping_failed`, `ping_recovered`, `ip_offline`, `virtualizor`, `proxmox`, `exposure`. |
 
 ### Virtualizor
 
-Changed on the **Virtualizor** page (`PUT /api/virtualizor/settings`, needs `virtualizor` write). See [Virtualizor](../guides/virtualizor.md).
+Changed on the **Virtualizor** page (`PUT /api/virtualizor/settings`, needs `virtualizor` write) or the **Proxmox VE** page (`PUT /api/proxmox/settings`, needs `proxmox` write). Both integrations use the same two keys. See [Virtualizor](../guides/virtualizor.md) and [Proxmox VE](../guides/proxmox.md).
 
 | Key | Default | Read by | What it does |
 |---|---|---|---|
@@ -83,6 +83,7 @@ Written by the app itself; do not edit.
 | `branding_*` | The tenant's branding (site name, colours, logo, favicon). Changed on the **Branding** page. Never returned by `/api/settings` and refused by `copy-settings`. |
 | `branding_d_<domain>_*` | Per-domain branding overrides. See [Branding and domains](../guides/branding-and-domains.md). |
 | `virtualizor_last_sync`, `virtualizor_sync_started_at` | Sync bookkeeping. |
+| `proxmox_last_sync`, `proxmox_sync_started_at`, `proxmox_last_result` | Proxmox VE sync bookkeeping. |
 | `exposure_policy_seeded` | When the default exposure rules were created. |
 
 ## System settings (super-admin)

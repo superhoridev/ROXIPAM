@@ -15,7 +15,7 @@
           <dt>Status</dt><dd>${statusBadge(ip.status)}</dd>
           <dt>Exposure</dt><dd id="ipd-exposure"><span class="muted">-</span></dd>
           <dt>Server</dt><dd>${ip.vserver ? `<span class="badge badge-blue"><i class="fa-solid fa-server" style="margin-right:5px"></i>${esc(ip.vserver)}</span>` : '<span class="muted">-</span>'}</dd>
-          <dt>VM ID</dt><dd>${ip.vmid ? ((window.APP && window.APP.isAdmin) ? `<a href="#" onclick="vpsSSO(${ip.id}, event)" class="mono" title="Open in Virtualizor (managevps)">${esc(ip.vmid)} <i class="fa-solid fa-up-right-from-square" style="font-size:10px"></i></a>` : `<span class="mono">${esc(ip.vmid)}</span>`) : '<span class="muted">-</span>'}</dd>
+          <dt>VM ID</dt><dd id="ipd-vmid">${ip.vmid ? ((window.APP && window.APP.isAdmin) ? `<a href="#" onclick="vpsSSO(${ip.id}, event)" class="mono" title="Open in Virtualizor (managevps)">${esc(ip.vmid)} <i class="fa-solid fa-up-right-from-square" style="font-size:10px"></i></a>` : `<span class="mono">${esc(ip.vmid)}</span>`) : '<span class="muted">-</span>'}</dd>
           <dt>vName</dt><dd>${ip.vname ? `<span style="color:var(--magenta)">${esc(ip.vname)}</span>` : '<span class="muted">-</span>'}</dd>
           <dt>Hostname</dt><dd>${esc(ip.hostname || '-')}</dd>
           <dt>OS</dt><dd>${osBadge(ip.os)}</dd>
@@ -32,6 +32,7 @@
       loadHistory();
       loadPingState();
       loadVps();
+      loadPve();
     } catch (e) { toast(e.message, 'err'); }
   }
   function renderPorts() {
@@ -118,6 +119,51 @@
     box.innerHTML = html;
     box.querySelectorAll('[data-orphan]').forEach(b => b.onclick = async () => {
       try { await API.post('/api/virtualizor/orphans/' + id, { action: b.dataset.orphan }); toast('Unlinked', 'ok'); load(); } catch (e) { toast(e.message, 'err'); }
+    });
+  }
+  const PVE_STATE = { running: ['badge-green', 'Running'], stopped: ['badge-gray', 'Stopped'], suspended: ['badge-amber', 'Suspended'], unknown: ['badge-gray', 'Unknown'] };
+  async function loadPve() {
+    const panel = document.getElementById('ipd-pve-panel');
+    if (!panel) return;
+    let d;
+    try { d = await API.get('/api/proxmox/ips/' + id); } catch (e) { return; }
+    if (!d.linked) { panel.style.display = 'none'; return; }
+    panel.style.display = '';
+    const g = d.guest;
+    const vm = document.getElementById('ipd-vmid');
+    if (vm && g && g.link) vm.innerHTML = `<a href="${esc(g.link)}" target="_blank" rel="noopener" class="mono" title="Open in the Proxmox web UI">${esc(d.vmid)} <i class="fa-solid fa-up-right-from-square" style="font-size:10px"></i></a>`;
+    const gb = n => n == null ? '-' : (Math.round(n * 10) / 10) + ' GB';
+    const ram = mb => mb == null ? '-' : (mb >= 1024 ? (Math.round(mb / 102.4) / 10) + ' GB' : mb + ' MB');
+    let html = '';
+    if (d.orphaned_at) {
+      html += `<div style="border:1px solid rgba(255,138,85,0.4);background:rgba(255,138,85,0.08);padding:12px 14px;margin-bottom:14px;font-size:13px">
+        <span class="badge badge-amber"><i class="fa-solid fa-link-slash"></i>Orphaned</span>
+        <div style="margin-top:8px">${esc(d.server.name)} no longer reports guest ${esc(d.vmid)} with this IP (flagged ${fmtRel(d.orphaned_at)}).</div>
+        ${d.can_write ? `<div style="margin-top:10px;display:flex;gap:8px"><button class="btn btn-sm btn-ghost" data-pve-orphan="free">Unlink and free</button><button class="btn btn-sm btn-ghost" data-pve-orphan="unlink">Unlink, keep status</button></div>` : ''}</div>`;
+    }
+    if (!g) {
+      html += `<dl class="kv"><dt>Guest</dt><dd class="mono">${esc(d.vmid)} ${esc(d.vname || '')}</dd><dt>Server</dt><dd>${esc(d.server.name)}</dd></dl>`;
+    } else {
+      const [cls, label] = g.removed_at ? ['badge-gray', 'Removed'] : (PVE_STATE[g.state] || PVE_STATE.unknown);
+      const others = (g.ipv4 || []).filter(a => a !== (ip && ip.ip));
+      const src = { agent: 'guest agent', 'lxc-config': 'container config', 'lxc-interfaces': 'container interfaces', 'cloud-init': 'cloud-init', override: 'set by hand', none: 'none found' }[g.ip_source] || g.ip_source || '-';
+      html += `<dl class="kv">
+        <dt>Server</dt><dd><span class="badge badge-blue"><i class="fa-solid fa-server" style="margin-right:5px"></i>${esc(d.server.name)}</span> <span class="muted mono" style="font-size:11px">node ${esc(g.node || '?')}</span></dd>
+        <dt>Guest</dt><dd><a class="mono" href="${esc(g.link)}" target="_blank" rel="noopener">${esc(g.vpsid)}</a> ${esc(g.vps_name || '')} <span class="muted mono" style="font-size:11px">${g.virt === 'lxc' ? 'LXC' : 'QEMU'}</span></dd>
+        <dt>State</dt><dd><span class="badge ${cls}">${label}</span></dd>
+        <dt>Resources</dt><dd class="mono" style="font-size:12px">${g.cores ?? '-'} vCPU, ${ram(g.ram_mb)} RAM, ${gb(g.disk_gb)} disk</dd>
+        ${g.pool ? `<dt>Pool</dt><dd>${esc(g.pool)}</dd>` : ''}
+        ${(g.tags || []).length ? `<dt>Tags</dt><dd>${g.tags.map(esc).join(', ')}</dd>` : ''}
+        <dt>IPs from</dt><dd>${esc(src)}</dd>
+        ${others.length ? `<dt>Other IPv4</dt><dd class="mono" style="font-size:12px">${others.map(esc).join('<br>')}</dd>` : ''}
+        <dt>IPv6</dt><dd class="mono" style="font-size:12px;color:var(--cyan)">${(g.ipv6 || []).length ? g.ipv6.map(esc).join('<br>') : '<span class="muted">-</span>'}</dd>
+        <dt>Synced</dt><dd>${g.removed_at ? 'removed ' + fmtRel(g.removed_at) : fmtRel(g.last_synced_at)}</dd>
+      </dl>`;
+    }
+    const box = document.getElementById('ipd-pve');
+    box.innerHTML = html;
+    box.querySelectorAll('[data-pve-orphan]').forEach(b => b.onclick = async () => {
+      try { await API.post('/api/proxmox/orphans/' + id, { action: b.dataset.pveOrphan }); toast('Unlinked', 'ok'); load(); } catch (e) { toast(e.message, 'err'); }
     });
   }
   async function loadHistory() {

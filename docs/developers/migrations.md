@@ -86,6 +86,7 @@ New tenant tables also need everything on the [tenant guard checklist](tenant-gu
 ```bash
 php database/migrate.php                # create the database if allowed, migrate, seed
 php database/migrate.php --schema-only  # migrate without seeding; the version is not stamped
+php database/migrate.php --down 4       # reverse version 5 (Proxmox VE)
 php database/migrate.php --down 3       # reverse version 4 (sign-in factors)
 php database/migrate.php --down 2       # reverse version 3 (shared scanner nodes)
 php database/migrate.php --down 1       # reverse to version 1 (also undoes version 2)
@@ -107,6 +108,7 @@ How to use it:
 
 What exists today:
 
+- **`--down 4`** removes version 5 (Proxmox VE). Proxmox servers live in `virtualizor_servers` with `provider = 'proxmox'`, so they are deleted first (their guest records with them, and the links of their addresses are cleared; the addresses keep their status), then the `Migrator::V5_COLUMNS` are dropped. Everything it deletes is re-read from Proxmox by a sync after upgrading again, except operator IP overrides and orphan flags.
 - **`--down 3`** removes version 4 (sign-in factors): every authenticator-app enrolment, recovery code and passkey, and the sign-in throttle. Users sign in with a password only.
 - **`--down 2`** removes version 3. Every shared node is unshared first, which fails other tenants' queued or running scans on it, then `scanner_nodes.is_shared` is dropped and the version is stamped 2.
 - **`--down 1`** also removes version 2 (tenants). It **refuses** while any tenant other than the default owns a row (`TenancyMigration::assertReversible()`), because there would be nowhere to put that data. Move or delete the other tenants first (`bin/tenant.php`).

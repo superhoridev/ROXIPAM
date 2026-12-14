@@ -1,0 +1,541 @@
+<?php
+
+declare(strict_types=1);
+
+namespace App\Controllers;
+
+use App\Hypervisor\Orphans;
+use App\Proxmox\Client;
+use App\Proxmox\Discovery;
+use App\Proxmox\Servers;
+use App\Proxmox\Sync;
+use App\Support\Acl;
+use App\Support\Audit;
+use App\Support\Auth;
+use App\Support\Database;
+use App\Support\Http;
+use App\Support\IpUtils;
+use App\Support\Scoped;
+use App\Support\Settings;
+use App\Virtualizor\Sync as VirtualizorSync;
+
+final class ProxmoxController
+{
+    private const POWER = ['start', 'stop', 'shutdown', 'reboot'];
+
+    private static function username(): ?string
+    {
+        return Auth::username();
+    }
+
+    // ---- servers ---------------------------------------------------------------------------------
+
+    private static function serverOut(array $row, array $counts): array
+    {
+        $id = (int) $row['id'];
+        $port = $row['api_port'] === null ? null : (int) $row['api_port'];
+        return [
+            'id'                 => $id,
+            'name'               => $row['name'],
+            'host'               => $row['host'],
+            'port'               => $port ?? Client::DEFAULT_PORT,
+            'address'            => $row['host'] . ($port !== null ? ':' . $port : ''),
+            'token_id'           => $row['token_name'],
+            'verify_tls'         => $row['verify_tls'] === null || (bool) (int) $row['verify_tls'],
+            'panel_url'          => Client::baseUrl((string) $row['host'], $port),
+            'linked_ips'         => (int) ($counts[$id]['linked'] ?? 0),
+            'orphaned_ips'       => (int) ($counts[$id]['orphaned'] ?? 0),
+            'guest_count'        => $row['vps_count'] === null ? null : (int) $row['vps_count'],
+            'last_sync_at'       => $row['last_sync_at'],
+            'last_sync_status'   => $row['last_sync_status'],
+            'last_sync_error'    => $row['last_sync_error'],
+            'last_sync_summary'  => $row['last_sync_summary'] ? json_decode((string) $row['last_sync_summary'], true) : null,
+            'last_success_at'    => $row['last_success_at'],
+            'failing_since'      => $row['failing_since'],
+            'credential_problem' => Servers::open($id, (string) $row['host'], $row['credentials'] ?? null) === null
+                ? 'the stored API token cannot be decrypted (DEPLOY_SECRET_KEY missing or changed)' : null,
+        ];
+    }
+
+    public function servers(): void
+    {
+        Acl::require('proxmox', 'read');
+        $counts = [];
+        foreach (Database::all(
+            "SELECT ia.virt_server_id AS sid, SUM(ia.virt_orphaned_at IS NULL) AS linked, SUM(ia.virt_orphaned_at IS NOT NULL) AS orphaned
+             FROM ip_addresses ia JOIN virtualizor_servers s ON s.id = ia.virt_server_id AND s.tenant_id = ia.tenant_id AND s.provider = 'proxmox'
+             WHERE ia.tenant_id = @tenant AND ia.vmid IS NOT NULL AND ia.vmid != '' GROUP BY ia.virt_server_id"
+        ) as $r) {
+            $counts[(int) $r['sid']] = $r;
+        }
+        $problem = Servers::manageProblem();
+        Http::json([
+            'servers'  => array_map(static fn ($r) => self::serverOut($r, $counts), Servers::rows()),
+            'lastSync' => Settings::get('proxmox_last_sync'),
+            'running'  => !Sync::lockFree(),
+            'settings' => ['interval' => VirtualizorSync::intervalMinutes(), 'stale_policy' => VirtualizorSync::policy()],
+            'manage'   => ['can_write' => Acl::can('proxmox', 'write'), 'can_execute' => Acl::can('proxmox', 'execute'), 'enabled' => $problem === null, 'reason' => $problem],
+            'guest_totals' => Database::get(
+                "SELECT COUNT(*) AS total, COALESCE(SUM(v.state = 'running'), 0) AS running, COALESCE(SUM(v.state = 'stopped'), 0) AS stopped,
+                        COALESCE(SUM(v.state = 'suspended'), 0) AS suspended, COALESCE(SUM(v.state = 'unknown'), 0) AS unknown,
+                        COALESCE(SUM(v.virt = 'qemu'), 0) AS qemu, COALESCE(SUM(v.virt = 'lxc'), 0) AS lxc
+                 FROM virtualizor_vps v JOIN virtualizor_servers s ON s.id = v.server_id AND s.tenant_id = v.tenant_id AND s.provider = 'proxmox'
+                 WHERE v.tenant_id = @tenant AND v.removed_at IS NULL"
+            ),
+        ]);
+    }
+
+    /** @return array{0: string, 1: string, 2: ?int, 3: bool, 4: string, 5: ?string} name, host, port, verify, token id, secret (null when blank) */
+    private static function serverInput(): array
+    {
+        $name = trim((string) Http::input('name', ''));
+        $parsed = Servers::parseHost((string) Http::input('host', ''));
+        $tokenId = trim((string) Http::input('token_id', ''));
+        $secret = trim((string) Http::input('secret', ''));
+        $verify = Http::input('verify_tls', true);
+        $verify = !in_array($verify, [false, 0, '0', 'false', 'off', ''], true);
+        if ($name === '' || mb_strlen($name) > 64) {
+            Http::error('Name is required (up to 64 characters)', 422);
+        }
+        if ($parsed === null) {
+            Http::error('Host must be a hostname or IP address, optionally with :port (the API listens on 8006 by default)', 422);
+        }
+        if (!Client::validTokenId($tokenId)) {
+            Http::error('Token ID must look like user@realm!tokenid, e.g. roxipam@pve!sync (Datacenter -> Permissions -> API Tokens)', 422);
+        }
+        if ($secret !== '' && !Client::validSecret($secret)) {
+            Http::error('The token secret is the UUID Proxmox showed once when the token was created', 422);
+        }
+        return [$name, $parsed[0], $parsed[1], $verify, $tokenId, $secret === '' ? null : $secret];
+    }
+
+    private static function requireManage(): void
+    {
+        Acl::require('proxmox', 'write');
+        $problem = Servers::manageProblem();
+        if ($problem !== null) {
+            Http::error('Adding Proxmox servers is disabled: ' . $problem . '.', 409);
+        }
+    }
+
+    private static function serverOr404(string $id): array
+    {
+        $row = Servers::row((int) $id);
+        if (!$row) {
+            Http::error('Server not found', 404);
+        }
+        return $row;
+    }
+
+    public function createServer(): void
+    {
+        self::requireManage();
+        [$name, $host, $port, $verify, $tokenId, $secret] = self::serverInput();
+        if ($secret === null) {
+            Http::error('The token secret is required', 422);
+        }
+        if (Servers::nameTaken($name)) {
+            Http::error('A server with that name already exists', 409);
+        }
+        if (Servers::hostTaken($host)) {
+            Http::error('That host is already configured', 409);
+        }
+        $id = Servers::create($name, $host, $port, $verify, $tokenId, $secret, Auth::id());
+        Audit::log(Auth::id(), self::username(), 'proxmox.server.create', $name, ['id' => $id, 'host' => $host, 'port' => $port, 'token_id' => $tokenId, 'verify_tls' => $verify]);
+        Http::json(['id' => $id, 'message' => "Server {$name} added"], 201);
+    }
+
+    public function updateServer(string $id): void
+    {
+        self::requireManage();
+        $row = self::serverOr404($id);
+        [$name, $host, $port, $verify, $tokenId, $secret] = self::serverInput();
+        if (Servers::nameTaken($name, (int) $row['id'])) {
+            Http::error('A server with that name already exists', 409);
+        }
+        if (Servers::hostTaken($host, (int) $row['id'])) {
+            Http::error('That host is already configured', 409);
+        }
+        try {
+            Servers::update($row, $name, $host, $port, $verify, $tokenId, $secret);
+        } catch (\InvalidArgumentException $e) {
+            Http::error($e->getMessage(), 422);
+        }
+        Audit::log(Auth::id(), self::username(), 'proxmox.server.update', $name, [
+            'id' => (int) $row['id'], 'host' => $host, 'port' => $port, 'verify_tls' => $verify, 'renamed' => $name !== $row['name'],
+            'host_changed' => $host !== $row['host'], 'token_id' => $tokenId, 'secret_changed' => $secret !== null,
+        ]);
+        Http::json(['ok' => true]);
+    }
+
+    public function deleteServer(string $id): void
+    {
+        Acl::require('proxmox', 'write');
+        $row = self::serverOr404($id);
+        Servers::remove((int) $row['id']);
+        Audit::log(Auth::id(), self::username(), 'proxmox.server.delete', $row['name'], ['id' => (int) $row['id'], 'host' => $row['host']]);
+        Http::json(['ok' => true]);
+    }
+
+    /** Tests the add/edit form's values before saving; a blank secret on an edit uses the saved one (same host and token only). */
+    public function testDraft(): void
+    {
+        Acl::require('proxmox', 'write');
+        Acl::require('proxmox', 'execute');
+        [$name, $host, $port, $verify, $tokenId, $secret] = self::serverInput();
+        $existingId = (int) Http::input('id', 0);
+        if ($secret === null && $existingId > 0) {
+            $row = Servers::row($existingId);
+            if (!$row || $row['host'] !== $host || (string) $row['token_name'] !== $tokenId) {
+                Http::error('Enter the token secret to test a different host or token', 422);
+            }
+            $creds = Servers::open($existingId, $host, $row['credentials'] ?? null);
+            if ($creds === null) {
+                Http::error('The stored token cannot be decrypted; enter the secret again', 422);
+            }
+            $secret = $creds['secret'];
+        }
+        if ($secret === null) {
+            Http::error('The token secret is required', 422);
+        }
+        $r = Client::test(['name' => $name, 'host' => $host, 'api_port' => $port, 'verify_tls' => $verify ? 1 : 0, 'token_id' => $tokenId, 'secret' => $secret]);
+        Audit::log(Auth::id(), self::username(), 'proxmox.server.test', $name, ['host' => $host, 'ok' => $r['ok'], 'guests' => $r['guests'] ?? null]);
+        Http::json($r);
+    }
+
+    public function test(string $id): void
+    {
+        Acl::require('proxmox', 'execute');
+        $srv = Servers::runtime((int) $id);
+        if (!$srv) {
+            Http::error('Server not found', 404);
+        }
+        $r = isset($srv['credential_problem']) ? ['ok' => false, 'error' => $srv['credential_problem']] : Client::test($srv);
+        Audit::log(Auth::id(), self::username(), 'proxmox.server.test', $srv['name'], ['id' => (int) $srv['id'], 'ok' => $r['ok'], 'guests' => $r['guests'] ?? null]);
+        Http::json($r);
+    }
+
+    // ---- sync ------------------------------------------------------------------------------------
+
+    public function sync(): void
+    {
+        Acl::require('proxmox', 'execute');
+        @set_time_limit(900);
+        ignore_user_abort(true);
+        $result = Sync::run('manual', Auth::id(), self::username());
+        if (!empty($result['busy'])) {
+            Http::error($result['error'], 409);
+        }
+        if (empty($result['servers'])) {
+            Http::error($result['error'] ?? 'Sync failed', 400);
+        }
+        $t = $result['totals'];
+        $parts = [];
+        foreach ($result['servers'] as $s) {
+            $parts[] = "{$s['name']}: " . ($s['status'] === 'failed' ? 'failed' : "{$s['guests']} guests" . ($s['status'] === 'partial' ? ' (incomplete)' : ''));
+        }
+        $msg = 'Proxmox sync: ' . implode(', ', $parts) . ". Added {$t['added']}, linked {$t['linked']}, relinked {$t['relinked']}";
+        foreach (['orphaned' => 'orphaned', 'freed' => 'freed', 'skipped' => 'not in any subnet', 'conflicts' => 'conflicts'] as $k => $label) {
+            if ($t[$k]) {
+                $msg .= ", {$label} {$t[$k]}";
+            }
+        }
+        Http::json(['message' => $msg . '.', 'success' => $result['success'], 'servers' => $result['servers'], 'totals' => $t], $result['success'] ? 200 : 502);
+    }
+
+    public function saveSettings(): void
+    {
+        Acl::require('proxmox', 'write');
+        $interval = Http::input('interval');
+        $policy = Http::input('stale_policy');
+        $changes = [];
+        if ($interval !== null) {
+            if (!is_numeric($interval) || (int) $interval < 0 || (int) $interval > 1440) {
+                Http::error('Interval must be 0 (off) to 1440 minutes', 422);
+            }
+            Settings::set('virtualizor_sync_interval', (string) (int) $interval);
+            $changes['interval'] = (int) $interval;
+        }
+        if ($policy !== null) {
+            if (!in_array($policy, VirtualizorSync::POLICIES, true)) {
+                Http::error('Stale policy must be one of: ' . implode(', ', VirtualizorSync::POLICIES), 422);
+            }
+            Settings::set('virtualizor_stale_policy', (string) $policy);
+            $changes['stale_policy'] = $policy;
+        }
+        Audit::log(Auth::id(), self::username(), 'proxmox.settings', 'proxmox', $changes);
+        Http::json(['ok' => true, 'settings' => ['interval' => VirtualizorSync::intervalMinutes(), 'stale_policy' => VirtualizorSync::policy()]]);
+    }
+
+    // ---- guests ----------------------------------------------------------------------------------
+
+    /** Each address with who holds it: `linked` (this guest), `other` (linked elsewhere), `ipam` (a record, not linked), `unowned` (no record, no subnet). */
+    private static function ownership(array $rows): array
+    {
+        $ips = [];
+        foreach ($rows as $r) {
+            foreach ($r['ipv4'] as $ip) {
+                $ips[$ip] = true;
+            }
+        }
+        $records = [];
+        foreach (array_chunk(array_keys($ips), 500) as $chunk) {
+            $ph = implode(',', array_fill(0, count($chunk), '?'));
+            foreach (Database::all("SELECT id, ip, status, vmid, virt_server_id, virt_orphaned_at FROM ip_addresses WHERE tenant_id = @tenant AND ip IN ({$ph})", $chunk) as $rec) {
+                $records[$rec['ip']][] = $rec;
+            }
+        }
+        $subnets = null;
+        foreach ($rows as &$r) {
+            $out = [];
+            foreach ($r['ipv4'] as $ip) {
+                $state = 'unowned';
+                $ipId = null;
+                foreach ($records[$ip] ?? [] as $rec) {
+                    $ipId ??= (int) $rec['id'];
+                    if ((int) $rec['virt_server_id'] === (int) $r['server_id'] && (string) $rec['vmid'] === (string) $r['vpsid'] && $rec['virt_orphaned_at'] === null) {
+                        $state = 'linked';
+                        $ipId = (int) $rec['id'];
+                        break;
+                    }
+                    $state = ($rec['vmid'] ?? '') !== '' ? 'other' : ($rec['status'] === 'reserved' ? 'reserved' : 'ipam');
+                }
+                if ($state === 'unowned') {
+                    $subnets ??= array_values(array_filter(
+                        Database::all('SELECT cidr FROM subnets WHERE tenant_id = @tenant'),
+                        static fn ($s) => !str_starts_with((string) $s['cidr'], 'custom:')
+                    ));
+                    foreach ($subnets as $s) {
+                        if (IpUtils::ipInSubnet($ip, (string) $s['cidr'])) {
+                            $state = 'subnet';
+                            break;
+                        }
+                    }
+                }
+                $out[] = ['ip' => $ip, 'state' => $state, 'ip_id' => $ipId];
+            }
+            $r['addresses'] = $out;
+            $r['unowned'] = count(array_filter($out, static fn ($a) => $a['state'] === 'unowned'));
+        }
+        unset($r);
+        return $rows;
+    }
+
+    private static function guestOut(array $r): array
+    {
+        foreach (['ipv4', 'ipv6', 'ip_override'] as $k) {
+            $r[$k] = $r[$k] !== null && $r[$k] !== '' ? (json_decode((string) $r[$k], true) ?: []) : ($k === 'ip_override' ? null : []);
+        }
+        foreach (['id', 'ram_mb', 'cores', 'server_id', 'linked_ips', 'orphaned_ips', 'ram_used_mb', 'net_in', 'net_out'] as $k) {
+            if (array_key_exists($k, $r) && $r[$k] !== null) {
+                $r[$k] = (int) $r[$k];
+            }
+        }
+        foreach (['disk_gb', 'cpu_percent', 'disk_used_gb'] as $k) {
+            if (isset($r[$k])) {
+                $r[$k] = (float) $r[$k];
+            }
+        }
+        $r['tags'] = $r['tags'] ? explode(',', (string) $r['tags']) : [];
+        if (isset($r['host'])) {
+            $port = $r['api_port'] === null ? null : (int) $r['api_port'];
+            $r['link'] = Client::guestUrl((string) $r['host'], $port, (string) $r['virt'], (string) $r['vpsid']);
+            unset($r['host'], $r['api_port']);
+        }
+        unset($r['bandwidth_limit_gb'], $r['bandwidth_used_gb'], $r['owner_uid'], $r['owner_email'], $r['plan_id'], $r['plan_name'], $r['cpu_units'], $r['os_distro']);
+        return $r;
+    }
+
+    private static function guestRows(?int $serverId): array
+    {
+        $where = $serverId ? 'AND v.server_id = ?' : '';
+        $rows = Database::all(
+            "SELECT v.*, s.name AS server_name, s.host, s.api_port,
+                    (SELECT COUNT(*) FROM ip_addresses ia WHERE ia.virt_server_id = v.server_id AND ia.tenant_id = v.tenant_id AND ia.vmid = v.vpsid AND ia.virt_orphaned_at IS NULL) AS linked_ips,
+                    (SELECT COUNT(*) FROM ip_addresses ia WHERE ia.virt_server_id = v.server_id AND ia.tenant_id = v.tenant_id AND ia.vmid = v.vpsid AND ia.virt_orphaned_at IS NOT NULL) AS orphaned_ips
+             FROM virtualizor_vps v JOIN virtualizor_servers s ON s.id = v.server_id AND s.tenant_id = v.tenant_id AND s.provider = 'proxmox'
+             WHERE v.tenant_id = @tenant {$where}
+             ORDER BY s.name, v.removed_at IS NOT NULL, CAST(v.vpsid AS UNSIGNED), v.vpsid",
+            $serverId ? [$serverId] : []
+        );
+        return self::ownership(array_map([self::class, 'guestOut'], $rows));
+    }
+
+    private static function orphans(?int $serverId): array
+    {
+        $where = $serverId ? 'AND ia.virt_server_id = ?' : '';
+        $rows = Database::all(
+            "SELECT ia.id, ia.ip, ia.status, ia.vmid, ia.vname, ia.vserver, ia.virt_server_id, ia.virt_orphaned_at, s.name AS server_name
+             FROM ip_addresses ia JOIN virtualizor_servers s ON s.id = ia.virt_server_id AND s.tenant_id = ia.tenant_id AND s.provider = 'proxmox'
+             WHERE ia.tenant_id = @tenant AND ia.virt_orphaned_at IS NOT NULL {$where}
+             ORDER BY s.name, CAST(ia.vmid AS UNSIGNED), ia.ip",
+            $serverId ? [$serverId] : []
+        );
+        $groups = [];
+        foreach ($rows as $r) {
+            $k = $r['virt_server_id'] . ':' . $r['vmid'];
+            $groups[$k] ??= ['server_id' => (int) $r['virt_server_id'], 'server_name' => $r['server_name'], 'vmid' => $r['vmid'], 'vname' => $r['vname'], 'ips' => []];
+            $groups[$k]['ips'][] = ['id' => (int) $r['id'], 'ip' => $r['ip'], 'status' => $r['status'], 'orphaned_at' => $r['virt_orphaned_at']];
+        }
+        foreach ($groups as &$g) {
+            $guest = Database::get('SELECT * FROM virtualizor_vps WHERE tenant_id = @tenant AND server_id = ? AND vpsid = ?', [$g['server_id'], $g['vmid']]);
+            $g['guest'] = $guest ? self::guestOut($guest) : null;
+        }
+        unset($g);
+        return array_values($groups);
+    }
+
+    public function guests(): void
+    {
+        Acl::require('proxmox', 'read');
+        $sid = (int) Http::query('server', 0) ?: null;
+        if ($sid !== null && !Servers::row($sid)) {
+            Http::error('Server not found', 404);
+        }
+        Http::json(['guests' => self::guestRows($sid), 'orphans' => self::orphans($sid)]);
+    }
+
+    /** A guest of this tenant's Proxmox servers by its record id, with its server's runtime row. */
+    private static function guestOr404(string $id): array
+    {
+        $g = Database::get(
+            "SELECT v.* FROM virtualizor_vps v JOIN virtualizor_servers s ON s.id = v.server_id AND s.tenant_id = v.tenant_id AND s.provider = 'proxmox'
+             WHERE v.id = ? AND v.tenant_id = @tenant",
+            [(int) $id]
+        );
+        if (!$g) {
+            Http::error('Guest not found', 404);
+        }
+        $srv = Servers::runtime((int) $g['server_id']);
+        if (!$srv) {
+            Http::error('Guest not found', 404);
+        }
+        return [$g, $srv];
+    }
+
+    /** PUT {ips: [...]} sets the guest's addresses by hand (an empty list means "no addresses"); {ips: null} returns to discovery. */
+    public function setIps(string $id): void
+    {
+        Acl::require('proxmox', 'write');
+        [$g] = self::guestOr404($id);
+        $body = Http::body();
+        if (!array_key_exists('ips', $body)) {
+            Http::error('ips is required: a list of addresses, or null to use discovery again', 422);
+        }
+        $override = null;
+        if ($body['ips'] !== null) {
+            $parsed = Discovery::override($body['ips']);
+            if (is_string($parsed)) {
+                Http::error($parsed, 422);
+            }
+            $override = json_encode(array_merge($parsed['ipv4'], $parsed['ipv6']), JSON_UNESCAPED_SLASHES);
+        }
+        Database::run('UPDATE virtualizor_vps SET ip_override = ? WHERE id = ? AND tenant_id = @tenant', [$override, $g['id']]);
+        Audit::log(Auth::id(), self::username(), 'proxmox.guest.ips', "guest:{$g['vpsid']}", ['server_id' => (int) $g['server_id'], 'ips' => $override === null ? null : json_decode($override, true)]);
+        Http::json(['ok' => true, 'ip_override' => $override === null ? null : json_decode($override, true), 'message' => $override === null ? 'Discovery is used again from the next sync' : 'Override saved; the next sync links these addresses']);
+    }
+
+    public function power(string $id): void
+    {
+        Acl::require('proxmox', 'execute');
+        [$g, $srv] = self::guestOr404($id);
+        $action = (string) Http::input('action', '');
+        if (!in_array($action, self::POWER, true)) {
+            Http::error('action must be one of: ' . implode(', ', self::POWER), 422);
+        }
+        if ($g['removed_at'] !== null) {
+            Http::error('This guest is no longer reported by Proxmox', 409);
+        }
+        if (isset($srv['credential_problem'])) {
+            Http::error($srv['credential_problem'], 409);
+        }
+        $path = "/nodes/{$g['node']}/{$g['virt']}/{$g['vpsid']}/status/{$action}";
+        $r = Client::request($srv, 'POST', $path);
+        Audit::log(Auth::id(), self::username(), 'proxmox.guest.' . $action, "guest:{$g['vpsid']}", [
+            'server' => $srv['name'], 'node' => $g['node'], 'type' => $g['virt'], 'ok' => $r['ok'], 'error' => $r['ok'] ? null : $r['error'],
+        ]);
+        if (!$r['ok']) {
+            Http::json(['ok' => false, 'error' => $r['error'], 'privilege' => $r['privilege'] ?? null], ($r['kind'] ?? '') === 'permission' ? 403 : 502);
+        }
+        $state = null;
+        $st = Client::request($srv, 'GET', "/nodes/{$g['node']}/{$g['virt']}/{$g['vpsid']}/status/current", [], false, 5);
+        if ($st['ok'] && is_array($st['data']) && in_array($st['data']['status'] ?? '', ['running', 'stopped'], true)) {
+            $state = (string) $st['data']['status'];
+            Database::run('UPDATE virtualizor_vps SET state = ? WHERE id = ? AND tenant_id = @tenant', [$state, $g['id']]);
+        }
+        Http::json(['ok' => true, 'task' => is_string($r['data']) ? $r['data'] : null, 'state' => $state,
+            'message' => ucfirst($action) . " sent to {$g['virt']} {$g['vpsid']}" . ($g['vps_name'] ? " ({$g['vps_name']})" : '') . '; Proxmox runs it as a task']);
+    }
+
+    /**
+     * The console link: the Proxmox console page when the token may open a console (it can mint a
+     * VNC ticket), otherwise the guest's page in the Proxmox UI. Both need a Proxmox UI session in
+     * the browser; the ticket itself never leaves ROXIPAM.
+     */
+    public function console(string $id): void
+    {
+        Acl::require('proxmox', 'execute');
+        [$g, $srv] = self::guestOr404($id);
+        $port = $srv['api_port'] === null ? null : (int) $srv['api_port'];
+        $page = Client::guestUrl((string) $srv['host'], $port, (string) $g['virt'], (string) $g['vpsid']);
+        $reason = null;
+        if (isset($srv['credential_problem'])) {
+            $reason = $srv['credential_problem'];
+        } elseif ($g['removed_at'] !== null) {
+            $reason = 'the guest is no longer reported by Proxmox';
+        } else {
+            $r = Client::request($srv, 'POST', "/nodes/{$g['node']}/{$g['virt']}/{$g['vpsid']}/" . ($g['virt'] === 'lxc' ? 'termproxy' : 'vncproxy'), [], false, 10);
+            if ($r['ok'] && is_array($r['data']) && !empty($r['data']['ticket'])) {
+                $url = Client::consoleUrl((string) $srv['host'], $port, (string) $g['virt'], (string) $g['vpsid'], (string) $g['node'], (string) ($g['vps_name'] ?? ''));
+                Audit::log(Auth::id(), self::username(), 'proxmox.guest.console', "guest:{$g['vpsid']}", ['server' => $srv['name'], 'console' => true]);
+                Http::json(['url' => $url, 'console' => true]);
+            }
+            $reason = $r['ok'] ? 'Proxmox returned no console ticket' : $r['error'];
+        }
+        Audit::log(Auth::id(), self::username(), 'proxmox.guest.console', "guest:{$g['vpsid']}", ['server' => $srv['name'], 'console' => false]);
+        Http::json(['url' => $page, 'console' => false, 'reason' => $reason]);
+    }
+
+    // ---- IPs -------------------------------------------------------------------------------------
+
+    public function forIp(string $ipId): void
+    {
+        Acl::require('proxmox', 'read');
+        $ip = Scoped::findOr404('ip_addresses', (int) $ipId, 'IP', 'id, vmid, vname, vserver, virt_server_id, virt_orphaned_at');
+        $server = $ip['virt_server_id'] ? Servers::row((int) $ip['virt_server_id']) : null;
+        if (!$server || ($ip['vmid'] ?? '') === '') {
+            Http::json(['linked' => false]);
+        }
+        $row = Database::get(
+            'SELECT v.*, s.host, s.api_port FROM virtualizor_vps v JOIN virtualizor_servers s ON s.id = v.server_id AND s.tenant_id = v.tenant_id
+             WHERE v.tenant_id = @tenant AND v.server_id = ? AND v.vpsid = ?',
+            [$server['id'], $ip['vmid']]
+        );
+        Http::json([
+            'linked'      => true,
+            'vmid'        => $ip['vmid'],
+            'vname'       => $ip['vname'],
+            'server'      => ['id' => (int) $server['id'], 'name' => $server['name']],
+            'orphaned_at' => $ip['virt_orphaned_at'],
+            'guest'       => $row ? self::guestOut($row) : null,
+            'can_write'   => Acl::can('proxmox', 'write'),
+            'can_execute' => Acl::can('proxmox', 'execute'),
+        ]);
+    }
+
+    public function resolveOrphan(string $ipId): void
+    {
+        Acl::require('proxmox', 'write');
+        $action = (string) Http::input('action', '');
+        if (!in_array($action, ['free', 'unlink'], true)) {
+            Http::error('action must be free or unlink', 422);
+        }
+        Scoped::findOr404('ip_addresses', (int) $ipId, 'IP', 'id');
+        $r = Orphans::resolve((int) $ipId, $action, (string) (self::username() ?? 'user'), 'Proxmox', 'proxmox');
+        if (!$r['ok']) {
+            Http::error($r['error'], 409);
+        }
+        Audit::log(Auth::id(), self::username(), 'proxmox.orphan.' . $action, 'ip:' . $r['ip'], ['from' => $r['from'], 'status' => $r['status']]);
+        Http::json($r);
+    }
+}

@@ -21,6 +21,7 @@ How to use each part of the app.
 - [Notifications and alerts](guides/notifications.md)
 - [Ping monitor and network tools](guides/monitoring-and-tools.md)
 - [Virtualizor integration](guides/virtualizor.md)
+- [Proxmox VE integration](guides/proxmox.md): VMs and containers from any Proxmox VE node or cluster, with their addresses, power actions and console.
 - [Branding and domains](guides/branding-and-domains.md): white-label, several domains, one-click HTTPS.
 - [Tenants and super-admins](guides/tenants.md): several organisations on one install.
 - [Users, roles and permissions](guides/users-roles-acl.md)

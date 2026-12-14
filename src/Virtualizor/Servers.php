@@ -4,7 +4,8 @@ declare(strict_types=1);
 
 namespace App\Virtualizor;
 
-use App\Deploy\Credentials;
+use App\Hypervisor\Sealer;
+use App\Hypervisor\ServerRegistry;
 use App\Support\Database;
 use App\Support\Tenant;
 
@@ -17,23 +18,19 @@ use App\Support\Tenant;
  * the row id and host, so a ciphertext copied to another row or re-pointed at another host does
  * not open.
  */
-final class Servers
+final class Servers implements ServerRegistry
 {
-    private const PREFIX = 'v1:';
     /** @var array<int, true> tenants whose .env slots this process has mirrored */
     private static array $envSynced = [];
 
+    public static function provider(): string
+    {
+        return 'virtualizor';
+    }
+
     public static function manageProblem(): ?string
     {
-        if (!function_exists('sodium_crypto_aead_xchacha20poly1305_ietf_encrypt')) {
-            return 'the PHP sodium extension is not installed';
-        }
-        if (Credentials::key() === null) {
-            return trim((string) env('DEPLOY_SECRET_KEY', '')) === ''
-                ? 'DEPLOY_SECRET_KEY is not set in .env, so credentials cannot be stored encrypted'
-                : 'DEPLOY_SECRET_KEY is not 32 bytes of base64';
-        }
-        return null;
+        return Sealer::problem();
     }
 
     /** Strips scheme, path and the :4085 port; returns null when what is left is not a hostname or IP. */
@@ -153,14 +150,14 @@ final class Servers
     {
         self::syncEnv();
         return Database::all(
-            "SELECT * FROM virtualizor_servers WHERE tenant_id = @tenant ORDER BY source = 'env' DESC, env_slot, name, id"
+            "SELECT * FROM virtualizor_servers WHERE tenant_id = @tenant AND provider = 'virtualizor' ORDER BY source = 'env' DESC, env_slot, name, id"
         );
     }
 
     public static function row(int $id): ?array
     {
         self::syncEnv();
-        return Database::get('SELECT * FROM virtualizor_servers WHERE id = ? AND tenant_id = @tenant', [$id]);
+        return Database::get("SELECT * FROM virtualizor_servers WHERE id = ? AND tenant_id = @tenant AND provider = 'virtualizor'", [$id]);
     }
 
     /** A row with `key`/`pass` attached, or `credential_problem` set when they cannot be had. */
@@ -202,44 +199,19 @@ final class Servers
 
     private static function ad(int $id, string $host): string
     {
-        return "roxipam:virtualizor:{$id}:{$host}";
+        return Sealer::ad('virtualizor', $id, $host);
     }
 
     public static function seal(int $id, string $host, string $key, string $pass): string
     {
-        $secret = Credentials::key();
-        if ($secret === null) {
-            throw new \RuntimeException(self::manageProblem() ?? 'DEPLOY_SECRET_KEY is not usable');
-        }
-        $plain = json_encode(['key' => $key, 'pass' => $pass], JSON_UNESCAPED_SLASHES);
-        $nonce = random_bytes(SODIUM_CRYPTO_AEAD_XCHACHA20POLY1305_IETF_NPUBBYTES);
-        $cipher = sodium_crypto_aead_xchacha20poly1305_ietf_encrypt($plain, self::ad($id, $host), $nonce, $secret);
-        sodium_memzero($plain);
-        return self::PREFIX . base64_encode($nonce . $cipher);
+        return Sealer::seal(self::ad($id, $host), ['key' => $key, 'pass' => $pass]);
     }
 
     /** @return array{key:string,pass:string}|null */
     public static function open(int $id, string $host, ?string $sealed): ?array
     {
-        $secret = Credentials::key();
-        if ($secret === null || $sealed === null || !str_starts_with($sealed, self::PREFIX)) {
-            return null;
-        }
-        $raw = base64_decode(substr($sealed, strlen(self::PREFIX)), true);
-        $n = SODIUM_CRYPTO_AEAD_XCHACHA20POLY1305_IETF_NPUBBYTES;
-        if ($raw === false || strlen($raw) <= $n) {
-            return null;
-        }
-        $plain = sodium_crypto_aead_xchacha20poly1305_ietf_decrypt(substr($raw, $n), self::ad($id, $host), substr($raw, 0, $n), $secret);
-        if ($plain === false) {
-            return null;
-        }
-        $data = json_decode($plain, true);
-        sodium_memzero($plain);
-        if (!is_array($data) || !is_string($data['key'] ?? null) || !is_string($data['pass'] ?? null)) {
-            return null;
-        }
-        return ['key' => $data['key'], 'pass' => $data['pass']];
+        $creds = Sealer::open(self::ad($id, $host), $sealed, ['key', 'pass']);
+        return $creds === null ? null : ['key' => $creds['key'], 'pass' => $creds['pass']];
     }
 
     public static function nameTaken(string $name, int $exceptId = 0): bool
@@ -249,7 +221,7 @@ final class Servers
 
     public static function hostTaken(string $host, int $exceptId = 0): bool
     {
-        return (bool) Database::get('SELECT id FROM virtualizor_servers WHERE tenant_id = @tenant AND host = ? AND id != ?', [$host, $exceptId]);
+        return (bool) Database::get("SELECT id FROM virtualizor_servers WHERE tenant_id = @tenant AND provider = 'virtualizor' AND host = ? AND id != ?", [$host, $exceptId]);
     }
 
     public static function create(string $name, string $host, string $key, string $pass, ?int $userId): int

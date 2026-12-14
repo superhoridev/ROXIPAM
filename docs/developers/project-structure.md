@@ -85,7 +85,21 @@ roxipam/
 │   │   ├── Sync.php                linking VPS records to IP addresses
 │   │   ├── Scheduler.php           when each tenant's sync runs (called by the worker)
 │   │   ├── Servers.php             the server list (.env slots and UI-added servers)
-│   │   └── Migration.php           its part of the schema upgrade
+│   │   ├── Migration.php           its part of the schema upgrade
+│   │   └── Provider.php            its hook into the hypervisor scheduler
+│   ├── Proxmox/                    Proxmox VE integration
+│   │   ├── Client.php              API transport (token auth), error messages, URLs
+│   │   ├── Inventory.php           reads one server: nodes, guests, addresses
+│   │   ├── Discovery.php           addresses from LXC config, guest agent, cloud-init
+│   │   ├── Sync.php                linking guests to IP addresses, reconciling stale links
+│   │   ├── Servers.php             the server list (sealed API tokens)
+│   │   └── Provider.php            its hook into the hypervisor scheduler
+│   ├── Hypervisor/                 shared by Virtualizor and Proxmox VE
+│   │   ├── Sealer.php              credentials at rest (XChaCha20-Poly1305 under DEPLOY_SECRET_KEY)
+│   │   ├── ServerRegistry.php      interface: one provider's servers
+│   │   ├── SyncProvider.php        interface: what the scheduler needs from a provider
+│   │   ├── Scheduler.php           starts due syncs from the worker
+│   │   └── Orphans.php             resolving an orphaned IP link
 │   └── views/
 │       ├── app/                    page shell (layout.php), login, and one view per page
 │       └── setup/                  admin.php (the /setup form), status.php (database problems, upgrading)
@@ -123,6 +137,9 @@ roxipam/
 │   ├── tenant-isolation.php        run by check-tenant-isolation.sh; holds the per-route case table
 │   ├── tenant-sql-lint.php         static tenant check of every SQL statement (no database)
 │   ├── help-docs-check.php         /help path guards, link rewriting and cache (no database)
+│   ├── proxmox-e2e.php             run by check-proxmox.sh: Proxmox VE end to end against the fake API
+│   ├── fake-proxmox.php            fake Proxmox VE API (TLS server, fixture cluster, fault injection)
+│   ├── virtualizor-snapshot.php    Virtualizor behaviour snapshot, to diff two checkouts
 │   ├── fixtures/
 │   │   ├── v1-sample.sql           synthetic schema-version-1 database (documentation IP ranges, made-up names)
 │   │   └── make-v1-sample.php      how that fixture was generated
