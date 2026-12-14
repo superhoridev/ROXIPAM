@@ -19,11 +19,14 @@ use App\Support\Settings;
  *   stopped guest, IP answers      one warning per transition into this condition, naming the
  *                                  guest: the address may already be in use elsewhere.
  *   running guest                  the producer's normal outage / recovery, with the guest named.
- *                                  A guest started while its IP still does not answer raises the
- *                                  outage then (it was never raised while the guest was stopped);
- *                                  one whose IP comes back raises no recovery for an outage that
- *                                  was never raised.
- *   unknown power, or no guest     exactly the producer's normal behaviour: unknown never suppresses.
+ *   leaving expected offline       when the guest is no longer known to be stopped (running, unknown,
+ *                                  removed or unlinked) and the IP still does not answer, the outage
+ *                                  that was held back is raised then, once, without waiting for a new
+ *                                  reachability edge. When the IP answers instead, no producer raises
+ *                                  a recovery for that never-raised outage (the `quiet` marker
+ *                                  swallows the next up edge, whichever producer sees it first).
+ *   unknown power, or no guest     otherwise exactly the producer's normal behaviour: unknown never
+ *                                  suppresses.
  *
  * The last condition raised is kept on the IP (`guest_alert` = "<condition>:<server id>:<vmid>"),
  * claimed with a compare-and-set, so the ping monitor and the scanner raise a transition once
@@ -37,6 +40,8 @@ final class GuestAlerts
 
     public const EXPECTED = 'expected';
     public const ANOMALY = 'anomaly';
+    /** The address came back after being expected offline: the next recovery any producer sees is swallowed, its outage was never raised. */
+    public const QUIET = 'quiet';
 
     public static function mode(): string
     {
@@ -101,17 +106,24 @@ final class GuestAlerts
 
         if ($prevCondition === self::EXPECTED) {
             if ($reachable) {
+                $quiet = self::QUIET . ':' . explode(':', (string) $prev, 2)[1];
+                return self::claim($ipId, $prev, $quiet) ? 'cleared' : 'held';
+            }
+            if (!self::claim($ipId, $prev, null)) {
+                return 'held';
+            }
+            if ($down !== null) {
+                $down($state);
+                return 'down';
+            }
+            return 'cleared';
+        }
+        if ($prevCondition === self::QUIET) {
+            if ($reachable && !$wasReachable) {
                 return self::claim($ipId, $prev, null) ? 'cleared' : 'held';
             }
-            if ($state['power'] === GuestState::RUNNING) {
-                if (!self::claim($ipId, $prev, null)) {
-                    return 'held';
-                }
-                if ($down !== null) {
-                    $down($state);
-                    return 'down';
-                }
-                return 'cleared';
+            if (!$reachable && $wasReachable) {
+                self::claim($ipId, $prev, null);
             }
         } elseif ($prevCondition !== null) {
             self::claim($ipId, $prev, null);

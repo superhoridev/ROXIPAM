@@ -8,7 +8,9 @@ declare(strict_types=1);
  *
  *   a stopped guest whose IP does not answer raises nothing (no incident, no flap count), a running
  *   guest's does (with the guest named), a stopped guest whose IP answers raises one anomaly per
- *   transition, a guest removed mid-flight is orphaned exactly as before and alerts as before, a
+ *   transition, an expected-offline address whose guest turns unknown raises its held-back outage
+ *   once, a guest started while expected offline raises no recovery whichever producer sees it
+ *   answer first, a guest removed mid-flight is orphaned exactly as before and alerts as before, a
  *   guest started between the probe and the notification is not suppressed on stale state, a token
  *   failure (and a stale, locked or unknown state) leaves power unknown and suppresses nothing; the
  *   Virtualizor and Proxmox states map to running / stopped / unknown; a sync never changes an IP's
@@ -304,6 +306,46 @@ $ok(($r['servers'][0]['status'] ?? null) === 'ok' && $gs($tA, $id20)['power'] ==
 Tenant::run($tA, static fn () => Database::run("UPDATE virtualizor_vps SET last_synced_at = UTC_TIMESTAMP() - INTERVAL 2 HOUR WHERE tenant_id = @tenant AND vpsid = '102'"));
 $ok($gs($tA, $id20)['power'] === 'unknown' && $gs($tA, $id20)['guest']['unknown_reason'] === 'stale', 'a state no sync confirmed within the freshness window reads unknown');
 $sync();
+
+// ---------------------------------------------------------------------------------------------
+$step('Expected offline, then power turns unknown while the address stays down: the held-back outage is raised once');
+$pingAt($tA, '192.0.2.20', true);
+$pingAt($tA, '192.0.2.20', false);
+$pingAt($tA, '192.0.2.20', false);
+$ok(str_starts_with((string) $ipRow($tA, '192.0.2.20', $sA)['guest_alert'], 'expected:'), '.20 is expected offline, down for several probes');
+$events = static fn () => (int) Tenant::run($tA, static fn () => Database::scalar("SELECT COALESCE(SUM(1 + repeats), 0) FROM notifications WHERE tenant_id = @tenant AND type IN ('ping_failed', 'ip_offline') AND subject = '192.0.2.20'"));
+$before = $events();
+$setState(static function (array &$s): void {
+    $s['tokens']['roxipam@pve!sync']['secret'] = '00000000-0000-4000-8000-000000000000';
+});
+$sync();
+$ok($gs($tA, $id20)['power'] === 'unknown', 'the token is revoked: power unknown');
+$ok($pingAt($tA, '192.0.2.20', false) === 'down', 'the next failed probe, with no new reachability edge, raises the outage');
+$ok($pingAt($tA, '192.0.2.20', false) === 'none' && $events() === $before + 1, 'once (' . ($events() - $before) . ')');
+$scanAt($tA, '192.0.2.20', false);
+$ok($events() === $before + 1, 'the scanner does not raise it again');
+$setState(static function (array &$s): void {
+    $s['tokens']['roxipam@pve!sync']['secret'] = SECRET;
+});
+$sync();
+
+$step('Expected offline, guest started, the scanner sees it answer first: the ping monitor raises no recovery');
+$pingAt($tA, '192.0.2.20', true);
+$pingAt($tA, '192.0.2.20', false);
+$scanAt($tA, '192.0.2.20', false);
+$ok(str_starts_with((string) $ipRow($tA, '192.0.2.20', $sA)['guest_alert'], 'expected:'), '.20 is expected offline again');
+$guestStatus(102, 'running');
+$sync();
+$all20 = static fn () => (int) Tenant::run($tA, static fn () => Database::scalar("SELECT COALESCE(SUM(1 + repeats), 0) FROM notifications WHERE tenant_id = @tenant AND subject = '192.0.2.20'"));
+$before = $all20();
+$scanAt($tA, '192.0.2.20', true);
+$ok($pingAt($tA, '192.0.2.20', true) === 'cleared', 'the first answering ping after the scan is swallowed');
+$ok($all20() === $before, 'no ping_recovered (or any other event) for the outage that was never raised');
+$ok($ipRow($tA, '192.0.2.20', $sA)['guest_alert'] === null, 'and the marker is gone');
+$ok($pingAt($tA, '192.0.2.20', false) === 'down' && $pingAt($tA, '192.0.2.20', true) === 'up', 'later outages and recoveries of the running guest alert normally');
+$guestStatus(102, 'stopped');
+$sync();
+$pingAt($tA, '192.0.2.20', false);
 
 // ---------------------------------------------------------------------------------------------
 $step('Guest removed mid-flight: orphaned exactly as before, alerts as before');

@@ -50,8 +50,8 @@ When an address is linked to a [Virtualizor](virtualizor.md) VPS or a [Proxmox V
 | Stopped | Does not answer | **Expected offline.** No outage, no group, no flap count. With *Notify and mark*, one `guest_stopped` info alert each time the address goes expected offline, never one per probe. |
 | Stopped | Answers | One `guest_anomaly` warning per transition, naming the guest, because the address may be in use by something else now. |
 | Running | Does not answer | The normal outage (`ip_offline`, `ping_failed`), with the guest named in the message. A guest that is started while its address still does not answer raises the outage then. |
-| Running | Comes back after being expected offline | Nothing: no recovery for an outage that was never raised. |
-| Unknown | Either | Exactly as without a guest. Unknown never suppresses anything. |
+| Running | Comes back after being expected offline | Nothing: no recovery for an outage that was never raised, whether a scan or the ping monitor sees it answer first. |
+| Unknown | Either | Exactly as without a guest. Unknown never suppresses anything: an address that was expected offline and still does not answer raises its outage as soon as the guest's power turns unknown (or the guest is removed or unlinked), without waiting for a new up/down change. |
 | No guest | Either | Unchanged. |
 
 Power is **unknown** when the hypervisor reports a state that is neither running nor stopped (locked, rescue, network or bandwidth suspended), when the server's last sync failed or was incomplete (a revoked token or missing permission included), when the guest was removed or its link orphaned, or when no sync confirmed the state within two sync intervals plus five minutes (30 minutes when the schedule is off). A suspended VPS or a hibernated Proxmox guest counts as stopped.
