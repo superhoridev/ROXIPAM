@@ -223,6 +223,8 @@ $router->get('/api/proxmox/guests', 'ProxmoxController@guests');
 $router->put('/api/proxmox/guests/(\d+)/ips', 'ProxmoxController@setIps');
 $router->post('/api/proxmox/guests/(\d+)/power', 'ProxmoxController@power');
 $router->post('/api/proxmox/guests/(\d+)/console', 'ProxmoxController@console');
+$router->get('/console/proxmox/(\d+)', 'ProxmoxController@consolePage');
+$router->all('/console-relay(/.*)?', 'ProxmoxController@relayMissing');
 $router->get('/api/proxmox/guests/(\d+)/detail', 'ProxmoxController@detail');
 $router->put('/api/proxmox/guests/(\d+)/notes', 'ProxmoxController@setNotes');
 $router->put('/api/proxmox/guests/(\d+)/tags', 'ProxmoxController@setTags');

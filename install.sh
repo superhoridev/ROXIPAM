@@ -31,6 +31,7 @@ readonly NGINX_SITE="ipam"
 readonly NGINX_TAILNET_SITE="ipam-agent-tailnet"
 readonly WORKER_UNIT="ipam-worker"
 readonly PING_UNIT="ipam-ping-monitor"
+readonly CONSOLE_UNIT="ipam-console-relay"
 
 # Exit codes (documented in docs/reference/installer.md).
 readonly EXIT_OK=0 EXIT_FAIL=1 EXIT_PREFLIGHT=2 EXIT_CANCELLED=3
@@ -2922,8 +2923,34 @@ ${caps_ping}
 [Install]
 WantedBy=multi-user.target
 EOF
+    cat >"$TMPD/console.service" <<EOF
+# Written by the ROXIPAM installer. Local edits are kept on re-runs.
+[Unit]
+Description=ROXIPAM console relay (Proxmox VM consoles over the panel's own origin)
+After=$after
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=$APP_USER
+Group=$APP_GROUP
+WorkingDirectory=$INSTALL_DIR
+ExecStart=$PHP_BIN $INSTALL_DIR/bin/console-relay.php
+Restart=always
+RestartSec=5
+KillMode=mixed
+TimeoutStopSec=10
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectSystem=full
+CapabilityBoundingSet=
+
+[Install]
+WantedBy=multi-user.target
+EOF
     install_managed "/etc/systemd/system/$WORKER_UNIT.service" 644 "$TMPD/worker.service"
     install_managed "/etc/systemd/system/$PING_UNIT.service" 644 "$TMPD/ping.service"
+    install_managed "/etc/systemd/system/$CONSOLE_UNIT.service" 644 "$TMPD/console.service"
     systemctl daemon-reload
 }
 
@@ -2946,8 +2973,9 @@ start_services() {
     systemctl restart "$PHP_FPM_UNIT"
     ok "$PHP_FPM_UNIT restarted"
     local u
-    for u in "$WORKER_UNIT" "$PING_UNIT"; do
-        if [ "$FRESH" = "1" ] || [ "$MANAGED_UNIT_NEW" = "1" ] || [ "$MODE" = "repair" ]; then
+    for u in "$WORKER_UNIT" "$PING_UNIT" "$CONSOLE_UNIT"; do
+        if [ "$FRESH" = "1" ] || [ "$MANAGED_UNIT_NEW" = "1" ] || [ "$MODE" = "repair" ] \
+            || { [ "$u" = "$CONSOLE_UNIT" ] && [ "$CONSOLE_UNIT_NEW" = "1" ]; }; then
             systemctl enable "$u" >/dev/null 2>&1
         fi
         if [ "$FRESH" = "1" ] || systemctl is-enabled --quiet "$u" 2>/dev/null || [[ " ${STOPPED_UNITS[*]} " == *" $u "* ]]; then
@@ -2983,6 +3011,15 @@ nginx_php_location() {
 EOF
 }
 
+# The console relay's location (deploy/nginx-console-relay.conf, the same text a hand-made site
+# includes): /console-relay/ goes to bin/console-relay.php on its loopback port, upgraded to a
+# websocket. Without it the panel falls back to opening the guest's page in Proxmox.
+nginx_console_location() {
+    local f="$INSTALL_DIR/deploy/nginx-console-relay.conf"
+    [ -f "$f" ] || return 0
+    grep -v '^#' "$f" | sed 's/^/    /'
+}
+
 nginx_app_body() {
     cat <<EOF
     root $INSTALL_DIR/public;
@@ -3010,6 +3047,8 @@ nginx_app_body() {
     location / {
         try_files \$uri \$uri/ /index.php?\$query_string;
     }
+
+$(nginx_console_location)
 
 $(nginx_php_location)
 
@@ -3239,7 +3278,7 @@ health_check() {
     done
     if [ "$code" = "200" ]; then ok "GET $url -> 200"; else warn "GET $url returned ${code:-no answer} (check /var/log/nginx/ipam.app-error.log)"; fi
     local u
-    for u in "$WORKER_UNIT" "$PING_UNIT" "$PHP_FPM_UNIT" nginx; do
+    for u in "$WORKER_UNIT" "$PING_UNIT" "$CONSOLE_UNIT" "$PHP_FPM_UNIT" nginx; do
         if systemctl is-active --quiet "$u"; then ok "$u active"; else warn "$u is not active (journalctl -u $u)"; fi
     done
 }
@@ -3363,6 +3402,8 @@ run_install() {
         quiet setup_provisioning
     fi
     [ -e "/etc/systemd/system/$WORKER_UNIT.service" ] || MANAGED_UNIT_NEW=1
+    CONSOLE_UNIT_NEW=0
+    [ -e "/etc/systemd/system/$CONSOLE_UNIT.service" ] || CONSOLE_UNIT_NEW=1
     phase "systemd units" render_units
     if [ "$FRESH" = "0" ] && [ "$MANAGED" != "1" ]; then
         phase "nginx" configure_nginx
@@ -3388,6 +3429,8 @@ run_repair() {
         quiet setup_provisioning
     fi
     [ -e "/etc/systemd/system/$WORKER_UNIT.service" ] || MANAGED_UNIT_NEW=1
+    CONSOLE_UNIT_NEW=0
+    [ -e "/etc/systemd/system/$CONSOLE_UNIT.service" ] || CONSOLE_UNIT_NEW=1
     phase "systemd units" render_units
     phase "nginx" configure_nginx
     if [ "$MANAGED" = "1" ] && needs_certificate; then
@@ -3463,7 +3506,7 @@ uninstall_backup() {
 
 uninstall_services() {
     local u
-    for u in "$WORKER_UNIT" "$PING_UNIT"; do
+    for u in "$WORKER_UNIT" "$PING_UNIT" "$CONSOLE_UNIT"; do
         if systemctl cat "$u.service" >/dev/null 2>&1; then
             systemctl disable --now "$u" >/dev/null 2>&1 || true
             ok "stopped and disabled $u"
@@ -3473,7 +3516,7 @@ uninstall_services() {
     remove_managed /etc/systemd/system/nginx.service.d/roxipam-tailnet.conf
     rmdir /etc/systemd/system/nginx.service.d 2>/dev/null || true
     systemctl daemon-reload
-    systemctl reset-failed "$WORKER_UNIT" "$PING_UNIT" >/dev/null 2>&1 || true
+    systemctl reset-failed "$WORKER_UNIT" "$PING_UNIT" "$CONSOLE_UNIT" >/dev/null 2>&1 || true
 }
 
 uninstall_nginx() {
@@ -3654,7 +3697,7 @@ finish_text() {
     if [ "$MODE" != "uninstall" ]; then
         printf '\n  Config:       %s/.env (secrets; mode 640, root:%s)\n' "$INSTALL_DIR" "$APP_GROUP"
         printf '  Answers:      %s (no secrets; reused by upgrades)\n' "$STATE_FILE"
-        printf '  Services:     %s, %s, %s, nginx\n' "$WORKER_UNIT" "$PING_UNIT" "$PHP_FPM_UNIT"
+        printf '  Services:     %s, %s, %s, %s, nginx\n' "$WORKER_UNIT" "$PING_UNIT" "$CONSOLE_UNIT" "$PHP_FPM_UNIT"
         case "$SOURCE" in
             local)
                 if [ -d "$LOCAL_DIR/.git" ]; then

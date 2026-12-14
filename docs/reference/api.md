@@ -398,7 +398,9 @@ See [Proxmox VE](../guides/proxmox.md). Token secrets are write-only: no endpoin
 | GET | `/api/proxmox/guests` | proxmox:read | Guests (each address with its IPAM state: `linked`, `other`, `ipam`, `reserved`, `subnet`, `unowned`) and orphaned links. | query `server` |
 | PUT | `/api/proxmox/guests/{id}/ips` | proxmox:write | Set a guest's addresses by hand, or `null` to use discovery again. | `ips` (list of IPv4/IPv6, or `null`) |
 | POST | `/api/proxmox/guests/{id}/power` | proxmox:execute | Start, shut down, reboot or stop a guest. | `action` (`start`, `shutdown`, `reboot`, `stop`) |
-| POST | `/api/proxmox/guests/{id}/console` | proxmox:execute | Console button: the guest's page in the Proxmox UI (`url`, `console: false`), the one-line `message` why, and a `reason` when the token may not open a console. | |
+| POST | `/api/proxmox/guests/{id}/console` | proxmox:execute | Console button. With the console relay running and a VM: `{url: "/console/proxmox/{id}", console: true, relay: true}`. Otherwise the guest's page in the Proxmox UI (`url`, `console: false`), the one-line `message` why, and a `reason` (no relay, a container, or the token may not open a console). | |
+| GET | `/console/proxmox/{id}` | session, proxmox:execute | The console page (vendored noVNC). Signed out: redirect to `/login`; refused: a page with the reason. | |
+| GET | `/console-relay/proxmox/{id}` | session, proxmox:execute | Websocket upgrade served by the console relay through nginx (same `Origin` only). Reaching PHP means nginx has no route: `503`. | |
 | GET | `/api/proxmox/ips/{ipId}` | proxmox:read | Guest linked to an IP. | |
 | POST | `/api/proxmox/orphans/{ipId}` | proxmox:write | Resolve an orphaned link. | `action` (`free`, `unlink`) |
 

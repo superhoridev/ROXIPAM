@@ -20,7 +20,7 @@ sudo mysqldump --single-transaction roxy_ipam > /root/roxipam-before-upgrade.sql
 git pull                                    # or replace the code with a new release
 composer install --no-dev --optimize-autoloader
 sudo -u www-data php database/migrate.php   # optional: see the migration output now
-sudo systemctl restart php8.3-fpm ipam-worker ipam-ping-monitor
+sudo systemctl restart php8.3-fpm ipam-worker ipam-ping-monitor ipam-console-relay
 ```
 
 Migrations run themselves: the first web request or daemon start on the new code brings the schema up to date, and the order of the restarts does not matter. The worker and ping monitor would also restart on their own once they notice the new version (they finish running scans first). Running `php database/migrate.php` between `composer install` and the restart shows the output and stops on errors before anything restarts; it is safe to run more than once.

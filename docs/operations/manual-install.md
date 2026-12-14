@@ -291,6 +291,46 @@ sudo systemctl enable --now ipam-worker ipam-ping-monitor
 sudo journalctl -u ipam-worker -f
 ```
 
+### Console relay
+
+Optional: it lets the Proxmox **Console** button open a VM's console without a Proxmox login ([Proxmox VE, Console](../guides/proxmox.md#console)). Without it the button opens the guest's page in Proxmox.
+
+`/etc/systemd/system/ipam-console-relay.service`:
+
+```ini
+[Unit]
+Description=ROXIPAM console relay (Proxmox VM consoles over the panel's own origin)
+After=network-online.target mariadb.service
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=www-data
+Group=www-data
+WorkingDirectory=/var/www/ipam
+ExecStart=/usr/bin/php /var/www/ipam/bin/console-relay.php
+Restart=always
+RestartSec=5
+KillMode=mixed
+TimeoutStopSec=10
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectSystem=full
+CapabilityBoundingSet=
+
+[Install]
+WantedBy=multi-user.target
+```
+
+Then paste the block from `deploy/nginx-console-relay.conf` into the site's `server { }` (next to `location / { ... }`), and:
+
+```bash
+sudo systemctl daemon-reload
+sudo systemctl enable --now ipam-console-relay
+sudo nginx -t && sudo systemctl reload nginx
+curl -s http://127.0.0.1:8095/health      # roxipam-console-relay
+```
+
 Details worth knowing:
 
 - `KillMode=mixed` and `TimeoutStopSec=30` let the worker catch `SIGTERM` and

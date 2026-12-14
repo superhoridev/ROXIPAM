@@ -1,0 +1,29 @@
+/* The guest console page (/console/proxmox/{id}): the guest's screen fills the window, a thin bar
+   above it names the guest and carries the keys a phone keyboard lacks. */
+html, body.con-body { height: 100%; margin: 0; background: #050307; overflow: hidden; }
+body.con-body::before, body.con-body::after { display: none; }
+.con { display: flex; flex-direction: column; height: 100vh; height: 100dvh; color: var(--paper); font-family: var(--font-body, system-ui), system-ui, sans-serif; }
+.con-bar { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px 16px; padding: 8px 12px; padding-top: max(8px, env(safe-area-inset-top));
+    background: var(--ink); border-bottom: 1px solid color-mix(in srgb, var(--brand-primary) 35%, transparent); }
+.con-id { display: flex; align-items: center; gap: 10px; min-width: 0; }
+.con-dot { width: 9px; height: 9px; border-radius: 50%; background: #c9a227; flex: none; }
+.con[data-state="on"] .con-dot { background: #33d17a; box-shadow: 0 0 8px #33d17a; }
+.con[data-state="off"] .con-dot { background: #ff4d6d; }
+.con-name { font-family: var(--font-mono); font-size: 15px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 60vw; }
+.con-meta { font-size: 12px; color: var(--paper-dim); }
+.con-keys { display: flex; flex-wrap: wrap; gap: 6px; }
+.con-btn { font: inherit; font-size: 13px; color: var(--paper); background: var(--ink-3); border: 1px solid color-mix(in srgb, var(--paper) 18%, transparent);
+    padding: 6px 10px; min-height: 34px; border-radius: 4px; cursor: pointer; text-decoration: none; display: inline-flex; align-items: center; }
+.con-btn:hover, .con-btn:focus-visible { border-color: var(--brand-primary); outline: none; }
+.con-btn-end { border-color: color-mix(in srgb, #ff4d6d 55%, transparent); }
+.con-btn[disabled] { opacity: .45; cursor: default; }
+.con-screen { flex: 1; min-height: 0; position: relative; background: #000; }
+.con-kbd { position: fixed; left: -100px; top: 0; width: 1px; height: 1px; opacity: 0; border: 0; padding: 0; resize: none; }
+.con-note { position: absolute; inset: auto 12px 16px 12px; margin: 0 auto; max-width: 560px; padding: 14px 16px; background: var(--ink-2);
+    border: 1px solid color-mix(in srgb, #ff4d6d 50%, transparent); border-radius: 6px; font-size: 14px; line-height: 1.5; }
+.con-note p { margin: 0; }
+.con-note-actions { display: flex; gap: 8px; margin-top: 12px !important; flex-wrap: wrap; }
+@media (max-width: 600px) {
+    .con-btn[data-key="full"] { display: none; }
+    .con-name { max-width: 90vw; }
+}

@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace App\Controllers;
 
+use App\Console\ProxmoxConsole;
 use App\Hypervisor\ActionLimit;
 use App\Hypervisor\Egress;
 use App\Hypervisor\GuestFeatures;
@@ -559,17 +560,19 @@ final class ProxmoxController
     public const CONSOLE_FALLBACK = 'Opening the guest\'s page in Proxmox: its console needs the console relay or a Proxmox login in this browser.';
 
     /**
-     * The console button. Proxmox's own console viewer authenticates with the browser's Proxmox
-     * session cookie, which an API token cannot create, so a browser that is not signed in to
-     * Proxmox gets "401 No ticket" there. The button therefore opens the guest's page in the
-     * Proxmox web UI (the Open in Proxmox link), where the user signs in and opens the console,
-     * and says why in one line (CONSOLE_FALLBACK).
+     * The console button. With the console relay running (bin/console-relay.php behind nginx) a
+     * VM's console opens on the panel's own console page (`/console/proxmox/{id}`), which reaches
+     * the guest through the relay with the ROXIPAM session alone; the relay mints the ticket per
+     * connection and keeps the token, the ticket and the console password on the server.
      *
-     * A fresh vncproxy/termproxy ticket is still minted on every click to check the token may open
-     * a console: when it may not, the reason (a missing VM.Console, a refused token) comes back in
-     * `reason`. The ticket is dropped here, never stored, logged or returned. Refused while the
-     * server's console switch is off, and the link is only handed out when its host passes the
-     * egress policy.
+     * Otherwise (no relay, a container, a guest the relay cannot reach) the button opens the
+     * guest's page in the Proxmox web UI, where the user signs in and opens the console, and says
+     * why in one line (CONSOLE_FALLBACK). Proxmox's own console viewer is never opened directly: it
+     * authenticates with the browser's Proxmox session cookie and answers "401 No ticket" without.
+     * On that path a fresh vncproxy/termproxy ticket is still minted on every click to check the
+     * token may open a console; the reason comes back when it may not, and the ticket is dropped.
+     * Refused while the server's console switch is off; the link is only handed out when its host
+     * passes the egress policy.
      */
     public function console(string $id): void
     {
@@ -591,20 +594,81 @@ final class ProxmoxController
             Http::error($limited, 429);
         }
         $reason = null;
+        $relay = null;
         if (isset($srv['credential_problem'])) {
             $reason = $srv['credential_problem'];
         } elseif ($g['removed_at'] !== null) {
             $reason = 'the guest is no longer reported by Proxmox';
         } else {
+            if ($g['virt'] !== 'qemu') {
+                $relay = 'container consoles are not relayed';
+            } elseif (ProxmoxConsole::listen() === null) {
+                $relay = 'the console relay is turned off on this ROXIPAM server';
+            } elseif (!ProxmoxConsole::relayUp()) {
+                $relay = 'the console relay is not running on this ROXIPAM server';
+            } else {
+                Audit::log(Auth::id(), self::username(), 'proxmox.guest.console', "guest:{$g['vpsid']}", ['server' => $srv['name'], 'console' => true, 'opened' => 'relay']);
+                Http::json(['url' => '/console/proxmox/' . (int) $g['id'], 'console' => true, 'relay' => true]);
+            }
             $r = Client::request($srv, 'POST', "{$base}/" . ($g['virt'] === 'lxc' ? 'termproxy' : 'vncproxy'), [], false, 10);
             if (!$r['ok'] || !is_array($r['data']) || empty($r['data']['ticket'])) {
                 $reason = $r['ok'] ? 'Proxmox returned no console ticket' : $r['error'];
             }
         }
         Audit::log(Auth::id(), self::username(), 'proxmox.guest.console', "guest:{$g['vpsid']}", [
-            'server' => $srv['name'], 'console' => false, 'opened' => 'proxmox-ui', 'ticket_ok' => $reason === null,
+            'server' => $srv['name'], 'console' => false, 'opened' => 'proxmox-ui', 'ticket_ok' => $reason === null, 'relay' => $relay,
         ]);
-        Http::json(['url' => $page, 'console' => false, 'message' => self::CONSOLE_FALLBACK, 'reason' => $reason]);
+        Http::json(['url' => $page, 'console' => false, 'relay' => false, 'message' => self::CONSOLE_FALLBACK, 'reason' => implode('; ', array_filter([$relay, $reason])) ?: null]);
+    }
+
+    /**
+     * GET /console/proxmox/{id}: the console page (noVNC, connected to the relay on this origin).
+     * Signed-out users go to the login page; a refusal (role, switch, guest, relay) is a page that
+     * says why and links the guest in Proxmox, never an error page. Its CSP lets it load only
+     * this origin's scripts and open websockets only to this origin.
+     */
+    public function consolePage(string $id): void
+    {
+        if (!Auth::check() || Auth::viaApiKey()) {
+            header('Location: /login');
+            exit;
+        }
+        $gate = ProxmoxConsole::check((int) $id);
+        $g = $gate['guest'] ?? null;
+        $srv = $gate['server'] ?? null;
+        $error = $gate['ok'] ? null : $gate['error'];
+        if ($error === null && ProxmoxConsole::listen() === null) {
+            $error = 'The console relay is turned off on this ROXIPAM server. Open the guest in Proxmox instead.';
+        }
+        $fallback = null;
+        if ($g !== null && $srv !== null) {
+            $port = $srv['api_port'] === null ? null : (int) $srv['api_port'];
+            $fallback = GuestFeatures::outLink((string) $srv['host'], $port ?? Client::DEFAULT_PORT, Client::guestUrl((string) $srv['host'], $port, (string) $g['virt'], (string) $g['vpsid']));
+        }
+        $host = preg_replace('/[^A-Za-z0-9.:\[\]\-]/', '', (string) ($_SERVER['HTTP_HOST'] ?? '')) ?: 'localhost';
+        header("Content-Security-Policy: default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; connect-src 'self' wss://{$host} ws://{$host}; base-uri 'none'; form-action 'none'; frame-ancestors 'none'");
+        header('Cache-Control: no-store');
+        $name = $g !== null ? (string) ($g['vps_name'] ?: ($g['hostname'] ?: $g['vpsid'])) : 'Guest';
+        echo render('app/console', ['c' => [
+            'title' => 'Console: ' . $name,
+            'guest' => $name,
+            'vmid' => $g !== null ? (string) $g['vpsid'] : '?',
+            'server' => $srv !== null ? (string) $srv['name'] : '?',
+            'ws' => $error === null ? ProxmoxConsole::PATH . (int) $id : '',
+            'fallback' => $fallback,
+            'error' => $error,
+        ]]);
+        exit;
+    }
+
+    /**
+     * Any /console-relay/ request that reaches PHP: nginx has no location for the relay (the
+     * installer writes it; a hand-made site may lack it). Answered plainly, never with a 500, and
+     * without the header the relay sets, so the console page can tell the two apart.
+     */
+    public function relayMissing(): void
+    {
+        Http::json(['error' => 'The console relay is not reachable here: this server\'s nginx has no location for /console-relay/ (see Help, Proxmox VE, Console).'], 503);
     }
 
     // ---- guest detail: stats, notes, tags ------------------------------------------------------

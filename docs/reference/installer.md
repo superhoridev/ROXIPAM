@@ -297,7 +297,7 @@ Other non-zero codes are the exit status of a command that failed unexpectedly.
   already created, its password is shown too. Services the run had stopped
   are started again, and the path of the backup it took is printed.
   Running the installer again resumes safely.
-- **Other logs:** `/var/log/nginx/ipam.app-*.log`, `journalctl -u ipam-worker`, `journalctl -u ipam-ping-monitor`.
+- **Other logs:** `/var/log/nginx/ipam.app-*.log`, `journalctl -u ipam-worker`, `journalctl -u ipam-ping-monitor`, `journalctl -u ipam-console-relay`.
 
 ## What the installer changes on the system
 
