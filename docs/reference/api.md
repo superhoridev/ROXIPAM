@@ -398,7 +398,7 @@ See [Proxmox VE](../guides/proxmox.md). Token secrets are write-only: no endpoin
 | GET | `/api/proxmox/guests` | proxmox:read | Guests (each address with its IPAM state: `linked`, `other`, `ipam`, `reserved`, `subnet`, `unowned`) and orphaned links. | query `server` |
 | PUT | `/api/proxmox/guests/{id}/ips` | proxmox:write | Set a guest's addresses by hand, or `null` to use discovery again. | `ips` (list of IPv4/IPv6, or `null`) |
 | POST | `/api/proxmox/guests/{id}/power` | proxmox:execute | Start, shut down, reboot or stop a guest. | `action` (`start`, `shutdown`, `reboot`, `stop`) |
-| POST | `/api/proxmox/guests/{id}/console` | proxmox:execute | Console link: the Proxmox console page (`console: true`), or the guest's page with a `reason`. | |
+| POST | `/api/proxmox/guests/{id}/console` | proxmox:execute | Console button: the guest's page in the Proxmox UI (`url`, `console: false`), the one-line `message` why, and a `reason` when the token may not open a console. | |
 | GET | `/api/proxmox/ips/{ipId}` | proxmox:read | Guest linked to an IP. | |
 | POST | `/api/proxmox/orphans/{ipId}` | proxmox:write | Resolve an orphaned link. | `action` (`free`, `unlink`) |
 

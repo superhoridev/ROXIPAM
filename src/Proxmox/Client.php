@@ -79,16 +79,6 @@ final class Client
         return self::baseUrl($host, $port) . '#v1:0:=' . rawurlencode($type . '/' . $vmid) . ':4:::::::';
     }
 
-    /** The noVNC (QEMU) or xterm.js (LXC) console page of the Proxmox web UI. */
-    public static function consoleUrl(string $host, ?int $port, string $type, string $vmid, string $node, string $name): string
-    {
-        return self::baseUrl($host, $port) . '?' . http_build_query([
-            'console' => $type === 'lxc' ? 'lxc' : 'kvm',
-            ($type === 'lxc' ? 'xtermjs' : 'novnc') => 1,
-            'vmid' => $vmid, 'vmname' => $name, 'node' => $node, 'resize' => 'off', 'cmd' => '',
-        ], '', '&', PHP_QUERY_RFC3986);
-    }
-
     /**
      * The API path of one guest, or null when the node, type or vmid could steer the request
      * anywhere else (a node name with a slash, "..", a vmid that is not a number). Every guest

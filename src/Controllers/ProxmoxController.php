@@ -555,16 +555,21 @@ final class ProxmoxController
             'message' => ucfirst($action) . " sent to {$g['virt']} {$g['vpsid']}" . ($g['vps_name'] ? " ({$g['vps_name']})" : '') . '; Proxmox runs it as a task']);
     }
 
+    /** What the Console button says when it opens the guest's page instead of a console. */
+    public const CONSOLE_FALLBACK = 'Opening the guest\'s page in Proxmox: its console needs the console relay or a Proxmox login in this browser.';
+
     /**
-     * The console link: Proxmox's own noVNC (QEMU) or xterm.js (LXC) viewer when the token may open
-     * a console (a fresh vncproxy/termproxy ticket is minted on every click to check that),
-     * otherwise the guest's page in the Proxmox UI. The minted ticket is dropped here, never
-     * stored, logged or returned: Proxmox's viewer ignores a ticket handed to it in the URL (it
-     * always mints its own through the browser's Proxmox session), and its vncwebsocket needs that
-     * session's cookie, which an API token cannot create. So the viewer connects straight into the
-     * guest when the browser is signed in to Proxmox, and reports an authentication error otherwise.
-     * Refused while the server's console switch is off, and the link is only handed out when its
-     * host passes the egress policy.
+     * The console button. Proxmox's own console viewer authenticates with the browser's Proxmox
+     * session cookie, which an API token cannot create, so a browser that is not signed in to
+     * Proxmox gets "401 No ticket" there. The button therefore opens the guest's page in the
+     * Proxmox web UI (the Open in Proxmox link), where the user signs in and opens the console,
+     * and says why in one line (CONSOLE_FALLBACK).
+     *
+     * A fresh vncproxy/termproxy ticket is still minted on every click to check the token may open
+     * a console: when it may not, the reason (a missing VM.Console, a refused token) comes back in
+     * `reason`. The ticket is dropped here, never stored, logged or returned. Refused while the
+     * server's console switch is off, and the link is only handed out when its host passes the
+     * egress policy.
      */
     public function console(string $id): void
     {
@@ -579,28 +584,27 @@ final class ProxmoxController
         }
         $page = Client::guestUrl((string) $srv['host'], $port, (string) $g['virt'], (string) $g['vpsid']);
         $base = Client::guestPath((string) $g['node'], (string) $g['virt'], (string) $g['vpsid']);
-        $reason = null;
         if ($base === null) {
             Http::error('This guest record has an invalid node, type or VM ID; run a sync', 409);
         }
         if (($limited = ActionLimit::action()) !== null) {
             Http::error($limited, 429);
         }
+        $reason = null;
         if (isset($srv['credential_problem'])) {
             $reason = $srv['credential_problem'];
         } elseif ($g['removed_at'] !== null) {
             $reason = 'the guest is no longer reported by Proxmox';
         } else {
             $r = Client::request($srv, 'POST', "{$base}/" . ($g['virt'] === 'lxc' ? 'termproxy' : 'vncproxy'), [], false, 10);
-            if ($r['ok'] && is_array($r['data']) && !empty($r['data']['ticket'])) {
-                $url = Client::consoleUrl((string) $srv['host'], $port, (string) $g['virt'], (string) $g['vpsid'], (string) $g['node'], (string) ($g['vps_name'] ?? ''));
-                Audit::log(Auth::id(), self::username(), 'proxmox.guest.console', "guest:{$g['vpsid']}", ['server' => $srv['name'], 'console' => true]);
-                Http::json(['url' => $url, 'console' => true]);
+            if (!$r['ok'] || !is_array($r['data']) || empty($r['data']['ticket'])) {
+                $reason = $r['ok'] ? 'Proxmox returned no console ticket' : $r['error'];
             }
-            $reason = $r['ok'] ? 'Proxmox returned no console ticket' : $r['error'];
         }
-        Audit::log(Auth::id(), self::username(), 'proxmox.guest.console', "guest:{$g['vpsid']}", ['server' => $srv['name'], 'console' => false]);
-        Http::json(['url' => $page, 'console' => false, 'reason' => $reason]);
+        Audit::log(Auth::id(), self::username(), 'proxmox.guest.console', "guest:{$g['vpsid']}", [
+            'server' => $srv['name'], 'console' => false, 'opened' => 'proxmox-ui', 'ticket_ok' => $reason === null,
+        ]);
+        Http::json(['url' => $page, 'console' => false, 'message' => self::CONSOLE_FALLBACK, 'reason' => $reason]);
     }
 
     // ---- guest detail: stats, notes, tags ------------------------------------------------------

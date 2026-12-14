@@ -660,28 +660,19 @@ $before = $reqCount();
 $refused = $unit('echo json_encode(App\Proxmox\Client::request(["host" => "127.0.0.1", "api_port" => ' . $fakePort . ', "verify_tls" => 0, "token_id" => "roxipam@pve!sync", "secret" => "' . SECRET . '"], "DELETE", "/nodes/pve1/qemu/100"));', ['HYPERVISOR_ALLOW_LOOPBACK' => 'true']);
 $ok(($refused['kind'] ?? '') === 'refused' && ($refused['attempts'] ?? -1) === 0 && $reqCount() === $before, 'Client::request refuses a DELETE before anything is sent: ' . json_encode($refused));
 
-$step('Guest features: the console and Open in Proxmox URL builders');
+$step('Guest features: the Open in Proxmox URL builder and guest API paths');
 $urls = $unit(<<<'PHP'
 use App\Proxmox\Client as P;
 $hostile = 'pve1&console=shell#x"><script>';
-$c = P::consoleUrl('pve.example.com', null, 'qemu', '100', $hostile, "it's <b>&vm");
-$q = [];
-parse_str((string) parse_url($c, PHP_URL_QUERY), $q);
 echo json_encode([
-    'console' => $c, 'query' => $q, 'fragment' => parse_url($c, PHP_URL_FRAGMENT),
-    'lxc' => P::consoleUrl('pve.example.com', 8443, 'lxc', '200', 'pve2', 'ct'),
-    'v6' => P::consoleUrl('2001:db8::5', null, 'qemu', '100', 'pve1', 'vm'),
+    'v6' => P::guestUrl('2001:db8::5', null, 'qemu', '100'),
     'guest' => P::guestUrl('pve.example.com', null, 'qemu', '100'), 'guest_lxc' => P::guestUrl('pve.example.com', 8443, 'lxc', '200'),
     'guest_odd' => P::guestUrl('pve.example.com', null, 'qemu', '1/../2#x'),
     'path_hostile' => P::guestPath($hostile, 'qemu', '100'), 'path_slash' => P::guestPath('pve1/../access', 'qemu', '100'),
     'path_type' => P::guestPath('pve1', 'openvz', '100'), 'path_vmid' => P::guestPath('pve1', 'qemu', '100/../1'), 'path_ok' => P::guestPath('pve1', 'lxc', '200'),
 ]);
 PHP);
-$ok(($urls['query'] ?? null) === ['console' => 'kvm', 'novnc' => '1', 'vmid' => '100', 'vmname' => "it's <b>&vm", 'node' => 'pve1&console=shell#x"><script>', 'resize' => 'off', 'cmd' => '']
-    && array_key_exists('fragment', $urls ?? []) && $urls['fragment'] === null && str_starts_with((string) $urls['console'], 'https://pve.example.com:8006/?'),
-    'a hostile node and guest name stay inside their own query values (no added parameter, no fragment): ' . ($urls['console'] ?? 'none'));
-$ok(($urls['lxc'] ?? '') === 'https://pve.example.com:8443/?console=lxc&xtermjs=1&vmid=200&vmname=ct&node=pve2&resize=off&cmd=' && str_starts_with((string) ($urls['v6'] ?? ''), 'https://[2001:db8::5]:8006/?console=kvm&novnc=1'),
-    'LXC gets the xterm.js console, the port is kept, an IPv6 host is bracketed');
+$ok(($urls['v6'] ?? '') === 'https://[2001:db8::5]:8006/#v1:0:=qemu%2F100:4:::::::', 'an IPv6 host is bracketed in the guest link');
 $ok(($urls['guest'] ?? '') === 'https://pve.example.com:8006/#v1:0:=qemu%2F100:4:::::::' && ($urls['guest_lxc'] ?? '') === 'https://pve.example.com:8443/#v1:0:=lxc%2F200:4:::::::'
     && !str_contains((string) ($urls['guest_odd'] ?? '#x'), '#x') && substr_count((string) ($urls['guest_odd'] ?? ''), '#') === 1, 'the guest deep link encodes type and VM ID into one fragment: ' . ($urls['guest_odd'] ?? ''));
 $ok(is_array($urls) && array_intersect_key($urls, array_flip(['path_hostile', 'path_slash', 'path_type', 'path_vmid'])) === ['path_hostile' => null, 'path_slash' => null, 'path_type' => null, 'path_vmid' => null] && ($urls['path_ok'] ?? '') === '/nodes/pve1/lxc/200',
