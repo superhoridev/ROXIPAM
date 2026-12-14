@@ -1405,7 +1405,7 @@ fclose($probe);
 file_put_contents($pveState, json_encode([
     'tokens' => ['roxipam@pve!sync' => ['secret' => '11111111-2222-4333-8444-555555555555', 'privs' => ['VM.Audit', 'Sys.Audit', 'VM.GuestAgent.Audit', 'VM.PowerMgmt', 'VM.Console']]],
     'nodes' => [['node' => 'pve1', 'status' => 'online']],
-    'guests' => [['vmid' => 300, 'type' => 'lxc', 'node' => 'pve1', 'name' => 'ct-a', 'status' => 'running', 'config' => ['hostname' => 'ct-a', 'net0' => 'name=eth0,bridge=vmbr0,ip=10.20.30.3/24']]],
+    'guests' => [['vmid' => 300, 'type' => 'lxc', 'node' => 'pve1', 'name' => 'ct-a', 'status' => 'running', 'config' => ['hostname' => 'ct-a', 'net0' => 'name=eth0,bridge=vmbr0,ip=192.0.2.10/24']]],
     'faults' => [],
 ]));
 $pve = proc_open(
@@ -1419,18 +1419,16 @@ for ($i = 0; $i < 200 && !@fsockopen('127.0.0.1', $pvePort); $i++) {
 }
 $ok((bool) @fsockopen('127.0.0.1', $pvePort), "the fake Proxmox API listens on {$pvePort}: " . trim((string) @file_get_contents($serverLog . '.pve')));
 $before = $checksum($tidB);
-// The fixture guest's address is 10.20.30.3, inside the default private IPv4 class: turn that class
-// off for tenant A so this check stays about tenancy rather than about ignored address ranges.
-$q("INSERT INTO tenant_settings (tenant_id, `key`, value) VALUES (?, 'ignored_ranges', ?) ON DUPLICATE KEY UPDATE value = VALUES(value)",
-    [$tidA, '{"classes":{"private_ipv4":false,"loopback":true,"link_local":true,"cgnat":true,"unique_local":true},"custom":[]}']);
+$q("INSERT INTO subnets (tenant_id, name, cidr) VALUES (?, 'Guest net', '192.0.2.0/24')", [$tidA]);
+$q("INSERT INTO ip_addresses (tenant_id, subnet_id, ip, hostname, status, open_ports) VALUES (?, (SELECT id FROM subnets WHERE tenant_id = ? AND cidr = '192.0.2.0/24'), '192.0.2.10', 'ct-a', 'free', '[]')", [$tidA, $tidA]);
 $r = $http('POST', '/api/proxmox/servers', ['name' => 'pve-fake', 'host' => "127.0.0.1:{$pvePort}", 'token_id' => 'roxipam@pve!sync', 'secret' => '11111111-2222-4333-8444-555555555555', 'verify_tls' => false], $identities['admin/session']);
 $ok($r['status'] === 201, "A adds a Proxmox server pointing at the fake API ({$r['status']} " . substr($r['body'], 0, 200) . ')');
 $r = $http('POST', '/api/proxmox/sync', null, $identities['admin/session'], 60);
 $pveResult = array_values(array_filter(json_decode($r['body'], true)['servers'] ?? [], static fn ($x) => ($x['name'] ?? '') === 'pve-fake'))[0] ?? [];
 $ok(in_array($r['status'], [200, 502], true) && ($pveResult['status'] ?? '') === 'ok', "A Proxmox sync of the fake server is ok ({$r['status']} " . json_encode($pveResult) . ')');
-$linkedA = $q("SELECT vmid FROM ip_addresses WHERE tenant_id = ? AND ip = '10.20.30.3'", [$tidA])->fetchColumn();
-$ok((string) $linkedA === '300', "the sync linked A's 10.20.30.3 to guest 300 (vmid " . var_export($linkedA, true) . ')');
-$ok($before === $checksum($tidB), "the A sync left tenant B (which also holds 10.20.30.3) unchanged: " . $diff($before, $checksum($tidB)));
+$linkedA = $q("SELECT vmid FROM ip_addresses WHERE tenant_id = ? AND ip = '192.0.2.10'", [$tidA])->fetchColumn();
+$ok((string) $linkedA === '300', "the sync linked A's 192.0.2.10 to guest 300 (vmid " . var_export($linkedA, true) . ')');
+$ok($before === $checksum($tidB), "the A sync left tenant B (which holds the same 10.20.30.0/24 IPs) unchanged: " . $diff($before, $checksum($tidB)));
 $r = $http('GET', '/api/proxmox/guests', null, $bAdmin);
 $ok($r['status'] === 200 && !str_contains($r['body'], 'ct-a') && !str_contains($r['body'], 'pve-fake'), "B's guest list shows none of A's guests");
 proc_terminate($pve);

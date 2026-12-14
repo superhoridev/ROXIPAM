@@ -118,7 +118,9 @@ $fake = proc_open(
     $fakePipes,
     $root
 );
-$port = random_int(20000, 40000);
+$appProbe = stream_socket_server('tcp://127.0.0.1:0');
+$port = (int) substr((string) strrchr((string) stream_socket_get_name($appProbe, false), ':'), 1);
+fclose($appProbe);
 $base = "http://127.0.0.1:{$port}";
 $envPrefix = '';
 foreach ($appEnv + ['PHP_CLI_SERVER_WORKERS' => '4', 'APP_URL' => $base] as $k => $v) {
@@ -142,6 +144,8 @@ register_shutdown_function(static function () use ($server, $fake, $tmp): void {
 for ($i = 0; $i < 200 && (!@fsockopen('127.0.0.1', $port) || !@fsockopen('127.0.0.1', $fakePort)); $i++) {
     usleep(100_000);
 }
+$ok(@fsockopen('127.0.0.1', $port) !== false && @fsockopen('127.0.0.1', $fakePort) !== false,
+    "the app answers on {$port} and the fake Proxmox API on {$fakePort}: " . substr((string) @file_get_contents("{$tmp}/app.log") . (string) @file_get_contents("{$tmp}/fake.out"), 0, 800)) || exit(1);
 
 $cookie = null;
 $http = static function (string $method, string $path, ?array $body = null, int $timeout = 60) use ($base, &$cookie): array {
