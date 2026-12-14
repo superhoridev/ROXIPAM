@@ -216,7 +216,7 @@ Each server row has **Open in Proxmox** (`https://<host>:<port>/`, the server's 
 
 On a guest's panel (users with `proxmox` **write**):
 
-- **Notes** are the guest's Proxmox description, up to 8 KiB of text (Proxmox's own limit). A longer description written in Proxmox is shown cut at 8 KiB and marked. Clearing the notes removes the description.
+- **Notes** are the guest's Proxmox description, up to 8 KiB of text (Proxmox's own limit). A longer description written in Proxmox is shown cut at 8 KiB, marked, and read-only in ROXIPAM (saving the excerpt would delete the rest; edit it in Proxmox). Clearing the notes removes the description.
 - **Tags** are the guest's Proxmox tags: up to 16, each up to 32 characters, starting with a letter, digit or underscore and made of letters, digits and `_ - + .` (Proxmox's own rule). Duplicates (ignoring case) are dropped. They also show on the guest's row and in the filter.
 
 Both are written to Proxmox (`PUT …/config` with the description or tags, and the config digest so a change made in Proxmox meanwhile is not overwritten), and need `VM.Config.Options`. ROXIPAM's copy changes only after Proxmox accepted the change. Every write is audited (for notes, the size, not the text).

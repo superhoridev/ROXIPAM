@@ -497,10 +497,13 @@ final class VirtualizorController
         Acl::require('virtualizor', 'read');
         [$v, $srv] = self::guestOr404($id);
         $tf = GuestFeatures::timeframe(Http::query('timeframe', 'hour'));
-        $data = GuestFeatures::cached($v, $tf) ?? GuestFeatures::withGuestLock((int) $v['id'], static function () use ($v, $srv, $tf): array {
+        $data = GuestFeatures::cached($v, $tf) ?? GuestFeatures::withGuestLock((int) $v['id'], static function (bool $held) use ($v, $srv, $tf): array {
             $fresh = Database::get('SELECT stats_cache, stats_at FROM virtualizor_vps WHERE id = ? AND tenant_id = @tenant', [$v['id']]);
             if ($fresh && ($hit = GuestFeatures::cached($fresh, $tf)) !== null) {
                 return $hit;
+            }
+            if (!$held) {
+                return GuestDetail::offline($v, $tf, GuestFeatures::BUSY) + ['cached' => false, 'age' => 0];
             }
             if (isset($srv['credential_problem'])) {
                 return GuestDetail::offline($v, $tf, $srv['credential_problem']) + ['cached' => false, 'age' => 0];

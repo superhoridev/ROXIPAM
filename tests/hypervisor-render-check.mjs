@@ -85,6 +85,36 @@ for (const [provider, id] of state.details || []) {
   }
   await page.evaluate(() => window.GuestPanel.close());
 }
+{
+  const [[, ga], [, gb]] = state.details;
+  await page.goto(state.base + '/proxmox', { waitUntil: 'networkidle' });
+  await page.evaluate(id => window.GuestPanel.open('proxmox', id), ga);
+  await page.waitForSelector('.gd-drawer #gd-notes', { timeout: 15000 }).catch(() => {});
+  const hasEditors = await page.$('.gd-drawer #gd-notes') && await page.$('.gd-drawer #gd-tags');
+  ok(!!hasEditors, 'Drafts: the Proxmox drawer has note and tag editors');
+  if (hasEditors) {
+    await page.fill('.gd-drawer #gd-notes', 'draft note A');
+    await page.fill('.gd-drawer #gd-tags', 'draft-a');
+    await page.click('.gd-drawer [data-metric="mem"]');
+    await page.click('.gd-drawer [data-tf="day"]');
+    await page.waitForTimeout(800);
+    const kept = await page.evaluate(() => [document.querySelector('#gd-notes').value, document.querySelector('#gd-tags').value]);
+    ok(kept[0] === 'draft note A' && kept[1] === 'draft-a', `Drafts: unsaved notes and tags survive a metric and timeframe change (${JSON.stringify(kept)})`);
+    let release;
+    const held = new Promise(r => { release = r; });
+    await page.route('**/api/proxmox/guests/*/notes', async route => { await held; await route.continue(); });
+    await page.click('.gd-drawer [data-save="notes"]');
+    await page.evaluate(id => window.GuestPanel.open('proxmox', id), gb);
+    await page.waitForSelector('.gd-drawer #gd-notes', { timeout: 15000 }).catch(() => {});
+    const before = await page.evaluate(() => document.querySelector('#gd-notes') && document.querySelector('#gd-notes').value);
+    release();
+    await page.waitForTimeout(1500);
+    const after = await page.evaluate(() => [document.querySelector('#gd-notes') && document.querySelector('#gd-notes').value, document.querySelector('.gd-meta').textContent]);
+    ok(after[0] === before && after[0] !== 'draft note A', `Stale save: a save of guest A that completes while guest B is open does not change B's panel (${JSON.stringify(after[0]).slice(0, 60)})`);
+    await page.unroute('**/api/proxmox/guests/*/notes');
+  }
+  await page.evaluate(() => window.GuestPanel.close());
+}
 await visit('/virtualizor', 'Virtualizor page', ['host<img src=x onerror=']);
 await openLinks('Virtualizor page', 'Virtualizor', ['server', 'guest']);
 await page.evaluate(() => document.querySelectorAll('.tab, [data-tab]').forEach(t => t.click()));

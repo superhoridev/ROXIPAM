@@ -127,6 +127,7 @@
     const where = w => (w === 'proxmox' ? 'Saved to Proxmox' : 'Kept in ROXIPAM; Virtualizor is not changed');
     const tags = Array.isArray(s.tags) ? s.tags : [];
     const notes = typeof s.notes === 'string' ? s.notes : '';
+    const draft = cur.draft;
     cur.box.innerHTML = `
       <div class="gd-head">
         <div class="gd-title-row"><div class="gd-title">${esc(g.name || g.vmid)}</div><button class="gd-close" title="Close" aria-label="Close">&times;</button></div>
@@ -149,11 +150,11 @@
         <div class="gd-section"><div class="gd-section-head"><span>Console</span></div><div class="gd-actions">${consoleRow}</div>${consoleHint}</div>
         <div class="gd-section"><div class="gd-section-head"><span>Tags</span><small>${where(c.tags.where)}</small></div>
           ${c.tags.editable
-            ? `<input class="input mono" id="gd-tags" value="${esc(tags.join(', '))}" placeholder="web, prod" maxlength="600"><div class="gd-row"><small class="muted">Up to ${Number(c.max_tags)} tags: letters, digits and _ - + .</small><button class="btn btn-sm btn-ghost" data-save="tags">Save tags</button></div>`
+            ? `<input class="input mono" id="gd-tags" value="${esc(draft.tags !== undefined ? draft.tags : tags.join(', '))}" placeholder="web, prod" maxlength="600"><div class="gd-row"><small class="muted">Up to ${Number(c.max_tags)} tags: letters, digits and _ - + .</small><button class="btn btn-sm btn-ghost" data-save="tags">Save tags</button></div>`
             : `<div class="gd-tags">${tags.length ? tags.map(t => `<span>${esc(t)}</span>`).join('') : '<span class="muted none">no tags</span>'}</div>${c.tags.reason ? `<div class="gd-why"><i class="fa-solid fa-circle-info"></i> ${esc(c.tags.reason)}</div>` : ''}`}</div>
         <div class="gd-section"><div class="gd-section-head"><span>Notes</span><small>${where(c.notes.where)}</small></div>
           ${c.notes.editable
-            ? `<textarea class="input" id="gd-notes" rows="5" maxlength="${Number(c.max_note_bytes)}">${esc(notes)}</textarea><div class="gd-row"><small class="muted" id="gd-notes-len"></small><button class="btn btn-sm btn-ghost" data-save="notes">Save notes</button></div>`
+            ? `<textarea class="input" id="gd-notes" rows="5" maxlength="${Number(c.max_note_bytes)}">${esc(draft.notes !== undefined ? draft.notes : notes)}</textarea><div class="gd-row"><small class="muted" id="gd-notes-len"></small><button class="btn btn-sm btn-ghost" data-save="notes">Save notes</button></div>`
             : `<div class="gd-notes">${notes ? esc(notes) : '<span class="muted">no notes</span>'}</div>${c.notes.reason ? `<div class="gd-why"><i class="fa-solid fa-circle-info"></i> ${esc(c.notes.reason)}</div>` : ''}`}
           ${s.notes_truncated ? '<div class="gd-why"><i class="fa-solid fa-scissors"></i> The description is longer than 8 KiB; only the first 8 KiB is shown.</div>' : ''}</div>
         ${g.link ? `<a class="gd-out" data-open-provider="guest" href="${esc(g.link)}" target="_blank" rel="noopener noreferrer"><i class="fa-solid fa-arrow-up-right-from-square"></i> Open in ${esc(PROVIDER[provider])}</a>` : ''}
@@ -174,18 +175,24 @@
     if (ta) {
       const lenBox = box.querySelector('#gd-notes-len');
       const upd = () => { lenBox.textContent = new TextEncoder().encode(ta.value).length + ' / ' + cur.d.controls.max_note_bytes + ' bytes'; };
-      ta.oninput = upd; upd();
+      ta.oninput = () => { cur.draft.notes = ta.value; upd(); }; upd();
     }
+    const ti = box.querySelector('#gd-tags');
+    if (ti) ti.oninput = () => { cur.draft.tags = ti.value; };
     if (cur.d.stats.history) wireChart(box.querySelector('.gd-chart-box'), cur.d.stats, cur.metric);
   }
 
-  const base = () => `/api/${cur.provider}/guests/${Number(cur.id)}`;
+  const base = (p = cur) => `/api/${p.provider}/guests/${Number(p.id)}`;
 
   async function load(tf) {
+    const me = cur;
     try {
-      cur.d = await API.get(base() + '/detail?timeframe=' + encodeURIComponent(tf || 'hour'));
+      const d = await API.get(base(me) + '/detail?timeframe=' + encodeURIComponent(tf || 'hour'));
+      if (cur !== me) return;
+      cur.d = d;
       render();
     } catch (e) {
+      if (cur !== me) return;
       if (!cur.d) cur.box.innerHTML = `<div class="gd-head"><div class="gd-title-row"><div class="gd-title">Guest</div><button class="gd-close" aria-label="Close">&times;</button></div></div><div class="gd-body"><div class="gd-locked">${esc(e.message)}</div></div>`;
       const x = cur.box.querySelector('.gd-close'); if (x) x.onclick = close;
       toast(e.message, 'err');
@@ -197,12 +204,13 @@
     if (!p) return;
     const name = cur.d.guest.name || cur.d.guest.vmid;
     if (action !== 'start' && !await confirmAction(`${p[2]} ${name}?`, p[3], p[2], action === 'stop')) return;
+    const me = cur;
     btn.disabled = true;
     try {
-      const r = await API.post(base() + '/power', { action });
+      const r = await API.post(base(me) + '/power', { action });
       toast(r.message, 'ok');
-      if (cur.onChange) cur.onChange();
-      setTimeout(() => cur && load(cur.d.stats.timeframe), 1500);
+      if (me.onChange) me.onChange();
+      setTimeout(() => cur === me && load(cur.d.stats.timeframe), 1500);
     } catch (e) { toast(e.message, 'err'); btn.disabled = false; }
   }
 
@@ -211,7 +219,7 @@
     if (tab) tab.opener = null;
     btn.disabled = true;
     try {
-      const r = await API.post(base() + '/console', {});
+      const r = await API.post(base(cur) + '/console', {});
       if (!r || typeof r.url !== 'string' || !/^https:\/\//i.test(r.url)) throw new Error('The hypervisor did not return a usable console address');
       if (tab) tab.location = r.url; else window.open(r.url, '_blank', 'noopener,noreferrer');
       if (!r.console) toast('Opening the guest page instead of a console session' + (r.reason ? ': ' + r.reason : ''), 'warn');
@@ -220,14 +228,17 @@
   }
 
   async function save(what, btn) {
+    const me = cur;
     btn.disabled = true;
     try {
-      const body = what === 'notes' ? { notes: cur.box.querySelector('#gd-notes').value }
-        : { tags: cur.box.querySelector('#gd-tags').value.split(/[\s,;]+/).filter(Boolean) };
-      const r = await API.put(base() + '/' + what, body);
+      const body = what === 'notes' ? { notes: me.box.querySelector('#gd-notes').value }
+        : { tags: me.box.querySelector('#gd-tags').value.split(/[\s,;]+/).filter(Boolean) };
+      const r = await API.put(base(me) + '/' + what, body);
       toast(r.message, 'ok');
+      if (me.onChange) me.onChange();
+      if (cur !== me) return;
       if (what === 'notes') cur.d.stats.notes = r.notes; else cur.d.stats.tags = r.tags;
-      if (cur.onChange) cur.onChange();
+      delete cur.draft[what];
       render();
     } catch (e) { toast(e.message, 'err'); btn.disabled = false; }
   }
@@ -249,7 +260,7 @@
       overlay.onclick = e => { if (e.target === overlay) close(); };
       const key = e => { if (e.key === 'Escape' && !document.getElementById('app-modal')) close(); };
       document.addEventListener('keydown', key);
-      cur = { provider, id: Number(id), onChange: opts.onChange, overlay, box: overlay.querySelector('.gd-drawer'), metric: 'cpu', d: null, key };
+      cur = { provider, id: Number(id), onChange: opts.onChange, overlay, box: overlay.querySelector('.gd-drawer'), metric: 'cpu', d: null, draft: {}, key };
       load('hour');
     },
     close,

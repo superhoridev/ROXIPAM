@@ -718,6 +718,8 @@ $r = $detail();
 $d = $r['json']['stats'] ?? [];
 $ok(($d['notes_truncated'] ?? false) === true && strlen((string) ($d['notes'] ?? '')) <= 8192 && str_starts_with((string) $d['notes'], '<img src=x') && mb_check_encoding((string) $d['notes'], 'UTF-8'),
     'a ' . strlen($big) . '-byte description is cut to 8 KiB on a character boundary and flagged');
+$ok(($r['json']['controls']['notes']['editable'] ?? true) === false && str_contains((string) ($r['json']['controls']['notes']['reason'] ?? ''), 'only be edited in Proxmox')
+    && ($r['json']['controls']['tags']['editable'] ?? false) === true, 'a cut description is read-only (saving the excerpt would delete the rest); tags stay editable');
 $fault(["{$G}/config" => 'json:{"data":{"description":["x"],"tags":{"a":1}}}']);
 $r = $detail();
 $ok(str_contains((string) ($r['json']['stats']['config_reason'] ?? ''), 'not text') && ($r['json']['controls']['notes']['editable'] ?? true) === false, 'a description that is not text disables note editing, with the reason');
@@ -779,6 +781,14 @@ for ($i = 1; $i <= 40; $i++) {
 $ok($limited !== null && $limited <= 31 && str_contains((string) ($r['json']['error'] ?? ''), 'live reads'), "uncached reads are limited per user (refused at read {$limited}, after the earlier ones this minute)");
 $r = $as3('GET', "/api/proxmox/guests/{$g100}/detail");
 $ok($r['status'] === 200 && ($r['json']['stats']['cached'] ?? false) === true, 'a cached answer is still served to a limited user');
+$fresh();
+$lock = 'roxipam:' . substr(hash('sha256', 'hv-detail:' . $tid . ':' . $g100), 0, 40);
+$ok((int) $q('SELECT GET_LOCK(?, 0)', [$lock])->fetchColumn() === 1, 'another reader holds the guest\'s lock');
+$before = $reqCount();
+$r = $as3('GET', "/api/proxmox/guests/{$g100}/detail");
+$q('SELECT RELEASE_LOCK(?)', [$lock]);
+$ok($r['status'] === 200 && ($r['json']['stats']['source'] ?? '') === 'sync' && str_contains((string) ($r['json']['stats']['unavailable']['live'] ?? ''), 'Another read of this guest') && $reqCount() === $before,
+    sprintf('a reader whose lock wait times out (%.0fs) shows the last sync and sends nothing to Proxmox', $r['secs'] ?? 0));
 
 $step('Guest features: console targets pass the egress policy');
 $q('UPDATE virtualizor_servers SET host = ?, credentials = ? WHERE id = ?', ['169.254.169.254', Sealer::seal(Sealer::ad('proxmox', $sid, '169.254.169.254'), ['token_id' => 'roxipam@pve!sync', 'secret' => SECRET]), $sid]);

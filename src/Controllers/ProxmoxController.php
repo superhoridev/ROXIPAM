@@ -558,10 +558,13 @@ final class ProxmoxController
         Acl::require('proxmox', 'read');
         [$g, $srv] = self::guestOr404($id);
         $tf = GuestFeatures::timeframe(Http::query('timeframe', 'hour'));
-        $data = GuestFeatures::cached($g, $tf) ?? GuestFeatures::withGuestLock((int) $g['id'], static function () use ($g, $srv, $tf): array {
+        $data = GuestFeatures::cached($g, $tf) ?? GuestFeatures::withGuestLock((int) $g['id'], static function (bool $held) use ($g, $srv, $tf): array {
             $fresh = Database::get('SELECT stats_cache, stats_at FROM virtualizor_vps WHERE id = ? AND tenant_id = @tenant', [$g['id']]);
             if ($fresh && ($hit = GuestFeatures::cached($fresh, $tf)) !== null) {
                 return $hit;
+            }
+            if (!$held) {
+                return GuestDetail::offline($g, $tf, GuestFeatures::BUSY) + ['cached' => false, 'age' => 0];
             }
             if (isset($srv['credential_problem'])) {
                 return GuestDetail::offline($g, $tf, $srv['credential_problem']) + ['cached' => false, 'age' => 0];
@@ -605,7 +608,8 @@ final class ProxmoxController
                     'reason' => !$switches['power'] ? GuestFeatures::switchProblem($srv, 'power') : (!$canExec ? 'Your role cannot run power actions.' : (!$live ? 'This guest cannot be reached now.' : null))],
                 'console' => ['enabled' => $switches['console'], 'allowed' => $canExec && $switches['console'] && $live,
                     'reason' => !$switches['console'] ? GuestFeatures::switchProblem($srv, 'console') : (!$canExec ? 'Your role cannot open consoles.' : (!$live ? 'This guest cannot be reached now.' : null))],
-                'notes' => ['where' => 'proxmox', 'editable' => $canWrite && $live && $configOk, 'reason' => !$canWrite ? 'Your role cannot edit notes.' : ($configOk ? null : $data['config_reason'])],
+                'notes' => ['where' => 'proxmox', 'editable' => $canWrite && $live && $configOk && empty($data['notes_truncated']),
+                    'reason' => !$canWrite ? 'Your role cannot edit notes.' : (!$configOk ? $data['config_reason'] : (empty($data['notes_truncated']) ? null : 'The description is longer than 8 KiB, so it can only be edited in Proxmox; saving the excerpt would delete the rest.'))],
                 'tags' => ['where' => 'proxmox', 'editable' => $canWrite && $live && $configOk, 'reason' => !$canWrite ? 'Your role cannot edit tags.' : ($configOk ? null : $data['config_reason'])],
                 'max_note_bytes' => GuestFeatures::NOTES_MAX_BYTES, 'max_tags' => GuestFeatures::TAGS_MAX,
             ],

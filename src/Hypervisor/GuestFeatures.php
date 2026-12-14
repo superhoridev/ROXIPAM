@@ -193,9 +193,13 @@ final class GuestFeatures
         Database::run('UPDATE virtualizor_vps SET stats_cache = NULL, stats_at = NULL WHERE id = ? AND tenant_id = @tenant', [$guestId]);
     }
 
+    /** The reason a detail read shows the last sync when another read of the guest still holds its lock. */
+    public const BUSY = 'Another read of this guest is still waiting for the hypervisor; these are the last synced figures. Try again in a moment.';
+
     /**
      * Runs $fn holding a named lock for this guest, so concurrent detail reads of one guest make
      * one set of hypervisor requests: the second waits, then finds the first one's answer cached.
+     * $fn gets whether the lock was taken; when the wait timed out it must not contact the hypervisor.
      */
     public static function withGuestLock(int $guestId, callable $fn): mixed
     {
