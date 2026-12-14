@@ -165,6 +165,9 @@ final class Inventory
             if (is_string($config['hostname'] ?? null) && $config['hostname'] !== '') {
                 $guest['hostname'] = mb_substr($config['hostname'], 0, 255);
             }
+            // A candidate is an answer: the source replied this run, even when it reported no
+            // address at all. A source that did not answer contributes none, so the guest keeps its
+            // cached set (AddressCache) instead of being emptied by an unreadable run.
             $candidates = [];
             $complete = true;
             if ($g['type'] === 'lxc') {
@@ -179,16 +182,15 @@ final class Inventory
                     $ifs = $call($base . '/interfaces', false);
                     if ($ifs['ok']) {
                         $complete = true;
-                        $live = Discovery::lxcInterfaces($ifs['data']);
-                        if ($live) {
-                            $addrs = array_merge($addrs, $live);
-                            $source = 'lxc-interfaces';
-                        }
+                        $addrs = array_merge($addrs, Discovery::lxcInterfaces($ifs['data']));
+                        $source = 'lxc-interfaces';
                     } else {
                         $warnings[] = "guest {$vmid}: interfaces: " . $ifs['error'];
                     }
                 }
-                $candidates[] = [$source, $addrs];
+                if ($source !== 'none') {
+                    $candidates[] = [$source, $addrs];
+                }
             } else {
                 $qc = Discovery::qemuConfig($config);
                 $guest['mac'] = $qc['mac'];
@@ -205,8 +207,8 @@ final class Inventory
                 if ($qc['agent'] && $guest['state'] === 'running') {
                     $ag = $call($base . '/agent/network-get-interfaces', false);
                     $list = $ag['ok'] ? Discovery::agentInterfaces($ag['data']) : null;
-                    $found = $list === null ? null : Discovery::split($list);
-                    if ($found !== null && ($found['ipv4'] || $found['ipv6'])) {
+                    if ($list !== null) {
+                        // A working agent's answer is authoritative, including an explicit empty list.
                         $candidates[] = ['agent', $list];
                         $complete = true;
                     } elseif (!$ag['ok'] && ($ag['kind'] ?? '') === 'permission') {
@@ -218,26 +220,25 @@ final class Inventory
                 }
             }
 
-            // The first source that still has an address after the tenant's ignored ranges wins.
-            // 'ignored' records that a source answered with addresses and the filter dropped them all.
+            // The first answer whose addresses survive the tenant's ignored ranges wins. When no
+            // answer survives, the set is the first answer's (empty, or 'ignored' when it reported
+            // addresses that were all filtered), and only no answer at all means 'none' (keep the
+            // cache).
             $split = ['ipv4' => [], 'ipv6' => []];
             $source = 'none';
-            $answered = false;
+            $first = null;
             foreach ($candidates as [$candidateSource, $candidateAddrs]) {
                 $found = Discovery::split($candidateAddrs);
-                if (!$found['ipv4'] && !$found['ipv6']) {
-                    continue;
-                }
-                $answered = true;
                 $kept = $ignore->partition($found['ipv4'], $found['ipv6']);
                 if ($kept['ipv4'] || $kept['ipv6']) {
                     $split = ['ipv4' => $kept['ipv4'], 'ipv6' => $kept['ipv6']];
                     $source = $candidateSource;
                     break;
                 }
+                $first ??= [$candidateSource, (bool) ($found['ipv4'] || $found['ipv6'])];
             }
-            if ($answered && !$split['ipv4'] && !$split['ipv6']) {
-                $source = 'ignored';
+            if ($source === 'none' && $first !== null) {
+                $source = $first[1] ? 'ignored' : $first[0];
             }
             if (count($split['ipv4']) + count($split['ipv6']) > Discovery::MAX_ADDRESSES) {
                 $split = ['ipv4' => array_slice($split['ipv4'], 0, Discovery::MAX_ADDRESSES), 'ipv6' => array_slice($split['ipv6'], 0, max(0, Discovery::MAX_ADDRESSES - count($split['ipv4'])))];
@@ -247,7 +248,7 @@ final class Inventory
             }
             $guest['ipv4'] = $split['ipv4'];
             $guest['ipv6'] = $split['ipv6'];
-            $guest['ip_source'] = $split['ipv4'] || $split['ipv6'] ? $source : ($source === 'ignored' ? 'ignored' : 'none');
+            $guest['ip_source'] = $source;
             $guest['ip_known'] = $guest['ip_source'] !== 'none';
             $guest['ip_complete'] = $guest['ip_known'] && $complete;
             $guests[(string) $vmid] = $guest;

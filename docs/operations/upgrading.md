@@ -46,6 +46,10 @@ diff <(grep -o '^[A-Z_0-9]*=' .env.example | sort) <(grep -o '^[A-Z_0-9]*=' .env
 
 See the [configuration reference](../reference/configuration.md) for what each one does.
 
+## Guest addresses after upgrading to schema version 9
+
+Schema version 9 adds one column, `virtualizor_vps.ip_read_at`, so Proxmox guests can keep their last known addresses (see [Proxmox VE: when Proxmox cannot read a guest](../guides/proxmox.md#when-proxmox-cannot-read-a-guest)). Nothing to do: the first sync after the upgrade stamps every guest it can read, and a guest it cannot read keeps what it already had with an unknown age until a read succeeds. To change how old a set may get before it is marked stale, open the **Proxmox VE** page and set **Addresses older than (hours)** (default 24, `0` never marks one stale).
+
 ## Power and console after upgrading to schema version 7
 
 Schema version 7 adds a **Power controls** and a **Console access** switch to every Proxmox VE and Virtualizor server, and both start **off**, on existing servers too. Until an admin turns them on, the power buttons and the console are locked on every guest, including Proxmox servers where they used to be available, and the IP page's Virtualizor **Admin SSO** button opens the panel's login page instead of a session. After upgrading, edit each server where you want them (**Edit** → **Guest controls on this server**) and turn them on. Stats, notes and tags need nothing.

@@ -306,7 +306,7 @@ final class VirtualizorController
     {
         $r['tags'] = GuestFeatures::tagList($r['tags'] ?? null);
         $r['has_notes'] = ($r['notes'] ?? '') !== '';
-        unset($r['node'], $r['pool'], $r['ip_source'], $r['ip_override'], $r['notes'], $r['stats_cache'], $r['stats_at']);
+        unset($r['node'], $r['pool'], $r['ip_source'], $r['ip_read_at'], $r['ip_override'], $r['notes'], $r['stats_cache'], $r['stats_at']);
         foreach (['ipv4', 'ipv6'] as $k) {
             $r[$k] = $r[$k] ? (json_decode((string) $r[$k], true) ?: []) : [];
         }

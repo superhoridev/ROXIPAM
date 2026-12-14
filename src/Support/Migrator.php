@@ -15,7 +15,7 @@ use RuntimeException;
  */
 final class Migrator
 {
-    public const VERSION = 8;
+    public const VERSION = 9;
 
     /** Tables added by schema version 4 (sign-in factors), dropped by --down 3. */
     public const V4_TABLES = ['webauthn_credentials', 'user_recovery_codes', 'user_totp', 'auth_throttle'];
@@ -59,6 +59,14 @@ final class Migrator
         ['ip_addresses', 'guest_alert', 'VARCHAR(80) NULL'],
         ['notifications', 'guest', 'VARCHAR(191) NULL'],
         ['notifications', 'guest_power', 'VARCHAR(16) NULL'],
+    ];
+
+    /**
+     * Columns added by schema version 9 (the guest address cache): when a guest's addresses were
+     * last confirmed by a read, dropped by --down 8.
+     */
+    public const V9_COLUMNS = [
+        ['virtualizor_vps', 'ip_read_at', 'DATETIME NULL'],
     ];
 
     private const COLUMNS = [
@@ -176,7 +184,7 @@ final class Migrator
         $default = Tenant::defaultIdOrNull();
         Notifications::backfill($say, $default === null ? null : Tenant::run($default, Notifications::windowHours(...)));
         VirtualizorMigration::apply($say, $default);
-        foreach (self::V8_COLUMNS as [$table, $column, $definition]) {
+        foreach ([...self::V8_COLUMNS, ...self::V9_COLUMNS] as [$table, $column, $definition]) {
             if (!self::columnExists($table, $column)) {
                 Database::exec("ALTER TABLE {$table} ADD COLUMN {$column} {$definition}");
                 $say("  added column {$table}.{$column}");
@@ -232,8 +240,8 @@ final class Migrator
      */
     public static function down(callable $say, int $target): void
     {
-        if (!in_array($target, [1, 2, 3, 4, 5, 6, 7], true)) {
-            throw new RuntimeException("Only --down 7, --down 6, --down 5, --down 4, --down 3, --down 2 or --down 1 is supported (schema version {$target} requested)");
+        if (!in_array($target, [1, 2, 3, 4, 5, 6, 7, 8], true)) {
+            throw new RuntimeException("Only --down 8, --down 7, --down 6, --down 5, --down 4, --down 3, --down 2 or --down 1 is supported (schema version {$target} requested)");
         }
         Tenant::system(static function () use ($say, $target): void {
             if ($target <= 4 && self::columnExists('virtualizor_servers', 'provider')) {
@@ -241,6 +249,14 @@ final class Migrator
             }
             if ($target === 1 && Database::tableExists('tenants')) {
                 TenancyMigration::assertReversible($say);
+            }
+            if (self::downV9($say)) {
+                self::stamp(8);
+                $say('✓ Schema is at version 8.');
+            }
+            if ($target === 8) {
+                $say("Check out a release of schema version {$target} now.");
+                return;
             }
             if (self::downV8($say)) {
                 self::stamp(7);
@@ -296,6 +312,18 @@ final class Migrator
             }
             $say("Check out a release of schema version {$target} now.");
         });
+    }
+
+    /** 9 -> 8: the guest address cache timestamp only, so no data is lost with it; false when nothing to reverse. */
+    private static function downV9(callable $say): bool
+    {
+        if (!self::columnExists('virtualizor_vps', 'ip_read_at')) {
+            return self::storedVersion() > 8;
+        }
+        $say('→ Reversing schema version 9 (the guest address cache)...');
+        Database::exec('ALTER TABLE virtualizor_vps DROP COLUMN ip_read_at');
+        $say('  dropped column virtualizor_vps.ip_read_at (the cached address sets themselves stay)');
+        return true;
     }
 
     /** 8 -> 7; false when there was nothing to reverse. */

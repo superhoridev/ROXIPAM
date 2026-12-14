@@ -56,10 +56,17 @@
     const cpu = g.cpu_percent != null ? `<span class="cpu">${g.cpu_percent.toFixed(1)}% CPU</span>` : '';
     return `<div class="head">${g.cores ?? '-'} vCPU${cpu}</div>${meter('RAM', g.ram_used_mb, g.ram_mb, ram)}${meter('Disk', g.disk_used_gb, g.disk_gb, gb)}`;
   }
+  function addressAge(g) {
+    if (g.ip_source === 'override') return 'set by hand';
+    if (!g.ip_read_at) return '';
+    return 'reported ' + fmtRel(g.ip_read_at) + (g.ip_stale ? ' <span class="warn">(stale)</span>' : '');
+  }
+
   function addresses(g) {
+    const age = addressAge(g);
     if (g.ip_source === 'ignored') {
       return `<div class="pve-addr ignored"><i class="fa-solid fa-filter-circle-xmark"></i>every address it reports is in an ignored range</div>`
-        + `<div class="pve-src">nothing shown, linked or counted as "not in IPAM"; see Settings</div>`;
+        + `<div class="pve-src">nothing shown, linked or counted as "not in IPAM"; see Settings${age ? ' · ' + age : ''}</div>`;
     }
     const v4 = (g.addresses || []).map(a => {
       const [label, title] = ADDR[a.state] || [a.state, ''];
@@ -68,7 +75,7 @@
     });
     const v6 = (g.ipv6 || []).map(a => `<div class="pve-addr"><span class="muted" title="IPv6 (kept on the guest record; ROXIPAM's IPAM is IPv4-only)">${esc(a)}</span></div>`);
     const src = g.ip_source || 'none';
-    const label = `<div class="pve-src${src === 'override' ? ' override' : ''}">${src === 'none' ? 'no agent, static IP or cloud-init' : 'from ' + esc(SOURCE[src] || src)}</div>`;
+    const label = `<div class="pve-src${src === 'override' ? ' override' : ''}">${src === 'none' ? 'no agent, static IP or cloud-init' : 'from ' + esc(SOURCE[src] || src)}${age ? ' · ' + age : ''}</div>`;
     if (!v4.length && !v6.length) return `<span class="muted">-</span>${label}`;
     return v4.join('') + v6.join('') + label;
   }
@@ -159,10 +166,11 @@
       <div class="field" style="min-width:260px"><label>When a guest or its IP disappears</label><select class="select" id="ps-policy">
         ${Object.entries(POLICY).map(([k, v]) => `<option value="${k}" ${k === st.stale_policy ? 'selected' : ''}>${v}</option>`).join('')}</select>
         <small>Applied only after a complete read. Reserved IPs are never changed.</small></div>
+      <div class="field" style="flex:0 0 170px"><label>Addresses older than (hours)</label><input class="input mono" id="ps-ip-stale" type="number" min="0" max="8760" value="${st.ip_stale_hours}"><small>A guest keeps its last known addresses; past this age they are marked stale. 0 = never.</small></div>
       <button class="btn btn-ghost" id="ps-save" style="margin-bottom:22px"><i class="fa-solid fa-floppy-disk"></i> Save</button></div>`;
     document.getElementById('ps-save').onclick = async () => {
       try {
-        await API.put('/api/proxmox/settings', { interval: Number(document.getElementById('ps-interval').value), stale_policy: document.getElementById('ps-policy').value });
+        await API.put('/api/proxmox/settings', { interval: Number(document.getElementById('ps-interval').value), stale_policy: document.getElementById('ps-policy').value, ip_stale_hours: Number(document.getElementById('ps-ip-stale').value) });
         toast('Sync settings saved', 'ok'); loadServers();
       } catch (e) { toast(e.message, 'err'); }
     };

@@ -256,18 +256,22 @@ final class Sync
 
     private static function upsertGuest(int $serverId, array $g): void
     {
-        $read = $g['error'] === null || $g['ip_source'] === 'override';
+        // A source answered this run (possibly with no address at all): the set replaces the cache
+        // and the read is stamped. 'none' means nothing was read, so the cached set and its
+        // timestamp stay as they are (AddressCache).
+        $read = $g['ip_source'] !== 'none';
         $usage = $g['cpu_percent'] !== null || $g['ram_used_mb'] !== null;
         Database::run(
             'INSERT INTO virtualizor_vps
                 (tenant_id, server_id, vpsid, vps_name, hostname, state, suspend_reason, virt, os_name, ram_mb, cores, disk_gb, mac,
-                 ipv4, ipv6, cpu_percent, ram_used_mb, disk_used_gb, net_in, net_out, usage_at, node, tags, pool, ip_source,
+                 ipv4, ipv6, cpu_percent, ram_used_mb, disk_used_gb, net_in, net_out, usage_at, node, tags, pool, ip_source, ip_read_at,
                  first_seen_at, last_synced_at, removed_at)
-             VALUES (@tenant, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, UTC_TIMESTAMP(), UTC_TIMESTAMP(), NULL)
+             VALUES (@tenant, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, IF(?, UTC_TIMESTAMP(), NULL), UTC_TIMESTAMP(), UTC_TIMESTAMP(), NULL)
              ON DUPLICATE KEY UPDATE vps_name = VALUES(vps_name), hostname = IF(?, VALUES(hostname), hostname), state = VALUES(state),
                 suspend_reason = VALUES(suspend_reason), virt = VALUES(virt), os_name = IF(?, VALUES(os_name), os_name),
                 ram_mb = VALUES(ram_mb), cores = VALUES(cores), disk_gb = VALUES(disk_gb), mac = IF(?, VALUES(mac), mac),
                 ipv4 = IF(?, VALUES(ipv4), ipv4), ipv6 = IF(?, VALUES(ipv6), ipv6), ip_source = IF(?, VALUES(ip_source), ip_source),
+                ip_read_at = IF(?, VALUES(ip_read_at), ip_read_at),
                 cpu_percent = VALUES(cpu_percent), ram_used_mb = VALUES(ram_used_mb), disk_used_gb = VALUES(disk_used_gb),
                 net_in = VALUES(net_in), net_out = VALUES(net_out), usage_at = VALUES(usage_at),
                 node = VALUES(node), tags = VALUES(tags), pool = VALUES(pool), last_synced_at = UTC_TIMESTAMP(), removed_at = NULL',
@@ -276,8 +280,8 @@ final class Sync
                 $g['ram_mb'], $g['cores'], $g['disk_gb'], $g['mac'],
                 json_encode($g['ipv4'], JSON_UNESCAPED_SLASHES), json_encode($g['ipv6'], JSON_UNESCAPED_SLASHES),
                 $g['cpu_percent'], $g['ram_used_mb'], $g['disk_used_gb'], $g['net_in'], $g['net_out'], $usage ? gmdate('Y-m-d H:i:s') : null,
-                $g['node'], $g['tags'], $g['pool'], $g['ip_source'],
-                $read ? 1 : 0, $read ? 1 : 0, $read ? 1 : 0, $read ? 1 : 0, $read ? 1 : 0, $read ? 1 : 0,
+                $g['node'], $g['tags'], $g['pool'], $g['ip_source'], $read ? 1 : 0,
+                $read ? 1 : 0, $read ? 1 : 0, $read ? 1 : 0, $read ? 1 : 0, $read ? 1 : 0, $read ? 1 : 0, $read ? 1 : 0,
             ]
         );
     }

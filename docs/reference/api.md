@@ -394,7 +394,7 @@ See [Proxmox VE](../guides/proxmox.md). Token secrets are write-only: no endpoin
 | POST | `/api/proxmox/servers/test` | proxmox:write + execute | Test unsaved values: version, guest and node counts, or the error. | same as POST, plus `id` to reuse a saved secret |
 | POST | `/api/proxmox/test/{id}` | proxmox:execute | Test a saved server. | |
 | POST | `/api/proxmox/sync` | proxmox:execute | Sync now (`502` when every server failed). | |
-| PUT | `/api/proxmox/settings` | proxmox:write | Sync interval and stale policy, shared with Virtualizor. | `interval` (0 to 1440 min), `stale_policy` (`orphan`, `free`, `leave`) |
+| PUT | `/api/proxmox/settings` | proxmox:write | Sync interval and stale policy (shared with Virtualizor), and how old a cached guest address set may get before it is marked stale. | `interval` (0 to 1440 min), `stale_policy` (`orphan`, `free`, `leave`), `ip_stale_hours` (0 to 8760; 0 = never stale) |
 | GET | `/api/proxmox/guests` | proxmox:read | Guests (each address with its IPAM state: `linked`, `other`, `ipam`, `reserved`, `subnet`, `unowned`) and orphaned links. | query `server` |
 | PUT | `/api/proxmox/guests/{id}/ips` | proxmox:write | Set a guest's addresses by hand, or `null` to use discovery again. | `ips` (list of IPv4/IPv6, or `null`) |
 | POST | `/api/proxmox/guests/{id}/power` | proxmox:execute | Start, shut down, reboot or stop a guest. | `action` (`start`, `shutdown`, `reboot`, `stop`) |

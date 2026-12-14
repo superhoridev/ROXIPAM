@@ -366,6 +366,7 @@ CREATE TABLE IF NOT EXISTS virtualizor_vps (
     notes              TEXT         NULL,
     stats_cache        MEDIUMTEXT   NULL,
     stats_at           DATETIME     NULL,
+    ip_read_at         DATETIME     NULL,
     UNIQUE KEY uniq_virt_vps (server_id, vpsid),
     KEY idx_virt_vps_state (state),
     KEY idx_virt_vps_t_server (tenant_id, server_id),

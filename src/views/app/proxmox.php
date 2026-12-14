@@ -22,6 +22,7 @@ $canExecute = \App\Support\Acl::can('proxmox', 'execute');
 .pve-addr.ignored { color: var(--paper-dim); white-space: normal; }
 .pve-addr.ignored i { color: var(--paper-dimmer); margin-right: 2px; }
 .pve-src { font-family: var(--font-mono); font-size: 10px; color: var(--paper-dimmer); margin-top: 3px; }
+.pve-src .warn { color: var(--amber); }
 .pve-src.override { color: var(--magenta); }
 .pve-actions { display: flex; gap: 4px; justify-content: flex-end; flex-wrap: wrap; }
 .pve-warn { font-family: var(--font-mono); font-size: 11px; color: var(--amber); margin-top: 4px; max-width: 360px; white-space: normal; }
