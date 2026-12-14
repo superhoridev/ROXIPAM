@@ -502,6 +502,18 @@ body.has-bulk-bar .toast-wrap { bottom: 96px; }
 }
 @media (prefers-reduced-motion: reduce) { .bulk-bar { animation: none; } }
 
+.free-checks { list-style: none; margin: 14px 0 0; padding: 0; max-height: 52vh; overflow-y: auto; }
+.free-checks li { display: grid; grid-template-columns: minmax(120px, auto) 1fr; gap: 4px 14px; align-items: start; padding: 11px 0; border-top: 1px solid var(--line-2); }
+.free-checks li:first-child { border-top: 0; }
+.free-check-ip { color: var(--cyan); font-size: 13px; padding-top: 2px; }
+.free-checks .badge { justify-self: start; }
+.free-checks p { grid-column: 2; margin: 2px 0 0; font-size: 13px; line-height: 1.55; color: var(--paper); }
+.free-check-src { grid-column: 2; font-family: var(--font-mono); font-size: 11px; color: var(--paper-dim); }
+.free-check-src i { margin-right: 6px; }
+.ip-guest-note { margin: 4px 0 14px; padding: 10px 12px; font-size: 13px; line-height: 1.55; color: var(--paper); background: rgba(77,225,255,0.06); border-left: 2px solid var(--cyan); }
+.ip-guest-note b { color: var(--cyan); font-weight: 600; }
+@media (max-width: 960px) { .free-checks li { grid-template-columns: 1fr; } .free-checks p, .free-check-src { grid-column: 1; } }
+
 /* ===== tenants: switcher, strip, platform pages ===== */
 .user-tenant { color: var(--paper); }
 .nav-section-platform { color: var(--amber); display: flex; align-items: center; gap: 8px; }
@@ -764,7 +776,7 @@ tr.is-suspended { opacity: .72; }
 .help-figure svg { max-width: none; height: auto; }
 .help-figure pre { margin: 0; text-align: left; }
 
-.help-pager { display: grid; grid-template-columns: 1fr 1fr; gap: 14px; margin-top: 44px; padding-top: 22px; border-top: 1px solid var(--line); }
+.help-pager { display: grid; grid-template-columns: 1fr 1fr; gap: 14px; margin-top: 44px; padding-top: 22px; border-top: 1px solid var(--line-2); }
 .help-pager-link { display: block; padding: 12px 16px; border: 1px solid var(--line-2); color: var(--paper); transition: border-color .15s, background .15s; }
 .help-pager-link:hover { border-color: rgba(255,43,214,0.5); background: rgba(255,43,214,0.06); }
 .help-pager-link span { display: block; font-family: var(--font-mono); font-size: 10px; letter-spacing: .14em; text-transform: uppercase; color: var(--paper-dimmer); }

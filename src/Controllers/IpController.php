@@ -2,6 +2,7 @@
 
 namespace App\Controllers;
 
+use App\Hypervisor\FreeGuard;
 use App\Hypervisor\GuestState;
 use App\Support\Acl;
 use App\Support\Audit;
@@ -15,6 +16,7 @@ use App\Support\Sql;
 
 final class IpController
 {
+    public const STATUSES = ['free', 'in_use', 'reserved'];
 
     public function all(): void
     {
@@ -163,6 +165,9 @@ final class IpController
         if (!is_array($ids) || count($ids) === 0) {
             Http::error('ids array is required', 400);
         }
+        if ($status !== null && $status !== '' && !in_array($status, self::STATUSES, true)) {
+            Http::error('status must be one of: ' . implode(', ', self::STATUSES), 422);
+        }
 
         $targetIds = array_values(array_unique(array_map('intval', $ids)));
         $placeholders = implode(',', array_fill(0, count($targetIds), '?'));
@@ -181,22 +186,50 @@ final class IpController
                 Http::error('Access denied (not your IP)', 403);
             }
         }
-        Database::transaction(function () use ($rows, $targetIds, $status, $notes, $placeholders) {
-            if ($status) {
-                foreach ($rows as $ip) {
-                    if ($ip['status'] !== $status) {
-                        Audit::logIpChange((int) $ip['id'], $ip['status'], $status, null, null, Auth::username(), 'Bulk update');
+        $checks = [];
+        if ($status === 'free') {
+            $need = array_values(array_filter($rows, static fn (array $r): bool => $r['status'] !== 'free' || self::linked($r)));
+            $checks = $need ? FreeGuard::decide($need, Auth::id(), Auth::username()) : [];
+            $blocked = array_values(array_filter($checks, static fn (array $d): bool => $d['outcome'] === FreeGuard::BLOCKED));
+            if ($blocked) {
+                Audit::log(Auth::id(), Auth::username(), 'ip.bulk_update_refused', count($targetIds) . ' IPs', [
+                    'status' => $status, 'blocked' => array_map(static fn (array $d) => ['ip' => $d['ip'], 'code' => $d['code']], $blocked),
+                ]);
+                $limited = array_filter($blocked, static fn (array $d) => $d['code'] === 'rate_limited') !== [];
+                Http::json([
+                    'error' => count($blocked) . ' of ' . count($targetIds) . ' addresses cannot be set free, so nothing was changed. ' . FreeGuard::sentence($blocked[0]),
+                    'blocked' => $blocked,
+                    'checks' => array_values($checks),
+                ], $limited ? 429 : 409);
+            }
+        }
+        try {
+            Database::transaction(function () use ($rows, $targetIds, $status, $notes, $placeholders, $checks) {
+                if ($status === 'free') {
+                    foreach ($rows as $ip) {
+                        if (isset($checks[(int) $ip['id']]) && !FreeGuard::apply($ip, $checks[(int) $ip['id']], (string) (Auth::username() ?? 'user'), 'Bulk update')) {
+                            throw new \DomainException($ip['ip']);
+                        }
                     }
+                } elseif ($status) {
+                    foreach ($rows as $ip) {
+                        if ($ip['status'] !== $status) {
+                            Audit::logIpChange((int) $ip['id'], $ip['status'], $status, null, null, Auth::username(), 'Bulk update');
+                        }
+                    }
+                    Database::run("UPDATE ip_addresses SET status = ? WHERE tenant_id = @tenant AND id IN ({$placeholders})", [$status, ...$targetIds]);
                 }
-                Database::run("UPDATE ip_addresses SET status = ? WHERE tenant_id = @tenant AND id IN ({$placeholders})", [$status, ...$targetIds]);
-            }
-            if ($notes !== null) {
-                Database::run("UPDATE ip_addresses SET notes = ? WHERE tenant_id = @tenant AND id IN ({$placeholders})", [$notes, ...$targetIds]);
-            }
-        });
+                if ($notes !== null) {
+                    Database::run("UPDATE ip_addresses SET notes = ? WHERE tenant_id = @tenant AND id IN ({$placeholders})", [$notes, ...$targetIds]);
+                }
+            });
+        } catch (\DomainException $e) {
+            Http::error("{$e->getMessage()} changed while the hypervisors were being asked (a sync or another edit); nothing was changed. Reload and try again.", 409);
+        }
 
-        Audit::log(Auth::id(), Auth::username(), 'ip.bulk_update', count($ids) . ' IPs', ['status' => $status, 'notes' => $notes !== null]);
-        Http::json(['ok' => true, 'updated' => count($ids)]);
+        $offline = array_values(array_filter($checks, static fn (array $d): bool => $d['outcome'] === FreeGuard::OFFLINE));
+        Audit::log(Auth::id(), Auth::username(), 'ip.bulk_update', count($ids) . ' IPs', ['status' => $status, 'notes' => $notes !== null, 'offline' => array_column($offline, 'ip')]);
+        Http::json(['ok' => true, 'updated' => count($ids), 'offline' => $offline, 'checks' => array_values($checks)]);
     }
 
     public function update(string $id): void
@@ -224,25 +257,51 @@ final class IpController
         $status = Http::input('status');
         $notes = Http::input('notes');
         $os = Http::input('os');
+        if ($status !== null && $status !== '' && !in_array($status, self::STATUSES, true)) {
+            Http::error('status must be one of: ' . implode(', ', self::STATUSES), 422);
+        }
         $newStatus = $status ?: $ip['status'];
         $newOs = $os ?: $ip['os'];
 
-        if ($ip['status'] !== $newStatus || $ip['os'] !== $newOs) {
-            Audit::logIpChange((int) $ip['id'], $ip['status'], $newStatus, $ip['os'], $newOs, Auth::username(), 'Manual edit');
+        $check = null;
+        if ($newStatus === 'free' && ($ip['status'] !== 'free' || ($status === 'free' && self::linked($ip)))) {
+            $check = FreeGuard::decide([$ip], Auth::id(), Auth::username())[(int) $ip['id']];
+            if ($check['outcome'] === FreeGuard::BLOCKED) {
+                Audit::log(Auth::id(), Auth::username(), 'ip.update_refused', $ip['ip'], ['status' => 'free', 'code' => $check['code']]);
+                Http::json(['error' => $check['reason'], 'code' => $check['code'], 'free_check' => $check], $check['code'] === 'rate_limited' ? 429 : 409);
+            }
         }
 
-        Database::run(
-            'UPDATE ip_addresses SET hostname = ?, status = ?, notes = ?, os = ? WHERE id = ? AND tenant_id = @tenant',
-            [
-                $hostname !== null ? $hostname : $ip['hostname'],
-                $newStatus,
-                $notes !== null ? $notes : $ip['notes'],
-                $newOs,
-                $id,
-            ]
-        );
-        Audit::log(Auth::id(), Auth::username(), 'ip.update', $ip['ip'], ['hostname' => $hostname, 'status' => $newStatus, 'os' => $newOs]);
-        Http::json(Scoped::find('ip_addresses', $id));
+        $saved = Database::transaction(function () use ($ip, $id, $check, $hostname, $notes, $newStatus, $newOs): bool {
+            if ($check !== null && !FreeGuard::apply($ip, $check, (string) (Auth::username() ?? 'user'), 'Manual edit')) {
+                return false;
+            }
+            if ($check === null && ($ip['status'] !== $newStatus || $ip['os'] !== $newOs)) {
+                Audit::logIpChange((int) $ip['id'], $ip['status'], $newStatus, $ip['os'], $newOs, Auth::username(), 'Manual edit');
+            } elseif ($check !== null && $ip['os'] !== $newOs) {
+                Audit::logIpChange((int) $ip['id'], 'free', 'free', $ip['os'], $newOs, Auth::username(), 'Manual edit');
+            }
+            Database::run(
+                'UPDATE ip_addresses SET hostname = ?, notes = ?, os = ?' . ($check === null ? ', status = ?' : '') . ' WHERE id = ? AND tenant_id = @tenant',
+                [
+                    $hostname !== null ? $hostname : $ip['hostname'],
+                    $notes !== null ? $notes : $ip['notes'],
+                    $newOs,
+                    ...($check === null ? [$newStatus] : []),
+                    $id,
+                ]
+            );
+            return true;
+        });
+        if (!$saved) {
+            Http::error('This IP changed while its hypervisor was being asked (a sync or another edit); nothing was changed. Reload and try again.', 409);
+        }
+        Audit::log(Auth::id(), Auth::username(), 'ip.update', $ip['ip'], ['hostname' => $hostname, 'status' => $check === null ? $newStatus : 'free', 'os' => $newOs, 'free_check' => $check['outcome'] ?? null]);
+        $row = Scoped::find('ip_addresses', $id);
+        if ($check !== null) {
+            $row['free_check'] = $check;
+        }
+        Http::json($row);
     }
 
     public function store(): void
@@ -317,6 +376,11 @@ final class IpController
 
         Audit::log(Auth::id(), Auth::username(), 'ip.import', "{$imported} IPs", ['subnet_id' => $subnetId]);
         Http::json(['ok' => true, 'imported' => $imported]);
+    }
+
+    private static function linked(array $ip): bool
+    {
+        return ($ip['vmid'] ?? null) !== null && (string) $ip['vmid'] !== '';
     }
 
     private function assertClientOwnsIp(int $ipId, string $message = 'Access denied'): void

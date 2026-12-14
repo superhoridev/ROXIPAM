@@ -268,9 +268,15 @@
 
   window.resolveOrphan = async function (ipId, action) {
     const ok = await confirmAction(action === 'free' ? 'Free this IP?' : 'Unlink this IP?',
-      action === 'free' ? 'Removes the stale VPS link and marks the IP free.' : 'Removes the stale VPS link and keeps the current status.', action === 'free' ? 'Free' : 'Unlink', action === 'free');
+      action === 'free' ? 'Asks the server whether the VPS is really gone; if it is, removes the stale link and marks the IP free.' : 'Removes the stale VPS link and keeps the current status.', action === 'free' ? 'Free' : 'Unlink', action === 'free');
     if (!ok) return;
-    try { await API.post('/api/virtualizor/orphans/' + ipId, { action }); toast('Done', 'ok'); refresh(); } catch (e) { toast(e.message, 'err'); }
+    try {
+      const r = await API.post('/api/virtualizor/orphans/' + ipId, { action });
+      if (r.outcome === 'offline') showFreeChecks('Kept, marked offline', `${esc(r.ip)} was not freed.`, [r.free_check]); else toast('Done', 'ok');
+      refresh();
+    } catch (e) {
+      if (e.data && e.data.free_check) showFreeChecks('Not freed', 'Nothing was changed.', [e.data.free_check]); else toast(e.message, 'err');
+    }
   };
 
   window.testServer = async function (id, btn) {

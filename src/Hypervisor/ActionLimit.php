@@ -20,6 +20,8 @@ use App\Support\Throttle;
  *  - hv-stats-user: 30 guest detail reads that reach the hypervisor per user per minute (answers
  *    served from the stats cache do not count), so the detail panel cannot be turned into a
  *    request amplifier against the hypervisor.
+ *  - hv-check-user: 30 "is this address still in use" checks per user per minute (one per edit or
+ *    bulk update that has to ask a hypervisor before setting addresses free, FreeGuard).
  * Note and tag writes count as actions (hv-action-user).
  * A refused request sends nothing and records nothing. Checking and recording happen under a
  * named lock, so concurrent requests cannot both slip under a limit.
@@ -42,6 +44,11 @@ final class ActionLimit
     public static function stats(): ?string
     {
         return self::admit([['hv-stats-user', (string) (Auth::id() ?? 0)]], static fn (string $kind, int $wait) => "Too many live reads from the hypervisor in the last minute; the figures shown are cached. Try again in {$wait} s.");
+    }
+
+    public static function check(): ?string
+    {
+        return self::admit([['hv-check-user', (string) (Auth::id() ?? 0)]], static fn (string $kind, int $wait) => "Too many checks against the hypervisors in the last minute; nothing was changed. Try again in {$wait} s.");
     }
 
     public static function test(): ?string
