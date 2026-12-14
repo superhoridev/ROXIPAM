@@ -200,7 +200,15 @@ foreach ([['App\Proxmox\Client', 'request', 'server'], ['App\Virtualizor\Client'
         }
     }
 }
-echo json_encode(['budget' => $r, 'depth' => $depth, 'attr' => $attr, 'backoff' => [
+$sso = [
+    'same' => App\Virtualizor\Client::onServer('https://panel.example.com:4085/sess123/index.php?as=1', 'panel.example.com'),
+    'other' => App\Virtualizor\Client::onServer('https://evil.example.net/login', 'panel.example.com'),
+    'http' => App\Virtualizor\Client::onServer('http://panel.example.com:4085/x', 'panel.example.com'),
+    'js' => App\Virtualizor\Client::onServer('javascript:alert(1)//panel.example.com', 'panel.example.com'),
+    'userinfo' => App\Virtualizor\Client::onServer('https://panel.example.com@evil.example.net/', 'panel.example.com'),
+    'v6' => App\Virtualizor\Client::onServer('https://[2001:db8::5]:4085/x', '2001:db8::5'),
+];
+echo json_encode(['sso' => $sso, 'budget' => $r, 'depth' => $depth, 'attr' => $attr, 'backoff' => [
     'new' => App\Hypervisor\Backoff::due(['failing_since' => null, 'last_sync_at' => '2026-01-01 00:00:00']),
     'first' => App\Hypervisor\Backoff::due(['failing_since' => '2026-01-01 00:00:00', 'last_sync_at' => '2026-01-01 00:00:00'], strtotime('2026-01-01 00:00:01 UTC')),
     'wait' => App\Hypervisor\Backoff::due(['failing_since' => '2026-01-01 00:00:00', 'last_sync_at' => '2026-01-01 01:00:00'], strtotime('2026-01-01 01:30:00 UTC')),
@@ -211,6 +219,9 @@ PHP);
 $ok(($probs['budget']['kind'] ?? '') === 'budget', 'a request after the sync budget ran out is not sent: ' . json_encode($probs['budget'] ?? null));
 $ok(array_key_exists('depth', $probs) && $probs['depth'] === null, 'JSON nested deeper than 64 levels is refused, not parsed');
 $ok(count(array_filter($probs['attr'] ?? [])) === 5, 'credential-carrying parameters are #[SensitiveParameter], kept out of stack traces: ' . json_encode($probs['attr'] ?? null));
+$sso = $probs['sso'] ?? [];
+$ok(($sso['same'] ?? false) && ($sso['v6'] ?? false) && !($sso['other'] ?? true) && !($sso['http'] ?? true) && !($sso['js'] ?? true) && !($sso['userinfo'] ?? true),
+    'a Virtualizor SSO link is followed only over https to the panel itself: ' . json_encode($sso));
 $b = $probs['backoff'] ?? [];
 $ok(($b['new'] ?? false) && ($b['first'] ?? false) && !($b['wait'] ?? true) && ($b['again'] ?? false) && ($b['cap'] ?? false),
     'scheduled-sync backoff: due when healthy and on the first failure, waits as long as it has been failing, capped at 6 h: ' . json_encode($b));
