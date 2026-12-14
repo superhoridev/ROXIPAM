@@ -104,6 +104,16 @@ $tA = (int) $q('SELECT id FROM tenants ORDER BY id LIMIT 1')->fetchColumn();
 $tB = Tenant::system(static fn () => Tenants::create('Tenant B', false, false));
 Tenant::run($tB, static fn () => Tenants::seed());
 $ok(Tenant::run($tA, static fn () => Settings::get(PingMonitor::SETTING)) === null && Tenant::run($tA, PingMonitor::current(...)) === 30, 'no interval row is stored; the interval reads 30 s, the old fixed round');
+$q("INSERT INTO settings (`key`, value) VALUES ('ping_monitor_interval', '60')");
+[$code, $out] = $sh('database/migrate.php');
+$ok($code === 0 && Tenant::run($tA, static fn () => Settings::get(PingMonitor::SETTING)) === null && Tenant::run($tB, static fn () => Settings::get(PingMonitor::SETTING)) === null,
+    'an old install-wide row (60, as an upgraded install has) is not moved into any tenant by a re-run of migrate.php: both still run at 30 s');
+Tenant::run($tA, static fn () => Settings::set(PingMonitor::SETTING, '45'));
+$q("UPDATE settings SET value = '7' WHERE `key` = 'ping_monitor_interval'");
+[$code, $out] = $sh('database/migrate.php');
+$ok($code === 0 && Tenant::run($tA, static fn () => Settings::get(PingMonitor::SETTING)) === '45', 'nor does it overwrite an interval a tenant saved');
+$ok((string) $q("SELECT value FROM settings WHERE `key` = 'ping_monitor_interval'")->fetchColumn() === '7', 'the old row stays where it was, inert');
+Tenant::run($tA, static fn () => Settings::delete(PingMonitor::SETTING));
 
 $subnet = static fn (int $t, string $cidr) => (int) Tenant::run($t, static fn () => Database::run('INSERT INTO subnets (tenant_id, cidr, name) VALUES (@tenant, ?, ?)', [$cidr, 'TEST ' . $cidr])->lastInsertRowid);
 $target = static function (int $t, int $subnetId, string $ip): int {
