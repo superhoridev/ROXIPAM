@@ -118,7 +118,9 @@ $fake = proc_open(
     $fakePipes,
     $root
 );
-$port = random_int(20000, 40000);
+$appProbe = stream_socket_server('tcp://127.0.0.1:0');
+$port = (int) substr((string) strrchr((string) stream_socket_get_name($appProbe, false), ':'), 1);
+fclose($appProbe);
 $base = "http://127.0.0.1:{$port}";
 $envPrefix = '';
 foreach ($appEnv + ['PHP_CLI_SERVER_WORKERS' => '4', 'APP_URL' => $base] as $k => $v) {
@@ -142,6 +144,8 @@ register_shutdown_function(static function () use ($server, $fake, $tmp): void {
 for ($i = 0; $i < 200 && (!@fsockopen('127.0.0.1', $port) || !@fsockopen('127.0.0.1', $fakePort)); $i++) {
     usleep(100_000);
 }
+$ok(@fsockopen('127.0.0.1', $port) !== false && @fsockopen('127.0.0.1', $fakePort) !== false,
+    "the app answers on {$port} and the fake Proxmox API on {$fakePort}: " . substr((string) @file_get_contents("{$tmp}/app.log") . (string) @file_get_contents("{$tmp}/fake.out"), 0, 800)) || exit(1);
 
 $cookie = null;
 $http = static function (string $method, string $path, ?array $body = null, int $timeout = 60) use ($base, &$cookie): array {
@@ -671,6 +675,182 @@ $srv = $r['json']['servers'][0] ?? [];
 $ok(($srv['problem']['privilege'] ?? '') === 'VM.Audit' && str_contains((string) ($srv['error'] ?? ''), 'VM.Audit')
     && (int) $q('SELECT COUNT(*) FROM virtualizor_vps WHERE server_id = ? AND removed_at IS NULL', [$sid])->fetchColumn() === $stored,
     "the sync names the missing VM.Audit and keeps the {$stored} stored guests: " . ($srv['error'] ?? $r['body']));
+
+$step('Ignored address ranges: docker bridges and link-local noise dropped at discovery');
+$r = $http('PUT', "/api/proxmox/servers/{$sid}", $form(['token_id' => 'roxipam@pve!sync', 'secret' => SECRET]));
+$ok($r['status'] === 200, 'the full token is back before the filtered sync');
+$http('POST', '/api/proxmox/sync');
+$notesBefore = (int) $q("SELECT COUNT(*) FROM notifications WHERE tenant_id = ? AND type = 'proxmox'", [$tid])->fetchColumn();
+$setState(static function (array &$s): void {
+    $s['guests'][] = ['vmid' => 103, 'type' => 'qemu', 'node' => 'pve1', 'name' => 'docker-host', 'status' => 'running', 'maxcpu' => 4, 'cpu' => 0.02,
+        'maxmem' => 4294967296, 'mem' => 1073741824, 'maxdisk' => 42949672960, 'disk' => 0, 'tags' => 'docker',
+        'config' => ['name' => 'docker-host', 'ostype' => 'l26', 'agent' => '1', 'net0' => 'virtio=BC:24:11:00:01:03,bridge=vmbr0'],
+        'agent' => [
+            ['name' => 'eth0', 'ip-addresses' => [
+                ['ip-address' => '192.0.2.60', 'ip-address-type' => 'ipv4', 'prefix' => 24],
+                ['ip-address' => 'fe80::be24:11ff:fe00:103', 'ip-address-type' => 'ipv6', 'prefix' => 64],
+            ]],
+            ['name' => 'docker0', 'ip-addresses' => [['ip-address' => '172.17.0.1', 'ip-address-type' => 'ipv4', 'prefix' => 16]]],
+            ['name' => 'br-2a1b', 'ip-addresses' => [['ip-address' => '172.18.0.1', 'ip-address-type' => 'ipv4', 'prefix' => 16]]],
+            ['name' => 'br-3c2d', 'ip-addresses' => [['ip-address' => '172.19.0.1', 'ip-address-type' => 'ipv4', 'prefix' => 16]]],
+            ['name' => 'br-4e3f', 'ip-addresses' => [['ip-address' => '172.20.0.1', 'ip-address-type' => 'ipv4', 'prefix' => 16]]],
+            ['name' => 'br-5a4b', 'ip-addresses' => [['ip-address' => '172.21.0.1', 'ip-address-type' => 'ipv4', 'prefix' => 16]]],
+            ['name' => 'br-6b5c', 'ip-addresses' => [['ip-address' => 'fdba::1', 'ip-address-type' => 'ipv6', 'prefix' => 64]]],
+            ['name' => 'veth7c6d', 'ip-addresses' => [['ip-address' => 'fe80::7c6d', 'ip-address-type' => 'ipv6', 'prefix' => 64]]],
+        ]];
+    $s['guests'][] = ['vmid' => 104, 'type' => 'qemu', 'node' => 'pve2', 'name' => 'only-private', 'status' => 'running', 'maxcpu' => 2, 'cpu' => 0.01,
+        'maxmem' => 2147483648, 'mem' => 536870912, 'maxdisk' => 21474836480, 'disk' => 0,
+        'config' => ['name' => 'only-private', 'ostype' => 'l26', 'agent' => '1', 'net0' => 'virtio=BC:24:11:00:01:04,bridge=vmbr0'],
+        'agent' => [['name' => 'eth0', 'ip-addresses' => [
+            ['ip-address' => '10.1.2.3', 'ip-address-type' => 'ipv4', 'prefix' => 24],
+            ['ip-address' => 'fe80::1', 'ip-address-type' => 'ipv6', 'prefix' => 64],
+        ]]]];
+});
+$r = $http('GET', '/api/settings/ignored-ranges');
+$ir = $r['json'] ?? [];
+$ok($r['status'] === 200 && ($ir['default'] ?? false) === true && count($ir['classes'] ?? []) === 5 && ($ir['custom'] ?? null) === [],
+    'the setting starts on the built-in defaults: ' . substr($r['body'], 0, 200));
+$ok(array_column($ir['classes'] ?? [], 'key') === ['private_ipv4', 'loopback', 'link_local', 'cgnat', 'unique_local']
+    && ($ir['classes'][0]['ranges'] ?? []) === ['10.0.0.0/8', '172.16.0.0/12', '192.168.0.0/16'] && ($ir['classes'][0]['enabled'] ?? false) === true,
+    'five classes, all on, each with its ranges: ' . json_encode($ir['classes'][0] ?? null));
+$r = $http('POST', '/api/proxmox/sync');
+$srv = $r['json']['servers'][0] ?? [];
+$g103 = $q("SELECT * FROM virtualizor_vps WHERE server_id = ? AND vpsid = '103'", [$sid])->fetch();
+$g104 = $q("SELECT * FROM virtualizor_vps WHERE server_id = ? AND vpsid = '104'", [$sid])->fetch();
+$ok(($srv['status'] ?? '') === 'ok' && $g103 !== false, 'the sync reads the two new guests: ' . ($srv['error'] ?? $r['body']));
+$ok($g103['ipv4'] === '["192.0.2.60"]' && $g103['ipv6'] === '[]' && $g103['ip_source'] === 'agent',
+    'docker bridges and link-local dropped as the agent reports them: one address kept (' . $g103['ipv4'] . ' ' . $g103['ipv6'] . ' ' . $g103['ip_source'] . ')');
+$ok(count(json_decode((string) $g103['ipv4'], true)) + count(json_decode((string) $g103['ipv6'], true)) === 1, 'nine reported, eight dropped, one shown');
+$ignoredIps = ['172.17.0.1', '172.18.0.1', '172.19.0.1', '172.20.0.1', '172.21.0.1', 'fe80::be24:11ff:fe00:103', 'fdba::1', 'fe80::7c6d'];
+$ph = implode(',', array_fill(0, count($ignoredIps), '?'));
+$ok((int) $q("SELECT COUNT(*) FROM ip_addresses WHERE tenant_id = ? AND ip IN ({$ph})", [$tid, ...$ignoredIps])->fetchColumn() === 0,
+    'no row and no link for any dropped address');
+$ok(($links()['192.0.2.60'] ?? '') === "103@{$sid}", 'the one surviving address is linked: ' . json_encode($links()));
+$ok($g104['ipv4'] === '[]' && $g104['ipv6'] === '[]' && $g104['ip_source'] === 'ignored',
+    'a guest whose only addresses are private reads as ignored, not as no source: ' . $g104['ip_source']);
+$ok(($srv['skipped'] ?? -1) === 1 && ($srv['unowned'][0]['ip'] ?? '') === '198.51.100.50',
+    'nothing dropped is counted "not in IPAM": only 198.51.100.50 is unowned: ' . json_encode(array_intersect_key($srv, array_flip(['skipped', 'unowned']))));
+$ok(($srv['warnings'] ?? null) === [], 'no warning per dropped address: ' . json_encode($srv['warnings'] ?? null));
+$ok(($srv['ip_sources']['agent'] ?? 0) >= 1 && ($srv['ip_sources']['ignored'] ?? 0) === 1, 'the sync summary counts the new source: ' . json_encode($srv['ip_sources'] ?? null));
+$ok((int) $q("SELECT COUNT(*) FROM notifications WHERE tenant_id = ? AND type = 'proxmox'", [$tid])->fetchColumn() === $notesBefore, 'no notification was raised by the filtering');
+$gr = $http('GET', '/api/proxmox/guests');
+$byId = array_column($gr['json']['guests'] ?? [], null, 'vpsid');
+$ok(count($byId['103']['addresses'] ?? []) === 1 && ($byId['103']['addresses'][0]['state'] ?? '') === 'linked' && ($byId['103']['unowned'] ?? -1) === 0,
+    'the guest list shows the one address and counts no "not in IPAM" for the noise: ' . json_encode($byId['103'] ?? null));
+$ok(($byId['104']['ip_source'] ?? '') === 'ignored' && ($byId['104']['addresses'] ?? null) === [] && ($byId['104']['unowned'] ?? -1) === 0,
+    'the all-ignored guest is flagged for the explicit line, with nothing unowned: ' . json_encode($byId['104'] ?? null));
+$list = $http('GET', '/api/proxmox/servers')['json']['servers'][0] ?? [];
+$ok((int) ($list['last_sync_summary']['skipped'] ?? -1) === 1, 'the server row "not in IPAM" counter counts survivors only');
+
+// ---------------------------------------------------------------------------------------------
+$step('The setting through the API: round trip, reset, and hostile values refused without a 5xx');
+$allOn = [];
+foreach ($ir['classes'] as $c) {
+    $allOn[$c['key']] = true;
+}
+$put = static function (array $body) use ($http): array {
+    return $http('PUT', '/api/settings/ignored-ranges', $body);
+};
+$r = $put(['classes' => array_merge($allOn, ['cgnat' => false]), 'custom' => "  203.0.113.0/24 \n\n# docker\n"]);
+$ok($r['status'] === 200 && ($r['json']['default'] ?? true) === false && ($r['json']['custom'] ?? []) === ['203.0.113.0/24'],
+    'save: a class off and one custom CIDR round-trip: ' . substr($r['body'], 0, 200));
+$r = $http('GET', '/api/settings/ignored-ranges');
+$ok(($r['json']['default'] ?? true) === false && ($r['json']['classes'][3]['enabled'] ?? true) === false && ($r['json']['custom'] ?? []) === ['203.0.113.0/24'],
+    'read back: carrier-grade NAT off, the custom range kept, not the default any more');
+$storedRow = (string) $q("SELECT value FROM tenant_settings WHERE tenant_id = ? AND `key` = 'ignored_ranges'", [$tid])->fetchColumn();
+$ok(str_contains($storedRow, '203.0.113.0/24') && str_contains($storedRow, '"cgnat":false'), 'stored as one tenant override: ' . $storedRow);
+$hostile = [
+    'markup' => ['custom' => '<img src=x onerror=alert(1)>'],
+    'sql fragment' => ['custom' => "1'; DROP TABLE ip_addresses; --"],
+    '4 KB string' => ['custom' => str_repeat('a', 4096)],
+    'a good line then a bad one' => ['custom' => "198.51.100.0/24\nnot-a-cidr"],
+    'an address with no prefix' => ['custom' => '198.51.100.7'],
+    'an unknown class' => ['classes' => ['docker' => true]],
+];
+foreach ($hostile as $label => $override) {
+    $r = $put(array_merge(['classes' => $allOn, 'custom' => ''], $override));
+    $ok($r['status'] === 422 && str_contains($r['body'], 'error'), "{$label} is refused with 422, not a 5xx ({$r['status']}): " . substr($r['body'], 0, 140));
+}
+$ok(str_contains((string) $put(['classes' => $allOn, 'custom' => "198.51.100.0/24\nnope"])['json']['error'] ?? '', 'line 2'),
+    'the refusal names the offending line');
+$ok((string) $q("SELECT value FROM tenant_settings WHERE tenant_id = ? AND `key` = 'ignored_ranges'", [$tid])->fetchColumn() === $storedRow,
+    'a refused save changes nothing');
+$ok((int) $q('SELECT COUNT(*) FROM ip_addresses')->fetchColumn() > 0, 'the SQL fragment did not touch a table');
+$ok(!str_contains((string) $q("SELECT value FROM tenant_settings WHERE tenant_id = ? AND `key` = 'ignored_ranges'", [$tid])->fetchColumn(), '<img'), 'no markup is ever stored');
+$r = $http('DELETE', '/api/settings/ignored-ranges');
+$ok($r['status'] === 200 && ($r['json']['default'] ?? false) === true && count(array_filter(array_column($r['json']['classes'] ?? [], 'enabled', 'key'))) === 5 && ($r['json']['custom'] ?? null) === [],
+    'reset: every class back on, the box empty, the override gone: ' . substr($r['body'], 0, 200));
+$ok($q("SELECT value FROM tenant_settings WHERE tenant_id = ? AND `key` = 'ignored_ranges'", [$tid])->fetchColumn() === false,
+    'the tenant override row is removed, not left as a copy of the defaults');
+
+// ---------------------------------------------------------------------------------------------
+$step('Empty box with every class off: everything comes back, then each switch does its own job');
+$allOff = array_map(static fn () => false, $allOn);
+$r = $put(['classes' => $allOff, 'custom' => '']);
+$ok($r['status'] === 200 && count(array_filter(array_column($r['json']['classes'] ?? [], 'enabled', 'key'))) === 0, 'every class off, an empty box');
+$r = $http('POST', '/api/proxmox/sync');
+$srv = $r['json']['servers'][0] ?? [];
+$g103 = $q("SELECT * FROM virtualizor_vps WHERE server_id = ? AND vpsid = '103'", [$sid])->fetch();
+$v4 = json_decode((string) $g103['ipv4'], true);
+$v6 = json_decode((string) $g103['ipv6'], true);
+$ok(count($v4) === 6 && count($v6) === 3 && $g103['ip_source'] === 'agent', 'everything shows again: six IPv4 and three IPv6: ' . $g103['ipv4'] . ' ' . $g103['ipv6']);
+$ok(in_array('172.17.0.1', $v4, true) && in_array('fdba::1', $v6, true), 'the docker bridge and the unique-local address are back');
+$ok(($srv['skipped'] ?? -1) === 7, 'the unowned counter counts them again (7: five bridges, 10.1.2.3, 198.51.100.50): ' . ($srv['skipped'] ?? 'null'));
+$gr = $http('GET', '/api/proxmox/guests');
+$byId = array_column($gr['json']['guests'] ?? [], null, 'vpsid');
+$ok(($byId['103']['unowned'] ?? -1) === 5 && ($byId['104']['ip_source'] ?? '') === 'agent', 'the guest list counts five unowned on 103 and shows 104 again');
+$ok((int) $q("SELECT COUNT(*) FROM ip_addresses WHERE tenant_id = ? AND ip IN ('172.17.0.1', 'fdba::1')", [$tid])->fetchColumn() === 0, 'still no row or link for an address no subnet owns');
+
+$r = $put(['classes' => array_merge($allOn, ['private_ipv4' => false]), 'custom' => '']);
+$r = $http('POST', '/api/proxmox/sync');
+$srv = $r['json']['servers'][0] ?? [];
+$g103 = $q("SELECT * FROM virtualizor_vps WHERE server_id = ? AND vpsid = '103'", [$sid])->fetch();
+$v4 = json_decode((string) $g103['ipv4'], true);
+$v6 = json_decode((string) $g103['ipv6'], true);
+$ok(count($v4) === 6 && $v6 === [] && in_array('172.21.0.1', $v4, true), 'private IPv4 off only: the five bridges are back, the three IPv6 link-local addresses stay dropped: ' . $g103['ipv4'] . ' ' . $g103['ipv6']);
+
+$r = $put(['classes' => $allOn, 'custom' => '198.51.100.0/24']);
+$r = $http('POST', '/api/proxmox/sync');
+$srv = $r['json']['servers'][0] ?? [];
+$g201 = $q("SELECT * FROM virtualizor_vps WHERE server_id = ? AND vpsid = '201'", [$sid])->fetch();
+$ok($g201['ip_source'] === 'ignored' && ($srv['skipped'] ?? -1) === 0,
+    'a custom range covers the container address: 198.51.100.50 is dropped, nothing is "not in IPAM": ' . $g201['ip_source'] . ' / ' . ($srv['skipped'] ?? 'null'));
+
+$r = $http('DELETE', '/api/settings/ignored-ranges');
+$r = $http('POST', '/api/proxmox/sync');
+$srv = $r['json']['servers'][0] ?? [];
+$g103 = $q("SELECT * FROM virtualizor_vps WHERE server_id = ? AND vpsid = '103'", [$sid])->fetch();
+$g104 = $q("SELECT * FROM virtualizor_vps WHERE server_id = ? AND vpsid = '104'", [$sid])->fetch();
+$ok($g103['ipv4'] === '["192.0.2.60"]' && $g103['ipv6'] === '[]' && $g104['ip_source'] === 'ignored' && ($srv['skipped'] ?? -1) === 1,
+    'reset to the defaults filters again: one address on 103, 104 ignored, one unowned: ' . $g103['ipv4'] . ' ' . $g104['ip_source'] . ' / ' . ($srv['skipped'] ?? 'null'));
+
+// ---------------------------------------------------------------------------------------------
+$step('Filtered links: a removed guest and a vanished public address still follow the stale policy');
+$q("INSERT INTO subnets (tenant_id, cidr, name) VALUES (?, '10.1.2.0/24', 'DOCKER')", [$tid]);
+$r = $put(['classes' => array_merge($allOn, ['private_ipv4' => false]), 'custom' => '']);
+$r = $http('POST', '/api/proxmox/sync');
+$ok(($links()['10.1.2.3'] ?? '') === "104@{$sid}", 'private IPv4 off: the private address inside a subnet is added and linked');
+$r = $put(['classes' => $allOn, 'custom' => '']);
+$r = $http('POST', '/api/proxmox/sync');
+$ok(($links()['10.1.2.3'] ?? '') === "104@{$sid}", 'private IPv4 back on: the guest still reports it, so the link is kept (not orphaned)');
+$setState(static function (array &$s): void {
+    $s['guests'] = array_values(array_filter($s['guests'], static fn ($g) => (int) $g['vmid'] !== 104));
+});
+$r = $http('POST', '/api/proxmox/sync');
+$srv = $r['json']['servers'][0] ?? [];
+$ok(($links()['10.1.2.3'] ?? '') === "104@{$sid}!orphan" && ($srv['orphaned'] ?? 0) === 1,
+    'a guest that disappears is removed and its link inside an ignored range is orphaned: ' . json_encode(array_intersect_key($srv, array_flip(['status', 'orphaned', 'vps_removed']))));
+$setState(static function (array &$s): void {
+    foreach ($s['guests'] as &$g) {
+        if ((int) $g['vmid'] === 103) {
+            $g['agent'] = [['name' => 'eth0', 'ip-addresses' => [['ip-address' => '10.1.2.9', 'ip-address-type' => 'ipv4', 'prefix' => 24]]]];
+        }
+    }
+});
+$r = $http('POST', '/api/proxmox/sync');
+$srv = $r['json']['servers'][0] ?? [];
+$ok(($links()['192.0.2.60'] ?? '') === "103@{$sid}!orphan" && ($srv['orphaned'] ?? 0) === 1,
+    'a guest that now reports only ignored addresses still orphans its vanished public address: ' . json_encode(array_intersect_key($srv, array_flip(['status', 'orphaned', 'kept']))));
 
 // ---------------------------------------------------------------------------------------------
 $step('Remove the server: guests deleted, IPs keep their status and lose the link');

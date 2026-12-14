@@ -18,7 +18,7 @@
   };
   const SOURCE = {
     agent: 'guest agent', 'lxc-config': 'container config', 'lxc-interfaces': 'container interfaces',
-    'cloud-init': 'cloud-init', override: 'set by hand', none: 'no source',
+    'cloud-init': 'cloud-init', override: 'set by hand', ignored: 'all reported addresses ignored', none: 'no source',
   };
   const ADDR = {
     linked: ['linked', 'Linked to this guest in IPAM'],
@@ -57,6 +57,10 @@
     return `<div class="head">${g.cores ?? '-'} vCPU${cpu}</div>${meter('RAM', g.ram_used_mb, g.ram_mb, ram)}${meter('Disk', g.disk_used_gb, g.disk_gb, gb)}`;
   }
   function addresses(g) {
+    if (g.ip_source === 'ignored') {
+      return `<div class="pve-addr ignored"><i class="fa-solid fa-filter-circle-xmark"></i>every address it reports is in an ignored range</div>`
+        + `<div class="pve-src">nothing shown, linked or counted as "not in IPAM"; see Settings</div>`;
+    }
     const v4 = (g.addresses || []).map(a => {
       const [label, title] = ADDR[a.state] || [a.state, ''];
       const ip = a.ip_id ? `<a href="/ip/detail?id=${a.ip_id}">${esc(a.ip)}</a>` : `<span>${esc(a.ip)}</span>`;
@@ -268,7 +272,7 @@
     if (!g) return;
     const current = g.ip_override || [...(g.ipv4 || []), ...(g.ipv6 || [])];
     Modal.open('IPs of ' + (g.vps_name || g.vpsid), `
-      <p class="muted" style="margin-top:0">Discovery found ${(g.ipv4 || []).length + (g.ipv6 || []).length} address(es) from ${esc(SOURCE[g.ip_source] || g.ip_source || 'nothing')}. Addresses set here replace discovery for this guest from the next sync on.</p>
+      <p class="muted" style="margin-top:0">Discovery found ${(g.ipv4 || []).length + (g.ipv6 || []).length} address(es)${g.ip_source === 'ignored' ? ', because every address it reports is in an ignored range' : ' from ' + esc(SOURCE[g.ip_source] || g.ip_source || 'nothing')}. Addresses set here replace discovery for this guest from the next sync on.</p>
       <div class="field"><label>Addresses, one per line</label><textarea class="input mono" id="pi-ips" rows="5" placeholder="192.0.2.10&#10;2001:db8::10">${esc(current.join('\n'))}</textarea>
       <small>IPv4 and IPv6. Leave empty and save to declare that this guest has no addresses.</small></div>`,
       '<button class="btn btn-ghost" onclick="Modal.close()">Cancel</button>'

@@ -9,6 +9,7 @@ use App\Hypervisor\Orphans;
 use App\Hypervisor\Transport;
 use App\Support\Audit;
 use App\Support\Database;
+use App\Support\IgnoredAddresses;
 use App\Support\IpUtils;
 use App\Support\Settings;
 use App\Support\Tenant;
@@ -97,6 +98,7 @@ final class Sync
             return ['success' => false, 'error' => 'Every Proxmox server is failing and backing off; the next scheduled attempt waits longer (a manual sync tries now)', 'servers' => []];
         }
         $policy = VirtualizorSync::policy();
+        $ignore = IgnoredAddresses::fromSettings();
 
         $fetched = [];
         foreach ($servers as $srv) {
@@ -104,7 +106,7 @@ final class Sync
             try {
                 $f = isset($srv['credential_problem'])
                     ? ['status' => 'failed', 'error' => $srv['credential_problem'], 'guests' => [], 'nodes' => [], 'warnings' => [], 'requests' => 0, 'templates' => 0, 'empty' => null, 'empty_error' => null, 'problem' => null]
-                    : Transport::withBudget(Transport::syncBudget(), static fn () => Inventory::fetch($srv));
+                    : Transport::withBudget(Transport::syncBudget(), static fn () => Inventory::fetch($srv, $ignore));
             } catch (\Throwable $e) {
                 error_log("[Proxmox] fetch of server {$sid} failed: " . $e->getMessage());
                 $f = ['status' => 'failed', 'error' => 'unexpected error reading the server (' . get_class($e) . ')', 'guests' => [], 'nodes' => [], 'warnings' => [], 'requests' => 0, 'templates' => 0, 'empty' => null, 'empty_error' => null, 'problem' => null];
@@ -136,7 +138,7 @@ final class Sync
             ];
         }
 
-        Database::transaction(static function () use ($servers, $fetched, $policy, &$stats) {
+        Database::transaction(static function () use ($servers, $fetched, $policy, $ignore, &$stats) {
             $claims = [];
             foreach ($servers as $srv) {
                 $sid = (int) $srv['id'];
@@ -163,7 +165,7 @@ final class Sync
             foreach ($servers as $srv) {
                 $sid = (int) $srv['id'];
                 if ($fetched[$sid]['status'] === 'ok') {
-                    self::reconcile($srv, $fetched[$sid]['guests'], $claims, $policy, $stats[$sid]);
+                    self::reconcile($srv, $fetched[$sid]['guests'], $claims, $policy, $stats[$sid], $ignore);
                 }
             }
         });
@@ -406,7 +408,7 @@ final class Sync
         }
     }
 
-    private static function reconcile(array $srv, array $guests, array $claims, string $policy, array &$stat): void
+    private static function reconcile(array $srv, array $guests, array $claims, string $policy, array &$stat, IgnoredAddresses $ignore): void
     {
         $sid = (int) $srv['id'];
         $rows = Database::all(
@@ -420,6 +422,12 @@ final class Sync
                 continue;
             }
             $g = $guests[(string) $r['vmid']] ?? null;
+            if ($g !== null && $g['ip_source'] !== 'override' && $ignore->matches((string) $r['ip'])) {
+                // The guest still exists and the address is hidden by the filter rather than gone.
+                // A removed guest and an operator override stay authoritative.
+                $stat['kept']++;
+                continue;
+            }
             if ($g !== null && !$g['ip_complete']) {
                 $stat['kept']++;
                 continue;

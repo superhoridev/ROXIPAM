@@ -116,6 +116,9 @@ $router->get('/api/dashboard', 'DashboardController@index');
 
 $router->get('/api/settings', 'SettingsController@index');
 $router->put('/api/settings', 'SettingsController@update');
+$router->get('/api/settings/ignored-ranges', 'SettingsController@ignoredRanges');
+$router->put('/api/settings/ignored-ranges', 'SettingsController@saveIgnoredRanges');
+$router->delete('/api/settings/ignored-ranges', 'SettingsController@resetIgnoredRanges');
 
 $router->get('/api/groups', 'GroupController@index');
 $router->post('/api/groups', 'GroupController@store');

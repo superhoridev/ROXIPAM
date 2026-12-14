@@ -960,23 +960,28 @@ $setVps(['_fault' => 'giant', VKEY => []]);
 $r = $as('POST', '/api/virtualizor/sync');
 $vErr = (string) $q('SELECT last_sync_error FROM virtualizor_servers WHERE id = ?', [$vid])->fetchColumn();
 $ok($r['status'] === 502 && str_contains($vErr, 'larger than'), "a giant Virtualizor answer is refused: {$vErr}");
-$flood = array_map(static fn ($i) => '10.' . intdiv($i, 65536) % 256 . '.' . intdiv($i, 256) % 256 . '.' . $i % 256, range(1, 1500));
+// The flood uses the IPv6 documentation prefix: 1500 distinct addresses, all of them documentation
+// addresses, which crosses the 1024-address cap without inventing private space to filter.
+$flood = array_map(static fn ($i) => '2001:db8::' . dechex($i), range(1, 1500));
 $setVps([VKEY => [['vpsid' => 301, 'hostname' => 'vps301.example.com', 'ips' => array_merge(['192.0.2.60'], $flood)]]]);
 $r = $as('POST', '/api/virtualizor/sync');
-$v = $q('SELECT s.last_sync_status, s.last_sync_error, v.ipv4 FROM virtualizor_servers s JOIN virtualizor_vps v ON v.server_id = s.id WHERE s.id = ?', [$vid])->fetch();
-$ok($v && $v['last_sync_status'] === 'partial' && str_contains((string) $v['last_sync_error'], 'more than 1024') && count(json_decode((string) $v['ipv4'], true)) === 1024,
-    'a VPS claiming 1501 addresses keeps 1024 and makes the sync incomplete (nothing reconciled): ' . ($v['last_sync_error'] ?? ''));
+$v = $q('SELECT s.last_sync_status, s.last_sync_error, v.ipv4, v.ipv6 FROM virtualizor_servers s JOIN virtualizor_vps v ON v.server_id = s.id WHERE s.id = ?', [$vid])->fetch();
+$ok($v && $v['last_sync_status'] === 'partial' && str_contains((string) $v['last_sync_error'], 'more than 1024')
+    && count(json_decode((string) $v['ipv6'], true)) === 1024 && json_decode((string) $v['ipv4'], true) === ['192.0.2.60'],
+    'a VPS claiming 1501 addresses keeps 1024 of them and its one IPv4, and makes the sync incomplete (nothing reconciled): ' . ($v['last_sync_error'] ?? ''));
 $setState(static function (array &$s) use ($flood): void {
     foreach ($s['guests'] as &$g) {
         if ((int) $g['vmid'] === 100) {
-            $g['agent'] = [['name' => 'eth0', 'ip-addresses' => array_map(static fn ($ip) => ['ip-address' => $ip, 'ip-address-type' => 'ipv4', 'prefix' => 8], $flood)]];
+            $g['agent'] = [['name' => 'eth0', 'ip-addresses' => array_map(static fn ($ip) => ['ip-address' => $ip, 'ip-address-type' => 'ipv6', 'prefix' => 64], $flood)]];
         }
     }
 });
+$prevGuest = $q('SELECT ipv4, ipv6 FROM virtualizor_vps WHERE server_id = ? AND vpsid = ?', [$sid, '100'])->fetch();
 $r = $as('POST', '/api/proxmox/sync');
-$p = $q('SELECT s.last_sync_status, s.last_sync_error, v.ipv4 FROM virtualizor_servers s JOIN virtualizor_vps v ON v.server_id = s.id AND v.vpsid = ? WHERE s.id = ?', ['100', $sid])->fetch();
-$ok($p && $p['last_sync_status'] === 'partial' && str_contains((string) $p['last_sync_error'], 'more than 1024') && count(json_decode((string) $p['ipv4'], true)) <= 1024,
-    'a guest agent reporting 1500 addresses keeps at most 1024 and makes the sync incomplete: ' . json_encode([$p['last_sync_status'] ?? null, $p['last_sync_error'] ?? null, count(json_decode((string) ($p['ipv4'] ?? '[]'), true) ?: [])]) . ' ' . substr($r['body'], 0, 400));
+$p = $q('SELECT s.last_sync_status, s.last_sync_error, v.ipv4, v.ipv6 FROM virtualizor_servers s JOIN virtualizor_vps v ON v.server_id = s.id AND v.vpsid = ? WHERE s.id = ?', ['100', $sid])->fetch();
+$ok($p && $p['last_sync_status'] === 'partial' && str_contains((string) $p['last_sync_error'], 'more than 1024')
+    && $p['ipv4'] === $prevGuest['ipv4'] && $p['ipv6'] === $prevGuest['ipv6'],
+    'a guest agent reporting 1500 addresses makes the sync incomplete and leaves the stored set alone: ' . json_encode([$p['last_sync_status'] ?? null, $p['last_sync_error'] ?? null, $p['ipv4'] ?? null, $p['ipv6'] ?? null]) . ' ' . substr($r['body'], 0, 400));
 $setState(static function (array &$s): void {
     foreach ($s['guests'] as &$g) {
         if ((int) $g['vmid'] === 100) {

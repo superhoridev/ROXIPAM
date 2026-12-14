@@ -8,6 +8,7 @@ use App\Support\Acl;
 use App\Support\Auth;
 use App\Support\Database;
 use App\Support\Http;
+use App\Support\IgnoredAddresses;
 use App\Support\Notifications;
 use App\Support\Settings;
 
@@ -29,6 +30,41 @@ final class SettingsController
     {
         Acl::require('settings', 'read');
         Http::json(self::visible());
+    }
+
+    /** The tenant's ignored address ranges: every built-in class with its ranges, plus the custom list. */
+    public function ignoredRanges(): void
+    {
+        Acl::require('settings', 'read');
+        Http::json(IgnoredAddresses::fromSettings()->forApi());
+    }
+
+    /** Saves the class switches and the custom CIDRs as one tenant override; only a CIDR is accepted. */
+    public function saveIgnoredRanges(): void
+    {
+        Acl::require('settings', 'write');
+        $body = Http::body();
+        $classes = IgnoredAddresses::normalizeClasses($body['classes'] ?? null);
+        if (is_string($classes)) {
+            Http::error($classes, 422);
+        }
+        $custom = IgnoredAddresses::normalizeCustom($body['custom'] ?? []);
+        if (is_string($custom)) {
+            Http::error($custom, 422);
+        }
+        $ignored = IgnoredAddresses::fromState($classes, $custom);
+        Settings::set(IgnoredAddresses::KEY, $ignored->toJson());
+        Audit::log(Auth::id(), Auth::username(), 'settings.update', 'Global Settings', ['ignored_ranges' => ['classes' => $classes, 'custom' => $custom]]);
+        Http::json($ignored->forApi());
+    }
+
+    /** Back to the built-in defaults: every class on, no custom range (the tenant override is removed). */
+    public function resetIgnoredRanges(): void
+    {
+        Acl::require('settings', 'write');
+        Settings::delete(IgnoredAddresses::KEY);
+        Audit::log(Auth::id(), Auth::username(), 'settings.update', 'Global Settings', ['ignored_ranges' => 'defaults']);
+        Http::json(IgnoredAddresses::defaults()->forApi());
     }
 
     public function update(): void
@@ -89,8 +125,7 @@ final class SettingsController
     /**
      * The current tenant's declared settings (never branding, sync state or another tenant's keys),
      * with secrets masked. The install-wide keys live apart, in GET/PUT /api/system/settings.
-     */
-    private static function visible(): array
+     */    private static function visible(): array
     {
         $declared = array_values(array_unique([...array_keys(Settings::TENANT_DEFAULTS), ...self::ALLOWED]));
         $stored = Settings::all();

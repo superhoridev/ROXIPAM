@@ -550,6 +550,9 @@ $cases = [
 
     'GET /api/settings' => ['GET', '/api/settings', null, 'admin', []],
     'PUT /api/settings' => ['PUT', '/api/settings', ['alert_subnet_threshold' => '82'], 'admin', ['slots' => ['alert_subnet_threshold', 'ripe_atlas_api_key', 'ping_monitor_enabled', 'guest_stopped_alerts']]],
+    'GET /api/settings/ignored-ranges' => ['GET', '/api/settings/ignored-ranges', null, 'admin', []],
+    'PUT /api/settings/ignored-ranges' => ['PUT', '/api/settings/ignored-ranges', ['classes' => ['private_ipv4' => true], 'custom' => '192.0.2.0/24'], 'admin', ['slots' => ['classes', 'custom']]],
+    'DELETE /api/settings/ignored-ranges' => ['DELETE', '/api/settings/ignored-ranges', null, 'admin', []],
 
     'GET /api/groups' => ['GET', '/api/groups', null, 'admin', []],
     'POST /api/groups' => ['POST', '/api/groups', ['name' => 'grp-new'], 'admin', []],

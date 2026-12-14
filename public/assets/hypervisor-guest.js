@@ -107,7 +107,8 @@
     const src = s.source === 'sync'
       ? `<span class="gd-src stale" title="Live figures could not be read">from the last sync${s.synced_at ? ', ' + esc(fmtRel(s.synced_at)) : ''}</span>`
       : `<span class="gd-src">${s.cached ? 'cached ' + (n(s.age) ?? 0) + ' s ago' : 'live'}</span>`;
-    const addrs = [...(g.addresses || []).map(a => a.ip_id ? `<a href="/ip/detail?id=${Number(a.ip_id)}">${esc(a.ip)}</a>` : `<span>${esc(a.ip)}</span>`),
+    const ignoredAll = g.ip_source === 'ignored';
+    const addrs = ignoredAll ? [] : [...(g.addresses || []).map(a => a.ip_id ? `<a href="/ip/detail?id=${Number(a.ip_id)}">${esc(a.ip)}</a>` : `<span>${esc(a.ip)}</span>`),
       ...((g.addresses ? [] : g.ipv4) || []).map(ip => `<span>${esc(ip)}</span>`), ...(g.ipv6 || []).map(ip => `<span class="v6">${esc(ip)}</span>`)];
     const net = s.net || {};
     const netLine = provider === 'proxmox'
@@ -145,7 +146,7 @@
         ${why({ live: s.unavailable && s.unavailable.live, usage: s.unavailable && s.unavailable.live_usage, up: s.unavailable && s.unavailable.uptime })}
         <div class="gd-section"><div class="gd-section-head"><span>Usage over time</span><span class="gd-segs">${mt}</span><span class="gd-segs">${tf}</span></div>
           <div class="gd-chart-box">${chart(s, metric)}</div></div>
-        <div class="gd-section"><div class="gd-section-head"><span>Addresses</span></div><div class="gd-addrs mono">${addrs.length ? addrs.join('') : '<span class="muted">none known</span>'}</div></div>
+        <div class="gd-section"><div class="gd-section-head"><span>Addresses</span></div><div class="gd-addrs mono">${addrs.length ? addrs.join('') : (ignoredAll ? '<span class="muted"><i class="fa-solid fa-filter-circle-xmark"></i> every address it reports is in an ignored range</span>' : '<span class="muted">none known</span>')}</div></div>
         <div class="gd-section"><div class="gd-section-head"><span>Power</span></div><div class="gd-actions">${powerRow}</div></div>
         <div class="gd-section"><div class="gd-section-head"><span>Console</span></div><div class="gd-actions">${consoleRow}</div>${consoleHint}</div>
         <div class="gd-section"><div class="gd-section-head"><span>Tags</span><small>${where(c.tags.where)}</small></div>
