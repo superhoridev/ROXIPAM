@@ -19,6 +19,7 @@ ROXIPAM has no unit-test framework. Its tests are end-to-end checks: each one bu
 | `scripts/check-tenant-isolation.sh` | No route, role, daemon or API key can read or change another tenant's data | same | about 60 s |
 | `scripts/check-guest-alerts.sh` | Alerts follow guest power state: stopped guests raise no outage, flapping folds into one group, per-tenant setting and isolation hold | same | about 15 s |
 | `scripts/check-hypervisor-security.sh` | Hostile hypervisors cannot steer requests, leak credentials, inject markup, exhaust the worker or act past roles and rate limits; no credential-shaped strings in the tree | same, plus Playwright from `scripts/docs` | about 30 s |
+| `scripts/check-console-relay.sh` | The Proxmox console relay: every refusal, the console itself, a fresh ticket per connection, hostile viewers and a hostile Proxmox, re-checks that end open consoles, no credential anywhere; nginx with the shipped block; the console page rendered in Chromium | same, plus nginx and Playwright from `scripts/docs` | about 25 s |
 | Syntax lint (`php -l`, `node --check`, `bash -n`, `shellcheck`) | Nothing is syntactically broken | PHP, Node.js, ShellCheck | a few seconds |
 
 \*Measured on a 4-core cloud VM with the MariaDB images already pulled. The first run also downloads `mariadb:10.6` and `mariadb:11` (a few hundred MB). Times include starting the database container.
@@ -237,6 +238,23 @@ Runs `tests/proxmox-e2e.php` against a throwaway MariaDB, the real app (`php -S`
 **Time.** About 20 seconds. **Success** ends with `N checks, 0 failed.`
 
 The fake runs on its own too, for poking at it or taking screenshots: `php tests/fake-proxmox.php --state=/tmp/pve.json --init` (see its header for the fixture and the fault keys).
+
+## Console relay
+
+```bash
+scripts/check-console-relay.sh
+MARIADB_IMAGE=mariadb:11 scripts/check-console-relay.sh
+CONSOLE_NO_BROWSER=1 scripts/check-console-relay.sh    # without nginx and Chromium
+RENDER_SHOTS=/tmp/console-shots scripts/check-console-relay.sh
+```
+
+Runs `tests/console-relay.php` against a throwaway MariaDB, the real app (`php -S`, guard enforcing), the real relay (`bin/console-relay.php`, re-checking every second) and `tests/stubs/pve-console.php`: a stub Proxmox over self-signed TLS that mints `vncproxy` tickets for the right token only, opens `vncwebsocket` only for the token **and** a ticket it issued for that guest and port, once (a reused ticket, the ticket alone and the token alone are refused, as on a real node), then serves RFB 3.8 with VNC Authentication under the one-time password and a 64x48 screen. When an `nginx` binary exists it also runs nginx in front with `deploy/nginx-console-relay.conf`, and `tests/console-render-check.mjs` drives the console page in Chromium through it.
+
+**What it proves.** The relay answers its health check and refuses anything but a websocket upgrade to `/console-relay/proxmox/<id>`; no session is a 401 before any upgrade and writes nothing; a foreign, missing or wrong-scheme `Origin` is a 403 audited once; a viewer, an operator without the execute grant, the switch off, another tenant's guest (the same answer as a missing one), a container and a removed guest are each closed with a 44xx code and a reason, audited once as denied, and mint no ticket. The console: the relay does VNC Authentication, the viewer gets RFB without a password and the guest's ServerInit, an update request comes back as the guest's pixels, a key reaches the guest, pointer (both forms) and clipboard pass, an XVP power message does not; one ticket per connection, minted with `websocket=1` and nothing else; one open and one close line. Hostile viewers (a frame over 1 MiB, an unknown RFB message, oversized clipboard text, a text frame, an unmasked frame) end the session and reach nothing. A hostile Proxmox (a 401 echoing the token and ticket, a frame carrying them, a 64 MiB frame, a refused password) ends the session without passing either on. Signing out, the switch turned off, the execute grant revoked and the guest vanishing each end an open console within a re-check. The button and the relay share the action rate limit. The Console button opens the console page (relay up), the guest's page in Proxmox with why (a container, relay stopped); the console page escapes the guest name, carries a CSP that allows only this origin, serves the vendored noVNC, redirects when signed out, and refuses another tenant's guest; a `/console-relay/` request that reaches PHP (no nginx route) is a plain 503. No token secret, ticket or VNC password appears in the app log, the relay log, `storage/logs`, nginx's logs, the audit log or the page. Through nginx: `nginx -t` accepts the block, the route probe and a console work. In Chromium (1280 px and a 390 px phone): noVNC connects, the guest's pixels are on screen, a typed key (and the phone keyboard button) and Esc reach the guest, no power or configuration control exists, every request stays on the panel's origin, no script error, no horizontal scrolling; without the nginx route the page says so and links the guest in Proxmox.
+
+**What it cannot prove.** A real Proxmox: the stub follows qemu-server's `vncproxy`/`vncwebsocket` and the RFB spec, but the pixels and keyboard of a real VM, Proxmox's own ticket checks and a real QEMU VNC server are only exercised against a live node.
+
+**Time.** About 25 seconds. **Success** ends with `N checks, 0 failed.` (and `N render checks, 0 failed.`).
 
 ## Guest-aware alerting
 

@@ -22,7 +22,7 @@ Connect ROXIPAM to your [Proxmox VE](https://www.proxmox.com/en/products/proxmox
 - **Reserved addresses are never changed** by sync: not their status, link or hostname. An address that is linked to a Virtualizor VPS is not taken over either; it is counted as a conflict.
 - **Guest detail:** click a guest's name (or the chart button on its row) to open its panel: state, uptime and node, CPU, memory and disk use, network rate and totals, a chart of the last hour, day or week, its addresses, notes and tags. See [Guest detail](#guest-detail).
 - **Power actions:** **Start**, **Shut down** (clean, through ACPI or the container's init), **Reboot** and **Stop** (immediate power off) for VMs and containers, from the guest's panel. **Off on every new server** until an admin turns them on in the server's settings. See [Power and console switches](#power-and-console-switches).
-- **Console:** opens the guest's page in the Proxmox web UI, where you sign in and open its console; ROXIPAM says so in one line. Off on every new server, like power. If the token is not allowed to open a console, ROXIPAM adds the reason. ROXIPAM never hands its token or a console ticket to the browser. See [Console](#console).
+- **Console:** opens a VM's console in a new tab on ROXIPAM's own address, through the console relay, with no Proxmox login. Containers, and installs without the relay, get the guest's page in the Proxmox web UI instead, with a one-line why. Off on every new server, like power. ROXIPAM never hands its token, a console ticket or the console password to the browser. See [Console](#console).
 - **Open in Proxmox:** on every server row, guest row and guest panel, opening the server's web UI or the guest's page there. They land on Proxmox's sign-in page unless you are already signed in.
 - **Notes and tags:** the guest's Proxmox description (its notes) and tags, read and written from the guest's panel. They are saved to Proxmox, so they show in the Proxmox web UI too.
 - **Nothing destructive:** ROXIPAM cannot delete a guest, touch its disks or volumes, take or roll back snapshots, back up or restore, reinstall, or change ISOs or storage. Its API client refuses any such request before it is sent, whatever the token would allow.
@@ -49,7 +49,7 @@ This table is the authoritative list. ROXIPAM's own error messages name the miss
 | Node figures (CPU, memory, uptime of each node) | `Sys.Audit` | `/nodes` (or `/`) | Nodes are listed without figures; the server row warns |
 | Storage figures | `Datastore.Audit` | `/storage` (or `/`) | Nothing today: this release reads no storage figures, the privilege keeps the role ready for them |
 | Power buttons (start, shut down, reboot, stop) | `VM.PowerMgmt` | `/vms` (or `/`) | A power action fails with a 403 naming `VM.PowerMgmt` |
-| Console | `VM.Console` | `/vms` (or `/`) | The guest's page in the Proxmox UI opens with the reason added |
+| Console | `VM.Console` | `/vms` (or `/`) | The relay closes the console with *Proxmox did not open a console*; without the relay, the guest's page in the Proxmox UI opens with the reason added |
 | Notes and tags (editing) | `VM.Config.Options` | `/vms` (or `/`) | Notes and tags are shown but read-only; a save fails with a 403 naming `VM.Config.Options` |
 
 Proxmox has **no notes-only privilege**. `VM.Config.Options` is the privilege for the description and tags, and Proxmox also lets it change a guest's other general options (name, start at boot, boot order, protection and the like). ROXIPAM only ever sends `description`, `tags` and the config digest: its client refuses any other config key before it is sent. If your policy refuses config writes to an outside tool, leave `VM.Config.Options` out: notes and tags then stay read-only in ROXIPAM.
@@ -236,11 +236,41 @@ Proxmox runs each action as a task; ROXIPAM records the new state only after Pro
 
 ## Console
 
-**Open console** on a guest's panel, or **Console** on its row (users with `proxmox` **execute**, on a server whose console switch is on, for a guest Proxmox still reports), opens **the guest's page in the Proxmox web UI** in a new tab without a link back to ROXIPAM (`noopener`): the same page as **Open in Proxmox**. ROXIPAM says why in one line: *Opening the guest's page in Proxmox: its console needs the console relay or a Proxmox login in this browser.* Sign in there with your own Proxmox account and press **Console** on that page.
+**Open console** on a guest's panel, or **Console** on its row (users with `proxmox` **execute**, on a server whose console switch is on, for a guest Proxmox still reports), opens the console of a VM in a new tab **on ROXIPAM's own address**, with no Proxmox login: the console relay carries it. The tab shows the guest's screen and a bar with **Keyboard** (brings up a phone's on-screen keyboard), **Esc**, **Tab**, **Ctrl+Alt+Del**, **Full screen** and **Disconnect**. There are no power or configuration buttons in it: power stays in the guest's panel, behind its own switch.
 
-Why it does not open Proxmox's console viewer directly: that viewer authenticates with the browser's Proxmox session cookie. A browser that has never signed in to Proxmox (a phone, say) gets **Error 401: No ticket** inside the viewer instead of a console, and an API token cannot create that web session. ROXIPAM never holds your Proxmox password.
+When the relay cannot be used (it is not installed or not running, nginx has no route to it, or the guest is a container), the button opens **the guest's page in the Proxmox web UI** instead and says why in one line: *Opening the guest's page in Proxmox: its console needs the console relay or a Proxmox login in this browser.* Sign in there with your own Proxmox account and press **Console** on that page. ROXIPAM never opens Proxmox's own console viewer directly: it authenticates with the browser's Proxmox session cookie and shows **Error 401: No ticket** in a browser that has none (a phone, say).
 
-On every click ROXIPAM still mints a fresh console ticket (`vncproxy` for a VM, `termproxy` for a container) to check that its token may open a console. If it may not (no `VM.Console`, a refused token), the toast adds the reason. The ticket is then dropped: never stored, logged, written to the audit log or sent to the browser. Every click is audited (user, guest, server, what was opened, whether the token may open a console). The address is built from the server's host and port and checked against the same [egress policy](#security-notes) as every API call before it is handed out.
+### How the relay works
+
+```mermaid
+sequenceDiagram
+    participant B as Browser (ROXIPAM session)
+    participant N as nginx /console-relay/
+    participant R as Console relay (bin/console-relay.php)
+    participant P as Proxmox (pveproxy)
+    B->>N: websocket /console-relay/proxmox/<id>, session cookie, Origin
+    N->>R: same, on 127.0.0.1:8095
+    R->>R: session, role, tenant, console switch, guest, rate limit
+    R->>P: POST .../qemu/<vmid>/vncproxy (API token, websocket=1)
+    P-->>R: port, ticket, one-time VNC password
+    R->>P: GET .../vncwebsocket?port&vncticket (API token)
+    R->>P: RFB handshake, VNC password
+    R-->>B: RFB session (no password), screen and keys both ways
+```
+
+- The relay is a small PHP daemon (`ipam-console-relay`), next to the worker. nginx hands it `/console-relay/` on a loopback port; the installer writes both.
+- Each connection is checked like the button: a signed-in ROXIPAM session in this tenant, `proxmox` **execute**, the server's console switch on, a VM Proxmox still reports, a host the egress policy allows, and the user's action rate limit (opening a console counts as one action, the click another). The websocket must come from ROXIPAM's own page (its `Origin`).
+- A **fresh ticket per connection**: the relay mints it with the server's API token, opens Proxmox's console websocket with the token and the ticket, and does the console's password exchange itself. The token, the ticket and the one-time password stay on the server: never in the browser, the page, a log or the audit log.
+- Every 10 seconds (`CONSOLE_RELAY_RECHECK`) an open console is checked again: signing out, a role losing **execute**, the console switch turned off or the guest vanishing ends it within that time. An open console counts as activity for the session, like a page request.
+- What the viewer may send is limited to screen updates, keys, the pointer and clipboard text up to 256 KiB. The VNC power messages (XVP shutdown, reboot, reset) are dropped, so even a modified page cannot power a guest through the console. Frames over 1 MiB end the session.
+- The audit log has one line per console: `proxmox.guest.console.open` and `.close` (with why and how long), or `.denied` with the reason. Clicks are `proxmox.guest.console`.
+- **Containers (LXC)** are not relayed: their console is a text terminal (`termproxy` and xterm.js) with a different protocol. Their button opens the container's page in Proxmox.
+
+### Setting it up
+
+A new install, an upgrade or a **Repair** with the installer writes and starts everything: the `ipam-console-relay` service and the nginx block. If your nginx site was edited by hand, the installer keeps it and saves its own version under `/etc/roxipam/proposed/`; add the block from `deploy/nginx-console-relay.conf` to your site's `server { }` yourself and reload nginx. A manual install follows [Manual install](../operations/manual-install.md#console-relay).
+
+Check it: `systemctl status ipam-console-relay`, and `curl -s http://127.0.0.1:8095/health` answers `roxipam-console-relay`. Without the nginx block the console page says *This server's web server has no route to the console relay* and links the guest in Proxmox. `CONSOLE_RELAY=off` in `.env` turns the relay off: the button then always opens the guest's page in Proxmox. The other settings are in [Configuration](../reference/configuration.md#console-relay).
 
 ## Open in Proxmox
 
@@ -258,10 +288,10 @@ Both are written to Proxmox (`PUT …/config` with the description or tags, and 
 ## Security notes
 
 - **The token is stored encrypted**, with XChaCha20-Poly1305 under `DEPLOY_SECRET_KEY`, bound to the server row and its host, so a copied database value does not open for another server or host. It is never shown again, never returned by the API and never written to a log, an error or the audit log. The token ID is stored in clear (it is not a secret) and shown on the server row.
-- **Least privilege:** the role above can read, power guests on and off, open consoles and change a guest's general options (ROXIPAM uses that only for notes and tags). It cannot create, delete, migrate, snapshot or back up guests, touch their disks, CPU, memory or network, storage, users or the host. ROXIPAM's client also refuses every request outside start, shut down, reboot, stop, a console ticket and a description or tags change, so even a broader token would not be used for more.
+- **Least privilege:** the role above can read, power guests on and off, open consoles and change a guest's general options (ROXIPAM uses that only for notes and tags). It cannot create, delete, migrate, snapshot or back up guests, touch their disks, CPU, memory or network, storage, users or the host. ROXIPAM's client also refuses every request outside start, shut down, reboot, stop, a console ticket (for a VM's relay, with `websocket=1` and nothing else) and a description or tags change, so even a broader token would not be used for more.
 - **Why not a root token:** a token of `root@pam`, or any token without privilege separation of a user with **Administrator**, can do everything on the cluster: delete VMs, change the firewall, run commands on the nodes. Anyone who got hold of ROXIPAM's database and `.env` would own the cluster. A dedicated user with a small role limits what a leak can do, and you can revoke it with `pveum user token remove roxipam@pve sync` without touching anything else.
 - **TLS:** with verification off, a machine that can intercept the traffic between ROXIPAM and Proxmox could read the token. Keep the API on a management network or VPN, or give Proxmox a trusted certificate and turn verification on.
-- **Console:** the console button opens the guest's page in the Proxmox web UI, where you sign in with your own Proxmox account. ROXIPAM's token and the console ticket are never passed to the browser. Console access is off per server until an admin turns it on.
+- **Console:** the relay carries a VM's console over ROXIPAM's own address and keeps the token, the ticket and the console password on the server; every connection is checked and audited, and re-checked while it is open. Without the relay the button opens the guest's page in the Proxmox web UI, where you sign in with your own Proxmox account. Console access is off per server until an admin turns it on.
 - **Scope the token to a pool** when ROXIPAM should only see some guests: grant the role on the pool instead of `/` (`pveum acl modify /pool/roxipam --tokens 'roxipam@pve!sync' --roles ROXIPAM`, plus `Sys.Audit` on `/nodes` if you want the node list). The sync then reads, links and powers only the guests in that pool. Never use a token of `root@pam`.
 - **Guest-agent addresses come from inside the guest.** Whoever has root in a VM decides what its agent reports. If guests belong to people you do not trust, leave the guest-agent privilege out of the role and use cloud-init, static container addresses or an IP override instead.
 - **What ROXIPAM will connect to:** only HTTPS, with no redirects. It never connects to loopback, link-local or cloud metadata addresses, multicast or reserved ranges, so a server cannot be pointed at `169.254.169.254`. Private networks are allowed. To restrict further, set `HYPERVISOR_ALLOWED_NETWORKS` and `HYPERVISOR_ALLOWED_PORTS` ([Configuration](../reference/configuration.md#hypervisor-integrations)). Answers larger than 16 MiB are refused, and one server's sync stops after 10 minutes.
@@ -288,6 +318,9 @@ Every call has a timeout (`PROXMOX_TIMEOUT`, 15 seconds) and a read is retried o
 | `Proxmox rejected the API token (HTTP 401 …)` | Wrong token ID or secret, or the token or user was removed or expired. | Check the ID is `user@realm!tokenid` and paste the secret again. `pveum user token list roxipam@pve` shows the tokens. |
 | `The API token … lacks the VM.PowerMgmt privilege on /vms/101 (HTTP 403)` | The token is not allowed to do that. The message names the privilege and the path. | Add the privilege to the role from [Required privileges](#required-privileges) (`pveum role modify ROXIPAM -append 1 -privs "VM.PowerMgmt"`), or grant it under **Datacenter → Permissions → Add → API Token Permission**. With a privilege-separated token the user needs it too. |
 | `Power controls are turned off for this server` / `Console access is turned off for this server` | The server's switch is off (the default for every server). | An admin edits the server and turns on **Power controls** or **Console access**. |
+| Console opens the guest's page in Proxmox with *the console relay is not running* | The `ipam-console-relay` service is stopped or not installed. | `systemctl status ipam-console-relay`; run the installer's **Repair**, or see [Setting it up](#setting-it-up). |
+| The console tab says *no route to the console relay* | nginx has no `/console-relay/` block (a site edited by hand). | Add `deploy/nginx-console-relay.conf` to the site's `server { }`, `nginx -t`, reload. |
+| The console tab says *Proxmox did not open a console* or *refused the console ticket* | The token lacks `VM.Console`, or Proxmox refused the ticket. | Grant `VM.Console` (see [Required privileges](#required-privileges)); the reason is also in the audit log (`proxmox.guest.console.denied`). |
 | Notes and tags are read-only, *lacks the VM.Config.Options privilege* | Editing needs `VM.Config.Options`. | Add it to the role, or keep notes read-only on purpose (see [Required privileges](#required-privileges)). |
 | A warning naming `VM.GuestAgent.Audit` or `VM.Monitor` | Guest agent addresses are not allowed. | Add the privilege for your Proxmox version (see the table above). |
 | `Test` shows 0 guests | The token sees no guest: no `VM.Audit` on `/` (or the pool). Test says so when it can check. | See [0 guests but the box has VMs](#0-guests-but-the-box-has-vms). |

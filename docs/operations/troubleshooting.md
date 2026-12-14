@@ -8,6 +8,7 @@ Fixes for the problems people hit most, where the logs are, and the emergency sw
 |---|---|
 | Scan worker | `journalctl -u ipam-worker -f` (Docker: `docker compose logs -f worker`) |
 | Ping monitor | `journalctl -u ipam-ping-monitor -f` |
+| Console relay | `journalctl -u ipam-console-relay -f` |
 | Web app errors | the PHP-FPM log (`/var/log/php8.3-fpm.log`) and nginx's `/var/log/nginx/ipam.app-error.log` |
 | Database upgrades | `storage/logs/schema.log` in the install folder |
 | Tenant guard | `storage/logs/tenant-guard.log` |
@@ -18,7 +19,7 @@ Fixes for the problems people hit most, where the logs are, and the emergency sw
 Check that the services run:
 
 ```bash
-systemctl status ipam-worker ipam-ping-monitor php8.3-fpm nginx mariadb
+systemctl status ipam-worker ipam-ping-monitor ipam-console-relay php8.3-fpm nginx mariadb
 ```
 
 For more detail in error responses while debugging, set `APP_DEBUG=true` in `.env` and restart PHP-FPM. Turn it off again afterwards.
@@ -130,7 +131,7 @@ If such an error blocks something you need right now, you can switch the guard f
 
 ```bash
 echo 'TENANT_GUARD=log' | sudo tee -a /var/www/ipam/.env    # check the file ends with a newline first: tail -c1 .env | xxd
-sudo systemctl restart php8.3-fpm ipam-worker ipam-ping-monitor
+sudo systemctl restart php8.3-fpm ipam-worker ipam-ping-monitor ipam-console-relay
 ```
 
 In `log` mode the statements run as before, and each distinct statement is written **once** to `storage/logs/tenant-guard.log`:

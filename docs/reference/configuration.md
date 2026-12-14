@@ -15,7 +15,7 @@ A few things to know before you edit `.env`:
   - **deploy runner**: `bin/deploy.php`, started by the web app for each "Deploy node over SSH". It inherits the web app's environment, so a change applies to the next deploy.
   - **agent**: `bin/agent.php` on a remote scanner node. Reads `/etc/roxipam-agent.env`, not the server's `.env`. Restart with `sudo systemctl restart roxipam-agent`.
 
-Restart commands on a bare-metal install are usually `sudo systemctl restart php8.3-fpm ipam-worker ipam-ping-monitor` (service names depend on how you installed; see [Upgrading](../operations/upgrading.md)).
+Restart commands on a bare-metal install are usually `sudo systemctl restart php8.3-fpm ipam-worker ipam-ping-monitor ipam-console-relay` (service names depend on how you installed; see [Upgrading](../operations/upgrading.md)).
 
 ## Application
 
@@ -164,3 +164,16 @@ Keys the code reads that **`.env.example` does not list**:
 Variables the code reads from the web server itself (not configuration): `HTTP_HOST` (picks the tenant, see [Tenants](../guides/tenants.md)), `HTTP_X_FORWARDED_FOR` / `REMOTE_ADDR` (client IP for audit and rate limits), `HTTP_ORIGIN` (CORS), `HTTP_AUTHORIZATION` / `REDIRECT_HTTP_AUTHORIZATION` (agent token).
 
 Installer-only variables such as `ROXIPAM_DOMAIN` or `ROXIPAM_ADMIN_USER` are documented in the [installer reference](installer.md).
+
+## Console relay
+
+Read by the console relay (`bin/console-relay.php`, service `ipam-console-relay`) and, for the first two, by the web app's Console button. Restart the relay after a change (`sudo systemctl restart ipam-console-relay`). See [Proxmox VE, Console](../guides/proxmox.md#console).
+
+| Variable | Default | What it does |
+|---|---|---|
+| `CONSOLE_RELAY` | `on` | `off` turns the relay off: it exits at start, and the Console button opens the guest's page in Proxmox. |
+| `CONSOLE_RELAY_LISTEN` | `127.0.0.1:8095` | Where the relay listens. Loopback only (`127.x.x.x:port` or `[::1]:port`); anything else turns the relay off. Keep it equal to the `proxy_pass` port of the nginx block. |
+| `CONSOLE_RELAY_RECHECK` | `10` (1 to 300) | Seconds between the re-checks of an open console (session, role, switch, guest). |
+| `CONSOLE_RELAY_MAX_FRAME` | `1048576` | Largest websocket frame, in bytes, the relay accepts from a browser. |
+| `CONSOLE_RELAY_MAX_SESSIONS` | `20` | Consoles open at once; more get `503`. |
+| `CONSOLE_RELAY_MAX_SECONDS` | `28800` | Longest a console stays open (8 h). |

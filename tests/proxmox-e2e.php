@@ -302,11 +302,11 @@ $r = $http('POST', '/api/proxmox/guests/' . $guestId('200') . '/power', ['action
 $ok($r['status'] === 422, "an unknown action is refused ({$r['status']})");
 $r = $http('POST', '/api/proxmox/guests/' . $guestId('100') . '/console');
 $ok($r['status'] === 200 && ($r['json']['console'] ?? true) === false && ($r['json']['url'] ?? '') === "https://127.0.0.1:{$fakePort}/#v1:0:=qemu%2F100:4:::::::"
-    && array_key_exists('reason', $r['json'] ?? []) && $r['json']['reason'] === null && str_contains((string) ($r['json']['message'] ?? ''), 'console relay or a Proxmox login'),
-    'console with VM.Console and no relay: the guest\'s page in the Proxmox UI (never the viewer that 401s), with the one-line why: ' . $r['body']);
+    && ($r['json']['reason'] ?? '') === 'the console relay is not running on this ROXIPAM server' && ($r['json']['relay'] ?? true) === false && str_contains((string) ($r['json']['message'] ?? ''), 'console relay or a Proxmox login'),
+    'console with VM.Console and the relay down: the guest\'s page in the Proxmox UI (never the viewer that 401s), with the one-line why: ' . $r['body']);
 $ok(!str_contains($r['body'], 'console=kvm') && !str_contains($r['body'], 'novnc'), 'the answer never points at Proxmox\'s console viewer');
 $r = $http('POST', '/api/proxmox/guests/' . $guestId('200') . '/console');
-$ok(($r['json']['console'] ?? true) === false && ($r['json']['url'] ?? '') === "https://127.0.0.1:{$fakePort}/#v1:0:=lxc%2F200:4:::::::" && !str_contains($r['body'], 'xtermjs'), 'console of an LXC: its page in the Proxmox UI too');
+$ok(($r['json']['console'] ?? true) === false && ($r['json']['url'] ?? '') === "https://127.0.0.1:{$fakePort}/#v1:0:=lxc%2F200:4:::::::" && !str_contains($r['body'], 'xtermjs') && ($r['json']['reason'] ?? '') === 'container consoles are not relayed', 'console of an LXC: its page in the Proxmox UI too, and the why');
 $ok(!array_key_exists('ticket', $r['json'] ?? []) && !str_contains($r['body'], 'PVEVNC') && !str_contains($r['body'], 'vncticket'), 'the console answer carries no ticket');
 $before = $reqs('vncproxy');
 $http('POST', '/api/proxmox/guests/' . $guestId('100') . '/console');

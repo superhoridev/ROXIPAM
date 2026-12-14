@@ -126,8 +126,9 @@ final class Client
 
     /**
      * Whether ROXIPAM may send this request at all. Reads (GET) are free; the only writes are a
-     * power action, a console ticket, and a guest config change limited to its description and
-     * tags. Everything else, a DELETE above all, is refused before anything is sent, so no code
+     * power action, a console ticket (a VM's may carry websocket=1 and nothing else: the console
+     * relay needs it so Proxmox sets the one-time VNC password and serves plain RFB over the
+     * websocket), and a guest config change limited to its description and tags. Everything else, a DELETE above all, is refused before anything is sent, so no code
      * path can destroy a guest, its disks, snapshots, backups or storage through this client.
      */
     public static function allowedCall(string $method, string $path, array $form): bool
@@ -140,6 +141,9 @@ final class Client
             return $form === [];
         }
         if ($method === 'POST') {
+            if ($form === ['websocket' => 1]) {
+                return (bool) preg_match($guest . 'vncproxy$#', $path);
+            }
             return $form === [] && (bool) preg_match($guest . '(?:status/(?:start|stop|shutdown|reboot)|vncproxy|termproxy)$#', $path);
         }
         if ($method === 'PUT') {

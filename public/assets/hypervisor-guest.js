@@ -125,7 +125,9 @@
       ? `<button class="btn btn-sm btn-ghost" data-console="1"><i class="fa-solid fa-terminal"></i> Open console</button>`
       : `<div class="gd-locked"><i class="fa-solid fa-lock"></i> ${esc(c.console.reason || 'Console is not available.')}</div>`;
     const consoleHint = !c.console.allowed ? '' : provider === 'proxmox'
-      ? '<div class="gd-why"><i class="fa-solid fa-circle-info"></i> Opens this guest\'s page in Proxmox: its console needs the console relay or a Proxmox login in this browser.</div>'
+      ? (cur.d.guest.type === 'lxc'
+        ? '<div class="gd-why"><i class="fa-solid fa-circle-info"></i> Opens this container\'s page in Proxmox: container consoles are not relayed, so they need a Proxmox login in this browser.</div>'
+        : '<div class="gd-why"><i class="fa-solid fa-circle-info"></i> Opens the console in a new tab through this panel\'s console relay, with no Proxmox login. Without the relay, the guest\'s page in Proxmox opens instead.</div>')
       : '<div class="gd-why"><i class="fa-solid fa-circle-info"></i> Opens a Virtualizor admin session (SSO) on this VPS\'s panel.</div>';
     const where = w => (w === 'proxmox' ? 'Saved to Proxmox' : 'Kept in ROXIPAM; Virtualizor is not changed');
     const tags = Array.isArray(s.tags) ? s.tags : [];
@@ -223,7 +225,7 @@
     btn.disabled = true;
     try {
       const r = await API.post(base(p) + '/console', {});
-      if (!r || typeof r.url !== 'string' || !/^https:\/\//i.test(r.url)) throw new Error('The hypervisor did not return a usable console address');
+      if (!r || typeof r.url !== 'string' || !(/^https:\/\//i.test(r.url) || /^\/console\/proxmox\/[1-9][0-9]*$/.test(r.url))) throw new Error('The hypervisor did not return a usable console address');
       if (tab) tab.location = r.url; else window.open(r.url, '_blank', 'noopener,noreferrer');
       if (!r.console) toast((r.message || 'Opening the guest page instead of a console session.') + (r.reason ? ' (' + r.reason + ')' : ''), 'warn');
     } catch (e) { if (tab) tab.close(); toast(e.message, 'err'); }

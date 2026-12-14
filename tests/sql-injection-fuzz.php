@@ -650,6 +650,7 @@ $cases = [
     'PUT /api/proxmox/guests/(\d+)/ips' => ['PUT', "/api/proxmox/guests/{$a['guest']}/ips", ['ips' => ['192.0.2.6']], 'admin', []],
     'POST /api/proxmox/guests/(\d+)/power' => ['POST', "/api/proxmox/guests/{$guestLive}/power", ['action' => 'start'], 'admin', ['noTiming' => true, 'reset' => static fn () => $q('DELETE FROM auth_throttle')]],
     'POST /api/proxmox/guests/(\d+)/console' => ['POST', "/api/proxmox/guests/{$guestLive}/console", null, 'admin', ['noTiming' => true]],
+    'GET /console/proxmox/(\d+)' => ['GET', "/console/proxmox/{$guestLive}", null, 'admin', []],
     'GET /api/proxmox/guests/(\d+)/detail' => ['GET', "/api/proxmox/guests/{$guestLive}/detail?timeframe=hour", null, 'admin', ['noTiming' => true, 'reset' => static fn () => $q('DELETE FROM auth_throttle')]],
     'PUT /api/proxmox/guests/(\d+)/notes' => ['PUT', "/api/proxmox/guests/{$guestLive}/notes", ['notes' => 'fuzz note'], 'admin', ['noTiming' => true, 'reset' => static fn () => $q('DELETE FROM auth_throttle')]],
     'PUT /api/proxmox/guests/(\d+)/tags' => ['PUT', "/api/proxmox/guests/{$guestLive}/tags", ['tags' => ['fuzz']], 'admin', ['noTiming' => true, 'reset' => static fn () => $q('DELETE FROM auth_throttle')]],

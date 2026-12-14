@@ -17,6 +17,7 @@ Every command reads `.env` (see [Configuration](configuration.md)). Except `bin/
 |---|---|
 | [`bin/worker.php`](#binworkerphp) | Scan queue daemon (runs scans, automatic scans, Virtualizor and Proxmox VE sync) |
 | [`bin/ping-monitor.php`](#binping-monitorphp) | Ping monitor daemon |
+| [`bin/console-relay.php`](#binconsole-relayphp) | Console relay daemon (Proxmox VM consoles) |
 | [`bin/agent.php`](#binagentphp) | Scanner node agent (runs on remote nodes) |
 | [`bin/create-admin.php`](#bincreate-adminphp) | Create or reset an admin account |
 | [`bin/tenant.php`](#bintenantphp) | Tenant, domain, super-admin and node-sharing administration |
@@ -313,3 +314,12 @@ The current schema version is **7**. Only `--down 6`, `--down 5`, `--down 4`, `-
 4. Check out the previous release right away.
 
 All runs take a database lock so only one process migrates at a time; a second run waits up to 300 seconds. Errors are also written to `storage/logs/schema.log`. Exit code `0` on success, `1` on failure, `2` for a bad `--down` value. More in [Migrations](../developers/migrations.md) and [Upgrading](../operations/upgrading.md).
+
+## bin/console-relay.php
+
+```bash
+php bin/console-relay.php                          # run forever (ipam-console-relay service)
+php bin/console-relay.php --listen=127.0.0.1:8095  # another loopback port (also CONSOLE_RELAY_LISTEN)
+```
+
+Carries Proxmox VM consoles between the browser and Proxmox ([Proxmox VE, Console](../guides/proxmox.md#console)). Run it as the web server's user (`www-data`): it reads PHP's session files to know who is signed in, and refuses to run as root. It needs PHP's `pcntl` and `posix` extensions (part of Ubuntu's and Debian's `php-cli`). `GET /health` on its port answers `roxipam-console-relay`.
