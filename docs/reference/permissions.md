@@ -36,6 +36,7 @@ An admin edits the switches on the **Permissions** page (Administration menu). C
 | `tools` | Network Tools | RWX | RWX | R-- | --- |
 | `ports` | Custom Ports | RWX | RWX | --- | --- |
 | `virtualizor` | Virtualizor | RWX | --- | --- | --- |
+| `proxmox` | Proxmox VE | RWX | --- | --- | --- |
 | `settings` | Settings | RWX | --- | --- | --- |
 | `branding` | Branding | RWX | --- | --- | --- |
 | `users` | Users | RWX | --- | --- | --- |
@@ -62,6 +63,7 @@ Actions not listed for a resource are not checked anywhere, so switching them on
 | `tools` | - | - | Traceroute (`mtr`) |
 | `ports` | Custom port labels | Add and delete custom port labels | - |
 | `virtualizor` | Virtualizor page, servers, VPS, links | Add/edit/delete UI servers, sync settings, resolve orphans | Sync now, test a server, single sign-on into a VPS |
+| `proxmox` | Proxmox page, servers, nodes, guests, links, an IP's guest panel | Add/edit/delete servers, sync settings, guest IP overrides, resolve orphans | Sync now, test a server, power actions, console link |
 | `settings` | Settings page (tenant settings) | Change tenant settings | - |
 | `branding` | Branding page, the tenant's domain list | Change branding, logos, colours | - |
 | `users` | Users page | Create, edit, delete users | - |

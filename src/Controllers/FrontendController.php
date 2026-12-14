@@ -202,6 +202,7 @@ final class FrontendController
     public function tags(): void { $this->requirePage('tags'); $this->shell('tags', 'Tags', 'tags', 'tags'); }
     public function audit(): void { $this->requirePage('audit'); $this->shell('audit', 'Audit Log', 'audit', 'audit'); }
     public function virtualizor(): void { $this->requirePage('virtualizor'); $this->shell('virtualizor', 'Virtualizor', 'virtualizor', 'virtualizor'); }
+    public function proxmox(): void { $this->requirePage('proxmox'); $this->shell('proxmox', 'Proxmox VE', 'proxmox', 'proxmox'); }
     public function branding(): void { $this->requirePage('branding'); $this->shell('branding', 'Branding', 'branding', 'branding'); }
     public function ipDetail(): void { $this->shell('ip-detail', 'IP Detail', 'subnets', 'ip-detail'); }
     public function tenants(): void { $this->requireSuperAdmin(); $this->shell('tenants', 'Tenants', 'tenants', 'tenants'); }

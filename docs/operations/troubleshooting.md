@@ -110,6 +110,10 @@ The server cannot reach the range (routing, firewall), or the hosts drop everyth
 
 **Test or sync fails.** Check the API key's IP restriction includes this server, that the key has the `vs` permission, and that port 4085 is reachable. For a self-signed panel certificate set the system setting `virtualizor_verify_tls` to `false`. **Incomplete** means the page cap was hit (raise `virtualizor_max_pages`). **No API credentials are stored** or **cannot be decrypted**: edit the server and enter the key and password again. See [Virtualizor](../guides/virtualizor.md#troubleshooting).
 
+## Proxmox VE
+
+**Test or sync fails.** The error says what Proxmox answered: a 401 is a wrong token ID or secret, a 403 names the missing privilege and where to grant it, a TLS error means verification is on against Proxmox's self-signed certificate, and "Cannot connect" or "No answer" means port 8006 is not reachable from this server. **Incomplete** means a node was offline or a guest could not be read; nothing is removed or orphaned until a complete sync. See [Proxmox VE](../guides/proxmox.md#troubleshooting).
+
 ## Tenant guard errors
 
 ROXIPAM checks every database statement for the current tenant before it runs (see [Tenant guard](../developers/tenant-guard.md)). If a statement is not tied to a tenant, it is refused with a `TenantScopeError`: the request fails with HTTP 500, and the error is written to the PHP error log and to `storage/logs/tenant-guard.log`:

@@ -21,5 +21,8 @@
         <?php if (\App\Support\Acl::can('virtualizor', 'read')): ?>
         <div class="panel" id="ipd-vps-panel" style="display:none"><div class="panel-head"><div class="panel-title"><i class="fa-solid fa-cubes"></i> Virtualizor VPS</div></div><div class="panel-body" id="ipd-vps"></div></div>
         <?php endif; ?>
+        <?php if (\App\Support\Acl::can('proxmox', 'read')): ?>
+        <div class="panel" id="ipd-pve-panel" style="display:none"><div class="panel-head"><div class="panel-title"><i class="fa-solid fa-cubes-stacked"></i> Proxmox Guest</div></div><div class="panel-body" id="ipd-pve"></div></div>
+        <?php endif; ?>
     </div>
 </div>

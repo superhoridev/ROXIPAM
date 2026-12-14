@@ -41,6 +41,8 @@ ROXIPAM sets up and maintains its own database. There is no import step and, in 
 | 1 | The original single-organisation schema | `database/schema.sql` at the time | (no earlier version) |
 | 2 | Tenants: `tenants`, `tenant_settings`, `tenant_id` and composite `(tenant_id, parent_id)` foreign keys on every data table, per-tenant unique keys; all existing rows moved into one default tenant | `App\Support\TenancyMigration` | `--down 1` |
 | 3 | Shared scanner nodes: `scanner_nodes.is_shared` | `Migrator::COLUMNS` | `--down 2` |
+| 4 | Sign-in factors: `user_totp`, `user_recovery_codes`, `webauthn_credentials`, `auth_throttle` | `Migrator::V4_TABLES` (tables in `database/schema.sql`) | `--down 3` |
+| 5 | Proxmox VE: `virtualizor_servers.provider`, `api_port`, `token_name`, `verify_tls` and the guest columns on `virtualizor_vps` | `Migrator::V5_COLUMNS` | `--down 4` |
 | 6 | Virtualizor servers from the database only: `.env`-slot rows become servers without credentials (slot kept as an `env-slot:<n>` marker in `credentials`), `virtualizor_servers.env_slot` and `uniq_virt_env_slot` dropped, `CHECK (source = 'ui')` | `App\Virtualizor\Migration` | `--down 5` |
 
 Smaller column and index additions listed in `Migrator::COLUMNS` and `Migrator::INDEXES` have no version number of their own: every run applies whichever are missing (see below).
@@ -88,6 +90,7 @@ New tenant tables also need everything on the [tenant guard checklist](tenant-gu
 php database/migrate.php                # create the database if allowed, migrate, seed
 php database/migrate.php --schema-only  # migrate without seeding; the version is not stamped
 php database/migrate.php --down 5       # reverse version 6 (Virtualizor servers from the database only)
+php database/migrate.php --down 4       # reverse version 5 (Proxmox VE)
 php database/migrate.php --down 3       # reverse version 4 (sign-in factors)
 php database/migrate.php --down 2       # reverse version 3 (shared scanner nodes)
 php database/migrate.php --down 1       # reverse to version 1 (also undoes version 2)
@@ -109,7 +112,8 @@ How to use it:
 
 What exists today:
 
-- **`--down 5`** removes version 6: `virtualizor_servers.env_slot` and its unique key come back, `chk_virt_source` goes, and each server still carrying an `env-slot:<n>` marker is put back on slot `n` as a `source = 'env'` row. Servers someone has entered credentials for stay `ui`.
+- **`--down 5`** removes version 6: `virtualizor_servers.env_slot` and its unique key come back, `chk_virt_source` goes, and each server still carrying an `env-slot:<n>` marker is put back on slot `n` as a `source = 'env'` row. Servers someone has entered credentials for stay `ui`. Each step checks first, so a run that stopped half way can simply be run again.
+- **`--down 4`** removes version 5 (Proxmox VE): the Proxmox bookkeeping settings and the `Migrator::V5_COLUMNS`. It **refuses** while any Proxmox server is configured in any tenant (`provider` other than `virtualizor` in `virtualizor_servers`), before changing anything, because version 4 has nowhere to keep their tokens, guests' IP overrides and links. Remove them on the Proxmox VE page first (that deletes their guest records and unlinks their addresses, which keep their status). Virtualizor is untouched.
 - **`--down 3`** removes version 4 (sign-in factors): every authenticator-app enrolment, recovery code and passkey, and the sign-in throttle. Users sign in with a password only.
 - **`--down 2`** removes version 3. Every shared node is unshared first, which fails other tenants' queued or running scans on it, then `scanner_nodes.is_shared` is dropped and the version is stamped 2.
 - **`--down 1`** also removes version 2 (tenants). It **refuses** while any tenant other than the default owns a row (`TenancyMigration::assertReversible()`), because there would be nowhere to put that data. Move or delete the other tenants first (`bin/tenant.php`).

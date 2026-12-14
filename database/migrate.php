@@ -8,7 +8,7 @@ use App\Support\Setup;
 
 if (in_array('--help', $argv, true) || in_array('-h', $argv, true)) {
     fwrite(STDOUT, <<<TXT
-    Usage: php database/migrate.php [--schema-only | --down 5 | --down 3 | --down 2 | --down 1]
+    Usage: php database/migrate.php [--schema-only | --down 5 | --down 4 | --down 3 | --down 2 | --down 1]
 
     Creates the database when it is missing (if the DB user may), applies
     database/schema.sql and every column/index change, then seeds the default
@@ -27,6 +27,9 @@ if (in_array('--help', $argv, true) || in_array('-h', $argv, true)) {
                       database only) back to version 5: brings back
                       virtualizor_servers.env_slot and puts the servers that
                       came from .env slots back on their slot.
+      --down 4        reverse schema version 5 (Proxmox VE) back to version 4.
+                      Refuses while a Proxmox server exists: remove them on
+                      the Proxmox VE page first. Virtualizor is untouched.
       --down 3        reverse schema version 4 (sign-in factors) back to version
                       3: drops every TOTP enrolment, recovery code and passkey,
                       and the sign-in throttle. Users sign in with a password only.
@@ -47,7 +50,7 @@ $down = array_search('--down', $argv, true);
 if ($down !== false) {
     $target = $argv[$down + 1] ?? '';
     if (!ctype_digit($target)) {
-        fwrite(STDERR, "--down needs the target schema version, e.g. --down 2\n");
+        fwrite(STDERR, "--down needs the target schema version, e.g. --down 4\n");
         exit(2);
     }
     exit(Setup::migrateDownCli((int) $target));

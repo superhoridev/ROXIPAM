@@ -68,11 +68,21 @@ Used by **Scanners > Deploy**. See [Scanner nodes](../guides/scanner-nodes.md).
 
 | Name | Default | What it does | Read by | Restart needed |
 |---|---|---|---|---|
-| `DEPLOY_SECRET_KEY` | empty | 32 random bytes, base64. Encrypts SSH credentials you choose to "Remember for redeploys" and the API credentials of every Virtualizor server (servers are added on the Virtualizor page and stored in the database only; see [Virtualizor](../guides/virtualizor.md#rotating-the-encryption-key) for rotating this key). Empty (or not exactly 32 bytes) means those features are off: no Virtualizor server can be added or synced. Generate one with `php -r 'echo base64_encode(random_bytes(32)), PHP_EOL;'`. Back it up separately from database dumps: losing it makes stored credentials unreadable. Needs the PHP `sodium` extension. | web, deploy runner, worker | web: next request; worker restart |
+| `DEPLOY_SECRET_KEY` | empty | 32 random bytes, base64. Encrypts SSH credentials you choose to "Remember for redeploys", the API credentials of every Virtualizor server and the API tokens of Proxmox VE servers (servers are added on their pages and stored in the database only; see [Virtualizor](../guides/virtualizor.md#rotating-the-encryption-key) for rotating this key). Empty (or not exactly 32 bytes) means those features are off: no Virtualizor or Proxmox VE server can be added or synced. Generate one with `php -r 'echo base64_encode(random_bytes(32)), PHP_EOL;'`. Back it up separately from database dumps: losing it makes stored credentials unreadable. Needs the PHP `sodium` extension. | web, deploy runner, worker | web: next request; worker restart |
 | `PHP_CLI_PATH` | auto | PHP command-line binary used to start `bin/deploy.php` from the web app. When empty: the running PHP if it is the CLI, else `php` next to it, `/usr/bin/php`, `/usr/local/bin/php`. | web | next request |
 | `TAILSCALE_PATH` | auto | `tailscale` binary for tailnet address detection and Tailscale SSH deploys. When empty it is searched in `PATH`, `/usr/bin`, `/usr/local/bin`, `/usr/sbin`. | web, deploy runner | next request |
 | `DEPLOY_HEARTBEAT_TIMEOUT` | `120` (minimum 30) | Seconds a deploy waits for the newly installed agent's first heartbeat. | deploy runner | next deploy |
 | `DEPLOY_SCRIPT_TIMEOUT` | `900` (minimum 120) | Seconds the remote install script may run. | deploy runner | next deploy |
+
+## Proxmox VE
+
+See [Proxmox VE guide](../guides/proxmox.md). Servers are added in the UI only (needs `DEPLOY_SECRET_KEY`); these settings tune every server.
+
+| Name | Default | What it does | Read by | Restart needed |
+|---|---|---|---|---|
+| `PROXMOX_TIMEOUT` | `15` (clamped 2 to 120) | Seconds each Proxmox API call may take (connecting at most 10 of them). A read that times out, fails to connect, comes back cut off or answers 5xx is retried once. | web, worker | web next request; worker restart |
+| `PROXMOX_MAX_GUESTS` | `2000` (clamped 1 to 20000) | Guests read per server per sync. More guests than this marks the server's sync incomplete, so stale links are not reconciled. | web, worker | as above |
+| `PROXMOX_CA_FILE` | empty | A PEM file of CA certificates to verify Proxmox servers against when their **Verify the TLS certificate** box is on (for example your own CA). Empty uses the system CA store. | web, worker | as above |
 
 ## Domain auto-provisioning
 
