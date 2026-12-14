@@ -39,7 +39,7 @@ use App\Support\TenantGuard;
 
 const PASSWORD = 'console-relay-pass-1';
 const TOKEN_ID = 'roxipam@pve!console';
-const SECRET = 'c0ffee00-1111-4222-8333-444455556666';
+const SECRET = 'cccccccc-dddd-4ddd-8ddd-eeeeeeeeeeee';
 
 $renderOut = null;
 foreach (array_slice($argv, 1) as $a) {
