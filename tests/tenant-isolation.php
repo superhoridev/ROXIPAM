@@ -352,7 +352,9 @@ $diff = static function (array $before, array $after): string {
 // ---------------------------------------------------------------------------------------------
 $step('Start the app (php -S, guard enforcing)');
 $stubs = $root . '/tests/stubs';
-$port = (int) env('ISOLATION_PORT', 0) ?: random_int(20000, 40000);
+$probe = stream_socket_server('tcp://127.0.0.1:0');
+$port = (int) env('ISOLATION_PORT', 0) ?: (int) substr((string) strrchr((string) stream_socket_get_name($probe, false), ':'), 1);
+fclose($probe);
 $base = "http://127.0.0.1:{$port}";
 $serverEnv = [
     'PHP_CLI_SERVER_WORKERS' => '4',
@@ -384,6 +386,7 @@ register_shutdown_function(static function () use ($server): void {
 for ($i = 0; $i < 50 && !@fsockopen('127.0.0.1', $port); $i++) {
     usleep(100_000);
 }
+$ok(@fsockopen('127.0.0.1', $port) !== false, "the app answers on {$port}: " . substr((string) @file_get_contents($serverLog), 0, 800)) || exit(1);
 
 /**
  * One HTTP request. $who: null (anonymous), ['session' => cookie] or ['key' => raw key], plus

@@ -323,7 +323,9 @@ $q("DELETE FROM subnets WHERE tenant_id = ? AND name IN ('Low half', 'High half'
 // ---------------------------------------------------------------------------------------------
 $step('Start the app (php -S, guard enforcing)');
 $stubs = $root . '/tests/stubs';
-$port = random_int(20000, 40000);
+$probe = stream_socket_server('tcp://127.0.0.1:0');
+$port = (int) substr((string) strrchr((string) stream_socket_get_name($probe, false), ':'), 1);
+fclose($probe);
 $base = "http://127.0.0.1:{$port}";
 $appEnv = [
     'PHP_CLI_SERVER_WORKERS' => '4', 'NMAP_PATH' => $stubs . '/nmap', 'PING_PATH' => $stubs . '/ping', 'APP_URL' => $base,
@@ -349,6 +351,7 @@ register_shutdown_function(static function () use ($server, $serverLog): void {
 for ($i = 0; $i < 50 && !@fsockopen('127.0.0.1', $port); $i++) {
     usleep(100_000);
 }
+$ok(@fsockopen('127.0.0.1', $port) !== false, "the app answers on {$port}: " . substr((string) @file_get_contents($serverLog), 0, 800)) || exit(1);
 
 /** @return array{status: int, body: string, cookie: ?string} */
 $http = static function (string $method, string $path, ?array $body = null, array $who = []) use ($base): array {
