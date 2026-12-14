@@ -14,7 +14,12 @@ declare(strict_types=1);
  *   roles, CSRF and tenants on every hypervisor route -> hostile strings stored raw (the browser
  *   check renders them) -> power actions: failure leaves state alone, audited, rate limited ->
  *   hostile vmids and node names never reach an API path -> input validation -> giant, deep,
- *   slow and header-flood answers -> address floods -> scheduled-sync backoff.
+ *   slow and header-flood answers -> address floods -> scheduled-sync backoff -> guest features
+ *   (schema v7): power and console switches off on new servers, the detail panel against wrong
+ *   types, echoed credentials, 401/403/500, timeouts, redirects and giant answers, the stats
+ *   cache, lock and rate limit, console targets through the egress policy, note and tag writes
+ *   (validation, audit, failure leaves state), Virtualizor power/console/notes/tags, and the
+ *   request allowlists that keep every destructive call out of both clients.
  *
  *   scripts/check-hypervisor-security.sh     (throwaway MariaDB in Docker; also the repo secret scan
  *                                             and the browser render check)
@@ -235,7 +240,7 @@ $ok($code === 0, "migrate.php exited {$code}: " . trim($out)) || exit(1);
 $ok($code === 0, "create-admin exited {$code}: " . trim($out)) || exit(1);
 $tid = (int) $q('SELECT id FROM tenants ORDER BY id LIMIT 1')->fetchColumn();
 $hash = password_hash(PASSWORD, PASSWORD_DEFAULT);
-foreach (['hv-viewer' => 'viewer', 'hv-operator' => 'operator', 'hv-client' => 'client', 'hv-admin2' => 'admin'] as $u => $role) {
+foreach (['hv-viewer' => 'viewer', 'hv-operator' => 'operator', 'hv-client' => 'client', 'hv-admin2' => 'admin', 'hv-admin3' => 'admin', 'hv-admin4' => 'admin'] as $u => $role) {
     $q('INSERT INTO users (tenant_id, username, password_hash, role) VALUES (?, ?, ?, ?)', [$tid, $u, $hash, $role]);
 }
 $q("INSERT INTO subnets (tenant_id, cidr, name) VALUES (?, '192.0.2.0/24', 'TEST-NET-1')", [$tid]);
@@ -265,8 +270,9 @@ $fake = proc_open(
 $vpsFile = "{$tmp}/vps.json";
 $setVps = static fn (array $cfg) => file_put_contents($vpsFile, json_encode($cfg, JSON_UNESCAPED_SLASHES));
 $setVps([VKEY => [['vpsid' => 301, 'hostname' => 'vps301.example.com', 'ips' => ['192.0.2.60']]]]);
+$stubLog = "{$tmp}/stub-requests.log";
 $stub = proc_open(
-    'exec env STUB_VPS_FILE=' . escapeshellarg($vpsFile) . ' ' . escapeshellarg(PHP_BINARY) . ' tests/stubs/virtualizor-api.php --tls',
+    'exec env STUB_VPS_FILE=' . escapeshellarg($vpsFile) . ' STUB_LOG=' . escapeshellarg($stubLog) . ' ' . escapeshellarg(PHP_BINARY) . ' tests/stubs/virtualizor-api.php --tls',
     [0 => ['file', '/dev/null', 'r'], 1 => ['file', "{$tmp}/stub.out", 'a'], 2 => ['file', "{$tmp}/stub.out", 'a']],
     $stubPipes,
     $root
@@ -368,6 +374,26 @@ $ok($r['status'] === 200, "first Proxmox sync ok ({$r['status']})");
 $r = $as('POST', '/api/virtualizor/sync');
 $ok($r['status'] === 200, "first Virtualizor sync ok ({$r['status']} " . substr($r['body'], 0, 300) . ')');
 
+$step('Power and console are off on every new server; an admin turns them on per server');
+$sw = $q('SELECT id, provider, power_enabled, console_enabled FROM virtualizor_servers WHERE id IN (?, ?) ORDER BY id', [$sid, $vid])->fetchAll();
+$ok(count($sw) === 2 && array_sum(array_map(static fn ($r) => (int) $r['power_enabled'] + (int) $r['console_enabled'], $sw)) === 0, 'both new servers start with power and console off: ' . json_encode($sw));
+$pg = (int) $q("SELECT id FROM virtualizor_vps WHERE server_id = ? AND vpsid = '102'", [$sid])->fetchColumn();
+$vg = (int) $q("SELECT id FROM virtualizor_vps WHERE server_id = ? AND vpsid = '301'", [$vid])->fetchColumn();
+$before = $reqCount();
+$r1 = $as('POST', "/api/proxmox/guests/{$pg}/power", ['action' => 'start']);
+$r2 = $as('POST', "/api/proxmox/guests/{$pg}/console");
+$r3 = $as('POST', "/api/virtualizor/guests/{$vg}/power", ['action' => 'start']);
+$r4 = $as('POST', "/api/virtualizor/guests/{$vg}/console");
+$ok([$r1['status'], $r2['status'], $r3['status'], $r4['status']] === [403, 403, 403, 403], 'power and console refused on both providers while off (' . implode(',', [$r1['status'], $r2['status'], $r3['status'], $r4['status']]) . ')');
+$ipV = (int) $q("SELECT id FROM ip_addresses WHERE tenant_id = ? AND ip = '192.0.2.60'", [$tid])->fetchColumn();
+$r = $as('POST', "/api/virtualizor/sso/{$ipV}");
+$ok($r['status'] === 200 && ($r['json']['sso'] ?? true) === false && str_contains((string) ($r['json']['reason'] ?? ''), 'Console access is turned off') && !str_contains((string) ($r['json']['url'] ?? ''), 'stubtoken'),
+    'the IP page\'s Virtualizor SSO hands out no session while console is off, only the panel link');
+$ok($reqCount() === $before, 'nothing reached the fake Proxmox');
+$r = $as('PUT', "/api/proxmox/servers/{$sid}", $form(['power_enabled' => true, 'console_enabled' => true]));
+$r2 = $as('PUT', "/api/virtualizor/servers/{$vid}", $vform(['power_enabled' => true, 'console_enabled' => true]));
+$ok($r['status'] === 200 && $r2['status'] === 200 && (int) $q('SELECT SUM(power_enabled + console_enabled) FROM virtualizor_servers WHERE id IN (?, ?)', [$sid, $vid])->fetchColumn() === 4, 'turned on for both servers');
+
 $step('SSRF: a stored server re-pointed at the metadata address (row edited, credentials re-sealed) is refused at request time');
 $q('UPDATE virtualizor_servers SET host = ?, credentials = ? WHERE id = ?', ['169.254.169.254', Sealer::seal(Sealer::ad('proxmox', $sid, '169.254.169.254'), ['token_id' => 'roxipam@pve!sync', 'secret' => SECRET]), $sid]);
 $r = $as('POST', '/api/proxmox/sync');
@@ -445,7 +471,17 @@ $routes = [
     ['POST', "/api/virtualizor/sso/{$ipId}", null], ['GET', '/api/proxmox/guests', null], ['GET', '/api/virtualizor/vps', null],
     ['GET', '/api/proxmox/servers', null], ['GET', '/api/virtualizor/servers', null], ['GET', '/api/virtualizor/status', null],
     ['PUT', '/api/proxmox/settings', ['interval' => 1]],
+    ['GET', '/api/proxmox/guests/' . $guestId('100') . '/detail', null],
+    ['PUT', '/api/proxmox/guests/' . $guestId('100') . '/notes', ['notes' => 'x']],
+    ['PUT', '/api/proxmox/guests/' . $guestId('100') . '/tags', ['tags' => ['x']]],
+    ['GET', "/api/virtualizor/guests/{$vg}/detail", null],
+    ['POST', "/api/virtualizor/guests/{$vg}/power", ['action' => 'start']],
+    ['POST', "/api/virtualizor/guests/{$vg}/console", null],
+    ['PUT', "/api/virtualizor/guests/{$vg}/notes", ['notes' => 'x']],
+    ['PUT', "/api/virtualizor/guests/{$vg}/tags", ['tags' => ['x']]],
 ];
+$stubLogLines = static fn (string $needle = '') => count(array_filter(explode("\n", (string) @file_get_contents($stubLog)), static fn ($l) => $l !== '' && ($needle === '' || str_contains($l, $needle))));
+$stubBefore = $stubLogLines();
 $before = $reqCount();
 foreach (['hv-viewer', 'hv-operator', 'hv-client'] as $user) {
     $cookie = $login($user);
@@ -456,6 +492,19 @@ foreach (['hv-viewer', 'hv-operator', 'hv-client'] as $user) {
     }
 }
 $ok($reqCount() === $before, 'no role without the permission made the panel contact a hypervisor');
+$ok($stubLogLines() === $stubBefore, 'nor the Virtualizor panel');
+$notesBefore = $q('SELECT COUNT(*) FROM virtualizor_vps WHERE notes IS NOT NULL')->fetchColumn();
+foreach (["/api/proxmox/guests/{$guestId('100')}/notes", "/api/virtualizor/guests/{$vg}/notes"] as $p) {
+    $r = $as('PUT', $p, ['notes' => 'csrf'], []);
+    $ok($r['status'] === 403, "a note write without X-Requested-With is refused: {$p} ({$r['status']})");
+    $r = $as('PUT', $p, ['notes' => 'csrf'], ['X-Requested-With: XMLHttpRequest', 'Origin: https://evil.example.com']);
+    $ok($r['status'] === 403, "a note write from another origin is refused: {$p} ({$r['status']})");
+}
+$ok($q('SELECT COUNT(*) FROM virtualizor_vps WHERE notes IS NOT NULL')->fetchColumn() === $notesBefore, 'no note was written by them');
+foreach (['GET' => "/api/proxmox/guests/{$guestB}/detail", 'PUT' => "/api/proxmox/guests/{$guestB}/notes"] as $m => $p) {
+    $r = $as($m, $p, $m === 'PUT' ? ['notes' => 'cross-tenant'] : null);
+    $ok($r['status'] === 404, "tenant B's guest is a 404 for {$m} {$p} ({$r['status']})");
+}
 $p = '/api/proxmox/guests/' . $guestId('102') . '/power';
 $r = $as('POST', $p, ['action' => 'start'], []);
 $ok($r['status'] === 403, "a power POST without X-Requested-With (a cross-site form) is refused ({$r['status']})");
@@ -578,6 +627,269 @@ for ($i = 1; $i <= 25; $i++) {
     }
 }
 $ok($limited !== null && $limited <= 21, "connection tests are limited per user (refused at request {$limited})");
+
+
+// ---------------------------------------------------------------------------------------------
+$step('Guest features: request allowlists keep every destructive call out of both clients');
+$allow = $unit(<<<'PHP'
+use App\Proxmox\Client as P;
+use App\Virtualizor\Client as V;
+$g = '/nodes/pve1/qemu/100';
+echo json_encode([
+    'p_delete' => P::allowedCall('DELETE', $g, []), 'p_snapshot' => P::allowedCall('POST', "{$g}/snapshot", []), 'p_rollback' => P::allowedCall('POST', "{$g}/snapshot/s1/rollback", []),
+    'p_migrate' => P::allowedCall('POST', "{$g}/migrate", []), 'p_resize' => P::allowedCall('PUT', "{$g}/resize", ['disk' => 'scsi0', 'size' => '+1G']),
+    'p_template' => P::allowedCall('POST', "{$g}/template", []), 'p_backup' => P::allowedCall('POST', '/nodes/pve1/vzdump', ['vmid' => '100']),
+    'p_storage' => P::allowedCall('DELETE', '/nodes/pve1/storage/local/content/local:iso/x.iso', []), 'p_cfg_disk' => P::allowedCall('PUT', "{$g}/config", ['scsi0' => 'local:0']),
+    'p_cfg_delete_disk' => P::allowedCall('PUT', "{$g}/config", ['delete' => 'scsi0']), 'p_cfg_iso' => P::allowedCall('PUT', "{$g}/config", ['ide2' => 'local:iso/x.iso,media=cdrom']),
+    'p_post_config' => P::allowedCall('POST', "{$g}/config", ['description' => 'x']), 'p_start_with_form' => P::allowedCall('POST', "{$g}/status/start", ['skiplock' => 1]),
+    'p_traversal' => P::allowedCall('POST', '/nodes/pve1/qemu/100/../../../access/users/status/start', []), 'p_get_dotdot' => P::allowedCall('GET', '/nodes/../access', []),
+    'p_start' => P::allowedCall('POST', "{$g}/status/start", []), 'p_vnc' => P::allowedCall('POST', "{$g}/vncproxy", []),
+    'p_cfg_desc' => P::allowedCall('PUT', "{$g}/config", ['description' => 'x', 'digest' => 'abc']), 'p_cfg_tags_delete' => P::allowedCall('PUT', "{$g}/config", ['delete' => 'tags']),
+    'v_delete' => V::allowedCall(['act' => 'vs', 'delete' => '5']), 'v_action_delete' => V::allowedCall(['act' => 'vs', 'action' => 'delete', 'vpsid' => '5']),
+    'v_editvs' => V::allowedCall(['act' => 'editvs', 'vpsid' => '5']), 'v_rebuild' => V::allowedCall(['act' => 'rebuild', 'vpsid' => '5']),
+    'v_vnc' => V::allowedCall(['act' => 'vnc', 'novnc' => '5']), 'v_backup' => V::allowedCall(['act' => 'vpsbackups']), 'v_extra' => V::allowedCall(['act' => 'vs', 'action' => 'start', 'vpsid' => '5', 'osreinstall' => '1']),
+    'v_bad_id' => V::allowedCall(['act' => 'vs', 'action' => 'start', 'vpsid' => '5,6']),
+    'v_start' => V::allowedCall(['act' => 'vs', 'action' => 'start', 'vpsid' => '5']), 'v_list' => V::allowedCall(['page' => 1, 'reslen' => 50]),
+    'v_stats' => V::allowedCall(['act' => 'vps_stats', 'svs' => '5', 'show' => '202612']), 'v_sso' => V::allowedCall(['act' => 'sso']),
+]);
+PHP);
+$deny = array_filter($allow ?? [], static fn ($v, $k) => !in_array($k, ['p_start', 'p_vnc', 'p_cfg_desc', 'p_cfg_tags_delete', 'v_start', 'v_list', 'v_stats', 'v_sso'], true), ARRAY_FILTER_USE_BOTH);
+$ok(is_array($allow) && count($deny) === 23 && !in_array(true, $deny, true), 'every destructive or unknown call is refused: ' . json_encode(array_keys(array_filter($deny))));
+$ok(is_array($allow) && $allow['p_start'] && $allow['p_vnc'] && $allow['p_cfg_desc'] && $allow['p_cfg_tags_delete'] && $allow['v_start'] && $allow['v_list'] && $allow['v_stats'] && $allow['v_sso'], 'and the calls the features need are allowed');
+$before = $reqCount();
+$refused = $unit('echo json_encode(App\Proxmox\Client::request(["host" => "127.0.0.1", "api_port" => ' . $fakePort . ', "verify_tls" => 0, "token_id" => "roxipam@pve!sync", "secret" => "' . SECRET . '"], "DELETE", "/nodes/pve1/qemu/100"));', ['HYPERVISOR_ALLOW_LOOPBACK' => 'true']);
+$ok(($refused['kind'] ?? '') === 'refused' && ($refused['attempts'] ?? -1) === 0 && $reqCount() === $before, 'Client::request refuses a DELETE before anything is sent: ' . json_encode($refused));
+
+$step('Guest features: the console and Open in Proxmox URL builders');
+$urls = $unit(<<<'PHP'
+use App\Proxmox\Client as P;
+$hostile = 'pve1&console=shell#x"><script>';
+$c = P::consoleUrl('pve.example.com', null, 'qemu', '100', $hostile, "it's <b>&vm");
+$q = [];
+parse_str((string) parse_url($c, PHP_URL_QUERY), $q);
+echo json_encode([
+    'console' => $c, 'query' => $q, 'fragment' => parse_url($c, PHP_URL_FRAGMENT),
+    'lxc' => P::consoleUrl('pve.example.com', 8443, 'lxc', '200', 'pve2', 'ct'),
+    'v6' => P::consoleUrl('2001:db8::5', null, 'qemu', '100', 'pve1', 'vm'),
+    'guest' => P::guestUrl('pve.example.com', null, 'qemu', '100'), 'guest_lxc' => P::guestUrl('pve.example.com', 8443, 'lxc', '200'),
+    'guest_odd' => P::guestUrl('pve.example.com', null, 'qemu', '1/../2#x'),
+    'path_hostile' => P::guestPath($hostile, 'qemu', '100'), 'path_slash' => P::guestPath('pve1/../access', 'qemu', '100'),
+    'path_type' => P::guestPath('pve1', 'openvz', '100'), 'path_vmid' => P::guestPath('pve1', 'qemu', '100/../1'), 'path_ok' => P::guestPath('pve1', 'lxc', '200'),
+]);
+PHP);
+$ok(($urls['query'] ?? null) === ['console' => 'kvm', 'novnc' => '1', 'vmid' => '100', 'vmname' => "it's <b>&vm", 'node' => 'pve1&console=shell#x"><script>', 'resize' => 'off', 'cmd' => '']
+    && array_key_exists('fragment', $urls ?? []) && $urls['fragment'] === null && str_starts_with((string) $urls['console'], 'https://pve.example.com:8006/?'),
+    'a hostile node and guest name stay inside their own query values (no added parameter, no fragment): ' . ($urls['console'] ?? 'none'));
+$ok(($urls['lxc'] ?? '') === 'https://pve.example.com:8443/?console=lxc&xtermjs=1&vmid=200&vmname=ct&node=pve2&resize=off&cmd=' && str_starts_with((string) ($urls['v6'] ?? ''), 'https://[2001:db8::5]:8006/?console=kvm&novnc=1'),
+    'LXC gets the xterm.js console, the port is kept, an IPv6 host is bracketed');
+$ok(($urls['guest'] ?? '') === 'https://pve.example.com:8006/#v1:0:=qemu%2F100:4:::::::' && ($urls['guest_lxc'] ?? '') === 'https://pve.example.com:8443/#v1:0:=lxc%2F200:4:::::::'
+    && !str_contains((string) ($urls['guest_odd'] ?? '#x'), '#x') && substr_count((string) ($urls['guest_odd'] ?? ''), '#') === 1, 'the guest deep link encodes type and VM ID into one fragment: ' . ($urls['guest_odd'] ?? ''));
+$ok(is_array($urls) && array_intersect_key($urls, array_flip(['path_hostile', 'path_slash', 'path_type', 'path_vmid'])) === ['path_hostile' => null, 'path_slash' => null, 'path_type' => null, 'path_vmid' => null] && ($urls['path_ok'] ?? '') === '/nodes/pve1/lxc/200',
+    'no ticket is ever asked for a hostile node, type or VM ID: the API path is refused');
+
+// ---------------------------------------------------------------------------------------------
+$step('Guest features: the Proxmox detail panel against a hostile API');
+$admin3 = $login('hv-admin3');
+$as3 = static fn (string $method, string $path, ?array $body = null, array $extra = ['X-Requested-With: XMLHttpRequest']) => $http($method, $path, $body, $admin3, $extra);
+$g100 = $guestId('100');
+$fresh = static fn () => $q('UPDATE virtualizor_vps SET stats_cache = NULL, stats_at = NULL');
+$detail = static function (string $path = '') use ($as3, $g100, $fresh): array {
+    $fresh();
+    return $as3('GET', "/api/proxmox/guests/{$g100}/detail{$path}");
+};
+$G = 'GET /nodes/pve1/qemu/100';
+$fault(["{$G}/status/current" => 'json:{"data":{"status":"running","cpu":"lots","mem":-5,"maxmem":"x","uptime":[1],"netin":{"a":1},"cpus":1e308,"disk":"NaN"}}']);
+$r = $detail();
+$d = $r['json']['stats'] ?? [];
+$nul = static fn (mixed $a, string $k): bool => is_array($a) && array_key_exists($k, $a) && $a[$k] === null;
+$ok($r['status'] === 200 && $nul($d, 'cpu') && $nul($d, 'ram') && $nul($d, 'uptime') && $nul($d['net'] ?? null, 'in_total') && isset($d['unavailable']['cpu']),
+    'wrong types in the live figures become "unavailable", never numbers: ' . json_encode(array_intersect_key($d, array_flip(['cpu', 'ram', 'uptime', 'unavailable']))));
+$fault(["{$G}/status/current" => 'json:{"data":"pwned"}', "{$G}/rrddata" => 'json:{"data":{"not":"a list"}}']);
+$r = $detail();
+$d = $r['json']['stats'] ?? [];
+$ok(($d['source'] ?? '') === 'sync' && str_contains((string) ($d['unavailable']['live'] ?? ''), 'No live figures') && $nul($d, 'history') && str_contains((string) ($d['history_reason'] ?? ''), 'not a list'),
+    'a status that is not a map falls back to the last sync, a history that is not a list is explained');
+$fault(["{$G}/rrddata" => 'json:{"data":[{"time":"x"},{"time":-1},{"time":1700000000,"cpu":-3,"mem":"a","netin":[1]},"junk",{"time":1700000060,"cpu":0.5}]}']);
+$r = $detail();
+$pts = $r['json']['stats']['history']['points'] ?? [];
+$ok(count($pts) === 2 && $pts[0] === [1700000000, null, null, null, null, null] && $pts[1][1] == 50, 'history points with a bad time are dropped, bad values become null: ' . json_encode($pts));
+$big = str_repeat('<img src=x onerror="window.__xss=1">\'', 600);
+$fault(["{$G}/config" => 'json:' . json_encode(['data' => ['description' => $big, 'tags' => 'a;b', 'digest' => str_repeat('0', 40)]])]);
+$r = $detail();
+$d = $r['json']['stats'] ?? [];
+$ok(($d['notes_truncated'] ?? false) === true && strlen((string) ($d['notes'] ?? '')) <= 8192 && str_starts_with((string) $d['notes'], '<img src=x') && mb_check_encoding((string) $d['notes'], 'UTF-8'),
+    'a ' . strlen($big) . '-byte description is cut to 8 KiB on a character boundary and flagged');
+$ok(($r['json']['controls']['notes']['editable'] ?? true) === false && str_contains((string) ($r['json']['controls']['notes']['reason'] ?? ''), 'only be edited in Proxmox')
+    && ($r['json']['controls']['tags']['editable'] ?? false) === true, 'a cut description is read-only (saving the excerpt would delete the rest); tags stay editable');
+$fault(["{$G}/config" => 'json:{"data":{"description":["x"],"tags":{"a":1}}}']);
+$r = $detail();
+$ok(str_contains((string) ($r['json']['stats']['config_reason'] ?? ''), 'not text') && ($r['json']['controls']['notes']['editable'] ?? true) === false, 'a description that is not text disables note editing, with the reason');
+$fault(["{$G}/status/current" => 'echo-auth', "{$G}/rrddata" => 'echo-reason', "{$G}/config" => 'echo-auth']);
+$r = $detail();
+$ok(str_contains((string) ($r['json']['stats']['unavailable']['live'] ?? ''), 'HTTP 401') && str_contains($r['body'], '[redacted]') && !str_contains($r['body'], SECRET) && !str_contains($r['body'], substr(SECRET, 0, 8)),
+    '401s that echo the token: explained, scrubbed, no part of the secret in the answer');
+$ok(!str_contains((string) $q('SELECT stats_cache FROM virtualizor_vps WHERE id = ?', [$g100])->fetchColumn(), substr(SECRET, 0, 8)), 'nor in the stats cache');
+$fault(["{$G}/status/current" => '500', "{$G}/rrddata" => 'redirect:https://169.254.169.254/latest/meta-data/', "{$G}/config" => 'giant']);
+$r = $detail();
+$d = $r['json']['stats'] ?? [];
+$ok(str_contains((string) ($d['unavailable']['live'] ?? ''), 'HTTP 500') && str_contains((string) ($d['history_reason'] ?? ''), 'HTTP 302') && str_contains((string) ($d['config_reason'] ?? ''), 'larger than'),
+    '500, a redirect to the metadata address (not followed) and a giant answer are each explained: ' . json_encode([$d['unavailable']['live'] ?? null, $d['history_reason'] ?? null, $d['config_reason'] ?? null]));
+$fault(["{$G}/status/current" => 'timeout:4']);
+$r = $detail();
+$ok($r['status'] === 200 && $r['secs'] < 9 && str_contains((string) ($r['json']['stats']['unavailable']['live'] ?? ''), 'No answer'), sprintf('a status read that hangs is cut off (%.1fs) and explained', $r['secs']));
+sleep(3);
+$fault([]);
+$r = $as('PUT', "/api/proxmox/servers/{$sid}", $form(['token_id' => 'bare@pve!none', 'secret' => 'cccccccc-dddd-4eee-8fff-000000000000']));
+$r = $detail();
+$d = $r['json']['stats'] ?? [];
+$ok(str_contains((string) ($d['unavailable']['live'] ?? ''), 'VM.Audit') && str_contains((string) ($d['unavailable']['live'] ?? ''), 'guest list and stats') && str_contains((string) ($d['history_reason'] ?? ''), 'VM.Audit')
+    && ($d['source'] ?? '') === 'sync', 'a token without VM.Audit: every part says VM.Audit is missing and what it is for, and the last synced figures are shown');
+$as('PUT', "/api/proxmox/servers/{$sid}", $form());
+$ok(!str_contains((string) @file_get_contents($appLog), 'PHP Warning') && !str_contains((string) @file_get_contents($appLog), 'PHP Fatal'), 'no PHP warning from any hostile answer');
+
+$step('Guest features: cache, one reader per guest, and the stats rate limit');
+$fresh();
+$P = '/nodes/pve1/qemu/100';
+$before = $reqCount("{$P}/status/current");
+$mh = curl_multi_init();
+$handles = [];
+foreach (array_map(static fn () => $login('hv-admin3'), range(1, 4)) as $c) {
+    $h = curl_init($base . "/api/proxmox/guests/{$g100}/detail");
+    curl_setopt_array($h, [CURLOPT_RETURNTRANSFER => true, CURLOPT_TIMEOUT => 60, CURLOPT_HTTPHEADER => ['Accept: application/json', 'X-Requested-With: XMLHttpRequest', 'Cookie: ' . $c]]);
+    curl_multi_add_handle($mh, $h);
+    $handles[] = $h;
+}
+do {
+    curl_multi_exec($mh, $running);
+    curl_multi_select($mh, 0.1);
+} while ($running > 0);
+$codes = array_map(static fn ($h) => (int) curl_getinfo($h, CURLINFO_RESPONSE_CODE), $handles);
+$ok($codes === [200, 200, 200, 200] && $reqCount("{$P}/status/current") === $before + 1, '4 concurrent readers of one guest: all answered, Proxmox asked once (' . ($reqCount("{$P}/status/current") - $before) . ')');
+$before = $reqCount();
+for ($i = 0; $i < 10; $i++) {
+    $as3('GET', "/api/proxmox/guests/{$g100}/detail");
+}
+$ok($reqCount() === $before, '10 more reads inside the cache time send nothing');
+$limited = null;
+$g200 = $guestId('201');
+for ($i = 1; $i <= 40; $i++) {
+    $r = $as3('GET', "/api/proxmox/guests/{$g200}/detail?timeframe=" . ($i % 2 ? 'day' : 'week'));
+    if ($r['status'] === 429) {
+        $limited = $i;
+        break;
+    }
+}
+$ok($limited !== null && $limited <= 31 && str_contains((string) ($r['json']['error'] ?? ''), 'live reads'), "uncached reads are limited per user (refused at read {$limited}, after the earlier ones this minute)");
+$r = $as3('GET', "/api/proxmox/guests/{$g100}/detail");
+$ok($r['status'] === 200 && ($r['json']['stats']['cached'] ?? false) === true, 'a cached answer is still served to a limited user');
+$fresh();
+$lock = 'roxipam:' . substr(hash('sha256', 'hv-detail:' . $tid . ':' . $g100), 0, 40);
+$ok((int) $q('SELECT GET_LOCK(?, 0)', [$lock])->fetchColumn() === 1, 'another reader holds the guest\'s lock');
+$before = $reqCount();
+$r = $as3('GET', "/api/proxmox/guests/{$g100}/detail");
+$q('SELECT RELEASE_LOCK(?)', [$lock]);
+$ok($r['status'] === 200 && ($r['json']['stats']['source'] ?? '') === 'sync' && str_contains((string) ($r['json']['stats']['unavailable']['live'] ?? ''), 'Another read of this guest') && $reqCount() === $before,
+    sprintf('a reader whose lock wait times out (%.0fs) shows the last sync and sends nothing to Proxmox', $r['secs'] ?? 0));
+
+$step('Guest features: console targets pass the egress policy');
+$q('UPDATE virtualizor_servers SET host = ?, credentials = ? WHERE id = ?', ['169.254.169.254', Sealer::seal(Sealer::ad('proxmox', $sid, '169.254.169.254'), ['token_id' => 'roxipam@pve!sync', 'secret' => SECRET]), $sid]);
+$before = $reqCount();
+$r = $http('POST', '/api/proxmox/guests/' . $guestId('100') . '/console', null, $login('hv-admin2'));
+$ok($r['status'] === 409 && str_contains((string) ($r['json']['error'] ?? ''), 'Refused to contact') && !isset($r['json']['url']), "a Proxmox server re-pointed at the metadata address gets no console link ({$r['status']})");
+$ok($reqCount() === $before, 'and no ticket was asked for');
+$pl = array_column($http('GET', '/api/proxmox/servers', null, $login('hv-admin2'))['json']['servers'] ?? [], 'panel_url', 'id');
+$gl = array_column($http('GET', '/api/proxmox/guests', null, $login('hv-admin2'))['json']['guests'] ?? [], 'link', 'vpsid');
+$r = $http('GET', '/api/proxmox/guests/' . $guestId('100') . '/detail', null, $login('hv-admin2'));
+$ok(array_key_exists($sid, $pl) && $pl[$sid] === null && array_key_exists('100', $gl) && $gl['100'] === null && array_key_exists('link', $r['json']['guest'] ?? []) && $r['json']['guest']['link'] === null,
+    'and no Open in Proxmox link either: server row, guest row and detail panel all null');
+$q('UPDATE virtualizor_servers SET host = ?, credentials = ? WHERE id = ?', ['127.0.0.1', Sealer::seal(Sealer::ad('proxmox', $sid, '127.0.0.1'), ['token_id' => 'roxipam@pve!sync', 'secret' => SECRET]), $sid]);
+$pl = array_column($http('GET', '/api/proxmox/servers', null, $login('hv-admin2'))['json']['servers'] ?? [], 'panel_url', 'id');
+$ok(str_starts_with((string) ($pl[$sid] ?? ''), 'https://127.0.0.1:'), 'back on an allowed host, the link returns');
+$q('UPDATE virtualizor_servers SET host = ?, credentials = ? WHERE id = ?', ['169.254.169.254', App\Virtualizor\Servers::seal($vid, '169.254.169.254', VKEY, VPASS), $vid]);
+$stubBefore = $stubLogLines();
+$r = $http('POST', "/api/virtualizor/guests/{$vg}/console", null, $login('hv-admin2'));
+$ok($r['status'] === 409 && !isset($r['json']['url']) && $stubLogLines() === $stubBefore, "a Virtualizor server re-pointed at the metadata address: no console, nothing sent ({$r['status']})");
+$vl = array_column($http('GET', '/api/virtualizor/servers', null, $login('hv-admin2'))['json']['servers'] ?? [], 'panel_url', 'id');
+$ok(array_key_exists($vid, $vl) && $vl[$vid] === null, 'and no Open in Virtualizor link on its row');
+$q('UPDATE virtualizor_servers SET host = ?, credentials = ? WHERE id = ?', ['127.0.0.1', App\Virtualizor\Servers::seal($vid, '127.0.0.1', VKEY, VPASS), $vid]);
+
+$step('Guest features: Virtualizor power, console, stats, notes and tags against a hostile panel');
+$admin4 = $login('hv-admin4');
+$as3 = static fn (string $method, string $path, ?array $body = null, array $extra = ['X-Requested-With: XMLHttpRequest']) => $http($method, $path, $body, $admin4, $extra);
+$setVps([VKEY => [
+    ['vpsid' => 301, 'hostname' => 'vps301.example.com', 'ips' => ['192.0.2.60'], 'state' => 'stopped'],
+    ['vpsid' => 302, 'hostname' => 'vps302.example.com', 'ips' => ['192.0.2.62'], 'state' => 'running'],
+    ['vpsid' => 303, 'hostname' => 'vps303.example.com', 'ips' => ['192.0.2.63'], 'state' => 'running'],
+    ['vpsid' => 304, 'hostname' => 'vps304.example.com', 'ips' => ['192.0.2.64'], 'state' => 'running'],
+]]);
+$r = $as3('POST', '/api/virtualizor/sync');
+$vps = static fn (int|string $id) => (int) $q('SELECT id FROM virtualizor_vps WHERE server_id = ? AND vpsid = ?', [$vid, $id])->fetchColumn();
+$vstate = static fn (int|string $id) => (string) $q('SELECT state FROM virtualizor_vps WHERE server_id = ? AND vpsid = ?', [$vid, $id])->fetchColumn();
+$ok($vps('304') > 0 && $vstate('301') === 'stopped', 'four VPS synced, 301 stopped');
+$r = $as3('GET', '/api/virtualizor/guests/' . $vps('302') . '/detail');
+$d = $r['json']['stats'] ?? [];
+$ok($r['status'] === 200 && ($d['source'] ?? '') === 'live' && ($d['cpu']['percent'] ?? 0) == 12.5 && ($d['ram']['used'] ?? 0) == 768 * 1048576 && ($d['ram']['total'] ?? 0) == 2048 * 1048576
+    && ($d['net']['in_sample'] ?? 0) == 123456 && count($d['history']['points'] ?? []) >= 12 && ($d['calls'] ?? 0) === 2 && isset($d['unavailable']['uptime']),
+    'live figures from vs_status and a series from vps_stats in two calls; uptime explained as unavailable: ' . substr($r['body'], 0, 300));
+$ok(!str_contains($r['body'], VKEY) && !str_contains($r['body'], VPASS) && ($r['json']['controls']['notes']['where'] ?? '') === 'roxipam', 'no credential in the answer; notes are ROXIPAM\'s own');
+$stubBefore = $stubLogLines('action=');
+$r = $as3('POST', '/api/virtualizor/guests/' . $vps('301') . '/power', ['action' => 'start']);
+$ok($r['status'] === 200 && $vstate('301') === 'running' && $stubLogLines('action=start') === 1, "start 301: sent once, confirmed, stored running ({$r['status']} " . ($r['json']['message'] ?? $r['body']) . ')');
+$audit = $q("SELECT * FROM audit_log WHERE action = 'virtualizor.vps.start' ORDER BY id DESC LIMIT 1")->fetch();
+$ok($audit && $audit['username'] === 'hv-admin4' && $audit['target'] === 'vps:301' && (json_decode((string) $audit['details'], true)['ok'] ?? null) === true, 'audited: user, VPS, outcome');
+$r = $as3('POST', '/api/virtualizor/guests/' . $vps('301') . '/power', ['action' => 'stop']);
+$ok($r['status'] === 429 && $stubLogLines('action=') === $stubBefore + 1, 'a second action on the same VPS within 10 s is refused before it is sent');
+foreach (['302' => ['error', 'refused this power'], '303' => ['nodone', 'did not confirm'], '304' => ['echo', '[redacted]']] as $id => [$f, $needle]) {
+    $cfg = json_decode((string) file_get_contents($vpsFile), true);
+    $cfg['_faults'] = ['power' => $f];
+    $setVps($cfg);
+    $r = $as3('POST', '/api/virtualizor/guests/' . $vps($id) . '/power', ['action' => 'stop']);
+    $det = json_decode((string) $q("SELECT details FROM audit_log WHERE action = 'virtualizor.vps.stop' AND target = ? ORDER BY id DESC LIMIT 1", ["vps:{$id}"])->fetchColumn(), true);
+    $ok($r['status'] === 502 && str_contains((string) ($r['json']['error'] ?? ''), $needle) && $vstate($id) === 'running' && ($det['ok'] ?? null) === false && !str_contains($r['body'] . json_encode($det), VKEY),
+        "power fault \"{$f}\": 502 \"{$needle}\", state unchanged, audited as failed, no credential (" . ($r['json']['error'] ?? $r['body']) . ')');
+}
+$cfg = json_decode((string) file_get_contents($vpsFile), true);
+$cfg['_faults'] = ['status' => 'json:{"status":{"302":{"status":"1","used_cpu":"NaN","used_ram":-4,"ram":[1]}}}', 'stats' => 'json:{"vps_stats":"none"}'];
+$setVps($cfg);
+$fresh();
+$r = $as3('GET', '/api/virtualizor/guests/' . $vps('302') . '/detail');
+$d = $r['json']['stats'] ?? [];
+$ok($r['status'] === 200 && $nul($d, 'cpu') && $nul($d['ram'] ?? null, 'used') && $nul($d, 'history') && str_contains((string) ($d['history_reason'] ?? ''), 'no usage series'),
+    'wrong types from vs_status and vps_stats: no number invented, the history explained');
+$cfg['_faults'] = ['sso' => 'json:{"url":"https://evil.example.com/steal","sso":"https://169.254.169.254/x"}'];
+$setVps($cfg);
+$r = $as3('POST', '/api/virtualizor/guests/' . $vps('302') . '/console');
+$ok($r['status'] === 200 && ($r['json']['console'] ?? true) === false && str_starts_with((string) ($r['json']['url'] ?? ''), 'https://127.0.0.1:4085/index.php?act=') && !str_contains($r['body'], 'evil') && !str_contains($r['body'], '169.254'),
+    'an SSO answer pointing elsewhere is never handed out: the panel\'s own VPS page instead: ' . ($r['json']['url'] ?? $r['body']));
+$cfg['_faults'] = ['sso' => 'redirect:https://169.254.169.254/latest/meta-data/'];
+$setVps($cfg);
+$r = $as3('POST', '/api/virtualizor/guests/' . $vps('303') . '/console');
+$ok(($r['json']['console'] ?? true) === false && !str_contains($r['body'], '169.254'), 'an SSO call that redirects to the metadata address is not followed');
+unset($cfg['_faults']);
+$setVps($cfg);
+$r = $as3('POST', '/api/virtualizor/guests/' . $vps('304') . '/console');
+$ok(($r['json']['console'] ?? false) === true && str_starts_with((string) $r['json']['url'], 'https://127.0.0.1:4085/stubtoken/') && !str_contains($r['body'], VKEY), 'a good SSO session is handed out, on the panel\'s own host, without credentials');
+$vnote = 'Rack 4 <img src=x onerror="window.__xss=1"> it\'s "quoted"';
+$r = $as3('PUT', '/api/virtualizor/guests/' . $vps('302') . '/notes', ['notes' => $vnote]);
+$ok($r['status'] === 200 && $q('SELECT notes FROM virtualizor_vps WHERE id = ?', [$vps('302')])->fetchColumn() === $vnote, 'a Virtualizor note is stored verbatim (escaped only at render)');
+$r = $as3('PUT', '/api/virtualizor/guests/' . $vps('302') . '/tags', ['tags' => 'db, prod;db']);
+$ok($r['status'] === 200 && ($r['json']['tags'] ?? null) === ['db', 'prod'], 'tags from a string, deduplicated');
+foreach ([['tags' => ['<svg onload=1>']], ['notes' => str_repeat('é', 4097)]] as $bad) {
+    $r = $as3('PUT', '/api/virtualizor/guests/' . $vps('302') . '/' . array_key_first($bad), $bad);
+    $ok($r['status'] === 422, 'refused: ' . substr(json_encode($bad), 0, 40) . " ({$r['status']})");
+}
+$list = $as3('GET', '/api/virtualizor/vps')['json']['vps'] ?? [];
+$row = array_values(array_filter($list, static fn ($v) => $v['vpsid'] === '302'))[0] ?? [];
+$ok(($row['tags'] ?? null) === ['db', 'prod'] && ($row['has_notes'] ?? false) === true && !array_key_exists('notes', $row) && !array_key_exists('stats_cache', $row), 'the VPS list shows the tags and flags the note, without the note or the cache');
+$r = $as3('POST', '/api/virtualizor/sync');
+$ok($q('SELECT notes FROM virtualizor_vps WHERE id = ?', [$vps('302')])->fetchColumn() === $vnote && $q('SELECT tags FROM virtualizor_vps WHERE id = ?', [$vps('302')])->fetchColumn() === 'db,prod', 'a sync keeps ROXIPAM\'s notes and tags');
+$audit = $q("SELECT details FROM audit_log WHERE action = 'virtualizor.vps.notes' ORDER BY id DESC LIMIT 1")->fetchColumn();
+$ok(str_contains((string) $audit, '"bytes":' . strlen($vnote)) && !str_contains((string) $audit, 'onerror'), 'the note write is audited by size, without its text');
+$as('PUT', "/api/virtualizor/servers/{$vid}", $vform(['power_enabled' => false, 'console_enabled' => false]));
+$r = $as3('POST', '/api/virtualizor/guests/' . $vps('304') . '/power', ['action' => 'reboot']);
+$r2 = $as3('POST', '/api/virtualizor/guests/' . $vps('304') . '/console');
+$ok($r['status'] === 403 && $r2['status'] === 403, 'turned off again: power and console refused');
+$as('PUT', "/api/virtualizor/servers/{$vid}", $vform(['power_enabled' => true, 'console_enabled' => true]));
 
 // ---------------------------------------------------------------------------------------------
 $step('Hostile VM IDs and node names never reach an API path');
@@ -731,9 +1043,18 @@ if ($renderState !== null) {
     $fault(['GET /nodes/pve2/lxc/200/config' => 'echo-auth']);
     $as('POST', '/api/proxmox/sync');
     $fault([]);
+    $setState(static function (array &$s): void {
+        foreach ($s['guests'] as &$g) {
+            if ((int) $g['vmid'] === 100) {
+                $g['config']['description'] = "note <img src=x onerror=\"window.__xss=(window.__xss||0)+1\"> it's <script>window.__xss=1</script>";
+            }
+        }
+    });
+    $q('UPDATE virtualizor_vps SET stats_cache = NULL, stats_at = NULL');
     $pveIp = (int) $q("SELECT id FROM ip_addresses WHERE tenant_id = ? AND ip = '192.0.2.10'", [$tid])->fetchColumn();
     file_put_contents($renderState, json_encode(['base' => $base, 'cookie' => $admin, 'ip_id' => $ipId, 'pve_ip_id' => $pveIp,
-        'guest_ids' => [$guestId('100'), $guestId('102'), $guestId('200')], 'checks' => $checks, 'failed' => count($failures)]));
+        'guest_ids' => [$guestId('100'), $guestId('102'), $guestId('200')], 'checks' => $checks, 'failed' => count($failures),
+        'details' => [['proxmox', $guestId('100')], ['proxmox', $guestId('200')], ['virtualizor', $vps('302')], ['virtualizor', $vps('301')]]]));
     for ($i = 0; $i < 600 && is_file($renderState); $i++) {
         usleep(250_000);
         clearstatcache(true, $renderState);

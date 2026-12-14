@@ -46,6 +46,12 @@ diff <(grep -o '^[A-Z_0-9]*=' .env.example | sort) <(grep -o '^[A-Z_0-9]*=' .env
 
 See the [configuration reference](../reference/configuration.md) for what each one does.
 
+## Power and console after upgrading to schema version 7
+
+Schema version 7 adds a **Power controls** and a **Console access** switch to every Proxmox VE and Virtualizor server, and both start **off**, on existing servers too. Until an admin turns them on, the power buttons and the console are locked on every guest, including Proxmox servers where they used to be available, and the IP page's Virtualizor **Admin SSO** button opens the panel's login page instead of a session. After upgrading, edit each server where you want them (**Edit** → **Guest controls on this server**) and turn them on. Stats, notes and tags need nothing.
+
+For Proxmox, also check the token's role against [Required privileges](../guides/proxmox.md#required-privileges): **Test** on the server's row lists what it holds and misses. Restart the worker after upgrading, as for every release (`systemctl restart ipam-worker`, or let it restart itself when it sees the new schema).
+
 ## Moving Virtualizor servers from `.env` to the app
 
 Since schema version 6, Virtualizor servers live only in the database: the `VIRTUALIZOR_n_*` lines in `.env` (and `VIRTUALIZOR_VERIFY_TLS`, `VIRTUALIZOR_VPS_ACT`, `VIRTUALIZOR_PAGE_SIZE`, `VIRTUALIZOR_MAX_PAGES`) are no longer read. Every server needs its API key and password stored encrypted with `DEPLOY_SECRET_KEY`. Either path below works; nothing is lost on either.

@@ -3,7 +3,7 @@
 declare(strict_types=1);
 
 /*
- * Tenancy migration check (schema version 1 -> 6 -> 5 -> 6 -> 4 -> 6 -> 3 -> 6 -> 2 -> 6 -> 1 -> 6) on the synthetic v1 fixture.
+ * Tenancy migration check (schema version 1 -> 7 -> 6 -> 7 -> 5 -> 7 -> 4 -> 7 -> 3 -> 7 -> 2 -> 7 -> 1 -> 7) on the synthetic v1 fixture.
  *
  * DB_DATABASE must already hold tests/fixtures/v1-sample.sql (scripts/check-tenancy-migration.sh
  * loads it into a throwaway MariaDB). The check snapshots every table (SHOW CREATE TABLE, row
@@ -14,6 +14,8 @@ declare(strict_types=1);
  *           the .env-era Virtualizor server (env_slot 1) becomes a server without credentials and
  *           env_slot is gone, while the UI-added one keeps credentials that still open
  *   re-run  no change at all
+ *   down 6  (`--down 6`) drops only the version 7 columns (power/console switches, guest notes, stats
+ *           cache), says how many notes go with them; up again equals the first up
  *   down 5  (`--down 5`) brings env_slot back and puts the .env-era server on slot 1 again; up again
  *           equals the first up
  *   down 4  (`--down 4`) refuses while a Proxmox server exists; once it is gone, reverses version 6
@@ -391,6 +393,30 @@ echo "\n== 2. re-run: php database/migrate.php\n";
 $rc !== 0 ? $fail("re-run exited with {$rc}:\n{$out}") : null;
 $compare('re-run vs first up', $s1, $snapshot());
 
+echo "\n== 2-. down to version 6 (hypervisor guest features), then up\n";
+$q("UPDATE virtualizor_vps SET notes = 'fixture note' ORDER BY id LIMIT 1");
+$q('UPDATE virtualizor_servers SET power_enabled = 1 ORDER BY id LIMIT 1');
+[$rc, $out] = $migrate($db, '--down 6');
+$v7Left = array_filter(Migrator::V7_COLUMNS, static fn (array $c) => (int) $q('SELECT COUNT(*) FROM information_schema.COLUMNS WHERE TABLE_SCHEMA = ? AND TABLE_NAME = ? AND COLUMN_NAME = ?', [$db, $c[0], $c[1]])->fetchColumn() > 0);
+$hasVps = (int) $q('SELECT COUNT(*) FROM virtualizor_vps')->fetchColumn() > 0;
+if ($rc !== 0 || $v7Left || (int) $q("SELECT value FROM schema_meta WHERE name = 'version'")->fetchColumn() !== 6
+    || ($hasVps && !str_contains($out, '1 guest note(s) are dropped')) || !str_contains($out, '1 server(s) had power or console turned on')) {
+    $fail("--down 6 (exit {$rc}) did not drop exactly the version 7 columns at version 6, counting what goes:\n{$out}");
+} else {
+    echo '  ok   --down 6 dropped ' . count(Migrator::V7_COLUMNS) . " version 7 columns, version 6, and said what was lost\n";
+}
+$down6 = $snapshot();
+$diff6 = array_keys(array_filter($down6, static fn (array $x, string $t) => $x['sum'] !== ($s1[$t]['sum'] ?? '') && $t !== 'schema_meta', ARRAY_FILTER_USE_BOTH));
+array_diff($diff6, ['virtualizor_servers', 'virtualizor_vps']) ? $fail('--down 6 changed tables other than virtualizor_servers and virtualizor_vps: ' . implode(', ', $diff6)) : null;
+$checkV6('down 6');
+[$rc, $out] = $migrate($db, '--down 6');
+($rc !== 0 || str_contains($out, 'Reversing schema version 7')) ? $fail("a second --down 6 was not a no-op (exit {$rc}):\n{$out}") : print("  ok   a further --down 6 changes nothing\n");
+[$rc, $out] = $migrate($db);
+$rc !== 0 ? $fail("up after --down 6 exited with {$rc}:\n{$out}") : null;
+$compare('down 6 + up vs first up', $s1, $snapshot());
+$sw = $q('SELECT COUNT(*) FROM virtualizor_servers WHERE power_enabled = 1 OR console_enabled = 1')->fetchColumn();
+(int) $sw !== 0 ? $fail('after down 6 + up a server has a switch on') : print("  ok   after down 6 + up every switch is off again (the default)\n");
+
 echo "\n== 2a. down to version 5 (Virtualizor servers from the database only), then up\n";
 [$rc, $out] = $migrate($db, '--down 5');
 $back = $q('SELECT id, source, env_slot, name, host, credentials FROM virtualizor_servers ORDER BY id')->fetchAll();
@@ -402,7 +428,7 @@ if ($rc !== 0 || (int) $q("SELECT value FROM schema_meta WHERE name = 'version'"
 }
 $down5 = $snapshot();
 $diff5 = array_keys(array_filter($down5, static fn (array $x, string $t) => $x['sum'] !== ($s1[$t]['sum'] ?? '') && $t !== 'schema_meta', ARRAY_FILTER_USE_BOTH));
-$diff5 !== ['virtualizor_servers'] ? $fail('--down 5 changed tables other than virtualizor_servers: ' . implode(', ', $diff5)) : null;
+array_diff($diff5, ['virtualizor_servers', 'virtualizor_vps']) || !in_array('virtualizor_servers', $diff5, true) ? $fail('--down 5 changed tables other than virtualizor_servers (and the version 7 columns of virtualizor_vps): ' . implode(', ', $diff5)) : null;
 [$rc, $out] = $migrate($db);
 $rc !== 0 ? $fail("up after --down 5 exited with {$rc}:\n{$out}") : null;
 $compare('down 5 + up vs first up', $s1, $snapshot());
@@ -538,4 +564,4 @@ if ($failures) {
     echo 'FAIL: ' . count($failures) . " check(s) failed\n";
     exit(1);
 }
-echo "PASS: v1 -> v6 -> re-run -> v5 -> v6 -> v4 -> v6 -> v3 -> v6 -> v2 -> v6 -> v1 -> v6 on MariaDB {$v1Version}" . ($scaleLive ? ' (live-size fixture)' : '') . "\n";
+echo "PASS: v1 -> v7 -> re-run -> v6 -> v7 -> v5 -> v7 -> v4 -> v7 -> v3 -> v7 -> v2 -> v7 -> v1 -> v7 on MariaDB {$v1Version}" . ($scaleLive ? ' (live-size fixture)' : '') . "\n";

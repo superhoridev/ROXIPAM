@@ -94,6 +94,7 @@ These apply to every Virtualizor and Proxmox VE server. See [Hypervisor security
 | `HYPERVISOR_ALLOWED_PORTS` | empty (any port) | Comma-separated ports a Proxmox server may use (Virtualizor is always 4085, so list it too when you set this). | web, worker | as above |
 | `HYPERVISOR_ALLOW_LOOPBACK` | `false` | `true` allows hypervisors on this server itself (`127.0.0.0/8`, `::1`, `localhost`), for an SSH tunnel or the test suites. | web, worker | as above |
 | `HYPERVISOR_MAX_RESPONSE_MB` | `16` (clamped 1 to 256) | Largest API answer accepted; a larger one fails that request. Raise it only for very large Proxmox clusters. | web, worker | as above |
+| `HYPERVISOR_STATS_CACHE` | `20` (clamped 5 to 300) | Seconds a guest's detail figures are reused before the hypervisor is asked again. Raising it lowers the load on the hypervisors when many people watch the same guests. | web | next request |
 | `HYPERVISOR_SYNC_BUDGET` | `600` (clamped 30 to 7200) | Seconds one server's sync may spend talking to it. Past it the remaining requests are not sent and the sync is incomplete. | web, worker | as above |
 
 ## Domain auto-provisioning

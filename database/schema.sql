@@ -314,6 +314,8 @@ CREATE TABLE IF NOT EXISTS virtualizor_servers (
     api_port          INT          NULL,
     token_name        VARCHAR(191) NULL,
     verify_tls        TINYINT(1)   NULL,
+    power_enabled     TINYINT(1)   NOT NULL DEFAULT 0,
+    console_enabled   TINYINT(1)   NOT NULL DEFAULT 0,
     UNIQUE KEY uniq_virtualizor_servers_tenant_id (tenant_id, id),
     CONSTRAINT fk_virtualizor_servers_tenant FOREIGN KEY (tenant_id)
         REFERENCES tenants(id),
@@ -359,6 +361,9 @@ CREATE TABLE IF NOT EXISTS virtualizor_vps (
     pool               VARCHAR(64)  NULL,
     ip_source          VARCHAR(16)  NULL,
     ip_override        TEXT         NULL,
+    notes              TEXT         NULL,
+    stats_cache        MEDIUMTEXT   NULL,
+    stats_at           DATETIME     NULL,
     UNIQUE KEY uniq_virt_vps (server_id, vpsid),
     KEY idx_virt_vps_state (state),
     KEY idx_virt_vps_t_server (tenant_id, server_id),

@@ -123,8 +123,9 @@
       const err = s.credential_problem || s.last_sync_error || sum.guard || '';
       const fix = !s.credential_problem && sum.problem && sum.problem.fix ? `<div class="virt-sub pve-fix">${esc(sum.problem.fix)}</div>` : '';
       const since = s.failing_since ? `<div class="virt-sub">failing since ${fmtRel(s.failing_since)}</div>` : '';
+      const ctl = `<div class="gd-ctl"><span class="${s.power_enabled ? 'on' : ''}" title="Power controls ${s.power_enabled ? 'on' : 'off'} (server settings)"><i class="fa-solid fa-power-off"></i> power ${s.power_enabled ? 'on' : 'off'}</span><span class="${s.console_enabled ? 'on' : ''}" title="Console ${s.console_enabled ? 'on' : 'off'} (server settings)"><i class="fa-solid fa-terminal"></i> console ${s.console_enabled ? 'on' : 'off'}</span></div>`;
       html += `<tr>
-        <td style="font-weight:600"><i class="fa-solid fa-server muted" style="margin-right:8px"></i>${esc(s.name)} ${tls}${nodes ? `<div class="pve-nodes">${nodes}</div>` : ''}</td>
+        <td style="font-weight:600"><i class="fa-solid fa-server muted" style="margin-right:8px"></i>${esc(s.name)} ${tls}${nodes ? `<div class="pve-nodes">${nodes}</div>` : ''}${ctl}</td>
         <td><div class="ip-cell">${esc(s.address)}</div><div class="virt-sub">${esc(s.token_id || '')}</div></td>
         <td class="mono">${s.guest_count == null ? '<span class="muted">-</span>' : s.guest_count}</td>
         <td><span class="badge badge-green">${s.linked_ips}</span></td>
@@ -135,7 +136,7 @@
           <button class="btn btn-sm btn-ghost btn-icon" title="Show this server's guests" onclick="pveFilter('all', ${s.id})"><i class="fa-solid fa-cubes-stacked"></i></button>
           ${canWrite ? `<button class="btn btn-sm btn-ghost btn-icon" title="Edit" onclick="pveEdit(${s.id})" ${manage.enabled ? '' : 'disabled'}><i class="fa-solid fa-pen"></i></button>
             <button class="btn btn-sm btn-danger btn-icon" title="Remove" onclick="pveRemove(${s.id})"><i class="fa-solid fa-trash"></i></button>` : ''}
-          <a href="${esc(s.panel_url)}" target="_blank" rel="noopener" class="btn btn-sm btn-ghost btn-icon" title="Open the Proxmox web UI"><i class="fa-solid fa-arrow-up-right-from-square"></i></a>
+          ${s.panel_url ? `<a href="${esc(s.panel_url)}" target="_blank" rel="noopener noreferrer" class="btn btn-sm btn-ghost" data-open-provider="server" title="Open this server's Proxmox web UI (you sign in there)"><i class="fa-solid fa-arrow-up-right-from-square"></i> Open in Proxmox</a>` : ''}
         </div></td>
       </tr>`;
     });
@@ -206,20 +207,14 @@
         html += `<tr class="virt-group"><td colspan="7"><i class="fa-solid fa-server" style="color:var(--magenta);margin-right:8px"></i>${esc(group)}<span class="muted">${n} guest${n === 1 ? '' : 's'}</span></td></tr>`;
       }
       const tags = (g.tags || []).length ? `<div class="pve-tags">${g.tags.map(t => `<span>${esc(t)}</span>`).join('')}</div>` : '';
-      const power = canExecute ? `
-          ${g.state !== 'running' ? `<button class="btn btn-sm btn-ghost btn-icon" title="Start" onclick="pvePower(${g.id}, 'start', this)"><i class="fa-solid fa-play"></i></button>` : ''}
-          ${g.state === 'running' ? `<button class="btn btn-sm btn-ghost btn-icon" title="Shut down (ACPI / init)" onclick="pvePower(${g.id}, 'shutdown', this)"><i class="fa-solid fa-power-off"></i></button>
-            <button class="btn btn-sm btn-ghost btn-icon" title="Reboot" onclick="pvePower(${g.id}, 'reboot', this)"><i class="fa-solid fa-rotate"></i></button>` : ''}
-          ${g.state !== 'stopped' ? `<button class="btn btn-sm btn-danger btn-icon" title="Stop (hard power off)" onclick="pvePower(${g.id}, 'stop', this)"><i class="fa-solid fa-stop"></i></button>` : ''}
-          <button class="btn btn-sm btn-ghost btn-icon" title="Console" onclick="pveConsole(${g.id}, this)"><i class="fa-solid fa-terminal"></i></button>` : '';
       html += `<tr>
-        <td class="mono"><a href="${esc(g.link)}" target="_blank" rel="noopener" title="Open in the Proxmox web UI">${esc(g.vpsid)}</a></td>
-        <td><div style="font-weight:600">${esc(g.vps_name || g.hostname || '-')}${typeBadge(g)}</div><div class="virt-sub">node ${esc(g.node || '?')}${g.pool ? ' <span style="margin-left:8px">pool ' + esc(g.pool) + '</span>' : ''}${g.os_name ? ' <span style="margin-left:8px">' + esc(g.os_name) + '</span>' : ''}</div>${tags}</td>
+        <td class="mono">${g.link ? `<a href="${esc(g.link)}" target="_blank" rel="noopener noreferrer" title="Open in the Proxmox web UI">${esc(g.vpsid)}</a>` : esc(g.vpsid)}</td>
+        <td><div style="font-weight:600"><a href="#" class="gd-open" onclick="pveDetail(${Number(g.id)});return false">${esc(g.vps_name || g.hostname || '-')}</a>${typeBadge(g)}${g.has_notes ? ' <i class="fa-regular fa-note-sticky muted" title="Has notes"></i>' : ''}</div><div class="virt-sub">node ${esc(g.node || '?')}${g.pool ? ' <span style="margin-left:8px">pool ' + esc(g.pool) + '</span>' : ''}${g.os_name ? ' <span style="margin-left:8px">' + esc(g.os_name) + '</span>' : ''}</div>${tags}</td>
         <td>${stateBadge(g)}</td>
         <td class="virt-res">${usage(g)}</td>
         <td>${addresses(g)}</td>
         <td class="mono muted nowrap" style="font-size:11px">${fmtRel(g.last_synced_at)}</td>
-        <td><div class="pve-actions">${power}${canWrite ? `<button class="btn btn-sm btn-ghost btn-icon" title="Set IPs by hand" onclick="pveIps(${g.id})"><i class="fa-solid fa-pen-to-square"></i></button>` : ''}</div></td>
+        <td><div class="pve-actions"><button class="btn btn-sm btn-ghost btn-icon" title="Stats, power, console, notes and tags" onclick="pveDetail(${Number(g.id)})"><i class="fa-solid fa-chart-line"></i></button>${g.link ? `<a class="btn btn-sm btn-ghost btn-icon" data-open-provider="guest" href="${esc(g.link)}" target="_blank" rel="noopener noreferrer" title="Open in Proxmox (you sign in there)" aria-label="Open in Proxmox"><i class="fa-solid fa-arrow-up-right-from-square"></i></a>` : ''}${canWrite ? `<button class="btn btn-sm btn-ghost btn-icon" title="Set IPs by hand" onclick="pveIps(${g.id})"><i class="fa-solid fa-pen-to-square"></i></button>` : ''}</div></td>
       </tr>`;
     });
     box.innerHTML = html + '</tbody></table></div>';
@@ -266,29 +261,7 @@
     try { await API.post('/api/proxmox/orphans/' + ipId, { action }); toast('Done', 'ok'); refresh(); } catch (e) { toast(e.message, 'err'); }
   };
 
-  window.pvePower = async function (id, action, btn) {
-    const g = data.guests.find(x => x.id === id);
-    const name = g ? (g.vps_name || g.vpsid) : id;
-    if (action !== 'start') {
-      const what = { stop: 'Stop powers it off immediately, like pulling the plug.', shutdown: 'Asks the guest OS to shut down cleanly.', reboot: 'Asks the guest OS to reboot.' }[action];
-      if (!await confirmAction(`${action[0].toUpperCase() + action.slice(1)} ${name}?`, what, action[0].toUpperCase() + action.slice(1), action === 'stop')) return;
-    }
-    const old = btn.innerHTML;
-    btn.disabled = true; btn.innerHTML = '<span class="spinner"></span>';
-    try { const r = await API.post(`/api/proxmox/guests/${id}/power`, { action }); toast(r.message, 'ok'); setTimeout(loadGuests, 1500); } catch (e) { toast(e.message, 'err'); }
-    btn.disabled = false; btn.innerHTML = old;
-  };
-
-  window.pveConsole = async function (id, btn) {
-    const tab = window.open('', '_blank');
-    btn.disabled = true;
-    try {
-      const r = await API.post(`/api/proxmox/guests/${id}/console`, {});
-      if (tab) { tab.opener = null; tab.location = r.url; } else window.open(r.url, '_blank', 'noopener');
-      if (!r.console) toast('Opening the guest page in Proxmox' + (r.reason ? ': ' + r.reason : ''), 'warn');
-    } catch (e) { if (tab) tab.close(); toast(e.message, 'err'); }
-    btn.disabled = false;
-  };
+  window.pveDetail = function (id) { GuestPanel.open('proxmox', id, { onChange: loadGuests }); };
 
   window.pveIps = function (id) {
     const g = data.guests.find(x => x.id === id);
@@ -314,11 +287,23 @@
     btn.disabled = true; btn.innerHTML = '<span class="spinner"></span>';
     try {
       const r = await API.post('/api/proxmox/test/' + id, {});
-      if (r.ok) toast(`Proxmox VE ${r.version}: ${r.guests} guest(s)${r.nodes != null ? ' on ' + r.nodes + ' node(s)' : ''}${r.warning ? ' (' + r.warning + ')' : ''}`, r.warning ? 'warn' : 'ok');
-      else toast('Test failed: ' + r.error, 'err');
+      if (r.ok) {
+        toast(`Proxmox VE ${r.version}: ${r.guests} guest(s)${r.nodes != null ? ' on ' + r.nodes + ' node(s)' : ''}${r.warning ? ' (' + r.warning + ')' : ''}`, r.warning || (r.missing || []).length ? 'warn' : 'ok');
+        if ((r.permissions || []).length) showPermissions(r);
+      } else toast('Test failed: ' + r.error, 'err');
     } catch (e) { toast(e.message, 'err'); }
     btn.disabled = false; btn.innerHTML = old;
   };
+
+  function permissionTable(r) {
+    if (!(r.permissions || []).length) return r.permissions_error ? `<div style="color:var(--amber)">Could not read the token's permissions: ${esc(r.permissions_error)}</div>` : '';
+    return `<table class="gd-perm"><thead><tr><th>Feature</th><th>Privilege</th><th>Path</th><th></th></tr></thead><tbody>${r.permissions.map(p => `<tr><td>${esc(p.feature)}</td><td class="mono">${esc(p.privilege)}</td><td class="mono">${esc(p.path)}</td><td>${p.ok ? '<span style="color:var(--green)"><i class="fa-solid fa-check"></i> held</span>' : '<span style="color:var(--amber)"><i class="fa-solid fa-xmark"></i> missing</span>'}</td></tr>`).join('')}</tbody></table>`
+      + ((r.missing || []).length ? `<ul class="gd-unavail">${r.missing.map(m => `<li><i class="fa-solid fa-triangle-exclamation"></i> ${esc(m)}</li>`).join('')}</ul>` : '');
+  }
+  function showPermissions(r) {
+    Modal.open('What this API token may do', `<p class="muted" style="margin-top:0">Read from Proxmox (/access/permissions). Grants made per guest through a pool are not shown. Help, Proxmox VE, Required privileges lists the role to create.</p>${permissionTable(r)}`,
+      '<button class="btn btn-ghost" onclick="Modal.close()">Close</button>', { large: true });
+  }
 
   function serverForm(s) {
     const edit = !!s;
@@ -334,6 +319,11 @@
       </div>
       <label class="switch" style="margin:4px 0 8px"><input type="checkbox" id="pf-verify" ${s.verify_tls ? 'checked' : ''}><span class="track"></span>Verify the TLS certificate</label>
       <small class="mono muted" style="display:block;font-size:11px">Proxmox ships a self-signed certificate: leave this off unless the API has a certificate this server trusts. ${edit ? 'Leave the secret blank to keep it; changing the host or token ID needs it again. ' : ''}The secret is stored encrypted with DEPLOY_SECRET_KEY and never shown again.</small>
+      ${s && s.id ? `<div class="gd-switches"><div class="gd-switches-k">Guest controls on this server</div>
+        <label class="switch"><input type="checkbox" id="pf-power" ${s.power_enabled ? 'checked' : ''}><span class="track"></span>Power controls (start, shut down, reboot, stop)</label>
+        <label class="switch"><input type="checkbox" id="pf-console" ${s.console_enabled ? 'checked' : ''}><span class="track"></span>Console access</label>
+        <small class="mono muted">Stats, notes and tags are always available. Nothing in ROXIPAM can delete a guest or touch its disks, snapshots, backups or storage.</small></div>`
+        : '<small class="mono muted" style="display:block;font-size:11px;margin-top:8px">Power controls and console access start off. Turn them on in this server\'s settings after adding it.</small>'}
       <div id="pf-result" class="mono" style="font-size:12px;margin-top:12px;white-space:normal"></div>`;
   }
   function formBody() {
@@ -343,6 +333,7 @@
       token_id: document.getElementById('pf-token').value.trim(),
       secret: document.getElementById('pf-secret').value.trim(),
       verify_tls: document.getElementById('pf-verify').checked,
+      ...(document.getElementById('pf-power') ? { power_enabled: document.getElementById('pf-power').checked, console_enabled: document.getElementById('pf-console').checked } : {}),
     };
   }
   const testBtn = canExecute ? '<button class="btn btn-ghost" id="pf-test"><i class="fa-solid fa-plug-circle-check"></i> Test</button>' : '';
@@ -354,7 +345,7 @@
       out.innerHTML = '<span class="spinner"></span> Testing';
       try {
         const r = await API.post('/api/proxmox/servers/test', { ...formBody(), id: id || 0 });
-        out.innerHTML = r.ok ? `<span style="color:var(--green)"><i class="fa-solid fa-circle-check"></i> Proxmox VE ${esc(r.version)}: ${r.guests} guest(s)${r.nodes != null ? ' on ' + r.nodes + ' node(s)' : ''}</span>${r.warning ? `<div style="color:var(--amber)">${esc(r.warning)}</div>` : ''}`
+        out.innerHTML = r.ok ? `<span style="color:var(--green)"><i class="fa-solid fa-circle-check"></i> Proxmox VE ${esc(r.version)}: ${Number(r.guests)} guest(s)${r.nodes != null ? ' on ' + Number(r.nodes) + ' node(s)' : ''}</span>${r.warning ? `<div style="color:var(--amber)">${esc(r.warning)}</div>` : ''}${permissionTable(r)}`
           : `<span style="color:var(--red)"><i class="fa-solid fa-circle-xmark"></i> ${esc(r.error)}</span>`;
       } catch (e) { out.innerHTML = `<span style="color:var(--red)">${esc(e.message)}</span>`; }
     };
