@@ -495,6 +495,33 @@ $ok(str_ends_with((string) ($s['ripe_atlas_api_key'] ?? ''), '9876'), 'GET /api/
 $ok(!array_filter(array_keys($s), static fn ($k) => str_starts_with((string) $k, 'branding_')), 'GET /api/settings returns no branding keys');
 $r = $http('PUT', '/api/settings', ['ripe_atlas_api_key' => $s['ripe_atlas_api_key'] ?? '', 'alert_subnet_threshold' => '81'], $identities['admin/session']);
 $ok($r['status'] === 200 && $q("SELECT value FROM tenant_settings WHERE tenant_id = ? AND `key` = 'ripe_atlas_api_key'", [$tidA])->fetchColumn() === 'ripe-' . strtolower(MARK_A) . '-secret-9876', 'saving the masked RIPE key back keeps the real key');
+$pingInterval = static fn (int $t) => $q("SELECT value FROM tenant_settings WHERE tenant_id = ? AND `key` = 'ping_monitor_interval'", [$t])->fetchColumn();
+$r = $http('PUT', '/api/settings', ['ping_monitor_interval' => 45], $identities['admin/session']);
+$ok($r['status'] === 200 && (json_decode($r['body'], true)['ping_monitor_interval'] ?? null) === '45' && $pingInterval($tidA) === '45' && $pingInterval($tidB) === false,
+    "A's admin sets A's ping interval to 45 s; B has no interval row ({$r['status']})");
+$ok((int) $q("SELECT COUNT(*) FROM audit_log WHERE tenant_id = ? AND action = 'settings.update' AND details LIKE ?", [$tidA, '%ping_monitor_interval%45%'])->fetchColumn() === 1, 'the change is audited in A');
+$r = $http('PUT', '/api/settings', ['ping_monitor_interval' => '120'], $bAdmin);
+$ok($r['status'] === 200 && $pingInterval($tidB) === '120' && $pingInterval($tidA) === '45', "B's admin sets B's to 120 s; A's stays 45 ({$r['status']})");
+foreach (['operator', 'viewer', 'client'] as $role) {
+    foreach (['session', 'key'] as $via) {
+        $r = $http('PUT', '/api/settings', ['ping_monitor_interval' => 10], $identities["{$role}/{$via}"]);
+        $ok($r['status'] === 403, "A's {$role} ({$via}) cannot set the ping interval ({$r['status']})");
+    }
+}
+$r = $http('PUT', '/api/settings', ['ping_monitor_interval' => 11], $identities['admin/session'] + ['headers' => ['X-Tenant: tenant-b']]);
+$ok($r['status'] < 500 && $pingInterval($tidB) === '120', "A's admin naming tenant B with X-Tenant does not reach B ({$r['status']})");
+$r = $http('PUT', '/api/settings', ['ping_monitor_interval' => 12], ['key' => $A['keys']['admin'], 'host' => $bHost]);
+$ok($r['status'] < 500 && $pingInterval($tidB) === '120', "A's admin key at B's host does not reach B ({$r['status']})");
+$http('PUT', '/api/settings', ['ping_monitor_interval' => 45], $identities['admin/session']);
+foreach ([0, -1, 9, 3601, 1000000000, '1e9', '30.5', 30.5, '', ' ', 'abc', "30' OR '1'='1", '0x1e', true, false, null, [], [30], ['seconds' => 30]] as $bad) {
+    $r = $http('PUT', '/api/settings', ['ping_monitor_interval' => $bad], $identities['admin/session']);
+    $ok($r['status'] === 400 && $pingInterval($tidA) === '45', 'a hostile ping interval is 400 and changes nothing: ' . json_encode($bad) . " ({$r['status']})");
+}
+foreach ([10, '3600', ' 60 '] as $edge) {
+    $r = $http('PUT', '/api/settings', ['ping_monitor_interval' => $edge], $bAdmin);
+    $ok($r['status'] === 200 && $pingInterval($tidB) === (string) (int) trim((string) $edge), 'a bound is accepted and stored as whole seconds: ' . json_encode($edge));
+}
+$http('PUT', '/api/settings', ['ping_monitor_interval' => '120'], $bAdmin);
 $r = $http('POST', '/api/acl/save', ['role' => 'client', 'permissions' => ['exposure' => ['read' => true]]], $identities['admin/session']);
 $ok($r['status'] === 400, "the ACL refuses to grant the client role exposure (got {$r['status']})");
 $r = $http('POST', '/api/groups', ['name' => 'only-group-b'], $identities['admin/session']);
@@ -656,7 +683,7 @@ $cases = [
     'GET /api/dashboard' => [['GET', '/api/dashboard', null, 'any']],
 
     'GET /api/settings' => [['GET', '/api/settings', null, 'any']],
-    'PUT /api/settings' => [['PUT', '/api/settings', ['alert_subnet_threshold' => '82'], 'any']],
+    'PUT /api/settings' => [['PUT', '/api/settings', ['alert_subnet_threshold' => '82'], 'any'], ['PUT', '/api/settings', ['ping_monitor_interval' => 15], 'any']],
     'GET /api/settings/ignored-ranges' => [['GET', '/api/settings/ignored-ranges', null, 'any']],
     'PUT /api/settings/ignored-ranges' => [['PUT', '/api/settings/ignored-ranges', ['classes' => ['private_ipv4' => false], 'custom' => '203.0.113.0/24'], 'any']],
     'DELETE /api/settings/ignored-ranges' => [['DELETE', '/api/settings/ignored-ranges', null, 'any']],
@@ -1566,16 +1593,16 @@ $ok((int) $q("SELECT COUNT(*) FROM audit_log WHERE tenant_id IS NULL AND action 
 // System settings, apart from tenant settings.
 $r = $http('GET', '/api/system/settings', null, $rootA);
 $sys = json_decode($r['body'], true)['settings'] ?? [];
-$ok($r['status'] === 200 && array_keys($sys) === ['max_concurrent_scans', 'scan_timeout', 'ping_monitor_interval'], 'GET /api/system/settings returns exactly the three system keys: ' . implode(',', array_keys($sys)));
-$r = $http('PUT', '/api/system/settings', ['max_concurrent_scans' => 5, 'scan_timeout' => '45', 'ping_monitor_interval' => 90], $rootA);
-$ok($r['status'] === 200 && $q("SELECT GROUP_CONCAT(CONCAT(`key`, '=', value) ORDER BY `key`) FROM settings WHERE `key` IN ('max_concurrent_scans', 'scan_timeout', 'ping_monitor_interval')")->fetchColumn() === 'max_concurrent_scans=5,ping_monitor_interval=90,scan_timeout=45', "the super-admin saves them ({$r['status']})");
-foreach ([['max_concurrent_scans' => 0], ['scan_timeout' => 'x'], ['theme' => 'dark'], ['ping_monitor_interval' => 5]] as $bad) {
+$ok($r['status'] === 200 && array_keys($sys) === ['max_concurrent_scans', 'scan_timeout'], 'GET /api/system/settings returns exactly the two system keys (the ping interval is per tenant): ' . implode(',', array_keys($sys)));
+$r = $http('PUT', '/api/system/settings', ['max_concurrent_scans' => 5, 'scan_timeout' => '45'], $rootA);
+$ok($r['status'] === 200 && $q("SELECT GROUP_CONCAT(CONCAT(`key`, '=', value) ORDER BY `key`) FROM settings WHERE `key` IN ('max_concurrent_scans', 'scan_timeout')")->fetchColumn() === 'max_concurrent_scans=5,scan_timeout=45', "the super-admin saves them ({$r['status']})");
+foreach ([['max_concurrent_scans' => 0], ['scan_timeout' => 'x'], ['theme' => 'dark'], ['ping_monitor_interval' => 90]] as $bad) {
     $ok($http('PUT', '/api/system/settings', $bad, $rootA)['status'] === 400, 'an invalid system setting is 400: ' . json_encode($bad));
 }
 $ok((string) $q("SELECT value FROM settings WHERE `key` = 'max_concurrent_scans'")->fetchColumn() === '5', 'a refused save changes nothing');
 foreach (['root' => $rootA, 'tenant admin' => $identities['admin/session']] as $label => $who) {
     $s = json_decode($http('GET', '/api/settings', null, $who)['body'], true) ?: [];
-    $ok(!array_intersect(array_keys($s), ['max_concurrent_scans', 'scan_timeout', 'ping_monitor_interval']), "the tenant Settings API ({$label}) carries no system key");
+    $ok(!array_intersect(array_keys($s), ['max_concurrent_scans', 'scan_timeout']), "the tenant Settings API ({$label}) carries no system key");
 }
 $http('PUT', '/api/settings', ['max_concurrent_scans' => '9', 'scan_timeout' => '9'], $rootA);
 $ok((string) $q("SELECT value FROM settings WHERE `key` = 'max_concurrent_scans'")->fetchColumn() === '5' && (int) $q("SELECT COUNT(*) FROM tenant_settings WHERE `key` IN ('max_concurrent_scans', 'scan_timeout')")->fetchColumn() === 0, 'PUT /api/settings no longer writes system keys anywhere');

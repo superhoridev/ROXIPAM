@@ -4,7 +4,6 @@
   const META = {
     max_concurrent_scans: ['Concurrent scans', 'How many scan jobs the worker runs at once, across all tenants. The worker reads it on every loop.', 'jobs'],
     scan_timeout: ['Scan timeout', 'How long one scan may run. Stored for the scanner; the daemons do not read it yet.', 'min'],
-    ping_monitor_interval: ['Ping interval', 'Seconds between ping rounds. Stored for the ping monitor; it still runs every 30 s and does not read it yet.', 's'],
   };
   let d = null;
 

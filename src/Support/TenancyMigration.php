@@ -363,6 +363,9 @@ final class TenancyMigration
     private static function moveSettingsUp(int $default, callable $say): void
     {
         $system = SystemSettings::keys();
+        if (Migrator::storedVersion() >= 2) {
+            $system = [...$system, ...SystemSettings::RETIRED];
+        }
         $marks = implode(', ', array_fill(0, count($system), '?'));
         $moving = (int) Database::scalar("SELECT COUNT(*) FROM settings WHERE `key` NOT IN ({$marks})", $system);
         if ($moving === 0) {

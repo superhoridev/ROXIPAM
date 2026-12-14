@@ -17,6 +17,7 @@ ROXIPAM has no unit-test framework. Its tests are end-to-end checks: each one bu
 | `scripts/check-tenancy-migration.sh --scale=live` | The same at production size, with timings | same | about 27 s |
 | `scripts/check-tenant-split.sh` | The tenant split example works end to end, forwards and backwards | same | about 26 s |
 | `scripts/check-tenant-isolation.sh` | No route, role, daemon or API key can read or change another tenant's data | same | about 60 s |
+| `scripts/check-ping-monitor.sh` | The per-tenant ping interval: due-time scheduling against a fake clock, tenants independent, changes without a restart, the setting's validation and audit, alerts unchanged, and the real daemon on its interval | same | about 35 s |
 | `scripts/check-guest-alerts.sh` | Alerts follow guest power state: stopped guests raise no outage, flapping folds into one group, per-tenant setting and isolation hold | same | about 15 s |
 | `scripts/check-hypervisor-security.sh` | Hostile hypervisors cannot steer requests, leak credentials, inject markup, exhaust the worker or act past roles and rate limits; no credential-shaped strings in the tree | same, plus Playwright from `scripts/docs` | about 30 s |
 | `scripts/check-console-relay.sh` | The Proxmox console relay: every refusal, the console itself, a fresh ticket per connection, hostile viewers and a hostile Proxmox, re-checks that end open consoles, no credential anywhere; nginx with the shipped block; the console page rendered in Chromium | same, plus nginx and Playwright from `scripts/docs` | about 25 s |
@@ -283,6 +284,23 @@ Runs `tests/guest-alerts.php` against a throwaway MariaDB, `tests/fake-proxmox.p
 **What it proves.** The Virtualizor and Proxmox states map to running, stopped and unknown; a sync never changes a linked address's status; a stopped guest's unreachable address raises nothing over a scan and 20 failed pings and counts no flap; a running guest's outage is raised by both producers and names the guest; a stopped guest's answering address raises one anomaly per transition; a guest started between the probe and the notification is alerted on with the state read at notification time; a revoked token, a token without `VM.Audit` and a state older than the freshness window read unknown and suppress nothing; a guest removed mid-flight is orphaned, alerted on and resolved as before; tenant B's *Notify and mark* and tenant A's *Suppress* never affect each other, a link carrying another tenant's server id resolves to nothing of that tenant, and no guest or server name crosses tenants in alerts; 200 up/down cycles inside the burst window are one group of 200 cycles stored as 3 items, which keeps counting without coming back unread and is still found by the flapping filter once dismissed; an address without a guest alerts exactly as before; the IP and notification APIs carry allocation, power and guest, and a bad `guest_stopped_alerts` is a 400; `--down 7` removes schema version 8 and an upgrade restores it.
 
 **Time.** About 15 seconds. **Success** ends with `N checks, 0 failed.`
+
+## Ping monitor schedule
+
+```bash
+scripts/check-ping-monitor.sh
+scripts/check-ping-monitor.sh --no-live     # skip the 25 s wall-clock daemon run, about 8 s
+```
+
+Runs `tests/ping-monitor.php` against a throwaway MariaDB with two tenants, guard enforcing.
+
+**What it proves.** Against a fake clock and a fake probe, through the real queries and `PingRecorder`: every target is pinged on first sight; a target is skipped until its tenant's `ping_monitor_interval` has passed since it was last pinged, then pinged; a late round or a slow probe moves the next due time to when the ping started; tenant A at 10 s and tenant B at 30 s each keep their own schedule; a setting changed between rounds (3600 s to 10 s, 10 s to 60 s, back to the default) applies on the next round; 70 newly due targets of A are probed in batches and B's due target still goes into the next round's first batch; a tenant switched off drops out and comes back; history older than 7 days is pruned every 5 minutes whatever the tenants' schedules; the daemon never sleeps past the next due target or longer than 5 s. Through the real app (`php -S`): the setting's round trip, 13 hostile values refused with 400 and nothing saved, a bad interval refusing the whole save, one audit entry in the right tenant, `GET /api/ping/targets` reporting the interval, and saving the interval alone pinging and raising nothing; down, repeat and up through the scheduler raise exactly one `ping_failed` and one `ping_recovered`. Then the real `bin/ping-monitor.php` with `tests/stubs/ping` for about 25 seconds: A at 10 s gets pings about 10 s apart, B at 3600 s switched to 10 s four seconds in follows at about 10 s without a restart, a disabled target is never pinged, and SIGTERM stops it within 2 s.
+
+`scripts/check-tenant-isolation.sh` covers the setting across tenants and roles (only each tenant's admin can set it, and only for that tenant), and `scripts/check-guest-alerts.sh` drives the stopped-guest hold and the flap fold through the scheduler.
+
+**What it cannot prove.** Real ICMP and timing on a loaded box: the live run uses the stub `ping`, and a real `ping -W 2` to a silent address takes up to 2 seconds per batch of 32.
+
+**Time.** About 35 seconds (8 with `--no-live`). **Success** ends with `N checks, 0 failed`.
 
 ## Virtualizor behaviour snapshot
 

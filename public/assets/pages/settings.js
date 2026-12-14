@@ -5,9 +5,29 @@
   const bool = (v) => v === 'true' || v === true;
   function sel(id, val, opts) { return `<select class="select" id="${id}">${opts.map(o => `<option value="${o[0]}" ${val === o[0] ? 'selected' : ''}>${o[1]}</option>`).join('')}</select>`; }
 
+  const PING = { def: 30, min: 10, max: 3600 };
+  let pingShown = { value: PING.def, unit: 's' };
+  const plural = (n, word) => `${n} ${word}${n === 1 ? '' : 's'}`;
+  const spell = (sec) => sec % 60 === 0 ? plural(sec / 60, 'minute') : plural(sec, 'second');
+  function pingSeconds() {
+    const v = Number(document.getElementById('s_ping_interval').value);
+    const mult = document.getElementById('s_ping_interval_unit').value === 'm' ? 60 : 1;
+    return Number.isFinite(v) && v > 0 ? Math.round(v * mult) : NaN;
+  }
+  function pingHint() {
+    const sec = pingSeconds();
+    const ok = sec >= PING.min && sec <= PING.max;
+    const hint = document.getElementById('s_ping_interval_hint');
+    hint.textContent = (ok ? `Every monitored address in this tenant is pinged once every ${spell(sec)}.` : 'Choose 10 seconds to 60 minutes.')
+      + ` Default ${spell(PING.def)}. A change applies within a few seconds, without restarting the monitor.`;
+    hint.style.color = ok ? '' : 'var(--red)';
+  }
+
   async function load() {
     try {
       [S, N] = await Promise.all([API.get('/api/settings'), API.get('/api/notifications/settings')]);
+      const pingSec = Number(S.ping_monitor_interval) || PING.def;
+      pingShown = pingSec >= 60 && pingSec % 60 === 0 ? { value: pingSec / 60, unit: 'm' } : { value: pingSec, unit: 's' };
       document.getElementById('settings-body').innerHTML = `
         <div class="grid-2">
           <div class="panel"><div class="panel-head"><div class="panel-title"><i class="fa-solid fa-terminal"></i> Scanning</div></div><div class="panel-body">
@@ -23,6 +43,12 @@
           </div></div>
           <div class="panel"><div class="panel-head"><div class="panel-title"><i class="fa-solid fa-heart-pulse"></i> Ping Monitor</div></div><div class="panel-body">
             <div class="field"><label class="check-opt"><input type="checkbox" id="s_ping_monitor_enabled" ${bool(S.ping_monitor_enabled) ? 'checked' : ''}> Enable ping monitoring</label><small>Requires the ping-monitor worker to be running.</small></div>
+            <div class="field"><label for="s_ping_interval">Ping interval</label>
+              <div style="display:flex;gap:8px;align-items:center;max-width:320px">
+                <input class="input" type="number" id="s_ping_interval" inputmode="numeric" min="1" step="1" aria-describedby="s_ping_interval_hint" value="${esc(String(pingShown.value))}" style="flex:0 0 110px;width:110px">
+                ${sel('s_ping_interval_unit', pingShown.unit, [['s', 'seconds'], ['m', 'minutes']])}
+              </div>
+              <small id="s_ping_interval_hint"></small></div>
           </div></div>
           <div class="panel"><div class="panel-head"><div class="panel-title"><i class="fa-solid fa-globe"></i> RIPE Atlas</div></div><div class="panel-body">
             <div class="field"><label class="check-opt"><input type="checkbox" id="s_ripe_atlas_enabled" ${bool(S.ripe_atlas_enabled) ? 'checked' : ''}> Enable external verification</label></div>
@@ -75,6 +101,9 @@
       loadIgnored();
       if (['#ignored-ranges', '#notifications', '#guest-alerts'].includes(location.hash)) document.getElementById(location.hash.slice(1)).scrollIntoView();
       document.getElementById('cp-add').onclick = addPort;
+      document.getElementById('s_ping_interval').oninput = pingHint;
+      document.getElementById('s_ping_interval_unit').onchange = pingHint;
+      pingHint();
       document.getElementById('ir-save').onclick = saveIgnored;
       document.getElementById('ir-reset').onclick = resetIgnored;
     } catch (e) { toast(e.message, 'err'); }
@@ -160,6 +189,7 @@
       auto_scan_time: g('s_auto_scan_time').value,
       alert_subnet_threshold: g('s_alert_subnet_threshold').value,
       ping_monitor_enabled: g('s_ping_monitor_enabled').checked,
+      ping_monitor_interval: pingSeconds(),
       ripe_atlas_enabled: g('s_ripe_atlas_enabled').checked,
       ripe_atlas_api_key: g('s_ripe_atlas_api_key').value,
       ripe_atlas_probe_count: g('s_ripe_atlas_probe_count').value,
@@ -168,6 +198,7 @@
       guest_stopped_alerts: g('s_guest_stopped_alerts').value,
       notify_dedupe_minutes: Object.fromEntries([...document.querySelectorAll('[data-dedupe]')].map(i => [i.dataset.dedupe, Number(i.value) || 0])),
     };
+    if (!(body.ping_monitor_interval >= PING.min && body.ping_monitor_interval <= PING.max)) { toast('Ping interval: choose 10 seconds to 60 minutes', 'err'); g('s_ping_interval').focus(); return; }
     try { await API.put('/api/settings', body); toast('Settings saved', 'ok'); } catch (e) { toast(e.message, 'err'); }
   };
   load();

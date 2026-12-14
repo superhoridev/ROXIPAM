@@ -10,7 +10,6 @@ final class SystemSettings
     public const DEFAULTS = [
         'max_concurrent_scans' => '3',
         'scan_timeout' => '30',
-        'ping_monitor_interval' => '60',
     ];
 
     /**
@@ -26,6 +25,13 @@ final class SystemSettings
         'virtualizor_page_size' => '50',
         'virtualizor_max_pages' => '100',
     ];
+
+    /**
+     * Former system keys that nothing reads any more. An old row stays in `settings`, inert: an
+     * install that already has tenants never moves it into a tenant (where a tenant key of the same
+     * name now lives). Only a schema version 1 upgrade still moves it, with every other setting.
+     */
+    public const RETIRED = ['ping_monitor_interval'];
 
     public static function isSystem(string $key): bool
     {

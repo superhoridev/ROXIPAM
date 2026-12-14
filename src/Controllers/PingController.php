@@ -2,6 +2,7 @@
 
 namespace App\Controllers;
 
+use App\Scanner\PingMonitor;
 use App\Support\Acl;
 use App\Support\Database;
 use App\Support\Http;
@@ -21,12 +22,14 @@ final class PingController
              WHERE pt.tenant_id = @tenant
              ORDER BY INET_ATON(ia.ip)'
         );
-        $result = array_map(function ($t) {
+        $interval = PingMonitor::current();
+        $result = array_map(function ($t) use ($interval) {
             $last = Database::get('SELECT latency, reachable, checked_at FROM ping_history WHERE tenant_id = @tenant AND ip_id = ? ORDER BY checked_at DESC LIMIT 1', [$t['ip_id']]);
             $uptime = Database::get(
                 "SELECT COUNT(*) AS total, SUM(reachable) AS up FROM ping_history WHERE tenant_id = @tenant AND ip_id = ? AND checked_at > DATE_SUB(UTC_TIMESTAMP(), INTERVAL 1 DAY)",
                 [$t['ip_id']]
             );
+            $t['interval_ms'] = $interval * 1000;
             $t['last_check'] = $last ?: null;
             $t['uptime_24h'] = ((int) $uptime['total']) > 0 ? (int) round(((int) $uptime['up'] / (int) $uptime['total']) * 100) : null;
             return $t;

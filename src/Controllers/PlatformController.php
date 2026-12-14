@@ -20,7 +20,6 @@ final class PlatformController
     private const SYSTEM_LIMITS = [
         'max_concurrent_scans' => [1, 50],
         'scan_timeout' => [1, 1440],
-        'ping_monitor_interval' => [10, 3600],
     ];
 
     /** GET /api/platform/domains: every mapped domain with its tenant. */

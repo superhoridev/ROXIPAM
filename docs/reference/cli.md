@@ -51,7 +51,7 @@ On start it brings the database schema up to date (waiting up to 300 s if anothe
 
 ## bin/ping-monitor.php
 
-Pings every enabled ping target of every active tenant whose `ping_monitor_enabled` setting is on, once every 30 seconds (fixed; the `ping_monitor_interval` system setting is not read, see [Settings](settings.md#system-settings-super-admin)). It records each result, raises "unreachable" / "back online" notifications on state changes, and deletes ping history older than 7 days.
+Pings every enabled ping target of every active tenant whose `ping_monitor_enabled` setting is on, each one every `ping_monitor_interval` seconds of its tenant (default 30; Settings > Ping Monitor > Ping interval, see [Settings](settings.md#ping-monitor)). It wakes at least every 5 seconds, reads the targets and every tenant's interval again each time (a change applies without a restart), pings the targets that are due in parallel batches with the tenants taking turns, records each result, raises "unreachable" / "back online" notifications on state changes, and every 5 minutes deletes ping history older than 7 days. `--once` pings every target once, prunes, and exits.
 
 ```bash
 php bin/ping-monitor.php          # run forever (ipam-ping-monitor service)

@@ -40,6 +40,7 @@ use App\Hypervisor\GuestState;
 use App\Hypervisor\Orphans;
 use App\Proxmox\Servers as ProxmoxServers;
 use App\Proxmox\Sync as ProxmoxSync;
+use App\Scanner\PingMonitor;
 use App\Scanner\PingRecorder;
 use App\Scanner\Scanner;
 use App\Support\Database;
@@ -463,6 +464,38 @@ $ok($count($tA) - $t0 === 3, 'stored as 3 items');
 Tenant::run($tA, static fn () => Notifications::create('ping_failed', '203.0.113.9 unreachable', 'x', 'danger', '', 'ping:203.0.113.9', '203.0.113.9', 'down', gmdate('Y-m-d H:i:s', time() + 25 * 3600)));
 [$gs3] = Tenant::run($tA, static fn () => Notifications::groups(['search' => '203.0.113.9'], 50, 0));
 $ok(count($gs3) === 2, 'an event after the burst window starts a new group (the window is the only timer)');
+
+// ---------------------------------------------------------------------------------------------
+$step('Through the ping monitor\'s scheduler (fake clock): the hold and the flap fold are unchanged');
+Tenant::run($tB, static fn () => Settings::set('ping_monitor_enabled', 'true'));
+Tenant::run($tB, static fn () => Settings::set(PingMonitor::SETTING, '10'));
+$clockNow = 0.0;
+$answers = ['192.0.2.20' => false, '198.51.100.7' => true];
+$mon = new PingMonitor(
+    static function (array $ips) use (&$answers): array {
+        return array_map(static fn (string $ip) => ($answers[$ip] ?? false) ? [true, 3] : [false, null], $ips);
+    },
+    static function () use (&$clockNow): float {
+        return $clockNow;
+    }
+);
+$flapBefore = Tenant::run($tB, static fn () => Notifications::group((int) $grp['id']));
+$itemsBefore = $count($tB);
+$expectedBefore = $count($tB, "type IN ('guest_stopped', 'ip_offline', 'ping_failed') AND subject = '192.0.2.20'");
+$ticks = 0;
+for ($clockNow = 0.0; $clockNow < 100.0; $clockNow += 5.0) {
+    if ($mon->tick()['pinged'] !== []) {
+        $ticks++;
+        $answers['198.51.100.7'] = !$answers['198.51.100.7'];
+    }
+}
+$flapAfter = Tenant::run($tB, static fn () => Notifications::group((int) $grp['id']));
+$ok($ticks === 10, "a 10 s interval over 100 s of fake time is 10 rounds ({$ticks})");
+$ok($count($tB, "type IN ('guest_stopped', 'ip_offline', 'ping_failed') AND subject = '192.0.2.20'") === $expectedBefore, 'the stopped guest\'s address stays held: 10 failed scheduled pings raise nothing');
+$ok($flapAfter['count'] === $flapBefore['count'] + 10 && $flapAfter['cycles'] === $flapBefore['cycles'] + 5, sprintf('10 scheduled up/down probes fold into the flapping group: count %d→%d, cycles %d→%d', $flapBefore['count'], $flapAfter['count'], $flapBefore['cycles'], $flapAfter['cycles']));
+$ok($count($tB) === $itemsBefore, 'with no new notification item');
+$ok($flapAfter['dismissed'] === true && $flapAfter['unread'] === 0, 'and the dismissed group stays dismissed and read');
+Tenant::run($tB, static fn () => Settings::set('ping_monitor_enabled', 'false'));
 
 // ---------------------------------------------------------------------------------------------
 $step('No guest: today\'s behaviour');
