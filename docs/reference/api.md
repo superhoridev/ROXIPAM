@@ -363,10 +363,10 @@ See [Virtualizor](../guides/virtualizor.md).
 | Method | Path | Permission | Description | Notable params |
 |---|---|---|---|---|
 | GET | `/api/virtualizor/status` | logged in | Time of the last sync. | |
-| GET | `/api/virtualizor/servers` | virtualizor:read | Configured servers (`.env` and UI) with counts. | |
-| POST | `/api/virtualizor/servers` | virtualizor:write (needs `DEPLOY_SECRET_KEY`) | Add a server in the UI. | `name`, `host`, `key`, `pass` |
-| PUT | `/api/virtualizor/servers/{id}` | virtualizor:write (needs `DEPLOY_SECRET_KEY`) | Edit a UI server. | same |
-| DELETE | `/api/virtualizor/servers/{id}` | virtualizor:write | Delete a UI server. | |
+| GET | `/api/virtualizor/servers` | virtualizor:read | Configured servers with counts, `has_credentials` and any `credential_problem`. | |
+| POST | `/api/virtualizor/servers` | virtualizor:write (needs `DEPLOY_SECRET_KEY`) | Add a server. | `name`, `host`, `key`, `pass` |
+| PUT | `/api/virtualizor/servers/{id}` | virtualizor:write (needs `DEPLOY_SECRET_KEY`) | Edit a server. | same |
+| DELETE | `/api/virtualizor/servers/{id}` | virtualizor:write | Delete a server. | |
 | POST | `/api/virtualizor/servers/test` | virtualizor:write + execute | Test unsaved credentials. | `host`, `key`, `pass`, `name`, `id` |
 | POST | `/api/virtualizor/test/{id}` | virtualizor:execute | Test a saved server. | |
 | POST | `/api/virtualizor/sync` | virtualizor:execute | Sync now. | |

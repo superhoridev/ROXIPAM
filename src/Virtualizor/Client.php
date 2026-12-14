@@ -4,6 +4,8 @@ declare(strict_types=1);
 
 namespace App\Virtualizor;
 
+use App\Support\SystemSettings;
+
 /**
  * Admin API transport. Virtualizor only accepts adminapikey/adminapipass in the query string, so
  * every request URL carries credentials: URLs are built here, used once, and never returned,
@@ -16,18 +18,24 @@ final class Client
 
     public static function pageSize(): int
     {
-        return max(5, min(500, (int) env('VIRTUALIZOR_PAGE_SIZE', 50)));
+        return max(5, min(500, (int) SystemSettings::get('virtualizor_page_size')));
     }
 
     public static function maxPages(): int
     {
-        return max(1, min(1000, (int) env('VIRTUALIZOR_MAX_PAGES', 100)));
+        return max(1, min(1000, (int) SystemSettings::get('virtualizor_max_pages')));
     }
 
     public static function vpsAct(): string
     {
-        $act = trim((string) env('VIRTUALIZOR_VPS_ACT', 'managevps'));
+        $act = trim((string) SystemSettings::get('virtualizor_vps_act'));
         return preg_match('/^[a-z_]+$/', $act) ? $act : 'managevps';
+    }
+
+    /** Only 'false' turns verification off (for Virtualizor's stock self-signed certificate). */
+    public static function verifyTls(): bool
+    {
+        return strtolower(trim((string) SystemSettings::get('virtualizor_verify_tls'))) !== 'false';
     }
 
     public static function baseUrl(string $host): string
@@ -71,7 +79,7 @@ final class Client
             'apipass'      => $server['pass'],
         ]);
         $url = self::baseUrl((string) $server['host']) . 'index.php?' . http_build_query($query, '', '&', PHP_QUERY_RFC3986);
-        $verify = env('VIRTUALIZOR_VERIFY_TLS', true) !== false;
+        $verify = self::verifyTls();
         $ch = curl_init($url);
         unset($url, $query);
         curl_setopt_array($ch, [
@@ -134,7 +142,7 @@ final class Client
         for ($page = 1; ; $page++) {
             if ($page > $max) {
                 $status = 'partial';
-                $error = "stopped after {$max} pages (VIRTUALIZOR_MAX_PAGES); the list may be incomplete";
+                $error = "stopped after {$max} pages (system setting virtualizor_max_pages); the list may be incomplete";
                 break;
             }
             $res = self::call($server, ['page' => $page, 'reslen' => $size]);

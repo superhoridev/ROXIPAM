@@ -353,7 +353,6 @@ $serverEnv = [
     'TENANT_GUARD' => 'enforce',
     'DEPLOY_SECRET_KEY' => base64_encode(random_bytes(32)),
     'APP_KEY' => $appKey,
-    'VIRTUALIZOR_VERIFY_TLS' => 'false',
     'TRUSTED_PROXIES' => '127.0.0.3',
 ];
 $envPrefix = '';
@@ -1339,7 +1338,7 @@ $step('Virtualizor: a sync against the stub API links only tenant A\'s IPs');
 $vpsFile = sys_get_temp_dir() . '/roxipam-isolation-vps-' . getmypid() . '.json';
 file_put_contents($vpsFile, json_encode(['key-a' => [['vpsid' => 501, 'hostname' => 'vm-a.example.test', 'ips' => ['10.20.30.5']]]]));
 $stub = proc_open(
-    'exec env VIRTUALIZOR_STUB_FILE=' . escapeshellarg($vpsFile) . ' ' . escapeshellarg(PHP_BINARY) . ' tests/stubs/virtualizor-api.php --tls',
+    'exec env STUB_VPS_FILE=' . escapeshellarg($vpsFile) . ' ' . escapeshellarg(PHP_BINARY) . ' tests/stubs/virtualizor-api.php --tls',
     [0 => ['file', '/dev/null', 'r'], 1 => ['file', $serverLog . '.stub', 'a'], 2 => ['file', $serverLog . '.stub', 'a']],
     $stubPipes,
     $root
@@ -1347,6 +1346,7 @@ $stub = proc_open(
 for ($i = 0; $i < 50 && !@fsockopen('127.0.0.1', 4085); $i++) {
     usleep(100_000);
 }
+$q("INSERT INTO settings (`key`, value) VALUES ('virtualizor_verify_tls', 'false') ON DUPLICATE KEY UPDATE value = VALUES(value)");
 $before = $checksum($tidB);
 $r = $http('POST', '/api/virtualizor/servers', ['name' => 'stub', 'host' => '127.0.0.1', 'key' => 'key-a', 'pass' => 'x'], $identities['admin/session']);
 $ok($r['status'] >= 200 && $r['status'] < 300, "A adds a Virtualizor server pointing at the stub ({$r['status']} " . substr($r['body'], 0, 200) . ')');

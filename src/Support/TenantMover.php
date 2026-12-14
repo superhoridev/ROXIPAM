@@ -678,17 +678,6 @@ final class TenantMover
                         $conflicts[] = $msg . ' (move-subnet it, or unlink_vps)';
                     }
             }
-            foreach ($sel['virtualizor_servers'] as $srv) {
-                if ($srv['source'] === 'env' && $srv['env_slot'] !== null) {
-                    $slot = (int) $srv['env_slot'];
-                    $named = trim((string) env("VIRTUALIZOR_{$slot}_TENANT", ''));
-                    $ok = $named === $dst['slug'] || ($named === '' && $dst['is_default']);
-                    if (!$ok) {
-                        $set = $dst['is_default'] ? "remove VIRTUALIZOR_{$slot}_TENANT from .env (or set it to {$dst['slug']})" : "set VIRTUALIZOR_{$slot}_TENANT={$dst['slug']} in .env";
-                        $conflicts[] = "Virtualizor server '{$srv['name']}' comes from .env slot {$slot}: {$set} first, otherwise the next sync recreates it in the tenant .env names and drops its VPS";
-                    }
-                }
-            }
         }
 
         // Perspectives: a node override must sit in the node's tenant.

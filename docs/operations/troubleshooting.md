@@ -108,7 +108,7 @@ The server cannot reach the range (routing, firewall), or the hosts drop everyth
 
 ## Virtualizor
 
-**Test or sync fails.** Check the API key's IP restriction includes this server, that the key has the `vs` permission, and that port 4085 is reachable. For a self-signed panel certificate set `VIRTUALIZOR_VERIFY_TLS=false`. **Incomplete** means the page cap was hit (raise `VIRTUALIZOR_MAX_PAGES`). See [Virtualizor](../guides/virtualizor.md#troubleshooting).
+**Test or sync fails.** Check the API key's IP restriction includes this server, that the key has the `vs` permission, and that port 4085 is reachable. For a self-signed panel certificate set the system setting `virtualizor_verify_tls` to `false`. **Incomplete** means the page cap was hit (raise `virtualizor_max_pages`). **No API credentials are stored** or **cannot be decrypted**: edit the server and enter the key and password again. See [Virtualizor](../guides/virtualizor.md#troubleshooting).
 
 ## Tenant guard errors
 

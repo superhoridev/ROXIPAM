@@ -74,7 +74,7 @@ Rows keep their ids; only `tenant_id` changes, so totals stay the same.
 |------|---------------|
 | user | its API keys and the audit entries it made. `is_super_admin` is cleared (refused for the last super-admin). If its role is custom, the role is copied to the destination; if the destination has no permission rows for its role, the source's rows are copied. |
 | scanner node | its deploy history. Subnet and IP perspective overrides that would point at a node in the other tenant are deleted. `subnets.auto_scan_nodes` lists drop node ids of the other tenant. Refused while one of its assignments is unfinished. |
-| Virtualizor server | its VPS rows. A server from an `.env` slot needs `VIRTUALIZOR_<n>_TENANT=<destination slug>` in `.env` first (or no value when the destination is the default tenant); otherwise the run stops, because the next sync would recreate the server in the tenant `.env` names and drop its VPS. |
+| Virtualizor server | its VPS rows and its encrypted credentials (they are bound to the server's id and host, not its tenant, so they keep working). |
 | IP group | its memberships. |
 | subnet | its IPs, `ip_history`, tags (each `ip_tags` row points at the destination's tag of the same name; a missing tag moves when only moving IPs use it, else a copy is created), group memberships, ping targets and history, perspectives, subnet- and IP-scoped exposure rules, exposure findings (by subnet, or by address when the finding has no subnet), exposure ports and hosts, per-IP perspectives, and the scan jobs whose target resolves only to moving subnets, with their assignments and observations. |
 | any of the above | notifications about a moving IP (by `target_url` or subject), a moving finding or a moving Virtualizor server, each with its whole occurrence and its `notification_groups` summary row. |
@@ -91,7 +91,7 @@ Before changing anything the batch checks every reference that would cross tenan
 | a moving user's group stays, or a moving group's user stays | `clear_user_groups` / `--clear-user-groups` clears `users.group_id` |
 | a moving IP is linked to a staying Virtualizor server, or the reverse | `unlink_vps` / `--unlink-vps` clears the IP's Virtualizor link |
 
-Always refused: a name or CIDR that already exists in the destination, running scans on moving subnets or nodes, an `.env` Virtualizor slot not pointed at the destination, the last super-admin, and a plan whose `expect` does not match.
+Always refused: a name or CIDR that already exists in the destination, running scans on moving subnets or nodes, the last super-admin, and a plan whose `expect` does not match.
 
 The moves run with `FOREIGN_KEY_CHECKS` off, because the composite foreign keys cannot follow a group and its member IPs changing tenant in one step. Before commit, every foreign key in `information_schema` is re-checked for orphans, together with the references the app keeps in one tenant itself (`users.group_id`, `ip_addresses.virt_server_id`, perspective `node_id`s, `exposure_findings.subnet_id`, notification groups). Any new violation rolls the whole run back.
 

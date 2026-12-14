@@ -46,6 +46,28 @@ diff <(grep -o '^[A-Z_0-9]*=' .env.example | sort) <(grep -o '^[A-Z_0-9]*=' .env
 
 See the [configuration reference](../reference/configuration.md) for what each one does.
 
+## Moving Virtualizor servers from `.env` to the app
+
+Since schema version 6, Virtualizor servers live only in the database: the `VIRTUALIZOR_n_*` lines in `.env` (and `VIRTUALIZOR_VERIFY_TLS`, `VIRTUALIZOR_VPS_ACT`, `VIRTUALIZOR_PAGE_SIZE`, `VIRTUALIZOR_MAX_PAGES`) are no longer read. Every server needs its API key and password stored encrypted with `DEPLOY_SECRET_KEY`. Either path below works; nothing is lost on either.
+
+**After upgrading (simplest).** The upgrade keeps every `.env` server as a normal server with the same id, VPS records and IP links, but without credentials (the migration prints one line per server). Its syncs fail with "no API credentials are stored" until you finish:
+
+1. If `.env` has no `DEPLOY_SECRET_KEY`, generate one (`php -r 'echo base64_encode(random_bytes(32)), PHP_EOL;'`), add it to `.env`, and restart PHP-FPM (or the container) and the worker.
+2. On the Virtualizor page, **Edit** each server, enter its Admin API key and password, press **Test**, then **Save**.
+3. Delete the `VIRTUALIZOR_` lines from `.env`.
+
+**Before upgrading**, on the old release:
+
+1. Set `DEPLOY_SECRET_KEY` as above and restart.
+2. Delete the `VIRTUALIZOR_n_*` lines from `.env` and restart PHP-FPM and the worker. The next page load removes those servers and their VPS records; linked IPs keep their VPS id and name but lose the server. (The old release refuses a second server with the same host in a tenant, so the lines go first.)
+3. On the Virtualizor page, **Add Server** for each one, with the same host, and press **Sync now**.
+
+The re-added servers get new ids. The sync re-attaches each linked IP to its server by the host in its VPS link (then by server name), and links the VPS it finds again; IPs whose VPS no longer exists stay flagged **Orphaned** for review, as on any sync.
+
+**Tuning keys.** If `.env` set `VIRTUALIZOR_VERIFY_TLS=false` (or changed one of the other three), set the matching [system setting](../reference/settings.md#system-settings-super-admin) (`virtualizor_verify_tls`, `virtualizor_vps_act`, `virtualizor_page_size`, `virtualizor_max_pages`) after upgrading; the defaults are the same as before.
+
+**Going back** from version 6: `php database/migrate.php --down 5` restores the `env_slot` column and puts every server that still has no credentials back on its `.env` slot, so an older release finds it again (the `.env` lines must still be there). Servers you already gave credentials stay ordinary servers.
+
 ## Going back
 
 Restore the database backup and check out the previous version. Some schema versions can also be reversed in place with `php database/migrate.php --down <version>`; see [Migrations](../developers/migrations.md) and the [CLI reference](../reference/cli.md) before using it.

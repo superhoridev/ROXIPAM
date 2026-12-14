@@ -3,15 +3,19 @@
 declare(strict_types=1);
 
 /*
- * Tenancy migration check (schema version 1 -> 4 -> 3 -> 4 -> 2 -> 4 -> 1 -> 4) on the synthetic v1 fixture.
+ * Tenancy migration check (schema version 1 -> 6 -> 5 -> 6 -> 3 -> 6 -> 2 -> 6 -> 1 -> 6) on the synthetic v1 fixture.
  *
  * DB_DATABASE must already hold tests/fixtures/v1-sample.sql (scripts/check-tenancy-migration.sh
  * loads it into a throwaway MariaDB). The check snapshots every table (SHOW CREATE TABLE, row
  * count and a checksum of all rows in primary-key order), then runs `php database/migrate.php`:
  *
  *   up      row counts and every original column unchanged, every row in the one default
- *           tenant (Example Org), settings split into system keys and tenant_settings, nothing lost
+ *           tenant (Example Org), settings split into system keys and tenant_settings, nothing lost;
+ *           the .env-era Virtualizor server (env_slot 1) becomes a server without credentials and
+ *           env_slot is gone, while the UI-added one keeps credentials that still open
  *   re-run  no change at all
+ *   down 5  (`--down 5`) brings env_slot back and puts the .env-era server on slot 1 again; up again
+ *           equals the first up
  *   down 3  (`--down 3`) drops the sign-in factor tables (version 4) only; up again equals the first up
  *   down 2  (`--down 2`) drops shared scanner nodes (version 3) only; up again equals the first up
  *   down    (`--down 1`) SHOW CREATE TABLE and checksums equal the original v1 database
@@ -35,6 +39,8 @@ use App\Support\Migrator;
 use App\Support\Settings;
 use App\Support\SystemSettings;
 use App\Support\TenancyMigration;
+use App\Virtualizor\Migration as VirtualizorMigration;
+use App\Virtualizor\Servers;
 
 $scaleLive = in_array('--scale=live', $argv, true);
 $db = (string) env('DB_DATABASE', 'roxy_ipam');
@@ -153,7 +159,11 @@ $structure = static function (string $schema) use ($q, $tables): array {
             $fks[] = "{$f['n']} ({$f['cols']}) -> {$f['rt']} ({$f['rc']}) ON DELETE {$f['dr']} ON UPDATE {$f['ur']}";
         }
         sort($fks);
-        $out[$t] = ['columns' => $cols, 'indexes' => $idx, 'fks' => $fks];
+        $checks = [];
+        foreach ($q('SELECT CONSTRAINT_NAME AS n, CHECK_CLAUSE AS c FROM information_schema.CHECK_CONSTRAINTS WHERE CONSTRAINT_SCHEMA = ? AND TABLE_NAME = ? ORDER BY CONSTRAINT_NAME', [$schema, $t])->fetchAll() as $c) {
+            $checks[] = "{$c['n']} CHECK ({$c['c']})";
+        }
+        $out[$t] = ['columns' => $cols, 'indexes' => $idx, 'fks' => $fks, 'checks' => $checks];
     }
     return $out;
 };
@@ -185,6 +195,10 @@ $v1Version = $q("SELECT VERSION()")->fetchColumn();
 echo "== MariaDB {$v1Version}, database `{$db}`\n";
 $s0 = $snapshot();
 $v1Columns = array_map(static fn (array $t) => $t['cols'], $s0);
+// Version 6 drops virtualizor_servers.env_slot and rewrites source/credentials of the .env-era row (checked on their own below).
+$v1Columns['virtualizor_servers'] = array_values(array_diff($v1Columns['virtualizor_servers'], ['source', 'env_slot', 'credentials']));
+$s0kept = $snapshot($v1Columns);
+$v1Servers = $q('SELECT id, source, env_slot, name, host, credentials FROM virtualizor_servers ORDER BY id')->fetchAll();
 $v1Settings = [];
 foreach ($q('SELECT `key`, value FROM settings')->fetchAll() as $r) {
     $v1Settings[$r['key']] = $r['value'];
@@ -220,11 +234,50 @@ foreach ($s0 as $t => $x) {
     if (in_array($t, ['settings', 'schema_meta'], true)) {
         continue;
     }
+    $x = $s0kept[$t];
     if ($x['rows'] !== $s1orig[$t]['rows'] || $x['sum'] !== $s1orig[$t]['sum']) {
         $changed[] = "{$t} ({$x['rows']} -> {$s1orig[$t]['rows']} rows)";
     }
 }
 $changed ? $fail('original columns changed in: ' . implode(', ', $changed)) : print("  ok   row counts and every v1 column unchanged in " . (count($s0) - 2) . " tables\n");
+
+/** The version-6 shape: no env_slot, `source` only 'ui', the .env-era server marked, the UI one still opening. */
+$checkV6 = static function (string $label) use ($q, $db, $fail, $v1Servers, $pdo): void {
+    $bad = 0;
+    if ((int) $q("SELECT COUNT(*) FROM information_schema.COLUMNS WHERE TABLE_SCHEMA = ? AND TABLE_NAME = 'virtualizor_servers' AND COLUMN_NAME = 'env_slot'", [$db])->fetchColumn() !== 0) {
+        $fail("{$label}: virtualizor_servers.env_slot still exists");
+        $bad++;
+    }
+    $now = array_column($q('SELECT id, source, credentials FROM virtualizor_servers ORDER BY id')->fetchAll(), null, 'id');
+    foreach ($v1Servers as $v) {
+        $r = $now[$v['id']] ?? null;
+        $want = $v['source'] === 'env' ? VirtualizorMigration::ENV_SLOT_MARK . $v['env_slot'] : $v['credentials'];
+        if ($r === null || $r['source'] !== 'ui' || $r['credentials'] !== $want) {
+            $fail("{$label}: server {$v['name']} is " . json_encode($r) . ", expected source ui with credentials " . json_encode($want));
+            $bad++;
+        }
+        if ($v['source'] === 'ui' && Servers::open((int) $v['id'], (string) $v['host'], $r['credentials'] ?? null) !== ['key' => 'k-virt2', 'pass' => 'fixture']) {
+            $fail("{$label}: the UI server {$v['name']}'s sealed credentials no longer open with DEPLOY_SECRET_KEY");
+            $bad++;
+        }
+    }
+    try {
+        $pdo->exec("UPDATE virtualizor_servers SET source = 'env' WHERE id = " . (int) $v1Servers[0]['id']);
+        $fail("{$label}: source = 'env' was accepted");
+        $bad++;
+        $pdo->exec("UPDATE virtualizor_servers SET source = 'ui' WHERE id = " . (int) $v1Servers[0]['id']);
+    } catch (PDOException $e) {
+        if (!str_contains($e->getMessage(), 'chk_virt_source')) {
+            $fail("{$label}: source = 'env' failed for another reason: " . $e->getMessage());
+            $bad++;
+        }
+    }
+    if ($bad === 0) {
+        echo "  ok   {$label}: env_slot gone, source only 'ui' (CHECK), " . count(array_filter($v1Servers, static fn ($v) => $v['source'] === 'env'))
+            . " .env-era server(s) kept without credentials, the UI server's sealed credentials still open\n";
+    }
+};
+$checkV6('up');
 
 $owned = 0;
 foreach (array_merge(array_keys(TenancyMigration::TABLES), ['tenant_settings']) as $t) {
@@ -279,7 +332,7 @@ $createDb = static function (string $what) use ($q, $scratch, &$created): string
 $structureDiff = static function (array $a, array $b, bool $columnOrder = true): array {
     $diff = [];
     foreach (array_unique(array_merge(array_keys($a), array_keys($b))) as $t) {
-        foreach (['columns', 'indexes', 'fks'] as $part) {
+        foreach (['columns', 'indexes', 'fks', 'checks'] as $part) {
             $x = $a[$t][$part] ?? [];
             $y = $b[$t][$part] ?? [];
             if (!$columnOrder && $part === 'columns') {
@@ -336,7 +389,24 @@ echo "\n== 2. re-run: php database/migrate.php\n";
 $rc !== 0 ? $fail("re-run exited with {$rc}:\n{$out}") : null;
 $compare('re-run vs first up', $s1, $snapshot());
 
-echo "\n== 2a. down to version 3 (sign-in factors), then up\n";
+echo "\n== 2a. down to version 5 (Virtualizor servers from the database only), then up\n";
+[$rc, $out] = $migrate($db, '--down 5');
+$back = $q('SELECT id, source, env_slot, name, host, credentials FROM virtualizor_servers ORDER BY id')->fetchAll();
+$hasV4 = array_intersect(Migrator::V4_TABLES, $tables($db));
+if ($rc !== 0 || (int) $q("SELECT value FROM schema_meta WHERE name = 'version'")->fetchColumn() !== 5 || $back !== $v1Servers || count($hasV4) !== count(Migrator::V4_TABLES)) {
+    $fail("--down 5 (exit {$rc}) did not restore env_slot and the .env-era server at version 5 (servers now " . json_encode($back) . "):\n{$out}");
+} else {
+    echo "  ok   --down 5 restored virtualizor_servers.env_slot and slot 1 of Virt-1, version 5, the sign-in factor tables kept\n";
+}
+$down5 = $snapshot();
+$diff5 = array_keys(array_filter($down5, static fn (array $x, string $t) => $x['sum'] !== ($s1[$t]['sum'] ?? '') && $t !== 'schema_meta', ARRAY_FILTER_USE_BOTH));
+$diff5 !== ['virtualizor_servers'] ? $fail('--down 5 changed tables other than virtualizor_servers: ' . implode(', ', $diff5)) : null;
+[$rc, $out] = $migrate($db);
+$rc !== 0 ? $fail("up after --down 5 exited with {$rc}:\n{$out}") : null;
+$compare('down 5 + up vs first up', $s1, $snapshot());
+$checkV6('down 5 + up');
+
+echo "\n== 2a'. down to version 3 (sign-in factors), then up\n";
 $tid = (int) $q('SELECT id FROM tenants ORDER BY id LIMIT 1')->fetchColumn();
 $uid = (int) $q('SELECT id FROM users WHERE tenant_id = ? ORDER BY id LIMIT 1', [$tid])->fetchColumn();
 $q('INSERT INTO user_totp (tenant_id, user_id, secret_enc, enabled_at) VALUES (?, ?, ?, UTC_TIMESTAMP())', [$tid, $uid, 'k1:fixture']);
@@ -401,4 +471,4 @@ if ($failures) {
     echo 'FAIL: ' . count($failures) . " check(s) failed\n";
     exit(1);
 }
-echo "PASS: v1 -> v4 -> re-run -> v3 -> v4 -> v2 -> v4 -> v1 -> v4 on MariaDB {$v1Version}" . ($scaleLive ? ' (live-size fixture)' : '') . "\n";
+echo "PASS: v1 -> v6 -> re-run -> v5 -> v6 -> v3 -> v6 -> v2 -> v6 -> v1 -> v6 on MariaDB {$v1Version}" . ($scaleLive ? ' (live-size fixture)' : '') . "\n";

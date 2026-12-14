@@ -87,7 +87,7 @@ Written by the app itself; do not edit.
 
 ## System settings (super-admin)
 
-Stored in the global `settings` table and shared by all tenants. **Who can change:** super-admins only, on **System Settings** (`/system`) or with `PUT /api/system/settings`. Values must be whole numbers within the range.
+Stored in the global `settings` table and shared by all tenants. **Who can change:** super-admins only, on **System Settings** (`/system`) or with `PUT /api/system/settings`. Values must be whole numbers within the range. The unseeded keys below are set with SQL only.
 
 | Key | Default | Range | UI location | Read by | What it does |
 |---|---|---|---|---|---|
@@ -95,12 +95,20 @@ Stored in the global `settings` table and shared by all tenants. **Who can chang
 | `scan_timeout` | `30` | 1 to 1440 (minutes) | System Settings > Scan timeout | **nothing** | Stored only; the daemons do not read it. The real stuck-scan timeout is `STUCK_SCAN_TIMEOUT_MIN` in `.env` (default 30). |
 | `ping_monitor_interval` | `60` | 10 to 3600 (seconds) | System Settings > Ping interval | **nothing** | Stored only; the ping monitor always runs every 30 seconds. |
 | `max_foreign_running` | `2` (not seeded) | 0 or more | none | worker, web (node claims) | On a shared scanner node, the most assignments of *other* tenants that may run at once. Not in the UI or API; see below how to set it. |
+| `virtualizor_verify_tls` | `true` (not seeded) | `true` or `false` | none | web, worker | Verify each Virtualizor panel's TLS certificate. Only `false` turns it off (for Virtualizor's stock self-signed certificate). Applies to every tenant's servers. |
+| `virtualizor_vps_act` | `managevps` (not seeded) | lowercase letters and `_` | none | web | Virtualizor action name used in "manage VPS" links; anything else falls back to the default. |
+| `virtualizor_page_size` | `50` (not seeded) | 5 to 500 (clamped) | none | web, worker | VPS per Admin API page during a sync. |
+| `virtualizor_max_pages` | `100` (not seeded) | 1 to 1000 (clamped) | none | web, worker | Page cap per server per sync. Hitting it marks that server's sync incomplete, so stale links are not reconciled. |
 
-To change `max_foreign_running`, run this against the ROXIPAM database (for example with `mysql roxy_ipam`):
+The unseeded keys are not in the UI or API. To change one, run this against the ROXIPAM database (for example with `mysql roxy_ipam`); the next request and the next sync read it, no restart needed:
 
 ```sql
 INSERT INTO settings (`key`, value) VALUES ('max_foreign_running', '4')
   ON DUPLICATE KEY UPDATE value = VALUES(value);
+INSERT INTO settings (`key`, value) VALUES ('virtualizor_verify_tls', 'false')
+  ON DUPLICATE KEY UPDATE value = VALUES(value);
 ```
+
+Deleting the row (``DELETE FROM settings WHERE `key` = 'virtualizor_verify_tls'``) goes back to the default. Until schema version 6 the four `virtualizor_*` keys were `.env` variables; an upgrade does not copy them over (see [upgrading](../operations/upgrading.md#moving-virtualizor-servers-from-env-to-the-app)).
 
 The System Settings page itself labels `scan_timeout` and `ping_monitor_interval` as "not read yet".

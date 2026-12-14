@@ -9,7 +9,7 @@ What to back up, how often, and how to bring an install back from a backup.
 | **The database** | MariaDB database `roxy_ipam` | Everything: subnets, IPs, history, users, nodes, findings, settings, branding text. |
 | **`.env`** | `/var/www/ipam/.env` | Database password and the keys below. |
 | **`APP_KEY`** | inside `.env` | Encrypts users' authenticator-app (TOTP) secrets. Back it up **with** the database and never change it: without it, authenticator codes stop working (recovery codes and passkeys still do). |
-| **`DEPLOY_SECRET_KEY`** | inside `.env` | Decrypts saved SSH deploy credentials and Virtualizor credentials added in the app. Keep a copy **somewhere other than your database backups**: whoever has both can read those credentials. |
+| **`DEPLOY_SECRET_KEY`** | inside `.env` | Decrypts saved SSH deploy credentials and every Virtualizor server's API credentials. Keep a copy **somewhere other than your database backups**: whoever has both can read those credentials. |
 | **Uploaded logos** | `/var/www/ipam/public/uploads/` | Branding images. |
 | **Installer settings** | `/etc/roxipam/` | The options your install was made with (no secrets). |
 | **nginx and systemd files** | `/etc/nginx/sites-available/ipam*`, `/etc/systemd/system/ipam-*.service` | Only if you edited them; the installer can recreate them. |

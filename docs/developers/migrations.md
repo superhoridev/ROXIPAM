@@ -9,7 +9,7 @@ If you are upgrading an install rather than writing code, see [Upgrading](../ope
 ROXIPAM sets up and maintains its own database. There is no import step and, in normal operation, no manual migration step.
 
 - **The database.** If the database named in `DB_DATABASE` does not exist and the database user may create it, it is created (`utf8mb4`, `utf8mb4_unicode_ci`). If the user may not, or the login is refused, every page shows a setup page with the exact SQL to run as the MySQL root user (`CREATE DATABASE`, `CREATE USER`, `GRANT`), and API routes answer `503` with the same SQL in JSON. The password is never shown.
-- **The schema version.** The code carries a schema version, `App\Support\Migrator::VERSION` (currently **4**). The database stores the version it was last migrated to in the `schema_meta` table (row `name = 'version'`). A missing table counts as version 0.
+- **The schema version.** The code carries a schema version, `App\Support\Migrator::VERSION` (currently **6**). The database stores the version it was last migrated to in the `schema_meta` table (row `name = 'version'`). A missing table counts as version 0.
 - **Who migrates.** When the stored version is missing or lower than the code's, the first web request, or `bin/worker.php` or `bin/ping-monitor.php` starting up, runs the same idempotent steps as `php database/migrate.php` (listed [below](#what-a-migration-run-does)). When the version is current, this costs one small query per request.
 - **Only one at a time.** A MySQL named lock (`GET_LOCK`) makes sure exactly one process migrates. The others wait up to **10 seconds** (web requests) or **5 minutes** (daemons and `migrate.php`). A web request still waiting after that gets a `503` "upgrading" page, or JSON on `/api/*`, with a `Retry-After: 5` header. A daemon that gives up exits with status 1 and is restarted by systemd or Docker. Once a process gets the lock it checks the version again, so the processes that waited do not migrate a second time.
 - **The log.** Every run is written to `storage/logs/schema.log`, one timestamped line per step:
@@ -41,6 +41,7 @@ ROXIPAM sets up and maintains its own database. There is no import step and, in 
 | 1 | The original single-organisation schema | `database/schema.sql` at the time | (no earlier version) |
 | 2 | Tenants: `tenants`, `tenant_settings`, `tenant_id` and composite `(tenant_id, parent_id)` foreign keys on every data table, per-tenant unique keys; all existing rows moved into one default tenant | `App\Support\TenancyMigration` | `--down 1` |
 | 3 | Shared scanner nodes: `scanner_nodes.is_shared` | `Migrator::COLUMNS` | `--down 2` |
+| 6 | Virtualizor servers from the database only: `.env`-slot rows become servers without credentials (slot kept as an `env-slot:<n>` marker in `credentials`), `virtualizor_servers.env_slot` and `uniq_virt_env_slot` dropped, `CHECK (source = 'ui')` | `App\Virtualizor\Migration` | `--down 5` |
 
 Smaller column and index additions listed in `Migrator::COLUMNS` and `Migrator::INDEXES` have no version number of their own: every run applies whichever are missing (see below).
 
@@ -86,6 +87,7 @@ New tenant tables also need everything on the [tenant guard checklist](tenant-gu
 ```bash
 php database/migrate.php                # create the database if allowed, migrate, seed
 php database/migrate.php --schema-only  # migrate without seeding; the version is not stamped
+php database/migrate.php --down 5       # reverse version 6 (Virtualizor servers from the database only)
 php database/migrate.php --down 3       # reverse version 4 (sign-in factors)
 php database/migrate.php --down 2       # reverse version 3 (shared scanner nodes)
 php database/migrate.php --down 1       # reverse to version 1 (also undoes version 2)
@@ -107,6 +109,7 @@ How to use it:
 
 What exists today:
 
+- **`--down 5`** removes version 6: `virtualizor_servers.env_slot` and its unique key come back, `chk_virt_source` goes, and each server still carrying an `env-slot:<n>` marker is put back on slot `n` as a `source = 'env'` row. Servers someone has entered credentials for stay `ui`.
 - **`--down 3`** removes version 4 (sign-in factors): every authenticator-app enrolment, recovery code and passkey, and the sign-in throttle. Users sign in with a password only.
 - **`--down 2`** removes version 3. Every shared node is unshared first, which fails other tenants' queued or running scans on it, then `scanner_nodes.is_shared` is dropped and the version is stamped 2.
 - **`--down 1`** also removes version 2 (tenants). It **refuses** while any tenant other than the default owns a row (`TenancyMigration::assertReversible()`), because there would be nowhere to put that data. Move or delete the other tenants first (`bin/tenant.php`).

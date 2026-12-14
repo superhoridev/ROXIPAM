@@ -15,7 +15,7 @@ use RuntimeException;
  */
 final class Migrator
 {
-    public const VERSION = 4;
+    public const VERSION = 6;
 
     /** Tables added by schema version 4 (sign-in factors), dropped by --down 3. */
     public const V4_TABLES = ['webauthn_credentials', 'user_recovery_codes', 'user_totp', 'auth_throttle'];
@@ -171,7 +171,8 @@ final class Migrator
     }
 
     /**
-     * Reverses the schema to $target: 4 -> 3 drops the sign-in factor tables (TOTP, recovery codes,
+     * Reverses the schema to $target: 6 -> 5 brings back virtualizor_servers.env_slot and puts
+     * servers that came from a .env slot back on it, 4 -> 3 drops the sign-in factor tables (TOTP, recovery codes,
      * passkeys and the sign-in throttle), 3 -> 2 drops shared scanner nodes (every shared node is
      * unshared first, which fails other tenants' queued work on it), 2 -> 1 drops tenancy. The code
      * on disk must be put back to a release of that version right after, or the next request
@@ -179,15 +180,19 @@ final class Migrator
      */
     public static function down(callable $say, int $target): void
     {
-        if (!in_array($target, [1, 2, 3], true)) {
-            throw new RuntimeException("Only --down 3, --down 2 or --down 1 is supported (schema version {$target} requested)");
+        if (!in_array($target, [1, 2, 3, 5], true)) {
+            throw new RuntimeException("Only --down 5, --down 3, --down 2 or --down 1 is supported (schema version {$target} requested)");
         }
         Tenant::system(static function () use ($say, $target): void {
             if ($target === 1 && Database::tableExists('tenants')) {
                 TenancyMigration::assertReversible($say);
             }
+            if (VirtualizorMigration::down($say)) {
+                self::stamp(5);
+                $say('✓ Schema is at version 5.');
+            }
             $v4 = array_values(array_filter(self::V4_TABLES, static fn (string $t): bool => Database::tableExists($t)));
-            if ($v4) {
+            if ($target <= 3 && $v4) {
                 $say('→ Reversing schema version 4 (sign-in factors)...');
                 foreach ($v4 as $table) {
                     $rows = (int) Database::scalar("SELECT COUNT(*) FROM `{$table}`");

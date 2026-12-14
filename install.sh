@@ -2644,7 +2644,7 @@ write_env() {
     else
         ok "secrets generated (SESSION_SECRET, DEPLOY_SECRET_KEY, APP_KEY), DB credentials as given; mode 640 root:$APP_GROUP"
     fi
-    info "back up .env with the DB dumps: DEPLOY_SECRET_KEY opens stored deploy credentials, APP_KEY the users' TOTP secrets"
+    info "back up .env with the DB dumps: DEPLOY_SECRET_KEY opens stored deploy and Virtualizor credentials, APP_KEY the users' TOTP secrets"
 }
 
 # APP_KEY encrypts TOTP secrets. An upgrade from a release without it adds one to the existing
@@ -2687,7 +2687,7 @@ check_env_keys() {
         warn "the nginx site is for $DOMAIN but .env has APP_URL=$app_url; update APP_URL if the domain changed"
     fi
     if [ -z "$(env_get DEPLOY_SECRET_KEY "$env" || true)" ]; then
-        info "DEPLOY_SECRET_KEY is empty in .env (remembered deploy credentials and UI-managed Virtualizor servers are off)."
+        info "DEPLOY_SECRET_KEY is empty in .env (remembered deploy credentials are off and Virtualizor servers cannot be added)."
         info "To turn them on: php -r 'echo base64_encode(random_bytes(32)), PHP_EOL;' and set it in .env."
     fi
     if [ "$PROVISIONING" = "no" ] && [ "${OPT_PROVISIONING:-}" = "no" ] && [ "$(env_get PROVISION_ENABLED "$env" || true)" = "true" ]; then

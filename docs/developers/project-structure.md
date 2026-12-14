@@ -84,7 +84,7 @@ roxipam/
 │   │   ├── Parser.php              normalising API answers
 │   │   ├── Sync.php                linking VPS records to IP addresses
 │   │   ├── Scheduler.php           when each tenant's sync runs (called by the worker)
-│   │   ├── Servers.php             the server list (.env slots and UI-added servers)
+│   │   ├── Servers.php             the server list and its sealed credentials
 │   │   └── Migration.php           its part of the schema upgrade
 │   └── views/
 │       ├── app/                    page shell (layout.php), login, and one view per page

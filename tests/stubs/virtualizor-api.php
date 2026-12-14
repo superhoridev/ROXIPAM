@@ -6,8 +6,8 @@ declare(strict_types=1);
  * Virtualizor Admin API stub for tests: answers the calls App\Virtualizor\Client makes
  * (act=vs paged with page/reslen, act=vs&vs_status=<ids>, act=sso) with canned JSON.
  *
- * The VPS lists come from VIRTUALIZOR_STUB_FILE (a JSON file, re-read on every request so a test
- * can change it between syncs) or VIRTUALIZOR_STUB_VPS (the same JSON inline). Shape: a map of
+ * The VPS lists come from STUB_VPS_FILE (a JSON file, re-read on every request so a test
+ * can change it between syncs) or STUB_VPS (the same JSON inline). Shape: a map of
  * adminapikey => VPS list, so each server row (each tenant) gets its own list from one stub;
  * "*" answers any key, and a bare top-level list answers every key:
  *
@@ -20,29 +20,26 @@ declare(strict_types=1);
  *
  * Client only speaks HTTPS to port 4085 (Client::PORT), so run the stub as its own TLS server:
  *
- *   VIRTUALIZOR_STUB_FILE=/tmp/vps.json php tests/stubs/virtualizor-api.php --tls [--listen=127.0.0.1:4085]
+ *   STUB_VPS_FILE=/tmp/vps.json php tests/stubs/virtualizor-api.php --tls [--listen=127.0.0.1:4085]
  *
  * (a self-signed certificate is generated on start), or as a `php -S` router behind any TLS
  * front on :4085, e.g. `php -S 127.0.0.1:14085 tests/stubs/virtualizor-api.php` plus
  * `socat openssl-listen:4085,reuseaddr,fork,cert=stub.pem,verify=0 tcp:127.0.0.1:14085`.
  *
- * Pointing a server at it: the app process needs VIRTUALIZOR_VERIFY_TLS=false (self-signed
- * certificate). A virtualizor_servers row's host is the stub's address without scheme or port
- * (127.0.0.1, or any name resolving to it: two rows in one tenant need distinct hosts, e.g.
- * 127.0.0.1 and localhost). Its credentials are the adminapikey (which picks the VPS list) and any
- * non-empty pass:
- *  - an .env server: VIRTUALIZOR_{n}_IP=127.0.0.1 VIRTUALIZOR_{n}_KEY=key-a VIRTUALIZOR_{n}_PASS=x
- *    (VIRTUALIZOR_{n}_TENANT=<slug> gives the slot to that tenant instead of the default one);
- *  - a UI server (source = 'ui'): `credentials` holds Servers::seal($id, $host, $key, $pass),
- *    sealed with DEPLOY_SECRET_KEY and bound to the row's id and host, so insert the row first,
- *    then UPDATE its credentials with the sealed value computed for that id and host (or create
- *    it through POST /api/virtualizor/servers, which does both).
+ * Pointing a server at it: turn TLS verification off for the self-signed certificate (the system
+ * setting virtualizor_verify_tls = 'false', a row in `settings`). A server's host is the stub's
+ * address without scheme or port (127.0.0.1, or any name resolving to it: two servers in one
+ * tenant need distinct hosts, e.g. 127.0.0.1 and localhost). Its credentials are the adminapikey
+ * (which picks the VPS list) and any non-empty pass. Create it through POST
+ * /api/virtualizor/servers, or insert the row and then UPDATE its `credentials` with
+ * Servers::seal($id, $host, $key, $pass): sealed with DEPLOY_SECRET_KEY and bound to the row's id
+ * and host, so it has to be computed for that id and host.
  */
 
 function stub_config(): array
 {
-    $file = getenv('VIRTUALIZOR_STUB_FILE');
-    $raw = $file !== false && $file !== '' ? (string) @file_get_contents($file) : (string) getenv('VIRTUALIZOR_STUB_VPS');
+    $file = getenv('STUB_VPS_FILE');
+    $raw = $file !== false && $file !== '' ? (string) @file_get_contents($file) : (string) getenv('STUB_VPS');
     $cfg = json_decode($raw, true);
     return is_array($cfg) ? $cfg : [];
 }

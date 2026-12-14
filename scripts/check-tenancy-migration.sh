@@ -23,11 +23,10 @@ for _ in $(seq 1 90); do
         echo
         docker exec "$name" mariadb -uroot -p"$password" -e "CREATE DATABASE $db CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci"
         docker exec -i "$name" mariadb -uroot -p"$password" "$db" <tests/fixtures/v1-sample.sql
-        # The fixture's two Virtualizor servers come from .env slots; without them the
-        # migration would remove the servers like on a box whose .env lost them.
+        # The fixture's UI-added Virtualizor server is sealed under this test key (see
+        # tests/fixtures/make-v1-sample.php); the check opens it after every migration step.
         DB_HOST=127.0.0.1 DB_PORT="$port" DB_DATABASE="$db" DB_USERNAME=root DB_PASSWORD="$password" \
-            VIRTUALIZOR_1_IP=virt1.example.test VIRTUALIZOR_1_KEY=fixture VIRTUALIZOR_1_PASS=fixture VIRTUALIZOR_1_NAME=Virt-1 \
-            VIRTUALIZOR_2_IP=virt2.example.test VIRTUALIZOR_2_KEY=fixture VIRTUALIZOR_2_PASS=fixture VIRTUALIZOR_2_NAME=Virt-2 \
+            DEPLOY_SECRET_KEY=cm94aXBhbS12MS1maXh0dXJlLW5vdC1hLXNlY3JldCE= \
             php tests/tenancy-migration-check.php "$@"
         exit $?
     fi

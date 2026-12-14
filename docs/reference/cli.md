@@ -245,8 +245,6 @@ php bin/tenant.php move-virtualizor "panel-1" --to acme
 | `--clear-user-groups` | Clear a user's client group when user and group end up in different tenants. |
 | `--unlink-vps` | Clear the Virtualizor link on IPs whose server ends up in another tenant. |
 
-A Virtualizor server defined in `.env` cannot be moved until `VIRTUALIZOR_n_TENANT` names the destination (see [Configuration](configuration.md#virtualizor)).
-
 ### apply-plan
 
 Runs a JSON plan file: a list of steps (the same operations as above) applied in one transaction. `--reverse` applies the inverse plan (for undoing a split). The plan format and move rules are described in the [tenant split example](../operations/tenant-split-example.md); an example plan is [`docs/examples/tenant-split.plan.json`](../examples/tenant-split.plan.json).
@@ -286,6 +284,7 @@ Creates or upgrades the database schema. The app does the same automatically on 
 ```bash
 php database/migrate.php                 # create database if allowed, apply schema, seed defaults
 php database/migrate.php --schema-only   # schema without seeding
+php database/migrate.php --down 5        # reverse schema version 6 -> 5 (Virtualizor env_slot)
 php database/migrate.php --down 3        # reverse schema version 4 -> 3 (sign-in factors)
 php database/migrate.php --down 2        # reverse schema version 3 -> 2
 php database/migrate.php --down 1        # reverse to version 1 (also undoes version 2)
@@ -296,12 +295,13 @@ php database/migrate.php --help
 |---|---|
 | (none) | Creates the database if it is missing and the database user may, applies `database/schema.sql` and every column/index change, seeds default settings, tags and sensitive-port rules, records the schema version. Safe to re-run. It never creates a user. |
 | `--schema-only` | Applies the schema without seeding. The version is not recorded, so the app finishes the seeding itself later. |
+| `--down 5` | Reverses schema version 6 (Virtualizor servers from the database only): brings back `virtualizor_servers.env_slot` and puts every server that came from a `.env` slot and still has no credentials back on that slot. |
 | `--down 3` | Reverses schema version 4 (sign-in factors): drops every authenticator-app enrolment, recovery code and passkey, and the sign-in throttle. Users sign in with a password only. |
 | `--down 2` | Reverses schema version 3 (shared scanner nodes): every shared node is unshared first, which fails other tenants' queued and running work on it, then the column is dropped. |
 | `--down 1` | Reverses to version 1 (also undoes version 2, tenants). **Refused while any tenant other than the default owns rows.** |
 | `-h`, `--help` | Usage. |
 
-The current schema version is **4**. Only `--down 3`, `--down 2` and `--down 1` are accepted. Before a downgrade:
+The current schema version is **6**. Only `--down 5`, `--down 3`, `--down 2` and `--down 1` are accepted; each also reverses every newer version. Before a downgrade:
 
 1. Stop the web server, the worker and the ping monitor (otherwise the next request or daemon start migrates up again).
 2. Take a backup (see [Backups](../operations/backups.md)).
