@@ -146,7 +146,7 @@
       let html = '<table class="grid"><thead><tr><th>IP Address</th><th>Hostname</th><th>Status</th><th>OS</th><th>VM ID</th><th>Server</th><th>Subnet</th></tr></thead><tbody>';
       ips.forEach(ip => {
         const statusColor = ip.status === 'in_use' ? 'var(--green)' : (ip.status === 'reserved' ? 'var(--amber)' : 'var(--paper-dim)');
-        const statusLabel = ip.status === 'in_use' ? 'In Use' : (ip.status === 'reserved' ? 'Reserved' : (ip.allocation === 'allocated' ? 'Offline' : 'Free'));
+        const statusLabel = ip.status === 'in_use' ? 'In Use' : (ip.status === 'reserved' ? 'Reserved' : (guestHeld(ip) ? 'Offline' : 'Free'));
         html += `<tr style="cursor:pointer" onclick="window.location='/ip/detail?id=${ip.id}'">
           <td class="mono" style="font-weight:600;color:var(--cyan)">${esc(ip.ip)}</td>
           <td>${ip.hostname ? esc(ip.hostname) : '<span class="muted">-</span>'}</td>

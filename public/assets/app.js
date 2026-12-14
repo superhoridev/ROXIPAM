@@ -81,8 +81,10 @@ const STATUS_BADGE = {
   free: '<span class="badge badge-gray">Free</span>',
   reserved: '<span class="badge badge-amber">Reserved</span>',
 };
+/** A guest link is still on the address (allocated, or orphaned and not yet reviewed): not answering is offline, never free. */
+function guestHeld(ip) { return !!ip && (ip.allocation === 'allocated' || ip.allocation === 'orphaned'); }
 function statusBadge(s, ip) {
-  if (s === 'free' && ip && ip.allocation === 'allocated') return '<span class="badge badge-gray" title="Allocated to a hypervisor guest and not answering: offline, not free"><span class="dot-status down"></span>Offline</span>';
+  if (s === 'free' && guestHeld(ip)) return '<span class="badge badge-gray" title="Linked to a hypervisor guest and not answering: offline, not free"><span class="dot-status down"></span>Offline</span>';
   return STATUS_BADGE[s] || `<span class="badge badge-gray">${esc(s)}</span>`;
 }
 

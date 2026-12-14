@@ -68,6 +68,20 @@ try {
       await rowOf('192.0.2.20').scrollIntoViewIfNeeded();
       await shot('offline-row');
 
+      const orphan = (await rowOf('192.0.2.50').innerText()).replace(/\s+/g, ' ').toLowerCase();
+      ok(orphan.includes('orphaned') && orphan.includes('offline') && !/\bfree\b/.test(orphan), `${label}: an orphaned link kept for a stopped guest reads Offline, never Free: ${orphan}`);
+      await rowOf('192.0.2.50').locator('button[title="Edit"]').click();
+      const oopts = await page.$$eval('#ip-status option', os => os.map(o => [o.value, o.selected]));
+      ok(oopts[0][0] === '' && oopts[0][1], `${label}: and edits as "offline (keep)": ${JSON.stringify(oopts)}`);
+      await page.locator('#app-modal .modal-close').click();
+      await page.waitForTimeout(200);
+      await page.selectOption('#sd-status', 'free');
+      const freeList = (await page.locator('#ip-table').innerText()).toLowerCase();
+      ok(!freeList.includes('192.0.2.50') && !freeList.includes('192.0.2.20'), `${label}: the Free filter leaves out guest addresses`);
+      await page.selectOption('#sd-status', 'offline');
+      const offList = (await page.locator('#ip-table').innerText()).toLowerCase();
+      ok(offList.includes('192.0.2.50') && offList.includes('192.0.2.20'), `${label}: the Offline filter lists them`);
+      await page.selectOption('#sd-status', '');
       await rowOf('192.0.2.20').locator('button[title="Edit"]').click();
       const opts = await page.$$eval('#ip-status option', os => os.map(o => [o.value, o.textContent, o.selected]));
       ok(opts[0][0] === '' && opts[0][2] && /offline/.test(opts[0][1]) && opts.some(o => o[0] === 'free' && /release/.test(o[1])), `${label}: an offline guest address edits as "offline (keep)" with an explicit "free: release" choice: ${JSON.stringify(opts)}`);

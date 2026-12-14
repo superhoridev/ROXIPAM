@@ -516,6 +516,7 @@ if ($renderState !== null) {
         Tenant::run($tA, static fn () => Database::run("UPDATE ip_addresses SET status = 'in_use', guest_alert = NULL WHERE id = ? AND tenant_id = @tenant", [$id]));
     }
     Tenant::run($tA, static fn () => Database::run("UPDATE ip_addresses SET hostname = 'app.example.test' WHERE id = ? AND tenant_id = @tenant", [$ids['192.0.2.20']]));
+    Tenant::run($tA, static fn () => Database::run("UPDATE ip_addresses SET status = 'free', virt_orphaned_at = UTC_TIMESTAMP() WHERE id = ? AND tenant_id = @tenant", [$ids['192.0.2.50']]));
     file_put_contents($renderState, json_encode(['base' => $base, 'cookie' => $cookie, 'subnet' => $sA,
         'ips' => ['running' => $ids['192.0.2.10'], 'stopped' => $ids['192.0.2.20'], 'plain' => $plain]]));
     for ($i = 0; $i < 360 && is_file($renderState) && filesize($renderState) > 0; $i++) {

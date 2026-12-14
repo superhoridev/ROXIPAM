@@ -24,8 +24,8 @@
     const f = document.getElementById('sd-filter').value.toLowerCase();
     const st = document.getElementById('sd-status').value;
     const rows = allIps.filter(ip => {
-      if (st === 'offline') { if (!(ip.status === 'free' && ip.allocation === 'allocated')) return false; }
-      else if (st === 'free') { if (ip.status !== 'free' || ip.allocation === 'allocated') return false; }
+      if (st === 'offline') { if (!(ip.status === 'free' && guestHeld(ip))) return false; }
+      else if (st === 'free') { if (ip.status !== 'free' || guestHeld(ip)) return false; }
       else if (st && ip.status !== st) return false;
       if (!f) return true;
       return ip.ip.includes(f)
@@ -105,7 +105,7 @@
   async function bulkStatus(status) {
     const ids = [...selected];
     const picked = allIps.filter(i => selected.has(i.id));
-    const guests = picked.filter(i => i.allocation === 'allocated' || i.allocation === 'orphaned').length;
+    const guests = picked.filter(guestHeld).length;
     const lede = status === 'free'
       ? `Set <b>${ids.length}</b> ${ids.length === 1 ? 'address' : 'addresses'} free?` + (guests ? ` ${guests} belong to hypervisor guests: their servers are asked first. A running guest blocks the whole change, and a stopped guest keeps its address as offline.` : '')
       : `Reserve <b>${ids.length}</b> ${ids.length === 1 ? 'address' : 'addresses'}?`;
@@ -154,8 +154,8 @@
 
   function ipForm(ip) {
     const g = ip && ip.guest;
-    const held = ip && (ip.allocation === 'allocated' || ip.allocation === 'orphaned');
-    const offline = ip && ip.allocation === 'allocated' && ip.status === 'free';
+    const held = guestHeld(ip);
+    const offline = held && ip.status === 'free';
     const opts = offline
       ? [['', 'offline (keep)'], ['free', 'free: release the address'], ['in_use', 'in_use'], ['reserved', 'reserved']]
       : ['free', 'in_use', 'reserved'].map(s => [s, s]);
