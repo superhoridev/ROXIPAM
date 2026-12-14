@@ -803,6 +803,7 @@ foreach (['/login', '/', '/subnets', '/scan', '/groups', '/history', '/alerts', 
 $cases['GET /subnets/detail'] = [['GET', "/subnets/detail?id={$b['subnet']}", null, 'any']];
 $cases['GET /groups/detail'] = [['GET', "/groups/detail?id={$b['group']}", null, 'any']];
 $cases['GET /console/proxmox/(\d+)'] = [['GET', "/console/proxmox/{$b['guest']}", null, 'any']];
+$cases['GET /console/virtualizor/(\d+)'] = [['GET', "/console/virtualizor/{$b['vps']}", null, 'any']];
 $cases['GET /ip/detail'] = [['GET', "/ip/detail?id={$b['ips'][1]}", null, 'any']];
 $cases['GET /help/(.+)'] = [['GET', '/help/getting-started/install', null, 'any'], ['GET', '/help/..%2f..%2f.env', null, 'any'], ['GET', '/help/guides/tenants.md', null, 'any']];
 $cases['GET /help/search-index.json'] = [['GET', '/help/search-index.json', null, 'any']];

@@ -17,6 +17,7 @@ const kbd = document.getElementById('con-kbd');
 const menu = document.getElementById('con-menu');
 const scrim = document.getElementById('con-scrim');
 const path = root.dataset.ws || '';
+const provider = root.dataset.provider === 'Virtualizor' ? 'Virtualizor' : 'Proxmox';
 let rfb = null;
 let closeInfo = null;
 let opened = false;
@@ -35,10 +36,10 @@ async function diagnose() {
   try {
     const r = await fetch('/console-relay/ping', { credentials: 'same-origin', cache: 'no-store' });
     if (!r.headers.get('X-Roxipam-Console-Relay')) {
-      return 'This server\'s web server has no route to the console relay (the nginx location /console-relay/ is missing). Open the guest in Proxmox instead, or ask an admin to run the installer\'s Repair.';
+      return `This server's web server has no route to the console relay (the nginx location /console-relay/ is missing). Open the guest in ${provider} instead, or ask an admin to run the installer's Repair.`;
     }
   } catch (e) { /* the note below says what is known */ }
-  return 'The console relay could not be reached. Try again, or open the guest in Proxmox.';
+  return `The console relay could not be reached. Try again, or open the guest in ${provider}.`;
 }
 
 async function onDisconnect() {
@@ -60,7 +61,7 @@ function connect() {
   note.hidden = true;
   closeInfo = null;
   opened = false;
-  if (!/^\/console-relay\/proxmox\/[1-9][0-9]*$/.test(path)) return;
+  if (!/^\/console-relay\/(proxmox|virtualizor)\/[1-9][0-9]*$/.test(path)) return;
   setState('wait', 'Connecting');
   const ws = new WebSocket((location.protocol === 'https:' ? 'wss://' : 'ws://') + location.host + path, ['binary']);
   ws.addEventListener('close', e => { closeInfo = { code: e.code, reason: e.reason }; });

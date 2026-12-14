@@ -204,6 +204,7 @@ $router->put('/api/virtualizor/settings', 'VirtualizorController@saveSettings');
 $router->get('/api/virtualizor/guests/(\d+)/detail', 'VirtualizorController@detail');
 $router->post('/api/virtualizor/guests/(\d+)/power', 'VirtualizorController@power');
 $router->post('/api/virtualizor/guests/(\d+)/console', 'VirtualizorController@console');
+$router->get('/console/virtualizor/(\d+)', 'VirtualizorController@consolePage');
 $router->put('/api/virtualizor/guests/(\d+)/notes', 'VirtualizorController@setNotes');
 $router->put('/api/virtualizor/guests/(\d+)/tags', 'VirtualizorController@setTags');
 $router->post('/api/virtualizor/servers/test', 'VirtualizorController@testDraft');

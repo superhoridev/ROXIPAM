@@ -20,6 +20,7 @@ ROXIPAM has no unit-test framework. Its tests are end-to-end checks: each one bu
 | `scripts/check-guest-alerts.sh` | Alerts follow guest power state: stopped guests raise no outage, flapping folds into one group, per-tenant setting and isolation hold | same | about 15 s |
 | `scripts/check-hypervisor-security.sh` | Hostile hypervisors cannot steer requests, leak credentials, inject markup, exhaust the worker or act past roles and rate limits; no credential-shaped strings in the tree | same, plus Playwright from `scripts/docs` | about 30 s |
 | `scripts/check-console-relay.sh` | The Proxmox console relay: every refusal, the console itself, a fresh ticket per connection, hostile viewers and a hostile Proxmox, re-checks that end open consoles, no credential anywhere; nginx with the shipped block; the console page rendered in Chromium | same, plus nginx and Playwright from `scripts/docs` | about 25 s |
+| `scripts/check-virtualizor-console.sh` | The Virtualizor console through the relay: every refusal, the console over Virtualizor's noVNC websocket and over the VNC port, fresh VNC details per connection, hostile viewers and a hostile Virtualizor, re-checks, the button and the page, no credential or VNC password anywhere; nginx with the shipped block | same, plus nginx; needs 127.0.0.1:4085 free | about 20 s |
 | Syntax lint (`php -l`, `node --check`, `bash -n`, `shellcheck`) | Nothing is syntactically broken | PHP, Node.js, ShellCheck | a few seconds |
 
 \*Measured on a 4-core cloud VM with the MariaDB images already pulled. The first run also downloads `mariadb:10.6` and `mariadb:11` (a few hundred MB). Times include starting the database container.
@@ -255,6 +256,21 @@ Runs `tests/console-relay.php` against a throwaway MariaDB, the real app (`php -
 **What it cannot prove.** A real Proxmox: the stub follows qemu-server's `vncproxy`/`vncwebsocket` and the RFB spec, but the pixels and keyboard of a real VM, Proxmox's own ticket checks and a real QEMU VNC server are only exercised against a live node.
 
 **Time.** About 25 seconds. **Success** ends with `N checks, 0 failed.` (and `N render checks, 0 failed.`).
+
+## Virtualizor console
+
+```bash
+scripts/check-virtualizor-console.sh
+MARIADB_IMAGE=mariadb:11 scripts/check-virtualizor-console.sh
+```
+
+Runs `tests/virtualizor-console.php` against a throwaway MariaDB, the real app, the real relay (re-checking every second), the fake Virtualizor (`tests/stubs/virtualizor-api.php` on 127.0.0.1:4085: `act=vnc` with a password it rotates on every call, and a `/novnc/?virttoken=<id>` websocket that bridges to the VNC port as Virtualizor's nginx and websockify do) and `tests/stubs/vnc-server.php` (plain-TCP RFB 3.8 with VNC Authentication under the current password). When an `nginx` binary exists it also opens a console through nginx with `deploy/nginx-console-relay.conf`. It uses the fixed port 4085, so never run it at the same time as another check that starts the Virtualizor stub.
+
+**What it proves.** Only `/console-relay/virtualizor/<id>` websocket upgrades are taken; no session is a 401 and writes nothing; a foreign `Origin` is a 403; a viewer, an operator without `virtualizor` execute, the switch off, another tenant's row for the same VPS id (the same answer as a missing row), an OpenVZ container and a removed VPS are each closed with a 44xx code, audited once as denied, and never reach `act=vnc`. The console over noVNC: the relay does VNC Authentication, the viewer gets RFB without a password, pixels and a key flow, XVP does not, one open line (`upstream: novnc`) and one close line. One `act=vnc` per connection, and a password from an earlier connection no longer opens the VPS. With noVNC off the relay uses the VNC port on the server's own address (`upstream: vnc`), and refuses VNC details on another host (TEST-NET), on the metadata address or on a port outside 5900-65535 without dialling. Hostile viewers end the session. A hostile Virtualizor (an `act=vnc` error echoing the request with the credentials, a refusal, a 200-byte password, a 401 carrying the VNC password, a 101 with a bad `Sec-WebSocket-Accept`, a 64 MiB frame, a frame carrying the API key, pass and VNC password, the pass split over writes or cut short, a refused password) never gets a credential to the viewer or into a reason. Sign-out, the switch, the grant and the VPS vanishing each end an open console; the button and the relay share the rate limit; the button opens the console page with the relay up and falls back to SSO with the reason otherwise; the page escapes the name, carries the CSP and leaks nothing for another tenant. No API key, pass or any issued VNC password appears in the app log, the relay log, `storage/logs`, nginx's logs or the audit log.
+
+**What it cannot prove.** A real Virtualizor: the `act=vnc` answer shape follows Virtualizor's API docs, and the `/novnc/?virttoken=<vpsid>` websocket path follows how third-party Virtualizor modules open its noVNC, not Virtualizor's own source. Whether noVNC on port 4085 reaches a given VPS, whether its VNC port is reachable from ROXIPAM, and a real QEMU VNC handshake, screen and keyboard are only exercised against a live panel.
+
+**Time.** About 20 seconds. **Success** ends with `N checks, 0 failed.`
 
 ## Guest-aware alerting
 

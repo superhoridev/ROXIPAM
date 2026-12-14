@@ -3,9 +3,10 @@
 declare(strict_types=1);
 
 /**
- * The console relay (docs/guides/proxmox.md, "Console"): carries a Proxmox VM's console between
- * the browser and Proxmox's vncwebsocket, so the console opens with a ROXIPAM session alone and
- * the API token stays on this server. Listens on a loopback port (CONSOLE_RELAY_LISTEN, default
+ * The console relay (docs/guides/proxmox.md and docs/guides/virtualizor.md, "Console"): carries a
+ * Proxmox VM's console between the browser and Proxmox's vncwebsocket, and a Virtualizor VPS's
+ * between the browser and its VNC server, so the console opens with a ROXIPAM session alone and
+ * the API credentials stay on this server. Listens on a loopback port (CONSOLE_RELAY_LISTEN, default
  * 127.0.0.1:8095); nginx hands it /console-relay/ (deploy/nginx-console-relay.conf). One child
  * process per connection (App\Console\Relay), at most CONSOLE_RELAY_MAX_SESSIONS (default 20)
  * at a time. Runs as the web server's user, like the worker (systemd unit ipam-console-relay).

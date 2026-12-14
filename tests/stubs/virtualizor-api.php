@@ -37,6 +37,17 @@ declare(strict_types=1);
  * "redirect:<url>", "giant", or "echo". STUB_LOG, when set, gets one line per request: the act,
  * its non-credential parameter names and, for a power action, "action=<name>".
  *
+ * Consoles (tests/virtualizor-console.php): act=vnc&novnc=<id> answers {"info": {vnc_hostname,
+ * port, virt, password}} from "_vnc" (a map vpsid => {host, port, password}); with "_vnc_rotate"
+ * each call first replaces that password with a fresh one (written back, and appended to
+ * "_vnc_issued"), so a password from an earlier call no longer opens the console. A websocket
+ * upgrade of /novnc/?virttoken=<vpsid> plays Virtualizor's noVNC proxy (nginx + websockify): a
+ * child process bridges the websocket to "_vnc"[vpsid]'s port (tests/stubs/vnc-server.php) in
+ * binary frames. "_novnc" makes it hostile: "off" (404, as with noVNC disabled), "echo" (a 401
+ * whose reason and body carry that VPS's VNC password), "huge" (a 64 MiB frame header right after
+ * ServerInit), "garbage" (101 without a valid Sec-WebSocket-Accept). STUB_LOG gets "novnc
+ * <virttoken> <outcome>" per upgrade.
+ *
  * Pointing a server at it: turn TLS verification off for the self-signed certificate (the system
  * setting virtualizor_verify_tls = 'false', a row in `settings`). A server's host is the stub's
  * address without scheme or port (127.0.0.1, or any name resolving to it: two servers in one
@@ -89,6 +100,7 @@ function stub_call(array $q): string
     return match (true) {
         $act === 'sso' => 'sso',
         $act === 'vps_stats' => 'stats',
+        $act === 'vnc' => 'vnc',
         isset($q['action']) => 'power',
         isset($q['vs_status']) => 'status',
         default => 'list',
@@ -132,6 +144,30 @@ function stub_handle(array $q): array
     }
     if ($act === 'sso') {
         return [200, ['token_key' => 'stubtoken', 'sid' => 'stubsid']];
+    }
+    if ($act === 'vnc') {
+        $id = (string) ($q['novnc'] ?? '');
+        $file = getenv('STUB_VPS_FILE');
+        if (!empty(stub_config()['_vnc_rotate']) && $file !== false && $file !== '') {
+            $h = fopen($file, 'c+');
+            flock($h, LOCK_EX);
+            $cfg = json_decode((string) stream_get_contents($h), true) ?: [];
+            if (isset($cfg['_vnc'][$id])) {
+                $cfg['_vnc'][$id]['password'] = substr(strtr(base64_encode(random_bytes(9)), '+/', 'xy'), 0, 8);
+                $cfg['_vnc_issued'][] = $cfg['_vnc'][$id]['password'];
+                ftruncate($h, 0);
+                rewind($h);
+                fwrite($h, json_encode($cfg, JSON_UNESCAPED_SLASHES));
+            }
+            flock($h, LOCK_UN);
+            fclose($h);
+        }
+        $vnc = (stub_config()['_vnc'] ?? [])[$id] ?? null;
+        $found = array_filter($list, static fn ($v) => (string) $v['vpsid'] === $id);
+        if (!$found || !is_array($vnc)) {
+            return [200, ['error' => ['VNC is not enabled for this VPS']]];
+        }
+        return [200, ['title' => 'Virtualizor', 'info' => ['vnc_hostname' => $vnc['host'] ?? '127.0.0.1', 'port' => (string) ($vnc['port'] ?? ''), 'virt' => 'kvm', 'password' => $vnc['password'] ?? '']]];
     }
     if ($act === 'vps_stats') {
         $id = (string) ($q['svs'] ?? '');
@@ -185,6 +221,108 @@ function stub_handle(array $q): array
     return [200, ['vs' => $vs, 'plans' => []]];
 }
 
+function stub_log(string $line): void
+{
+    $logFile = getenv('STUB_LOG');
+    if ($logFile !== false && $logFile !== '') {
+        file_put_contents($logFile, $line . "\n", FILE_APPEND | LOCK_EX);
+    }
+}
+
+/** One noVNC websocket upgrade, answered in a child process that bridges it to the VPS's VNC port. */
+function stub_novnc($conn, string $head, string $token): void
+{
+    $cfg = stub_config();
+    $mode = (string) ($cfg['_novnc'] ?? '');
+    $vnc = ($cfg['_vnc'] ?? [])[$token] ?? null;
+    preg_match('/^Sec-WebSocket-Key:\s*(\S+)/mi', $head, $km);
+    if ($mode === 'off' || !is_array($vnc) || !isset($km[1])) {
+        stub_log("novnc {$token} refused");
+        @fwrite($conn, "HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
+        @fclose($conn);
+        return;
+    }
+    if ($mode === 'echo') {
+        stub_log("novnc {$token} echo");
+        $pw = (string) ($vnc['password'] ?? '');
+        @fwrite($conn, "HTTP/1.1 401 Bad password {$pw}\r\nX-Echo: {$pw}\r\nContent-Length: " . strlen($pw) . "\r\nConnection: close\r\n\r\n{$pw}");
+        @fclose($conn);
+        return;
+    }
+    if (function_exists('pcntl_fork')) {
+        pcntl_signal(SIGCHLD, SIG_IGN);
+        if (pcntl_fork() !== 0) {
+            // Closing the TLS stream here would send close_notify and end the child's session.
+            $GLOBALS['stub_bridged'][] = $conn;
+            return;
+        }
+    }
+    $accept = $mode === 'garbage' ? 'bm90LXRoZS1yaWdodC1rZXk=' : base64_encode(sha1($km[1] . '258EAFA5-E914-47DA-95CA-C5AB0DC85B11', true));
+    $vs = @stream_socket_client('tcp://127.0.0.1:' . (int) ($vnc['port'] ?? 0), $e, $es, 5);
+    if ($vs === false) {
+        stub_log("novnc {$token} no-vnc");
+        @fwrite($conn, "HTTP/1.1 502 Bad Gateway\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
+        exit(0);
+    }
+    fwrite($conn, "HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: {$accept}\r\nSec-WebSocket-Protocol: binary\r\n\r\n");
+    stub_log("novnc {$token} bridged");
+    stream_set_blocking($conn, false);
+    stream_set_blocking($vs, false);
+    $in = '';
+    $sent = 0;
+    while (true) {
+        while (($chunk = @fread($conn, 65536)) !== false && $chunk !== '') {
+            $in .= $chunk;
+        }
+        if ($chunk === false || feof($conn)) {
+            break;
+        }
+        while (strlen($in) >= 6) {
+            $len = ord($in[1]) & 0x7f;
+            $off = 2;
+            if ($len === 126) {
+                $len = unpack('n', substr($in, 2, 2))[1];
+                $off = 4;
+            } elseif ($len === 127) {
+                $len = unpack('J', substr($in, 2, 8))[1];
+                $off = 10;
+            }
+            if (strlen($in) < $off + 4 + $len) {
+                break;
+            }
+            $mask = substr($in, $off, 4);
+            $payload = substr($in, $off + 4, $len);
+            $op = ord($in[0]) & 0x0f;
+            $in = (string) substr($in, $off + 4 + $len);
+            $payload = $payload ^ substr(str_repeat($mask, intdiv($len, 4) + 1), 0, $len);
+            if ($op === 8) {
+                break 2;
+            }
+            if ($op === 2 || $op === 0) {
+                fwrite($vs, $payload);
+            }
+        }
+        $out = @fread($vs, 65536);
+        if ($out === false || ($out === '' && feof($vs))) {
+            break;
+        }
+        if ($out !== '') {
+            $sent += strlen($out);
+            $n = strlen($out);
+            fwrite($conn, "\x82" . ($n < 126 ? chr($n) : ($n < 65536 ? "\x7e" . pack('n', $n) : "\x7f" . pack('J', $n))) . $out);
+            if ($mode === 'huge' && $sent >= 66) {
+                fwrite($conn, "\x82\x7f" . pack('J', 64 * 1048576) . str_repeat("\0", 4096));
+                $mode = '';
+            }
+        }
+        $r = [$conn, $vs];
+        $w = $x = null;
+        @stream_select($r, $w, $x, 1);
+    }
+    stub_log("novnc {$token} closed");
+    exit(0);
+}
+
 function stub_tls_server(string $listen): never
 {
     $key = openssl_pkey_new(['private_key_bits' => 2048, 'private_key_type' => OPENSSL_KEYTYPE_RSA]);
@@ -213,6 +351,10 @@ function stub_tls_server(string $listen): never
         }
         $target = explode(' ', strtok($head, "\r\n") ?: '')[1] ?? '/';
         parse_str((string) parse_url($target, PHP_URL_QUERY), $q);
+        if (str_starts_with((string) parse_url($target, PHP_URL_PATH), '/novnc/')) {
+            stub_novnc($conn, $head, (string) ($q['virttoken'] ?? ''));
+            continue;
+        }
         $logFile = getenv('STUB_LOG');
         if ($logFile !== false && $logFile !== '') {
             $names = array_diff(array_keys($q), ['adminapikey', 'adminapipass', 'apikey', 'apipass', 'api']);

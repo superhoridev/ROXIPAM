@@ -647,15 +647,15 @@ echo json_encode([
     'p_cfg_desc' => P::allowedCall('PUT', "{$g}/config", ['description' => 'x', 'digest' => 'abc']), 'p_cfg_tags_delete' => P::allowedCall('PUT', "{$g}/config", ['delete' => 'tags']),
     'v_delete' => V::allowedCall(['act' => 'vs', 'delete' => '5']), 'v_action_delete' => V::allowedCall(['act' => 'vs', 'action' => 'delete', 'vpsid' => '5']),
     'v_editvs' => V::allowedCall(['act' => 'editvs', 'vpsid' => '5']), 'v_rebuild' => V::allowedCall(['act' => 'rebuild', 'vpsid' => '5']),
-    'v_vnc' => V::allowedCall(['act' => 'vnc', 'novnc' => '5']), 'v_backup' => V::allowedCall(['act' => 'vpsbackups']), 'v_extra' => V::allowedCall(['act' => 'vs', 'action' => 'start', 'vpsid' => '5', 'osreinstall' => '1']),
+    'v_vnc' => V::allowedCall(['act' => 'vnc', 'novnc' => '5']), 'v_vnc_extra' => V::allowedCall(['act' => 'vnc', 'novnc' => '5', 'vncpass' => 'x']), 'v_backup' => V::allowedCall(['act' => 'vpsbackups']), 'v_extra' => V::allowedCall(['act' => 'vs', 'action' => 'start', 'vpsid' => '5', 'osreinstall' => '1']),
     'v_bad_id' => V::allowedCall(['act' => 'vs', 'action' => 'start', 'vpsid' => '5,6']),
     'v_start' => V::allowedCall(['act' => 'vs', 'action' => 'start', 'vpsid' => '5']), 'v_list' => V::allowedCall(['page' => 1, 'reslen' => 50]),
     'v_stats' => V::allowedCall(['act' => 'vps_stats', 'svs' => '5', 'show' => '202612']), 'v_sso' => V::allowedCall(['act' => 'sso']),
 ]);
 PHP);
-$deny = array_filter($allow ?? [], static fn ($v, $k) => !in_array($k, ['p_start', 'p_vnc', 'p_cfg_desc', 'p_cfg_tags_delete', 'v_start', 'v_list', 'v_stats', 'v_sso'], true), ARRAY_FILTER_USE_BOTH);
+$deny = array_filter($allow ?? [], static fn ($v, $k) => !in_array($k, ['p_start', 'p_vnc', 'p_cfg_desc', 'p_cfg_tags_delete', 'v_start', 'v_list', 'v_stats', 'v_sso', 'v_vnc'], true), ARRAY_FILTER_USE_BOTH);
 $ok(is_array($allow) && count($deny) === 23 && !in_array(true, $deny, true), 'every destructive or unknown call is refused: ' . json_encode(array_keys(array_filter($deny))));
-$ok(is_array($allow) && $allow['p_start'] && $allow['p_vnc'] && $allow['p_cfg_desc'] && $allow['p_cfg_tags_delete'] && $allow['v_start'] && $allow['v_list'] && $allow['v_stats'] && $allow['v_sso'], 'and the calls the features need are allowed');
+$ok(is_array($allow) && $allow['p_start'] && $allow['p_vnc'] && $allow['p_cfg_desc'] && $allow['p_cfg_tags_delete'] && $allow['v_start'] && $allow['v_list'] && $allow['v_stats'] && $allow['v_sso'] && $allow['v_vnc'], 'and the calls the features need are allowed (act=vnc for one VPS, for the console relay)');
 $before = $reqCount();
 $refused = $unit('echo json_encode(App\Proxmox\Client::request(["host" => "127.0.0.1", "api_port" => ' . $fakePort . ', "verify_tls" => 0, "token_id" => "roxipam@pve!sync", "secret" => "' . SECRET . '"], "DELETE", "/nodes/pve1/qemu/100"));', ['HYPERVISOR_ALLOW_LOOPBACK' => 'true']);
 $ok(($refused['kind'] ?? '') === 'refused' && ($refused['attempts'] ?? -1) === 0 && $reqCount() === $before, 'Client::request refuses a DELETE before anything is sent: ' . json_encode($refused));
