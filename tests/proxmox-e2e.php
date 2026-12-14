@@ -301,16 +301,20 @@ $ok($r['status'] === 200 && ($r['json']['ok'] ?? false), 'reboot the LXC 200');
 $r = $http('POST', '/api/proxmox/guests/' . $guestId('200') . '/power', ['action' => 'destroy']);
 $ok($r['status'] === 422, "an unknown action is refused ({$r['status']})");
 $r = $http('POST', '/api/proxmox/guests/' . $guestId('100') . '/console');
-$ok(($r['json']['console'] ?? false) === true && str_contains((string) $r['json']['url'], 'console=kvm') && str_contains((string) $r['json']['url'], 'vmid=100'), 'console with VM.Console: the console page');
+$ok($r['status'] === 200 && ($r['json']['console'] ?? true) === false && ($r['json']['url'] ?? '') === "https://127.0.0.1:{$fakePort}/#v1:0:=qemu%2F100:4:::::::"
+    && array_key_exists('reason', $r['json'] ?? []) && $r['json']['reason'] === null && str_contains((string) ($r['json']['message'] ?? ''), 'console relay or a Proxmox login'),
+    'console with VM.Console and no relay: the guest\'s page in the Proxmox UI (never the viewer that 401s), with the one-line why: ' . $r['body']);
+$ok(!str_contains($r['body'], 'console=kvm') && !str_contains($r['body'], 'novnc'), 'the answer never points at Proxmox\'s console viewer');
 $r = $http('POST', '/api/proxmox/guests/' . $guestId('200') . '/console');
-$ok(($r['json']['console'] ?? false) === true && str_contains((string) $r['json']['url'], 'console=lxc'), 'console of an LXC: the xterm.js console page');
+$ok(($r['json']['console'] ?? true) === false && ($r['json']['url'] ?? '') === "https://127.0.0.1:{$fakePort}/#v1:0:=lxc%2F200:4:::::::" && !str_contains($r['body'], 'xtermjs'), 'console of an LXC: its page in the Proxmox UI too');
 $ok(!array_key_exists('ticket', $r['json'] ?? []) && !str_contains($r['body'], 'PVEVNC') && !str_contains($r['body'], 'vncticket'), 'the console answer carries no ticket');
 $before = $reqs('vncproxy');
 $http('POST', '/api/proxmox/guests/' . $guestId('100') . '/console');
 $http('POST', '/api/proxmox/guests/' . $guestId('100') . '/console');
 $ok($reqs('vncproxy') === $before + 2, 'every click mints a fresh ticket: two clicks, two vncproxy requests (' . ($reqs('vncproxy') - $before) . ')');
 $audit = $q("SELECT * FROM audit_log WHERE action = 'proxmox.guest.console' ORDER BY id DESC LIMIT 1")->fetch();
-$ok($audit && $audit['target'] === 'guest:100' && (json_decode((string) $audit['details'], true)['console'] ?? null) === true, 'the console is audited: guest, server, outcome');
+$det = json_decode((string) ($audit['details'] ?? ''), true) ?: [];
+$ok($audit && $audit['target'] === 'guest:100' && ($det['console'] ?? null) === false && ($det['opened'] ?? '') === 'proxmox-ui' && ($det['ticket_ok'] ?? null) === true, 'the console is audited: guest, server, what opened, whether the token may open a console');
 $setState(static function (array &$s): void { $s['faults'] = ['POST /nodes/pve1/qemu/100/vncproxy' => 'json:{"data":{"port":"5900","user":"x"}}']; });
 $r = $http('POST', '/api/proxmox/guests/' . $guestId('100') . '/console');
 $ok(($r['json']['console'] ?? true) === false && str_contains((string) $r['json']['url'], '#v1:0:=qemu%2F100') && str_contains((string) ($r['json']['reason'] ?? ''), 'no console ticket'),

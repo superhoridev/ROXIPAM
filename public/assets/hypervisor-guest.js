@@ -125,7 +125,7 @@
       ? `<button class="btn btn-sm btn-ghost" data-console="1"><i class="fa-solid fa-terminal"></i> Open console</button>`
       : `<div class="gd-locked"><i class="fa-solid fa-lock"></i> ${esc(c.console.reason || 'Console is not available.')}</div>`;
     const consoleHint = !c.console.allowed ? '' : provider === 'proxmox'
-      ? '<div class="gd-why"><i class="fa-solid fa-circle-info"></i> Opens Proxmox\'s own console viewer, which connects straight to the guest when this browser is signed in to Proxmox. If it is not, sign in once with Open in Proxmox: an API token cannot sign you in.</div>'
+      ? '<div class="gd-why"><i class="fa-solid fa-circle-info"></i> Opens this guest\'s page in Proxmox: its console needs the console relay or a Proxmox login in this browser.</div>'
       : '<div class="gd-why"><i class="fa-solid fa-circle-info"></i> Opens a Virtualizor admin session (SSO) on this VPS\'s panel.</div>';
     const where = w => (w === 'proxmox' ? 'Saved to Proxmox' : 'Kept in ROXIPAM; Virtualizor is not changed');
     const tags = Array.isArray(s.tags) ? s.tags : [];
@@ -225,7 +225,7 @@
       const r = await API.post(base(p) + '/console', {});
       if (!r || typeof r.url !== 'string' || !/^https:\/\//i.test(r.url)) throw new Error('The hypervisor did not return a usable console address');
       if (tab) tab.location = r.url; else window.open(r.url, '_blank', 'noopener,noreferrer');
-      if (!r.console) toast('Opening the guest page instead of a console session' + (r.reason ? ': ' + r.reason : ''), 'warn');
+      if (!r.console) toast((r.message || 'Opening the guest page instead of a console session.') + (r.reason ? ' (' + r.reason + ')' : ''), 'warn');
     } catch (e) { if (tab) tab.close(); toast(e.message, 'err'); }
     btn.disabled = false;
   }
