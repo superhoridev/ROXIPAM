@@ -2,6 +2,7 @@
 
 namespace App\Controllers;
 
+use App\Hypervisor\GuestAlerts;
 use App\Support\Auth;
 use App\Support\Database;
 use App\Support\Http;
@@ -20,6 +21,7 @@ final class NotificationController
         $filters = [
             'unread' => Http::query('unread') === 'true',
             'dismissed' => Http::query('dismissed') === 'true',
+            'flapping' => Http::query('flapping') === 'true',
             'severity' => (string) Http::query('severity', ''),
             'type' => (string) Http::query('type', ''),
             'search' => (string) Http::query('search', ''),
@@ -33,6 +35,7 @@ final class NotificationController
             'severity_counts' => $unread['severity'],
             'types' => array_column(Database::all('SELECT DISTINCT type FROM notifications WHERE tenant_id = @tenant ORDER BY type'), 'type'),
             'window_hours' => Notifications::windowHours(),
+            'flapping_count' => Notifications::flappingCount(),
             'pagination' => ['page' => $page, 'limit' => $limit, 'total' => $total, 'totalPages' => (int) ceil($total / $limit)],
         ]);
     }
@@ -113,6 +116,8 @@ final class NotificationController
             'dedupe' => (object) Notifications::dedupeSettings(),
             'defaults' => ['window_hours' => Notifications::DEFAULT_WINDOW_HOURS, 'dedupe' => Notifications::DEFAULT_DEDUPE],
             'types' => Notifications::types(),
+            'guest_stopped_alerts' => GuestAlerts::mode(),
+            'guest_stopped_modes' => GuestAlerts::MODES,
         ]);
     }
 

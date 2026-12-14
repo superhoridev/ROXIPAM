@@ -34,7 +34,7 @@
     });
     const box = document.getElementById('ip-table');
     if (!rows.length) { box.innerHTML = '<div class="empty"><i class="fa-solid fa-network-wired"></i>No matching IPs</div>'; return; }
-    let html = '<div class="table-wrap"><table class="grid"><thead><tr><th>IP</th><th>Server</th><th>VM ID</th><th>vName</th><th>Hostname</th><th>Status</th><th>OS</th><th>Open Ports</th><th>Tags</th><th>Last Seen</th><th style="text-align:right">Actions</th></tr></thead><tbody>';
+    let html = '<div class="table-wrap"><table class="grid"><thead><tr><th>IP</th><th>Server</th><th>VM ID</th><th>vName</th><th>Hostname</th><th>Status</th><th>Guest</th><th>OS</th><th>Open Ports</th><th>Tags</th><th>Last Seen</th><th style="text-align:right">Actions</th></tr></thead><tbody>';
     rows.forEach(ip => {
       html += `<tr>
         <td class="ip-cell clickable" onclick="window.location='/ip/detail?id=${ip.id}'">${esc(ip.ip)}${ip.ping_monitored ? ' <i class="fa-solid fa-heart-pulse" style="color:var(--magenta);font-size:11px" title="Ping monitored"></i>' : ''}</td>
@@ -43,6 +43,7 @@
         <td>${ip.vname ? `<span style="color:var(--magenta)">${esc(ip.vname)}</span>` : '<span class="muted">-</span>'}</td>
         <td>${esc(ip.hostname || '') || '<span class="muted">-</span>'}</td>
         <td>${statusBadge(ip.status)}</td>
+        <td class="nowrap">${guestBadges(ip, false)}</td>
         <td>${osBadge(ip.os)}</td>
         <td>${ports(ip.open_ports)}</td>
         <td>${tags(ip.tags)}</td>
@@ -65,10 +66,13 @@
       document.getElementById('sd-sub').textContent = subnet.cidr + (subnet.description ? ' - ' + subnet.description : '');
       const used = allIps.filter(i => i.status === 'in_use').length;
       const res = allIps.filter(i => i.status === 'reserved').length;
+      const alloc = allIps.filter(i => i.allocation === 'allocated').length;
+      const stopped = allIps.filter(i => i.power === 'stopped').length;
       document.getElementById('sd-stats').innerHTML = `
         <div class="stat"><div class="stat-label"><i class="fa-solid fa-network-wired"></i> Tracked IPs</div><div class="stat-value sm">${allIps.length}</div></div>
         <div class="stat accent-green"><div class="stat-label"><i class="fa-solid fa-circle-check"></i> In Use</div><div class="stat-value sm">${used}</div></div>
-        <div class="stat accent-amber"><div class="stat-label"><i class="fa-solid fa-lock"></i> Reserved</div><div class="stat-value sm">${res}</div></div>`;
+        <div class="stat accent-amber"><div class="stat-label"><i class="fa-solid fa-lock"></i> Reserved</div><div class="stat-value sm">${res}</div></div>
+        <div class="stat"><div class="stat-label"><i class="fa-solid fa-cube"></i> Allocated</div><div class="stat-value sm">${alloc}</div><div class="stat-foot">${stopped} on stopped guests</div></div>`;
       render();
     } catch (e) { toast(e.message, 'err'); document.getElementById('ip-table').innerHTML = '<div class="empty">Could not load subnet</div>'; }
   }

@@ -16,7 +16,9 @@ use App\Support\Tenant;
 /**
  * One sync run over every server of the current tenant:
  *  1. fetch every server completely (paged); a server is ok, partial or failed;
- *  2. upsert VPS records and link every reported IPv4 to its VPS (relinking IPs that moved);
+ *  2. upsert VPS records and link every reported IPv4 to its VPS (relinking IPs that moved). A
+ *     link never changes an existing IP's status, which is reachability (scans and the ping
+ *     monitor own it); allocation and power state are read from the link (GuestState);
  *  3. for servers that came back ok, reconcile links to VPS/IPs the server no longer reports
  *     under the stale policy. Partial or failed servers are never reconciled.
  * Reserved IPs are never changed by either step: not their status, link, hostname or flags.
@@ -291,21 +293,20 @@ final class Sync
                     $stats[$sid]['reserved']++;
                     continue;
                 }
-                $newStatus = 'in_use';
                 $hostname = trim((string) ($row['hostname'] ?? '')) === '' ? $vpsHostname : (string) $row['hostname'];
                 $wasLinked = ($row['vmid'] ?? '') !== '' && $row['vmid'] !== null;
                 $moved = $wasLinked && ((string) $row['vmid'] !== $vmid || (int) ($row['virt_server_id'] ?? 0) !== $sid);
                 $wasOrphan = $row['virt_orphaned_at'] !== null;
-                $changed = $row['status'] !== $newStatus || $row['os'] !== $os || $row['virtualizor_link'] !== $link
+                $changed = $row['os'] !== $os || $row['virtualizor_link'] !== $link
                     || (string) $row['vmid'] !== $vmid || $row['vname'] !== $vname || $row['vserver'] !== $vserver
                     || (int) ($row['virt_server_id'] ?? 0) !== $sid || $wasOrphan || (string) ($row['hostname'] ?? '') !== $hostname;
                 if (!$changed) {
                     continue;
                 }
                 Database::run(
-                    'UPDATE ip_addresses SET status = ?, os = ?, virtualizor_link = ?, vmid = ?, vname = ?, vserver = ?,
+                    'UPDATE ip_addresses SET os = ?, virtualizor_link = ?, vmid = ?, vname = ?, vserver = ?,
                         virt_server_id = ?, virt_orphaned_at = NULL, hostname = ? WHERE id = ? AND tenant_id = @tenant',
-                    [$newStatus, $os, $link, $vmid, $vname, $vserver, $sid, $hostname, $row['id']]
+                    [$os, $link, $vmid, $vname, $vserver, $sid, $hostname, $row['id']]
                 );
                 $target = self::describe($vmid, $vname, $vserver);
                 if ($moved) {
@@ -321,8 +322,8 @@ final class Sync
                     $stats[$sid]['updated']++;
                     $detail = null;
                 }
-                if ($detail !== null || $row['status'] !== $newStatus) {
-                    Audit::logIpChange((int) $row['id'], $row['status'], $newStatus, $row['os'], $os, self::ACTOR, $detail ?? ('Virtualizor: ' . $target . ' is live'));
+                if ($detail !== null) {
+                    Audit::logIpChange((int) $row['id'], $row['status'], $row['status'], $row['os'], $os, self::ACTOR, $detail);
                 }
             }
         }

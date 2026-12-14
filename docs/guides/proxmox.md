@@ -29,6 +29,12 @@ Connect ROXIPAM to your [Proxmox VE](https://www.proxmox.com/en/products/proxmox
 - **Scheduled sync:** the worker syncs every **Scheduled sync** minutes, the same interval and stale policy as Virtualizor (15 minutes by default, `0` = off). Each server's last sync time, result (OK / Incomplete / Failing) and error are shown. A notification fires when a server starts failing and once more when it recovers.
 - **Per tenant:** a Proxmox server belongs to the [tenant](tenants.md) that added it. Its guests and links are invisible to every other tenant.
 
+## Allocation, power state and alerts
+
+A sync records which guest holds each address (**allocation**) and each guest's **power state**; it never changes an address's status, which is reachability and belongs to scans and the ping monitor (an address the sync adds starts as In Use). Both are shown as badges apart from the status on the IP list, the IP page and alerts (see [Allocation and guest power](ip-addresses.md#allocation-and-guest-power)), and are read live from the last sync.
+
+Before any offline, recovery or flap alert about a linked address, ROXIPAM reads the guest's power state at that moment, mapped the same way for every provider: `running` is **running**; `stopped` and `suspended` (hibernated) is **stopped**; anything else is **unknown**. A stopped guest's unreachable address is **expected offline** (no outage, no flap count; one info alert per change if the tenant chose *Notify and mark*), a stopped guest's answering address raises one warning, and a running guest's outage names the guest. Unknown, which includes a failing or incomplete sync of this server (a revoked token or missing permission too) and a state no sync confirmed within two sync intervals plus five minutes, never suppresses an alert. See [Stopped guests and guest power](notifications.md#stopped-guests-and-guest-power).
+
 ## What you need on the Proxmox side
 
 ROXIPAM signs in with an **API token**, never with a password. Create a dedicated user, a role with only what ROXIPAM needs, and a token.

@@ -17,6 +17,7 @@ ROXIPAM has no unit-test framework. Its tests are end-to-end checks: each one bu
 | `scripts/check-tenancy-migration.sh --scale=live` | The same at production size, with timings | same | about 27 s |
 | `scripts/check-tenant-split.sh` | The tenant split example works end to end, forwards and backwards | same | about 26 s |
 | `scripts/check-tenant-isolation.sh` | No route, role, daemon or API key can read or change another tenant's data | same | about 60 s |
+| `scripts/check-guest-alerts.sh` | Alerts follow guest power state: stopped guests raise no outage, flapping folds into one group, per-tenant setting and isolation hold | same | about 15 s |
 | `scripts/check-hypervisor-security.sh` | Hostile hypervisors cannot steer requests, leak credentials, inject markup, exhaust the worker or act past roles and rate limits; no credential-shaped strings in the tree | same, plus Playwright from `scripts/docs` | about 30 s |
 | Syntax lint (`php -l`, `node --check`, `bash -n`, `shellcheck`) | Nothing is syntactically broken | PHP, Node.js, ShellCheck | a few seconds |
 
@@ -237,6 +238,18 @@ Runs `tests/proxmox-e2e.php` against a throwaway MariaDB, the real app (`php -S`
 
 The fake runs on its own too, for poking at it or taking screenshots: `php tests/fake-proxmox.php --state=/tmp/pve.json --init` (see its header for the fixture and the fault keys).
 
+## Guest-aware alerting
+
+```bash
+scripts/check-guest-alerts.sh
+```
+
+Runs `tests/guest-alerts.php` against a throwaway MariaDB, `tests/fake-proxmox.php`, the scanner's and the ping monitor's own code paths (`Scanner::persistResults`, `PingRecorder::record`) and the real app (`php -S`, guard enforcing), with two tenants.
+
+**What it proves.** The Virtualizor and Proxmox states map to running, stopped and unknown; a sync never changes a linked address's status; a stopped guest's unreachable address raises nothing over a scan and 20 failed pings and counts no flap; a running guest's outage is raised by both producers and names the guest; a stopped guest's answering address raises one anomaly per transition; a guest started between the probe and the notification is alerted on with the state read at notification time; a revoked token, a token without `VM.Audit` and a state older than the freshness window read unknown and suppress nothing; a guest removed mid-flight is orphaned, alerted on and resolved as before; tenant B's *Notify and mark* and tenant A's *Suppress* never affect each other, a link carrying another tenant's server id resolves to nothing of that tenant, and no guest or server name crosses tenants in alerts; 200 up/down cycles inside the burst window are one group of 200 cycles stored as 3 items, which keeps counting without coming back unread and is still found by the flapping filter once dismissed; an address without a guest alerts exactly as before; the IP and notification APIs carry allocation, power and guest, and a bad `guest_stopped_alerts` is a 400; `--down 7` removes schema version 8 and an upgrade restores it.
+
+**Time.** About 15 seconds. **Success** ends with `N checks, 0 failed.`
+
 ## Virtualizor behaviour snapshot
 
 ```bash
@@ -308,7 +321,8 @@ It needs a free `127.0.0.1:4085` for the Virtualizor stub. **Time.** About 30 se
 | `database/schema.sql`, `Migrator`, `TenancyMigration` | Fresh-install check, tenancy migration check (also `--scale=live` for big tables), tenant isolation suite |
 | `bin/tenant.php`, `TenantMover` | Tenant split check, tenant isolation suite |
 | `install.sh`, `bin/create-admin.php`, setup pages | Fresh-install check, `bash -n` and ShellCheck |
-| `src/Hypervisor/`, `src/Virtualizor/`, `src/Proxmox/`, their controllers or pages | Hypervisor security check, Proxmox VE end to end, Virtualizor snapshot, tenant isolation suite |
+| `src/Hypervisor/`, `src/Virtualizor/`, `src/Proxmox/`, their controllers or pages | Hypervisor security check, Proxmox VE end to end, guest-aware alerting, Virtualizor snapshot, tenant isolation suite |
+| Notifications, the scanner's persist step, the ping monitor | Guest-aware alerting, tenant isolation suite |
 | `src/Support/IgnoredAddresses.php` or the settings page | `php tests/ignored-ranges.php`, Proxmox VE end to end, tenant isolation suite |
 | Only `public/assets/*.js` | `node --check`, then try the page in a browser |
 | Only docs | Nothing, but check your links |
@@ -323,6 +337,7 @@ php tests/tenant-sql-lint.php \
   && scripts/check-tenant-split.sh \
   && scripts/check-tenant-isolation.sh \
   && scripts/check-proxmox.sh \
+  && scripts/check-guest-alerts.sh \
   && scripts/check-hypervisor-security.sh \
   && scripts/check-sql-injection.sh
 ```

@@ -167,9 +167,9 @@ See [Subnets and pools](../guides/subnets-and-pools.md) and [IP addresses](../gu
 | GET | `/api/subnets/{id}` | subnets:read | One subnet. | |
 | PUT | `/api/subnets/{id}` | subnets:write | Edit name, description, VLAN. | `name`, `description`, `vlan_id` |
 | DELETE | `/api/subnets/{id}` | subnets:write | Delete a subnet. | |
-| GET | `/api/subnets/{id}/ips` | ips:read | IPs of a subnet, paginated. | query `page`, `limit`, `status`, `os`, `tag`, `search` |
-| GET | `/api/ips/all` | ips:read | All IPs, paginated. | query `page`, `limit`, `status`, `os`, `search` |
-| GET | `/api/ips/{id}` | ips:read | One IP with detail. Clients only for IPs in their group. | |
+| GET | `/api/subnets/{id}/ips` | ips:read | IPs of a subnet, paginated, with `allocation`, `power` and `guest` as in `/api/ips/all`. | query `page`, `limit`, `status`, `os`, `tag`, `search` |
+| GET | `/api/ips/all` | ips:read | All IPs, paginated. Each carries `allocation` (`free`, `allocated`, `orphaned`), `power` (`running`, `stopped`, `unknown`, or null without a guest) and `guest` (name, vmid, server, provider, raw state, synced at, why power is unknown). | query `page`, `limit`, `status`, `os`, `search` |
+| GET | `/api/ips/{id}` | ips:read | One IP with detail, with `allocation`, `power` and `guest` as above, and `flapping` (the address's flapping alert group, or null; not for clients). Clients only for IPs in their group. | |
 | POST | `/api/ips` | ips:write | Add one IP. | `ip`, `subnet_id`, `hostname`, `notes` |
 | PUT | `/api/ips/{id}` | ips:write (clients: own IPs, hostname and notes only) | Edit an IP. | `status`, `hostname`, `notes`, `os` |
 | PUT | `/api/ips/bulk` | ips:write | Bulk-set status/notes. | `ids`, `status`, `notes` |
@@ -305,9 +305,9 @@ All need a logged-in user who is not a client (clients get 403). See [Notificati
 
 | Method | Path | Description | Notable params |
 |---|---|---|---|
-| GET | `/api/notifications` | Notification groups, paginated, with unread counts. | query `page`, `limit` (max 200), `unread`, `dismissed`, `severity`, `type`, `search` |
+| GET | `/api/notifications` | Notification groups, paginated, with unread counts and `flapping_count`. Each group carries `cycles`, `guest` and `guest_power`. | query `page`, `limit` (max 200), `unread`, `dismissed`, `flapping` (flapping groups only, dismissed ones included), `severity`, `type`, `search` |
 | GET | `/api/notifications/preview` | The bell dropdown. | |
-| GET | `/api/notifications/settings` | Grouping window and repeat-suppression settings with defaults. | |
+| GET | `/api/notifications/settings` | Grouping window, repeat-suppression settings with defaults, and `guest_stopped_alerts` with its modes. | |
 | GET | `/api/notifications/groups/{id}` | Items of one group. | |
 | PUT | `/api/notifications/groups/{id}/read` | Mark a group read. | |
 | PUT | `/api/notifications/groups/{id}/dismiss` | Dismiss a group. | |

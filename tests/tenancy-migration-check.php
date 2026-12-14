@@ -393,6 +393,28 @@ echo "\n== 2. re-run: php database/migrate.php\n";
 $rc !== 0 ? $fail("re-run exited with {$rc}:\n{$out}") : null;
 $compare('re-run vs first up', $s1, $snapshot());
 
+echo "\n== 2--. down to version 7 (guest-aware alerting), then up\n";
+$q("UPDATE ip_addresses SET guest_alert = 'expected:1:101' ORDER BY id LIMIT 1");
+$q("UPDATE notifications SET guest = 'guest v101 (#101) on Virt-1', guest_power = 'stopped' ORDER BY id LIMIT 1");
+$q("INSERT INTO tenant_settings (tenant_id, `key`, value) VALUES ({$defaultId}, 'guest_stopped_alerts', 'notify')");
+$s8 = $snapshot();
+[$rc, $out] = $migrate($db, '--down 7');
+$v8Left = array_filter(Migrator::V8_COLUMNS, static fn (array $c) => (int) $q('SELECT COUNT(*) FROM information_schema.COLUMNS WHERE TABLE_SCHEMA = ? AND TABLE_NAME = ? AND COLUMN_NAME = ?', [$db, $c[0], $c[1]])->fetchColumn() > 0);
+if ($rc !== 0 || $v8Left || (int) $q("SELECT value FROM schema_meta WHERE name = 'version'")->fetchColumn() !== 7
+    || !str_contains($out, '1 notification(s) lose the guest') || !str_contains($out, 'deleted 1 stopped-guest alert setting(s)')) {
+    $fail("--down 7 (exit {$rc}) did not drop exactly the version 8 columns and setting at version 7, counting what goes:\n{$out}");
+} else {
+    echo '  ok   --down 7 dropped ' . count(Migrator::V8_COLUMNS) . " version 8 columns and the setting, version 7, and said what was lost\n";
+}
+$diff7 = array_keys(array_filter($snapshot(), static fn (array $x, string $t) => $x['sum'] !== ($s8[$t]['sum'] ?? '') && $t !== 'schema_meta', ARRAY_FILTER_USE_BOTH));
+array_diff($diff7, ['ip_addresses', 'notifications', 'tenant_settings']) ? $fail('--down 7 changed tables other than ip_addresses, notifications and tenant_settings: ' . implode(', ', $diff7)) : null;
+(int) $q('SELECT COUNT(*) FROM notifications')->fetchColumn() !== (int) $s8['notifications']['rows'] ? $fail('--down 7 lost notification rows') : print("  ok   --down 7 kept every notification row\n");
+[$rc, $out] = $migrate($db, '--down 7');
+($rc !== 0 || str_contains($out, 'Reversing schema version 8')) ? $fail("a second --down 7 was not a no-op (exit {$rc}):\n{$out}") : print("  ok   a further --down 7 changes nothing\n");
+[$rc, $out] = $migrate($db);
+$rc !== 0 ? $fail("up after --down 7 exited with {$rc}:\n{$out}") : null;
+$compare('down 7 + up vs first up', $s1, $snapshot());
+
 echo "\n== 2-. down to version 6 (hypervisor guest features), then up\n";
 $q("UPDATE virtualizor_vps SET notes = 'fixture note' ORDER BY id LIMIT 1");
 $q('UPDATE virtualizor_servers SET power_enabled = 1 ORDER BY id LIMIT 1');
@@ -407,7 +429,7 @@ if ($rc !== 0 || $v7Left || (int) $q("SELECT value FROM schema_meta WHERE name =
 }
 $down6 = $snapshot();
 $diff6 = array_keys(array_filter($down6, static fn (array $x, string $t) => $x['sum'] !== ($s1[$t]['sum'] ?? '') && $t !== 'schema_meta', ARRAY_FILTER_USE_BOTH));
-array_diff($diff6, ['virtualizor_servers', 'virtualizor_vps']) ? $fail('--down 6 changed tables other than virtualizor_servers and virtualizor_vps: ' . implode(', ', $diff6)) : null;
+array_diff($diff6, ['virtualizor_servers', 'virtualizor_vps', ...array_column(Migrator::V8_COLUMNS, 0)]) ? $fail('--down 6 changed tables other than virtualizor_servers, virtualizor_vps and the version 8 columns: ' . implode(', ', $diff6)) : null;
 $checkV6('down 6');
 [$rc, $out] = $migrate($db, '--down 6');
 ($rc !== 0 || str_contains($out, 'Reversing schema version 7')) ? $fail("a second --down 6 was not a no-op (exit {$rc}):\n{$out}") : print("  ok   a further --down 6 changes nothing\n");
@@ -428,7 +450,7 @@ if ($rc !== 0 || (int) $q("SELECT value FROM schema_meta WHERE name = 'version'"
 }
 $down5 = $snapshot();
 $diff5 = array_keys(array_filter($down5, static fn (array $x, string $t) => $x['sum'] !== ($s1[$t]['sum'] ?? '') && $t !== 'schema_meta', ARRAY_FILTER_USE_BOTH));
-array_diff($diff5, ['virtualizor_servers', 'virtualizor_vps']) || !in_array('virtualizor_servers', $diff5, true) ? $fail('--down 5 changed tables other than virtualizor_servers (and the version 7 columns of virtualizor_vps): ' . implode(', ', $diff5)) : null;
+array_diff($diff5, ['virtualizor_servers', 'virtualizor_vps', ...array_column(Migrator::V8_COLUMNS, 0)]) || !in_array('virtualizor_servers', $diff5, true) ? $fail('--down 5 changed tables other than virtualizor_servers (and the version 7 and 8 columns): ' . implode(', ', $diff5)) : null;
 [$rc, $out] = $migrate($db);
 $rc !== 0 ? $fail("up after --down 5 exited with {$rc}:\n{$out}") : null;
 $compare('down 5 + up vs first up', $s1, $snapshot());
@@ -564,4 +586,4 @@ if ($failures) {
     echo 'FAIL: ' . count($failures) . " check(s) failed\n";
     exit(1);
 }
-echo "PASS: v1 -> v7 -> re-run -> v6 -> v7 -> v5 -> v7 -> v4 -> v7 -> v3 -> v7 -> v2 -> v7 -> v1 -> v7 on MariaDB {$v1Version}" . ($scaleLive ? ' (live-size fixture)' : '') . "\n";
+echo "PASS: v1 -> v8 -> re-run -> v7 -> v8 -> v6 -> v8 -> v5 -> v8 -> v4 -> v8 -> v3 -> v8 -> v2 -> v8 -> v1 -> v8 on MariaDB {$v1Version}" . ($scaleLive ? ' (live-size fixture)' : '') . "\n";

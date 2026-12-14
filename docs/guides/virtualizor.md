@@ -24,6 +24,12 @@ Connect ROXIPAM to your [Virtualizor](https://www.virtualizor.com/) hypervisors 
 - **Open in Virtualizor:** each server row opens the panel's admin page and each VPS row its manage page, in a new tab. You sign in to Virtualizor there; these links carry no credential.
 - **Nothing destructive:** ROXIPAM cannot delete, rebuild or reinstall a VPS, change its disks, backups, ISOs or plan, or ask for its VNC password. Its API client refuses any such call before it is sent.
 
+## Allocation, power state and alerts
+
+A sync records which guest holds each address (**allocation**) and each guest's **power state**; it never changes an address's status, which is reachability and belongs to scans and the ping monitor (an address the sync adds starts as In Use). Both are shown as badges apart from the status on the IP list, the IP page and alerts (see [Allocation and guest power](ip-addresses.md#allocation-and-guest-power)), and are read live from the last sync.
+
+Before any offline, recovery or flap alert about a linked address, ROXIPAM reads the guest's power state at that moment, mapped the same way for every provider: `running` (vs_status 1) is **running**; `stopped` (0) and `suspended` (2, or the suspended flag) is **stopped**; anything else is **unknown**. A stopped guest's unreachable address is **expected offline** (no outage, no flap count; one info alert per change if the tenant chose *Notify and mark*), a stopped guest's answering address raises one warning, and a running guest's outage names the guest. Unknown, which includes a failing or incomplete sync of this server (a revoked token or missing permission too) and a state no sync confirmed within two sync intervals plus five minutes, never suppresses an alert. See [Stopped guests and guest power](notifications.md#stopped-guests-and-guest-power).
+
 ## Setup
 
 1. In the Virtualizor master admin panel, go to **Configuration → API Credentials** (or **Server Info** on older builds) and create an **Admin API** key and password.

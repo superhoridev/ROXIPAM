@@ -15,7 +15,7 @@ use RuntimeException;
  */
 final class Migrator
 {
-    public const VERSION = 7;
+    public const VERSION = 8;
 
     /** Tables added by schema version 4 (sign-in factors), dropped by --down 3. */
     public const V4_TABLES = ['webauthn_credentials', 'user_recovery_codes', 'user_totp', 'auth_throttle'];
@@ -48,6 +48,17 @@ final class Migrator
         ['virtualizor_vps', 'notes', 'TEXT NULL'],
         ['virtualizor_vps', 'stats_cache', 'MEDIUMTEXT NULL'],
         ['virtualizor_vps', 'stats_at', 'DATETIME NULL'],
+    ];
+
+    /**
+     * Columns added by schema version 8 (guest-aware alerting), dropped by --down 7: the last
+     * guest-aware alert condition raised for an IP (so a stopped guest's IP alerts once per
+     * transition, not per probe) and, on each notification, the guest and power state it was about.
+     */
+    public const V8_COLUMNS = [
+        ['ip_addresses', 'guest_alert', 'VARCHAR(80) NULL'],
+        ['notifications', 'guest', 'VARCHAR(191) NULL'],
+        ['notifications', 'guest_power', 'VARCHAR(16) NULL'],
     ];
 
     private const COLUMNS = [
@@ -165,6 +176,12 @@ final class Migrator
         $default = Tenant::defaultIdOrNull();
         Notifications::backfill($say, $default === null ? null : Tenant::run($default, Notifications::windowHours(...)));
         VirtualizorMigration::apply($say, $default);
+        foreach (self::V8_COLUMNS as [$table, $column, $definition]) {
+            if (!self::columnExists($table, $column)) {
+                Database::exec("ALTER TABLE {$table} ADD COLUMN {$column} {$definition}");
+                $say("  added column {$table}.{$column}");
+            }
+        }
 
         if (!$seed) {
             $say('✓ Schema ready (seeding skipped).');
@@ -201,7 +218,9 @@ final class Migrator
     }
 
     /**
-     * Reverses the schema to $target: 7 -> 6 drops the power/console switches, the guest notes and
+     * Reverses the schema to $target: 8 -> 7 drops the guest-aware alert columns and the tenants'
+     * stopped-guest alert setting (notifications keep their rows, without the guest they were about),
+     * 7 -> 6 drops the power/console switches, the guest notes and
      * the stats cache (Virtualizor notes exist nowhere else, so they are counted before they go;
      * Proxmox descriptions stay on Proxmox), 6 -> 5 brings back virtualizor_servers.env_slot and puts
      * servers that came from a .env slot back on it, 5 -> 4 deletes every Proxmox VE server (its guests, and the
@@ -213,8 +232,8 @@ final class Migrator
      */
     public static function down(callable $say, int $target): void
     {
-        if (!in_array($target, [1, 2, 3, 4, 5, 6], true)) {
-            throw new RuntimeException("Only --down 6, --down 5, --down 4, --down 3, --down 2 or --down 1 is supported (schema version {$target} requested)");
+        if (!in_array($target, [1, 2, 3, 4, 5, 6, 7], true)) {
+            throw new RuntimeException("Only --down 7, --down 6, --down 5, --down 4, --down 3, --down 2 or --down 1 is supported (schema version {$target} requested)");
         }
         Tenant::system(static function () use ($say, $target): void {
             if ($target <= 4 && self::columnExists('virtualizor_servers', 'provider')) {
@@ -222,6 +241,14 @@ final class Migrator
             }
             if ($target === 1 && Database::tableExists('tenants')) {
                 TenancyMigration::assertReversible($say);
+            }
+            if (self::downV8($say)) {
+                self::stamp(7);
+                $say('✓ Schema is at version 7.');
+            }
+            if ($target === 7) {
+                $say("Check out a release of schema version {$target} now.");
+                return;
             }
             if (self::downV7($say)) {
                 self::stamp(6);
@@ -269,6 +296,29 @@ final class Migrator
             }
             $say("Check out a release of schema version {$target} now.");
         });
+    }
+
+    /** 8 -> 7; false when there was nothing to reverse. */
+    private static function downV8(callable $say): bool
+    {
+        $present = array_values(array_filter(self::V8_COLUMNS, static fn (array $c): bool => self::columnExists($c[0], $c[1])));
+        if (!$present) {
+            return self::storedVersion() > 7;
+        }
+        $say('→ Reversing schema version 8 (guest-aware alerting)...');
+        if (self::columnExists('notifications', 'guest')) {
+            $tagged = (int) Tenant::system(static fn () => Database::scalar('SELECT COUNT(*) FROM notifications WHERE guest IS NOT NULL'));
+            $say("  {$tagged} notification(s) lose the guest and power state they were about (their title and message still name the guest)");
+        }
+        $settings = Tenant::system(static fn () => Database::run("DELETE FROM tenant_settings WHERE `key` = 'guest_stopped_alerts'")->changes);
+        if ($settings) {
+            $say("  deleted {$settings} stopped-guest alert setting(s)");
+        }
+        foreach (array_reverse($present) as [$table, $column]) {
+            Database::exec("ALTER TABLE {$table} DROP COLUMN {$column}");
+            $say("  dropped column {$table}.{$column}");
+        }
+        return true;
     }
 
     /** 7 -> 6; false when there was nothing to reverse. */
