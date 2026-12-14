@@ -106,7 +106,7 @@ final class Transport
                     return 0;
                 }
                 if (preg_match('#^HTTP/\S+\s+\d{3}\s*(.*)$#', rtrim($line), $m)) {
-                    $reason = mb_substr(trim($m[1]), 0, 200);
+                    $reason = trim($m[1]);
                 }
                 return strlen($line);
             },

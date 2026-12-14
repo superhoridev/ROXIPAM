@@ -401,6 +401,11 @@ $ok($r['status'] === 502 && str_contains($pErr, 'HTTP 401') && str_contains($pEr
 $t = $as('POST', '/api/proxmox/servers/test', $form(['secret' => '99999999-0000-4000-8000-000000000000']));
 $ok(($t['json']['ok'] ?? true) === false && !str_contains($t['body'], '99999999-0000-4000-8000-000000000000'), 'Test with a typed secret: the 401 echo is scrubbed in the answer');
 $t2 = $as('POST', "/api/proxmox/test/{$sid}");
+$fault(['GET /version' => 'echo-reason']);
+$t3 = $as('POST', "/api/proxmox/test/{$sid}");
+$ok(($t3['json']['ok'] ?? true) === false && str_contains((string) ($t3['json']['error'] ?? ''), 'HTTP 401') && !str_contains($t3['body'], substr(SECRET, 0, 8)),
+    'a 401 whose long status line ends in the secret: no part of the secret survives (the whole line is scrubbed before it is cut)');
+$t2['body'] .= $t3['body'];
 $fault([]);
 $setVps([VKEY => [['vpsid' => 301, 'hostname' => 'vps301.example.com', 'ips' => ['192.0.2.60']]]]);
 $surfaces = [
@@ -543,6 +548,26 @@ $ok($r['status'] === 429, "power is refused too while the user is limited ({$r['
 $other = $login('hv-admin2');
 $r = $http('POST', '/api/proxmox/guests/' . $guestId('101') . '/console', null, $other);
 $ok($r['status'] === 200, "another admin is not affected ({$r['status']})");
+$mh = curl_multi_init();
+$handles = [];
+$sessions = array_map(static fn () => $login('hv-admin2'), range(1, 4));
+for ($i = 0; $i < 4; $i++) {
+    $h = curl_init($base . '/api/proxmox/guests/' . $guestId('201') . '/power');
+    curl_setopt_array($h, [CURLOPT_POST => true, CURLOPT_POSTFIELDS => json_encode(['action' => 'reboot']), CURLOPT_RETURNTRANSFER => true, CURLOPT_TIMEOUT => 60,
+        CURLOPT_HTTPHEADER => ['Content-Type: application/json', 'Accept: application/json', 'X-Requested-With: XMLHttpRequest', 'Cookie: ' . $sessions[$i]]]);
+    curl_multi_add_handle($mh, $h);
+    $handles[] = $h;
+}
+$before = $reqCount('POST /api2/json/nodes/pve1/lxc/201/status/reboot');
+do {
+    curl_multi_exec($mh, $running);
+    curl_multi_select($mh, 0.1);
+} while ($running > 0);
+$codes = array_map(static fn ($h) => (int) curl_getinfo($h, CURLINFO_RESPONSE_CODE), $handles);
+sort($codes);
+$ok(count(array_filter($codes, static fn ($c) => $c === 200)) === 1 && count(array_filter($codes, static fn ($c) => $c === 429)) === 3,
+    '4 concurrent reboots of one guest from 4 sessions: exactly one is sent, 3 are refused (' . implode(',', $codes) . ')');
+$ok($reqCount('POST /api2/json/nodes/pve1/lxc/201/status/reboot') === $before + 1, 'and the API saw exactly one');
 $limited = null;
 for ($i = 1; $i <= 25; $i++) {
     $r = $http('POST', '/api/proxmox/servers/test', $form(), $other);

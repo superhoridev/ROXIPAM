@@ -30,6 +30,7 @@ declare(strict_types=1);
  *   "giant", "giant500"  a 200 / 500 with a body of GIANT_MB MiB (default 40), streamed
  *   "deep"            JSON nested 100000 levels deep
  *   "echo-auth"       a 401 that echoes the Authorization header in its message and status line
+ *   "echo-reason"     a 401 with no message, the token secret after 185 characters of status line
  *   "drip:<seconds>"  a valid answer sent one byte per second for <seconds> seconds
  *   "headers"         a 200 with 1 MiB of response headers
  * A 403 carries the privilege in the status line and in "message", like Proxmox:
@@ -126,6 +127,9 @@ function fake_handle(string $file, string $method, string $path, string $auth): 
             }
             if ($fault === '500') {
                 return fake_json(500, null, 'Internal Server Error', 'internal error (fake fault)');
+            }
+            if ($fault === 'echo-reason') {
+                return [401, str_repeat('x', 185) . ' ' . (explode('=', $auth, 3)[2] ?? $auth), '{"data":null}'];
             }
             if ($fault === 'echo-auth') {
                 return fake_json(401, null, 'authentication failure for ' . $auth, 'invalid token: ' . $auth . ' <img src=x onerror=alert(1)>');
