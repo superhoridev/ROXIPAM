@@ -363,6 +363,7 @@ $serverEnv = [
     'DEPLOY_SECRET_KEY' => base64_encode(random_bytes(32)),
     'APP_KEY' => $appKey,
     'TRUSTED_PROXIES' => '127.0.0.3',
+    'HYPERVISOR_ALLOW_LOOPBACK' => 'true',
 ];
 $envPrefix = '';
 foreach ($serverEnv as $k => $v) {
@@ -1044,7 +1045,7 @@ $q("UPDATE scan_jobs SET status = 'completed' WHERE id = ?", [$B['job']]);
 
 // ---------------------------------------------------------------------------------------------
 $step('Scans in A with stub nmap: classic, multi-node with an agent; only A changes');
-$workerEnv = ['NMAP_PATH' => $stubs . '/nmap', 'PING_PATH' => $stubs . '/ping', 'TENANT_GUARD' => 'enforce', 'APP_URL' => $base];
+$workerEnv = ['NMAP_PATH' => $stubs . '/nmap', 'PING_PATH' => $stubs . '/ping', 'TENANT_GUARD' => 'enforce', 'APP_URL' => $base, 'HYPERVISOR_ALLOW_LOOPBACK' => 'true'];
 $before = $checksum($tidB);
 $ipsA = static fn () => $q('SELECT ip, status, last_seen, open_ports FROM ip_addresses WHERE tenant_id = ? ORDER BY id', [$tidA])->fetchAll();
 $beforeA = $ipsA();

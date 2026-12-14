@@ -170,6 +170,8 @@ The keys of the JSON object are API keys, so different servers (or tenants) can 
 mysql roxy_ipam -e "INSERT INTO settings (\`key\`, value) VALUES ('virtualizor_verify_tls', 'false') ON DUPLICATE KEY UPDATE value = VALUES(value)"
 ```
 
+ROXIPAM refuses to send hypervisor credentials to loopback addresses unless told otherwise, so also add `HYPERVISOR_ALLOW_LOOPBACK=true` to your development `.env` (never in production; see [Hypervisor security](hypervisor-security.md)). The same applies to `tests/fake-proxmox.php` on `127.0.0.1`.
+
 With `DEPLOY_SECRET_KEY` set in `.env`, press **Add Server** on the Virtualizor page: name `Lab panel`, host `127.0.0.1`, API key `key-acme`, any password. **Test** should report one VPS. Press **Sync now**, or let the worker's scheduler do it. The full option list is in the comment at the top of the stub.
 
 ## 8. Run a scanner agent locally

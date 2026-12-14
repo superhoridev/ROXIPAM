@@ -327,7 +327,7 @@ $port = random_int(20000, 40000);
 $base = "http://127.0.0.1:{$port}";
 $appEnv = [
     'PHP_CLI_SERVER_WORKERS' => '4', 'NMAP_PATH' => $stubs . '/nmap', 'PING_PATH' => $stubs . '/ping', 'APP_URL' => $base,
-    'TENANT_GUARD' => 'enforce', 'DEPLOY_SECRET_KEY' => (string) env('DEPLOY_SECRET_KEY'),
+    'TENANT_GUARD' => 'enforce', 'DEPLOY_SECRET_KEY' => (string) env('DEPLOY_SECRET_KEY'), 'HYPERVISOR_ALLOW_LOOPBACK' => 'true',
 ];
 $envPrefix = '';
 foreach ($appEnv as $k => $v) {

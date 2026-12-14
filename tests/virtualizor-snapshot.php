@@ -49,7 +49,7 @@ $tmp = sys_get_temp_dir() . '/virt-snap-' . getmypid();
 $vpsFile = "{$tmp}/vps.json";
 $appEnv = [
     'DB_DATABASE' => $db, 'TENANT_GUARD' => 'enforce', 'DEPLOY_SECRET_KEY' => base64_encode(random_bytes(32)), 'APP_KEY' => base64_encode(random_bytes(32)),
-    'VIRTUALIZOR_VERIFY_TLS' => 'false',
+    'VIRTUALIZOR_VERIFY_TLS' => 'false', 'HYPERVISOR_ALLOW_LOOPBACK' => 'true',
 ];
 $prefix = '';
 foreach ($appEnv as $k => $v) {

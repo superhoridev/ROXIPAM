@@ -48,6 +48,17 @@ There is no re-encryption step: a new key makes every stored credential unreadab
 
 The same key also encrypts remembered [scanner deploy credentials](scanner-nodes.md); they stop opening too, so enter them again on the next redeploy.
 
+## Security notes
+
+- **Least privilege:** give the Admin API key only `vs` (List Virtual Servers). Add `sso` only if you want the SSO button: an SSO session is a full admin session as the key's owner. Turn on the key's **IP restriction** with the ROXIPAM server's outgoing address, so a leaked key cannot be used from anywhere else.
+- **The credentials travel in the URL.** Virtualizor's Admin API accepts the key and password only as query parameters. ROXIPAM never logs or shows those URLs, but the panel's own web server logs them, and so does any TLS-terminating proxy in front of it. Keep those logs as private as the key, and keep port 4085 reachable only from ROXIPAM's address.
+- **TLS:** the panel ships a self-signed certificate, so many installs set `virtualizor_verify_tls` to `false`. With verification off, anyone who can intercept traffic between ROXIPAM and the panel can read the key and password. Use a management network or VPN, or give the panel a trusted certificate and leave verification on.
+- **What ROXIPAM will connect to:** HTTPS on port 4085, with no redirects. It never connects to loopback, link-local or cloud metadata addresses, multicast or reserved ranges. Private networks are allowed; `HYPERVISOR_ALLOWED_NETWORKS` restricts further ([Configuration](../reference/configuration.md#hypervisor-integrations)). Answers larger than 16 MiB are refused, as are VPS ids that are not numbers. A VPS that reports more than 1024 addresses makes the sync incomplete.
+- **SSO** only opens a link that points back at the same panel over HTTPS; anything else falls back to the panel's login page.
+- **Limits:** 20 SSO and other hypervisor actions per user per minute, and 20 connection tests per user per 5 minutes. A server whose scheduled syncs keep failing (for example after a password change) is retried less and less often, up to every 6 hours, so it does not trip the panel's login lockout. A manual **Sync** always tries.
+
+The full threat model, and what was and was not tested, is in [Hypervisor security](../developers/hypervisor-security.md).
+
 ## Troubleshooting
 
 These are install-wide [system settings](../reference/settings.md#system-settings-super-admin) without a UI field; set them with SQL as shown there.

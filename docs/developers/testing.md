@@ -14,6 +14,7 @@ ROXIPAM has no unit-test framework. Its tests are end-to-end checks: each one bu
 | `scripts/check-tenancy-migration.sh --scale=live` | The same at production size, with timings | same | about 27 s |
 | `scripts/check-tenant-split.sh` | The tenant split example works end to end, forwards and backwards | same | about 26 s |
 | `scripts/check-tenant-isolation.sh` | No route, role, daemon or API key can read or change another tenant's data | same | about 60 s |
+| `scripts/check-hypervisor-security.sh` | Hostile hypervisors cannot steer requests, leak credentials, inject markup, exhaust the worker or act past roles and rate limits; no credential-shaped strings in the tree | same, plus Playwright from `scripts/docs` | about 30 s |
 | Syntax lint (`php -l`, `node --check`, `bash -n`, `shellcheck`) | Nothing is syntactically broken | PHP, Node.js, ShellCheck | a few seconds |
 
 \*Measured on a 4-core cloud VM with the MariaDB images already pulled. The first run also downloads `mariadb:10.6` and `mariadb:11` (a few hundred MB). Times include starting the database container.
@@ -225,6 +226,21 @@ ShellCheck is clean on `install.sh` and `scripts/*.sh`. On `bin/provision-domain
 
 Do not run `bash -n` or ShellCheck on `tests/stubs/nmap` and `tests/stubs/ping`: they are PHP scripts.
 
+## Hypervisor security check
+
+```bash
+scripts/check-hypervisor-security.sh
+HVSEC_NO_BROWSER=1 scripts/check-hypervisor-security.sh   # without the Chromium render step
+```
+
+Three steps, each mapped to the threat model in [Hypervisor security](hypervisor-security.md):
+
+1. `tests/hypervisor-secret-scan.php` scans every tracked file for credential-shaped strings (private keys, cloud and chat tokens, Proxmox API tokens, Virtualizor credentials in a URL, filled-in `DEPLOY_SECRET_KEY`/`APP_KEY` values, token-like UUIDs that are not obviously fake). No database. It runs on its own too.
+2. `tests/hypervisor-security.php` runs against a throwaway MariaDB, the real app and the two fake APIs made hostile. The fakes answer with redirects to metadata addresses, 401s that echo the credentials, bodies of 64 MiB, JSON 100,000 levels deep, 1 MiB of headers, one byte per second, `<img onerror>` in every string field, `../` in VM IDs and node names, and 1500 addresses per guest. It checks the egress policy, SSRF through the forms and through a re-pointed stored row, redirects, credential leaks into answers, rows, the audit log, notifications and the PHP log, the role matrix and CSRF on every hypervisor route, tenant isolation, power-action failure handling, auditing and rate limits, input validation, response limits, and the scheduled-sync backoff.
+3. `tests/hypervisor-render-check.mjs` opens the Proxmox, Virtualizor, IP detail, audit, alerts, history and dashboard pages, and the IP editor modal, in Chromium with those hostile strings stored. It asserts no injected markup exists or runs, and that the strings show as text. It needs Playwright from `scripts/docs` (`cd scripts/docs && npm ci && npx playwright install chromium`); without it the script stops and says so, unless `HVSEC_NO_BROWSER=1` skips the step, loudly.
+
+It needs a free `127.0.0.1:4085` for the Virtualizor stub. **Time.** About 30 seconds, about 20 without the browser step. **Success** ends with `N render checks, 0 failed.` and `N checks, 0 failed.`
+
 ## Which checks to run
 
 | You changed | Run at least |
@@ -234,6 +250,7 @@ Do not run `bash -n` or ShellCheck on `tests/stubs/nmap` and `tests/stubs/ping`:
 | `database/schema.sql`, `Migrator`, `TenancyMigration` | Fresh-install check, tenancy migration check (also `--scale=live` for big tables), tenant isolation suite |
 | `bin/tenant.php`, `TenantMover` | Tenant split check, tenant isolation suite |
 | `install.sh`, `bin/create-admin.php`, setup pages | Fresh-install check, `bash -n` and ShellCheck |
+| `src/Hypervisor/`, `src/Virtualizor/`, `src/Proxmox/`, their controllers or pages | Hypervisor security check, Proxmox VE end to end, Virtualizor snapshot, tenant isolation suite |
 | Only `public/assets/*.js` | `node --check`, then try the page in a browser |
 | Only docs | Nothing, but check your links |
 
@@ -244,7 +261,9 @@ php tests/tenant-sql-lint.php \
   && scripts/check-fresh-install.sh \
   && scripts/check-tenancy-migration.sh \
   && scripts/check-tenant-split.sh \
-  && scripts/check-tenant-isolation.sh
+  && scripts/check-tenant-isolation.sh \
+  && scripts/check-proxmox.sh \
+  && scripts/check-hypervisor-security.sh
 ```
 
 ## Troubleshooting the checks

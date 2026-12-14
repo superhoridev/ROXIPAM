@@ -66,7 +66,7 @@ $q = static function (string $sql, array $params = []) use ($pdo, $dbName): PDOS
     return $st;
 };
 $secretKey = base64_encode(random_bytes(32));
-$appEnv = ['TENANT_GUARD' => 'enforce', 'DEPLOY_SECRET_KEY' => $secretKey, 'APP_KEY' => base64_encode(random_bytes(32)), 'PROXMOX_TIMEOUT' => '2'];
+$appEnv = ['TENANT_GUARD' => 'enforce', 'DEPLOY_SECRET_KEY' => $secretKey, 'APP_KEY' => base64_encode(random_bytes(32)), 'PROXMOX_TIMEOUT' => '2', 'HYPERVISOR_ALLOW_LOOPBACK' => 'true'];
 $sh = static function (string $command, ?string $stdin = null, array $env = []) use ($root, $appEnv): array {
     $prefix = '';
     foreach ($env + $appEnv as $k => $v) {

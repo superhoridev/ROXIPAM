@@ -15,6 +15,9 @@ namespace App\Proxmox;
  */
 final class Discovery
 {
+    /** Most addresses kept per guest; a guest reporting more makes the sync incomplete. */
+    public const MAX_ADDRESSES = 1024;
+
     public const SOURCES = ['agent', 'lxc-config', 'lxc-interfaces', 'cloud-init', 'override', 'none'];
 
     /** "name=eth0,bridge=vmbr0,ip=192.0.2.10/24" => [name => eth0, ...]; a bare first item ("virtio=AA:..") stays a key. */

@@ -58,6 +58,7 @@ Exact details, for when you need them.
 - [Local development](developers/local-dev.md)
 - [Tests and checks](developers/testing.md)
 - [Tenant guard: adding routes and tables safely](developers/tenant-guard.md)
+- [Hypervisor security: threat model and checks](developers/hypervisor-security.md)
 - [Migrations](developers/migrations.md)
 - [Project structure](developers/project-structure.md)
 - [Contributing](developers/contributing.md)

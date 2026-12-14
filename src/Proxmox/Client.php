@@ -4,11 +4,14 @@ declare(strict_types=1);
 
 namespace App\Proxmox;
 
+use App\Hypervisor\Transport;
+
 /**
  * Proxmox VE API transport (/api2/json) with API-token authentication only:
  * `Authorization: PVEAPIToken=<user@realm!tokenid>=<secret>`. The secret travels in that header
  * alone; it is never part of a URL, a log line or an error, and errors are scrubbed of it anyway.
  *
+ * Requests go through App\Hypervisor\Transport (destination policy, no redirects, size caps).
  * Every call has a connect timeout and a total timeout (PROXMOX_TIMEOUT); a GET that fails on
  * the network, times out, comes back cut off or not JSON, or answers 5xx is retried once.
  * Errors are classified (auth, permission, tls, connect, timeout, http, garbage) and carry a
@@ -62,18 +65,37 @@ final class Client
         ], '', '&', PHP_QUERY_RFC3986);
     }
 
+    /**
+     * The API path of one guest, or null when the node, type or vmid could steer the request
+     * anywhere else (a node name with a slash, "..", a vmid that is not a number). Every guest
+     * path is built here, from values the sync stored, so a hostile or corrupted value never
+     * reaches the URL.
+     */
+    public static function guestPath(string $node, string $type, string $vmid): ?string
+    {
+        if (!self::validNode($node) || !in_array($type, ['qemu', 'lxc'], true) || !preg_match('/^[1-9][0-9]{0,9}$/', $vmid)) {
+            return null;
+        }
+        return "/nodes/{$node}/{$type}/{$vmid}";
+    }
+
+    public static function validNode(string $node): bool
+    {
+        return (bool) preg_match('/^[A-Za-z0-9](?:[A-Za-z0-9\-]{0,61}[A-Za-z0-9])?(?:\.[A-Za-z0-9](?:[A-Za-z0-9\-]{0,61}[A-Za-z0-9])?)*$/', $node) && strlen($node) <= 64;
+    }
+
     /** `user@realm!tokenid`, as Proxmox shows it under Datacenter -> Permissions -> API Tokens. */
     public static function validTokenId(string $id): bool
     {
         return (bool) preg_match('/^[A-Za-z0-9._\-]+@[A-Za-z0-9._\-]+![A-Za-z][A-Za-z0-9._\-]*$/', $id) && strlen($id) <= 191;
     }
 
-    public static function validSecret(string $secret): bool
+    public static function validSecret(#[\SensitiveParameter] string $secret): bool
     {
         return (bool) preg_match('/^[A-Za-z0-9\-]{8,128}$/', $secret);
     }
 
-    public static function scrub(string $text, array $server): string
+    public static function scrub(string $text, #[\SensitiveParameter] array $server): string
     {
         $secret = (string) ($server['secret'] ?? '');
         if ($secret !== '') {
@@ -83,7 +105,7 @@ final class Client
         return mb_substr(trim($text), 0, 400);
     }
 
-    private static function endpoint(array $server): string
+    private static function endpoint(#[\SensitiveParameter] array $server): string
     {
         return ($server['host'] ?? '?') . ':' . (($server['api_port'] ?? null) ?: self::DEFAULT_PORT);
     }
@@ -93,7 +115,7 @@ final class Client
      *
      * @return array{ok: bool, status: int, data?: mixed, error?: string, kind?: string, privilege?: ?string, perm_path?: ?string, attempts: int}
      */
-    public static function request(array $server, string $method, string $path, array $form = [], ?bool $retry = null, ?int $timeout = null): array
+    public static function request(#[\SensitiveParameter] array $server, string $method, string $path, array $form = [], ?bool $retry = null, ?int $timeout = null): array
     {
         if (($server['token_id'] ?? '') === '' || ($server['secret'] ?? '') === '') {
             return ['ok' => false, 'status' => 0, 'kind' => 'auth', 'error' => $server['credential_problem'] ?? 'no API token configured', 'attempts' => 0];
@@ -109,45 +131,29 @@ final class Client
         return $res;
     }
 
-    private static function once(array $server, string $method, string $path, array $form, int $timeout): array
+    private static function once(#[\SensitiveParameter] array $server, string $method, string $path, array $form, int $timeout): array
     {
-        $url = rtrim(self::baseUrl((string) $server['host'], isset($server['api_port']) ? (int) $server['api_port'] : null), '/') . '/api2/json' . $path;
+        $port = (int) (($server['api_port'] ?? null) ?: self::DEFAULT_PORT);
         $verify = !array_key_exists('verify_tls', $server) || $server['verify_tls'] === null || (bool) (int) $server['verify_tls'];
-        $reason = '';
-        $ch = curl_init($url);
-        $opts = [
-            CURLOPT_RETURNTRANSFER => true,
-            CURLOPT_FOLLOWLOCATION => false,
-            CURLOPT_PROTOCOLS      => CURLPROTO_HTTPS,
-            CURLOPT_TIMEOUT        => $timeout,
-            CURLOPT_CONNECTTIMEOUT => min(10, $timeout),
-            CURLOPT_SSL_VERIFYPEER => $verify,
-            CURLOPT_SSL_VERIFYHOST => $verify ? 2 : 0,
-            CURLOPT_USERAGENT      => 'ROXIPAM',
-            CURLOPT_HTTPHEADER     => ['Authorization: PVEAPIToken=' . $server['token_id'] . '=' . $server['secret'], 'Accept: application/json'],
-            CURLOPT_HEADERFUNCTION => static function ($ch, string $line) use (&$reason): int {
-                if (preg_match('#^HTTP/\S+\s+\d{3}\s*(.*)$#', rtrim($line), $m)) {
-                    $reason = trim($m[1]);
-                }
-                return strlen($line);
-            },
-        ];
-        $ca = trim((string) env('PROXMOX_CA_FILE', ''));
-        if ($verify && $ca !== '') {
-            $opts[CURLOPT_CAINFO] = $ca;
-        }
-        if ($method !== 'GET') {
-            $opts[CURLOPT_CUSTOMREQUEST] = $method;
-            $opts[CURLOPT_POSTFIELDS] = http_build_query($form, '', '&');
-        }
-        curl_setopt_array($ch, $opts);
-        $body = curl_exec($ch);
-        $status = (int) curl_getinfo($ch, CURLINFO_HTTP_CODE);
-        $errno = curl_errno($ch);
-        $curlErr = curl_error($ch);
-        curl_close($ch);
+        $sent = Transport::send([
+            'host' => (string) $server['host'], 'port' => $port, 'method' => $method, 'timeout' => $timeout, 'connect_timeout' => 10, 'verify' => $verify,
+            'url' => rtrim(self::baseUrl((string) $server['host'], $port), '/') . '/api2/json' . $path,
+            'headers' => ['Authorization: PVEAPIToken=' . $server['token_id'] . '=' . $server['secret'], 'Accept: application/json'],
+            'body' => $method === 'GET' ? null : http_build_query($form, '', '&'),
+            'ca' => trim((string) env('PROXMOX_CA_FILE', '')),
+        ]);
+        ['body' => $body, 'status' => $status, 'errno' => $errno, 'error' => $curlErr, 'reason' => $reason] = $sent;
         $where = self::endpoint($server);
 
+        if ($sent['kind'] === 'blocked') {
+            return ['ok' => false, 'status' => 0, 'kind' => 'blocked', 'error' => $sent['error']];
+        }
+        if ($sent['kind'] === 'budget') {
+            return ['ok' => false, 'status' => 0, 'kind' => 'budget', 'error' => "Stopped talking to {$where}: {$sent['error']}."];
+        }
+        if ($sent['kind'] === 'too_large') {
+            return ['ok' => false, 'status' => $status, 'kind' => 'too_large', 'error' => "The answer from {$where} was refused: {$sent['error']}."];
+        }
         if ($body === false || $errno !== 0) {
             $msg = self::scrub($curlErr !== '' ? $curlErr : "curl error {$errno}", $server);
             if (in_array($errno, [51, 58, 60, 77], true) || stripos($msg, 'certificate') !== false) {
@@ -162,7 +168,7 @@ final class Client
             return ['ok' => false, 'status' => 0, 'kind' => 'connect', 'error' => "Cannot connect to {$where} ({$msg}). Check the host and port, that port " . (($server['api_port'] ?? null) ?: self::DEFAULT_PORT) . " is reachable from this ROXIPAM server (firewall), and that pveproxy is running."];
         }
 
-        $json = json_decode((string) $body, true);
+        $json = Transport::json((string) $body);
         $message = is_array($json) && is_string($json['message'] ?? null) ? trim($json['message']) : '';
         $detail = self::scrub($message !== '' ? $message : $reason, $server);
         if ($status === 401) {
@@ -181,7 +187,7 @@ final class Client
     }
 
     /** A 403 with the missing privilege and where to grant it, parsed from "Permission check failed (/vms/101, VM.PowerMgmt)". */
-    public static function permissionError(array $server, string $detail): array
+    public static function permissionError(#[\SensitiveParameter] array $server, string $detail): array
     {
         $priv = null;
         $path = null;
@@ -202,7 +208,7 @@ final class Client
     }
 
     /** Version and a guest count for the add/edit form's Test button and the server list's. */
-    public static function test(array $server): array
+    public static function test(#[\SensitiveParameter] array $server): array
     {
         $v = self::request($server, 'GET', '/version');
         if (!$v['ok']) {

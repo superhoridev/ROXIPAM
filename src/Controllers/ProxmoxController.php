@@ -4,6 +4,8 @@ declare(strict_types=1);
 
 namespace App\Controllers;
 
+use App\Hypervisor\ActionLimit;
+use App\Hypervisor\Egress;
 use App\Hypervisor\Orphans;
 use App\Proxmox\Client;
 use App\Proxmox\Discovery;
@@ -94,11 +96,15 @@ final class ProxmoxController
         $secret = trim((string) Http::input('secret', ''));
         $verify = Http::input('verify_tls', true);
         $verify = !in_array($verify, [false, 0, '0', 'false', 'off', ''], true);
-        if ($name === '' || mb_strlen($name) > 64) {
-            Http::error('Name is required (up to 64 characters)', 422);
+        if ($name === '' || mb_strlen($name) > 64 || preg_match('/[\x00-\x1F\x7F]/u', $name)) {
+            Http::error('Name is required (up to 64 characters, no control characters)', 422);
         }
         if ($parsed === null) {
             Http::error('Host must be a hostname or IP address, optionally with :port (the API listens on 8006 by default)', 422);
+        }
+        $egress = Egress::hostProblem($parsed[0], $parsed[1] ?? Client::DEFAULT_PORT);
+        if ($egress !== null) {
+            Http::error(Egress::refusal($egress), 422);
         }
         if (!Client::validTokenId($tokenId)) {
             Http::error('Token ID must look like user@realm!tokenid, e.g. roxipam@pve!sync (Datacenter -> Permissions -> API Tokens)', 422);
@@ -183,6 +189,9 @@ final class ProxmoxController
         Acl::require('proxmox', 'write');
         Acl::require('proxmox', 'execute');
         [$name, $host, $port, $verify, $tokenId, $secret] = self::serverInput();
+        if (($limited = ActionLimit::test()) !== null) {
+            Http::error($limited, 429);
+        }
         $existingId = (int) Http::input('id', 0);
         if ($secret === null && $existingId > 0) {
             $row = Servers::row($existingId);
@@ -209,6 +218,9 @@ final class ProxmoxController
         $srv = Servers::runtime((int) $id);
         if (!$srv) {
             Http::error('Server not found', 404);
+        }
+        if (($limited = ActionLimit::test()) !== null) {
+            Http::error($limited, 429);
         }
         $r = isset($srv['credential_problem']) ? ['ok' => false, 'error' => $srv['credential_problem']] : Client::test($srv);
         Audit::log(Auth::id(), self::username(), 'proxmox.server.test', $srv['name'], ['id' => (int) $srv['id'], 'ok' => $r['ok'], 'guests' => $r['guests'] ?? null]);
@@ -449,8 +461,14 @@ final class ProxmoxController
         if (isset($srv['credential_problem'])) {
             Http::error($srv['credential_problem'], 409);
         }
-        $path = "/nodes/{$g['node']}/{$g['virt']}/{$g['vpsid']}/status/{$action}";
-        $r = Client::request($srv, 'POST', $path);
+        $base = Client::guestPath((string) $g['node'], (string) $g['virt'], (string) $g['vpsid']);
+        if ($base === null) {
+            Http::error('This guest record has an invalid node, type or VM ID; run a sync', 409);
+        }
+        if (($limited = ActionLimit::action('proxmox', (int) $g['server_id'], (string) $g['vpsid'])) !== null) {
+            Http::error($limited, 429);
+        }
+        $r = Client::request($srv, 'POST', "{$base}/status/{$action}");
         Audit::log(Auth::id(), self::username(), 'proxmox.guest.' . $action, "guest:{$g['vpsid']}", [
             'server' => $srv['name'], 'node' => $g['node'], 'type' => $g['virt'], 'ok' => $r['ok'], 'error' => $r['ok'] ? null : $r['error'],
         ]);
@@ -458,7 +476,7 @@ final class ProxmoxController
             Http::json(['ok' => false, 'error' => $r['error'], 'privilege' => $r['privilege'] ?? null], ($r['kind'] ?? '') === 'permission' ? 403 : 502);
         }
         $state = null;
-        $st = Client::request($srv, 'GET', "/nodes/{$g['node']}/{$g['virt']}/{$g['vpsid']}/status/current", [], false, 5);
+        $st = Client::request($srv, 'GET', "{$base}/status/current", [], false, 5);
         if ($st['ok'] && is_array($st['data']) && in_array($st['data']['status'] ?? '', ['running', 'stopped'], true)) {
             $state = (string) $st['data']['status'];
             Database::run('UPDATE virtualizor_vps SET state = ? WHERE id = ? AND tenant_id = @tenant', [$state, $g['id']]);
@@ -478,13 +496,20 @@ final class ProxmoxController
         [$g, $srv] = self::guestOr404($id);
         $port = $srv['api_port'] === null ? null : (int) $srv['api_port'];
         $page = Client::guestUrl((string) $srv['host'], $port, (string) $g['virt'], (string) $g['vpsid']);
+        $base = Client::guestPath((string) $g['node'], (string) $g['virt'], (string) $g['vpsid']);
         $reason = null;
+        if ($base === null) {
+            Http::error('This guest record has an invalid node, type or VM ID; run a sync', 409);
+        }
+        if (($limited = ActionLimit::action()) !== null) {
+            Http::error($limited, 429);
+        }
         if (isset($srv['credential_problem'])) {
             $reason = $srv['credential_problem'];
         } elseif ($g['removed_at'] !== null) {
             $reason = 'the guest is no longer reported by Proxmox';
         } else {
-            $r = Client::request($srv, 'POST', "/nodes/{$g['node']}/{$g['virt']}/{$g['vpsid']}/" . ($g['virt'] === 'lxc' ? 'termproxy' : 'vncproxy'), [], false, 10);
+            $r = Client::request($srv, 'POST', "{$base}/" . ($g['virt'] === 'lxc' ? 'termproxy' : 'vncproxy'), [], false, 10);
             if ($r['ok'] && is_array($r['data']) && !empty($r['data']['ticket'])) {
                 $url = Client::consoleUrl((string) $srv['host'], $port, (string) $g['virt'], (string) $g['vpsid'], (string) $g['node'], (string) ($g['vps_name'] ?? ''));
                 Audit::log(Auth::id(), self::username(), 'proxmox.guest.console', "guest:{$g['vpsid']}", ['server' => $srv['name'], 'console' => true]);

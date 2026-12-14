@@ -4,7 +4,9 @@ declare(strict_types=1);
 
 namespace App\Virtualizor;
 
+use App\Hypervisor\Backoff;
 use App\Hypervisor\Orphans;
+use App\Hypervisor\Transport;
 use App\Support\Audit;
 use App\Support\Database;
 use App\Support\IpUtils;
@@ -74,9 +76,13 @@ final class Sync
     private static function runLocked(string $trigger): array
     {
         Settings::set('virtualizor_sync_started_at', gmdate('c'));
-        $servers = Servers::runtimeAll();
-        if (!$servers) {
+        $all = Servers::runtimeAll();
+        if (!$all) {
             return ['success' => false, 'error' => 'No Virtualizor servers configured', 'servers' => []];
+        }
+        $servers = Backoff::filter($all, $trigger);
+        if (!$servers) {
+            return ['success' => false, 'error' => 'Every Virtualizor server is failing and backing off; the next scheduled attempt waits longer (a manual sync tries now)', 'servers' => []];
         }
         Servers::backfillLinks();
         $policy = self::policy();
@@ -85,7 +91,7 @@ final class Sync
         foreach ($servers as $srv) {
             $fetched[(int) $srv['id']] = isset($srv['credential_problem'])
                 ? ['status' => 'failed', 'error' => $srv['credential_problem'], 'vps' => [], 'pages' => 0, 'power' => ['status' => 'skipped', 'error' => null, 'known' => 0, 'unknown' => 0, 'requests' => 0]]
-                : Client::fetchAll($srv);
+                : Transport::withBudget(Transport::syncBudget(), static fn () => Client::fetchAll($srv));
         }
 
         $stats = [];

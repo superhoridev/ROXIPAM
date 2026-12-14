@@ -84,6 +84,18 @@ See [Proxmox VE guide](../guides/proxmox.md). Servers are added in the UI only (
 | `PROXMOX_MAX_GUESTS` | `2000` (clamped 1 to 20000) | Guests read per server per sync. More guests than this marks the server's sync incomplete, so stale links are not reconciled. | web, worker | as above |
 | `PROXMOX_CA_FILE` | empty | A PEM file of CA certificates to verify Proxmox servers against when their **Verify the TLS certificate** box is on (for example your own CA). Empty uses the system CA store. | web, worker | as above |
 
+## Hypervisor integrations
+
+These apply to every Virtualizor and Proxmox VE server. See [Hypervisor security](../developers/hypervisor-security.md) for why each exists.
+
+| Name | Default | What it does | Read by | Restart needed |
+|---|---|---|---|---|
+| `HYPERVISOR_ALLOWED_NETWORKS` | empty (any address not refused below) | Comma-separated CIDRs (IPv4 or IPv6). When set, ROXIPAM connects to a hypervisor only if every address its host resolves to is inside one of them. Loopback, link-local, cloud metadata, multicast and reserved addresses are refused whatever this says. | web, worker | web next request; worker restart |
+| `HYPERVISOR_ALLOWED_PORTS` | empty (any port) | Comma-separated ports a Proxmox server may use (Virtualizor is always 4085, so list it too when you set this). | web, worker | as above |
+| `HYPERVISOR_ALLOW_LOOPBACK` | `false` | `true` allows hypervisors on this server itself (`127.0.0.0/8`, `::1`, `localhost`), for an SSH tunnel or the test suites. | web, worker | as above |
+| `HYPERVISOR_MAX_RESPONSE_MB` | `16` (clamped 1 to 256) | Largest API answer accepted; a larger one fails that request. Raise it only for very large Proxmox clusters. | web, worker | as above |
+| `HYPERVISOR_SYNC_BUDGET` | `600` (clamped 30 to 7200) | Seconds one server's sync may spend talking to it. Past it the remaining requests are not sent and the sync is incomplete. | web, worker | as above |
+
 ## Domain auto-provisioning
 
 One-click nginx + Let's Encrypt for tenant domains. See [Branding and domains](../guides/branding-and-domains.md).

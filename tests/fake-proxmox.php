@@ -24,7 +24,15 @@ declare(strict_types=1);
  *
  * State keys besides the fixture: "faults" maps a regex over "METHOD /path" to one of
  *   "500", "timeout:<seconds>", "truncate", "garbage", "401"
- * so a test can break one endpoint (e.g. {"GET /cluster/resources": "500"}).
+ * so a test can break one endpoint (e.g. {"GET /cluster/resources": "500"}), or to one of the
+ * hostile answers tests/hypervisor-security.php uses:
+ *   "redirect:<url>"  302 to <url> (e.g. a cloud metadata address)
+ *   "giant", "giant500"  a 200 / 500 with a body of GIANT_MB MiB (default 40), streamed
+ *   "deep"            JSON nested 100000 levels deep
+ *   "echo-auth"       a 401 that echoes the Authorization header in its message and status line
+ *   "echo-reason"     a 401 with no message, the token secret after 185 characters of status line
+ *   "drip:<seconds>"  a valid answer sent one byte per second for <seconds> seconds
+ *   "headers"         a 200 with 1 MiB of response headers
  * A 403 carries the privilege in the status line and in "message", like Proxmox:
  *   HTTP/1.1 403 Permission check failed (/vms/100, VM.PowerMgmt)
  */
@@ -119,6 +127,12 @@ function fake_handle(string $file, string $method, string $path, string $auth): 
             }
             if ($fault === '500') {
                 return fake_json(500, null, 'Internal Server Error', 'internal error (fake fault)');
+            }
+            if ($fault === 'echo-reason') {
+                return [401, str_repeat('x', 185) . ' ' . (explode('=', $auth, 3)[2] ?? $auth), '{"data":null}'];
+            }
+            if ($fault === 'echo-auth') {
+                return fake_json(401, null, 'authentication failure for ' . $auth, 'invalid token: ' . $auth . ' <img src=x onerror=alert(1)>');
             }
             return [200, 'OK', '', (string) $fault];
         }
@@ -269,6 +283,52 @@ function fake_serve(string $listen, string $file, ?string $log): never
         }
         if ($fault === 'garbage') {
             $json = '<html><body>502 Bad Gateway</body></html>';
+        }
+        if ($fault !== null && str_starts_with($fault, 'redirect:')) {
+            fake_log($log, "{$method} {$target} 302");
+            @fwrite($conn, "HTTP/1.1 302 Found\r\nLocation: " . substr($fault, 9) . "\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
+            @fclose($conn);
+            continue;
+        }
+        if ($fault === 'giant' || $fault === 'giant500') {
+            $mb = (int) (getenv('GIANT_MB') ?: 40);
+            fake_log($log, "{$method} {$target} {$fault}");
+            @fwrite($conn, 'HTTP/1.1 ' . ($fault === 'giant' ? '200 OK' : '500 Internal Server Error') . "\r\nContent-Type: application/json\r\nConnection: close\r\n\r\n{\"data\":[\"");
+            $chunk = str_repeat('A', 1048576);
+            for ($i = 0; $i < $mb; $i++) {
+                if (@fwrite($conn, $chunk) === false) {
+                    break;
+                }
+            }
+            @fwrite($conn, '"]}');
+            @fclose($conn);
+            continue;
+        }
+        if ($fault === 'deep') {
+            $json = '{"data":' . str_repeat('[', 100000) . str_repeat(']', 100000) . '}';
+        }
+        if ($fault === 'headers') {
+            fake_log($log, "{$method} {$target} headers");
+            @fwrite($conn, "HTTP/1.1 200 OK\r\n");
+            for ($i = 0; $i < 1024; $i++) {
+                @fwrite($conn, 'X-Pad-' . $i . ': ' . str_repeat('h', 1000) . "\r\n");
+            }
+            @fwrite($conn, "Content-Length: " . strlen($json) . "\r\nConnection: close\r\n\r\n" . $json);
+            @fclose($conn);
+            continue;
+        }
+        if ($fault !== null && str_starts_with($fault, 'drip:')) {
+            fake_log($log, "{$method} {$target} drip");
+            $out = "HTTP/1.1 {$status} {$reason}\r\nContent-Type: application/json\r\nContent-Length: " . strlen($json) . "\r\nConnection: close\r\n\r\n" . $json;
+            $end = time() + (int) substr($fault, 5);
+            for ($i = 0; $i < strlen($out) && time() < $end; $i++) {
+                if (@fwrite($conn, $out[$i]) === false) {
+                    break;
+                }
+                sleep(1);
+            }
+            @fclose($conn);
+            continue;
         }
         fake_log($log, "{$method} {$target} {$status}");
         @fwrite($conn, "HTTP/1.1 {$status} {$reason}\r\nContent-Type: application/json;charset=UTF-8\r\nContent-Length: " . strlen($json) . "\r\nConnection: close\r\nServer: pve-api-daemon/3.0\r\n\r\n" . $json);
