@@ -6,18 +6,19 @@ declare(strict_types=1);
  * Tenant split check (multi-tenancy phase 3): the example Acme split on the synthetic v1 fixture.
  *
  * DB_DATABASE must hold tests/fixtures/v1-sample.sql (scripts/check-tenant-split.sh loads it and
- * points the fixture's Virtualizor .env slots at the local API stub). The check:
- *   1. migrates to schema v2 and records every table's rows;
+ * runs this with the fixture's DEPLOY_SECRET_KEY). The check:
+ *   1. migrates to the current schema and records every table's rows;
  *   2. runs the example plan docs/examples/tenant-split.plan.json (written against the fixture)
- *      with bin/tenant.php: without VIRTUALIZOR_n_TENANT the run stops on the .env
- *      conflict; --dry-run prints the counts and changes nothing; apply; a re-run is a no-op;
+ *      with bin/tenant.php: --dry-run prints the counts and changes nothing; apply; a re-run is a
+ *      no-op;
  *   3. checks that row totals are unchanged apart from the new tenant's seed, that every moved row
  *      carries the acme tenant_id with its id and content unchanged, and what stays in Example Org;
  *   4. runs the reverse (apply-plan --reverse) and compares every row with the baseline, then
  *      applies the plan again;
  *   5. starts the app (php -S, TENANT_GUARD enforcing) and checks logins per host, the client's
  *      narrowing, super-admin switching, then a multi-node scan by Acme's nodes through the agent
- *      API, a classic scan, ping, notifications, exposure and a Virtualizor sync: all land in acme,
+ *      API, a classic scan, ping, notifications, exposure, entering the .env-era Virtualizor
+ *      server's credentials, re-pointing both servers at the API stub and a sync: all land in acme,
  *      Example Org is untouched, and nothing raises TenantScopeError.
  *
  * Exit status 0 when every check passes, 1 otherwise.
@@ -73,7 +74,6 @@ $sh = static function (string $command, array $env = []) use ($root): array {
     $out = stream_get_contents($pipes[1]) . stream_get_contents($pipes[2]);
     return [proc_close($proc), $out];
 };
-$toAcme = ['VIRTUALIZOR_1_TENANT' => 'acme', 'VIRTUALIZOR_2_TENANT' => 'acme'];
 
 $guardLog = $root . '/' . TenantGuard::LOG_FILE;
 $guardLogStart = is_file($guardLog) ? filesize($guardLog) : 0;
@@ -96,7 +96,7 @@ register_shutdown_function(static function () use (&$createdFiles): void {
 });
 
 // ---------------------------------------------------------------------------------------------
-$step('Migrate the v1 fixture to schema v2');
+$step('Migrate the v1 fixture to the current schema');
 [$code, $out] = $sh('database/migrate.php');
 $ok($code === 0, "migrate.php exited {$code}: " . substr($out, -400)) || exit(1);
 $exampleOrg = (int) $q("SELECT id FROM tenants WHERE slug = 'example-org'")->fetchColumn();
@@ -169,7 +169,7 @@ foreach ($wrongPlan['steps'] as &$st) {
 unset($st);
 $wrongFile = $planFile . '.wrong';
 file_put_contents($wrongFile, json_encode($wrongPlan));
-[$code, $out] = $sh('bin/tenant.php apply-plan ' . escapeshellarg($wrongFile) . ' --dry-run', $toAcme);
+[$code, $out] = $sh('bin/tenant.php apply-plan ' . escapeshellarg($wrongFile) . ' --dry-run');
 @unlink($wrongFile);
 $ok($code === 1 && str_contains($out, 'expected ips = 999'), 'a plan whose expected counts do not match stops: ' . trim($out));
 
@@ -184,19 +184,17 @@ $snapshot = static function () use ($tables, $rowsOf): string {
 };
 $before = $snapshot();
 [$code, $out] = $sh('bin/tenant.php apply-plan ' . escapeshellarg($planFile) . ' --dry-run');
-$ok($code === 1 && str_contains($out, 'VIRTUALIZOR_1_TENANT=acme') && str_contains($out, 'nothing was changed'), 'without VIRTUALIZOR_n_TENANT=acme in .env the plan stops on the .env conflict: ' . trim($out));
-[$code, $out] = $sh('bin/tenant.php apply-plan ' . escapeshellarg($planFile) . ' --dry-run', $toAcme);
 fwrite(STDOUT, preg_replace('/^/m', '    ', trim($out)) . "\n");
 $ok($code === 0 && str_contains($out, 'DRY RUN') && preg_match('/moved\s+ip_addresses\s+80\b/', $out) && preg_match('/moved\s+users\s+4\b/', $out), 'the dry run prints the per-table counts');
 $ok($snapshot() === $before, 'the dry run changed nothing');
 
-[$code, $out] = $sh('bin/tenant.php apply-plan ' . escapeshellarg($planFile), $toAcme);
+[$code, $out] = $sh('bin/tenant.php apply-plan ' . escapeshellarg($planFile));
 $ok($code === 0 && str_contains($out, "\ndone"), 'apply-plan succeeds: ' . substr(trim($out), -300)) || exit(1);
 $acme = (int) $q("SELECT id FROM tenants WHERE slug = 'acme'")->fetchColumn();
 $afterApply = $snapshot();
-[$code, $out] = $sh('bin/tenant.php apply-plan ' . escapeshellarg($planFile), $toAcme);
+[$code, $out] = $sh('bin/tenant.php apply-plan ' . escapeshellarg($planFile));
 $ok($code === 0 && str_contains($out, 'no changes (already applied)') && $snapshot() === $afterApply, 're-running the plan is a no-op: ' . substr(trim($out), -200));
-[$code, $out] = $sh('bin/tenant.php apply-plan ' . escapeshellarg($planFile) . ' --dry-run', $toAcme);
+[$code, $out] = $sh('bin/tenant.php apply-plan ' . escapeshellarg($planFile) . ' --dry-run');
 $ok($code === 0 && str_contains($out, 'no changes'), 'and so is its dry run');
 
 // ---------------------------------------------------------------------------------------------
@@ -272,8 +270,6 @@ foreach (array_keys($brandFiles) as $f) {
 
 // ---------------------------------------------------------------------------------------------
 $step('Reverse, then apply again');
-[$code, $out] = $sh('bin/tenant.php apply-plan ' . escapeshellarg($planFile) . ' --reverse', $toAcme);
-$ok($code === 1 && str_contains($out, 'remove VIRTUALIZOR_1_TENANT'), 'the reverse stops while .env still gives the slots to acme: ' . trim($out));
 [$code, $out] = $sh('bin/tenant.php apply-plan ' . escapeshellarg($planFile) . ' --reverse --dry-run');
 $ok($code === 0 && str_contains($out, 'DRY RUN'), 'the reverse dry run prints its counts');
 [$code, $out] = $sh('bin/tenant.php apply-plan ' . escapeshellarg($planFile) . ' --reverse');
@@ -300,7 +296,7 @@ $ok((int) $q("SELECT COUNT(*) FROM tenant_settings WHERE tenant_id = ? AND `key`
 [$code, $out] = $sh('bin/tenant.php apply-plan ' . escapeshellarg($planFile) . ' --reverse');
 $ok($code === 0 && str_contains($out, 'no changes'), 'a second reverse is a no-op');
 $q('UPDATE users SET is_super_admin = 0 WHERE username <> ?', ['alice']);
-[$code, $out] = $sh('bin/tenant.php apply-plan ' . escapeshellarg($planFile), $toAcme);
+[$code, $out] = $sh('bin/tenant.php apply-plan ' . escapeshellarg($planFile));
 $ok($code === 0 && str_contains($out, "\ndone"), 'the plan applies again after a reverse: ' . substr(trim($out), -200)) || exit(1);
 $checkSplit();
 
@@ -309,17 +305,17 @@ $step('Conflicts stop a move before it changes anything');
 $q("INSERT INTO ip_groups (tenant_id, name, description) VALUES (?, 'ACME', 'a second Acme group in example-org')", [$exampleOrg]);
 $clash = (int) $pdo->lastInsertId();
 $before = $snapshot();
-[$code, $out] = $sh('bin/tenant.php move-group Acme --from example-org --to acme', $toAcme);
+[$code, $out] = $sh('bin/tenant.php move-group Acme --from example-org --to acme');
 $ok($code === 1 && str_contains($out, "IP group 'ACME' already exists in 'acme'") && $snapshot() === $before, 'a source group whose name exists in the destination is a clash, not "already moved": ' . trim($out));
 $q('DELETE FROM ip_groups WHERE id = ?', [$clash]);
 $q("INSERT INTO subnets (tenant_id, name, cidr) VALUES (?, 'Low half', '10.0.0.0/25'), (?, 'High half', '10.0.0.128/25')", [$exampleOrg, $exampleOrg]);
 $q("INSERT INTO scan_jobs (tenant_id, target, scan_type, status) VALUES (?, '10.0.0.0/24', 'quick', 'running')", [$exampleOrg]);
 $spanJob = (int) $pdo->lastInsertId();
 $before = $snapshot();
-[$code, $out] = $sh("bin/tenant.php move-subnet 'Low half' --to acme --dry-run", $toAcme);
+[$code, $out] = $sh("bin/tenant.php move-subnet 'Low half' --to acme --dry-run");
 $ok($code === 1 && str_contains($out, 'still running') && $snapshot() === $before, 'a running scan that spans a moving and a staying subnet stops the move: ' . trim($out));
 $q("UPDATE scan_jobs SET status = 'completed' WHERE id = ?", [$spanJob]);
-[$code, $out] = $sh("bin/tenant.php move-subnet 'Low half' --to acme --dry-run", $toAcme);
+[$code, $out] = $sh("bin/tenant.php move-subnet 'Low half' --to acme --dry-run");
 $ok($code === 0 && str_contains($out, 'target both moving and staying subnets'), 'once finished, it stays in the source and is listed: ' . trim($out));
 $q('DELETE FROM scan_jobs WHERE id = ?', [$spanJob]);
 $q("DELETE FROM subnets WHERE tenant_id = ? AND name IN ('Low half', 'High half')", [$exampleOrg]);
@@ -329,9 +325,9 @@ $step('Start the app (php -S, guard enforcing)');
 $stubs = $root . '/tests/stubs';
 $port = random_int(20000, 40000);
 $base = "http://127.0.0.1:{$port}";
-$appEnv = $toAcme + [
+$appEnv = [
     'PHP_CLI_SERVER_WORKERS' => '4', 'NMAP_PATH' => $stubs . '/nmap', 'PING_PATH' => $stubs . '/ping', 'APP_URL' => $base,
-    'TENANT_GUARD' => 'enforce', 'DEPLOY_SECRET_KEY' => base64_encode(random_bytes(32)),
+    'TENANT_GUARD' => 'enforce', 'DEPLOY_SECRET_KEY' => (string) env('DEPLOY_SECRET_KEY'),
 ];
 $envPrefix = '';
 foreach ($appEnv as $k => $v) {
@@ -499,9 +495,9 @@ $r = $http('POST', '/api/scans', ['target' => '203.0.113.11', 'scan_type' => 'qu
 $ok($r['status'] === 400 && str_contains($r['body'], 'No scanner available'), "before local is shared, an Acme classic scan gets 'No scanner available' ({$r['status']} " . substr($r['body'], 0, 160) . ')');
 $nodesOf = static fn (array $who): array => array_column(json_decode($http('GET', '/api/scanners', null, $who)['body'], true) ?: [], null, 'name');
 $ok(!isset($nodesOf($acmeAdmin)['local']), "and Acme's scanner picker has no local");
-[$code, $out] = $sh('bin/tenant.php node share local --dry-run', $toAcme);
+[$code, $out] = $sh('bin/tenant.php node share local --dry-run');
 $ok($code === 0 && (int) $q("SELECT is_shared FROM scanner_nodes WHERE name = 'local'")->fetchColumn() === 0, 'node share local --dry-run changes nothing: ' . trim($out));
-[$code, $out] = $sh('bin/tenant.php node share local', $toAcme);
+[$code, $out] = $sh('bin/tenant.php node share local');
 $ok($code === 0 && (int) $q("SELECT is_shared FROM scanner_nodes WHERE name = 'local' AND tenant_id = ?", [$exampleOrg])->fetchColumn() === 1, 'bin/tenant.php node share local: ' . trim($out));
 $local = $nodesOf($acmeAdmin)['local'] ?? [];
 $ok(($local['owned'] ?? null) === false && ($local['owner'] ?? '') === 'Example Org' && !isset($local['transport']) && !isset($local['deploy_defaults']), 'ACME now sees local in its scanner list as shared by Example Org, without owner-only fields');
@@ -586,13 +582,25 @@ file_put_contents($vpsFile, json_encode([
     'k-virt2' => [['vpsid' => 102, 'hostname' => 'vps2.example.test', 'ips' => ['198.51.100.11']]],
 ]));
 $stub = proc_open(
-    'exec env VIRTUALIZOR_STUB_FILE=' . escapeshellarg($vpsFile) . ' ' . escapeshellarg(PHP_BINARY) . ' tests/stubs/virtualizor-api.php --tls',
+    'exec env STUB_VPS_FILE=' . escapeshellarg($vpsFile) . ' ' . escapeshellarg(PHP_BINARY) . ' tests/stubs/virtualizor-api.php --tls',
     [0 => ['file', '/dev/null', 'r'], 1 => ['file', '/dev/null', 'a'], 2 => ['file', '/dev/null', 'a']],
     $stubPipes,
     $root
 );
 for ($i = 0; $i < 50 && !@fsockopen('127.0.0.1', 4085); $i++) {
     usleep(100_000);
+}
+$q("INSERT INTO settings (`key`, value) VALUES ('virtualizor_verify_tls', 'false') ON DUPLICATE KEY UPDATE value = VALUES(value)");
+$list = json_decode($http('GET', '/api/virtualizor/servers', null, $acmeAdmin)['body'], true)['servers'] ?? [];
+$byName = array_column($list, null, 'name');
+$ok(isset($byName['Virt-1'], $byName['Virt-2']) && $byName['Virt-1']['has_credentials'] === false && str_contains((string) $byName['Virt-1']['credential_problem'], '.env slot 1')
+    && $byName['Virt-2']['has_credentials'] === true && $byName['Virt-2']['credential_problem'] === null,
+    'after the upgrade the .env-era Virt-1 asks for credentials and the UI-added Virt-2 opens its sealed ones: ' . json_encode(array_map(static fn ($s) => [$s['has_credentials'] ?? null, $s['credential_problem'] ?? null], $byName)));
+$r = $http('PUT', '/api/virtualizor/servers/' . ($byName['Virt-2']['id'] ?? 0), ['name' => 'Virt-2', 'host' => 'localhost'], $acmeAdmin);
+$ok($r['status'] === 422 && str_contains($r['body'], 'needs the API key and password again'), 'moving Virt-2 to another host without credentials is refused: ' . $r['body']);
+foreach ([['Virt-1', '127.0.0.1', 'k-virt1'], ['Virt-2', 'localhost', 'k-virt2']] as [$name, $host, $apiKey]) {
+    $r = $http('PUT', '/api/virtualizor/servers/' . ($byName[$name]['id'] ?? 0), ['name' => $name, 'host' => $host, 'key' => $apiKey, 'pass' => 'fixture'], $acmeAdmin);
+    $ok($r['status'] === 200, "acme's admin points {$name} at the API stub ({$host}) with its credentials: {$r['status']} {$r['body']}");
 }
 $r = $http('POST', '/api/virtualizor/sync', null, $acmeAdmin);
 $servers = json_decode($r['body'], true)['servers'] ?? [];
@@ -642,7 +650,7 @@ $queued = (int) (json_decode($r['body'], true)['id'] ?? 0);
 $r = $http('POST', '/api/scans', ['target' => '203.0.113.12', 'scan_type' => 'quick'], $acmeAdmin);
 $queuedClassic = (int) (json_decode($r['body'], true)['id'] ?? 0);
 $ok($queued > 0 && $queuedClassic > 0, 'acme queues a multi-node scan using local and a classic scan');
-[$code, $out] = $sh('bin/tenant.php node unshare local', $toAcme);
+[$code, $out] = $sh('bin/tenant.php node unshare local');
 $ok($code === 0 && (int) $q("SELECT is_shared FROM scanner_nodes WHERE name = 'local'")->fetchColumn() === 0, 'bin/tenant.php node unshare local: ' . trim($out));
 $ok(!isset($nodesOf($acmeAdmin)['local']), "local is gone from Acme's scanner picker");
 $a = $q('SELECT status, error FROM scan_assignments WHERE job_id = ? AND node_id = ?', [$queued, $fiveIds['local']])->fetch();
@@ -667,17 +675,17 @@ $ok(in_array($r['status'], [200, 201], true), "Example Org still scans with loca
 $q("UPDATE scan_jobs SET status = 'completed' WHERE id = ?", [(int) (json_decode($r['body'], true)['id'] ?? 0)]);
 
 // Schema version 3 is reversible: --down 2 unshares and drops the column, up restores it.
-[$code, $out] = $sh('bin/tenant.php node share local', $toAcme);
+[$code, $out] = $sh('bin/tenant.php node share local');
 $r = $http('POST', '/api/scans', ['target' => $poolCidr, 'scan_type' => 'quick', 'nodes' => [$fiveIds['local'], $fiveIds['edge-1']]], $acmeAdmin);
 $beforeDown = (int) (json_decode($r['body'], true)['id'] ?? 0);
 proc_terminate($server);
-[$code, $out] = $sh('database/migrate.php --down 2', $toAcme);
+[$code, $out] = $sh('database/migrate.php --down 2');
 $cols = $q("SELECT COUNT(*) FROM information_schema.COLUMNS WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'scanner_nodes' AND COLUMN_NAME = 'is_shared'")->fetchColumn();
 $ok($code === 0 && (int) $cols === 0 && (int) $q("SELECT value FROM schema_meta WHERE name = 'version'")->fetchColumn() === 2, 'migrate.php --down 2 drops scanner_nodes.is_shared and records version 2: ' . trim($out));
 $a = $q('SELECT status, error FROM scan_assignments WHERE job_id = ? AND node_id = ?', [$beforeDown, $fiveIds['local']])->fetch();
 $ok(($a['status'] ?? '') === 'failed' && str_contains((string) ($a['error'] ?? ''), 'Node no longer shared'), "the down migration first failed acme's queued work on local (" . json_encode($a) . ')');
 $ok((int) $q('SELECT COUNT(*) FROM scanner_perspectives p JOIN scanner_nodes n ON n.id = p.node_id WHERE n.tenant_id <> p.tenant_id')->fetchColumn() === 0, 'no cross-tenant perspective override is left for version 2');
-[$code, $out] = $sh('database/migrate.php', $toAcme);
+[$code, $out] = $sh('database/migrate.php');
 $cols = $q("SELECT COUNT(*) FROM information_schema.COLUMNS WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'scanner_nodes' AND COLUMN_NAME = 'is_shared'")->fetchColumn();
 $ok($code === 0 && (int) $cols === 1 && (int) $q("SELECT value FROM schema_meta WHERE name = 'version'")->fetchColumn() === Migrator::VERSION && (int) $q('SELECT COUNT(*) FROM scanner_nodes WHERE is_shared = 1')->fetchColumn() === 0, 'migrating up again restores version ' . Migrator::VERSION . ' with nothing shared: ' . substr(trim($out), -200));
 

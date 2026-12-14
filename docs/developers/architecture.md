@@ -199,7 +199,7 @@ See [Exposure](../guides/exposure.md) for the user-facing side.
 
 ## Virtualizor sync
 
-When a tenant has Virtualizor servers (in `.env` slots `VIRTUALIZOR_n_*` or added on the Virtualizor page), ROXIPAM links each IP address to the VPS that uses it.
+When a tenant has Virtualizor servers (added on the Virtualizor page and stored in `virtualizor_servers`), ROXIPAM links each IP address to the VPS that uses it.
 
 ```mermaid
 flowchart LR
@@ -213,7 +213,7 @@ flowchart LR
     Stale -->|"partial or failed"| Skip["leave its links alone"]
 ```
 
-Reserved IPs are never changed by a sync. Credentials of servers added in the UI are encrypted with `DEPLOY_SECRET_KEY`; `.env` credentials are read from the environment and never stored. See [Virtualizor](../guides/virtualizor.md).
+Reserved IPs are never changed by a sync. Server credentials are encrypted with `DEPLOY_SECRET_KEY`; nothing about a server is read from `.env`. See [Virtualizor](../guides/virtualizor.md).
 
 A Proxmox VE sync (`Proxmox\Sync::run()`, its own per-tenant lock) follows the same shape: `Inventory` reads `/cluster/resources`, `/nodes` and each guest's config (plus the guest agent or LXC interfaces), a server is ok, partial or failed, guests are upserted into `virtualizor_vps`, IPv4s linked, and only a server that came back ok is reconciled. A guest whose addresses could not be discovered keeps its links. See [Proxmox VE](../guides/proxmox.md).
 
@@ -256,7 +256,7 @@ ROXIPAM started as a Node.js/Express application and was rewritten in PHP.
 Fixes made during the rewrite:
 
 - **API keys authenticate.** The original hashed new keys with bcrypt but looked them up by SHA-256, so keys created in the panel never worked. Both sides now use SHA-256, which also suits an indexed equality lookup.
-- **Virtualizor credentials left the source code.** Server addresses, API keys and passwords were hard-coded in the old `virtualizor.js`; they are now `VIRTUALIZOR_*` settings or encrypted rows.
+- **Virtualizor credentials left the source code.** Server addresses, API keys and passwords were hard-coded in the old `virtualizor.js`; they are now encrypted database rows.
 - **No shell in scans.** `nmap`, `mtr` and `ping` are started with argument arrays via `proc_open` (no shell), and targets are validated first.
 
 The old SQLite database cannot be loaded by current releases; see [Migrations](migrations.md#automatic-setup-on-boot) for the path through commit `6c07d1f`.

@@ -297,7 +297,6 @@ CREATE TABLE IF NOT EXISTS virtualizor_servers (
     id                INT AUTO_INCREMENT PRIMARY KEY,
     tenant_id         INT NOT NULL,
     source            VARCHAR(8)   NOT NULL DEFAULT 'ui',
-    env_slot          INT          NULL,
     name              VARCHAR(191) NOT NULL,
     host              VARCHAR(255) NOT NULL,
     credentials       TEXT         NULL,
@@ -315,10 +314,10 @@ CREATE TABLE IF NOT EXISTS virtualizor_servers (
     api_port          INT          NULL,
     token_name        VARCHAR(191) NULL,
     verify_tls        TINYINT(1)   NULL,
-    UNIQUE KEY uniq_virt_env_slot (env_slot),
     UNIQUE KEY uniq_virtualizor_servers_tenant_id (tenant_id, id),
     CONSTRAINT fk_virtualizor_servers_tenant FOREIGN KEY (tenant_id)
-        REFERENCES tenants(id)
+        REFERENCES tenants(id),
+    CONSTRAINT chk_virt_source CHECK (source = 'ui')
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
 CREATE TABLE IF NOT EXISTS virtualizor_vps (

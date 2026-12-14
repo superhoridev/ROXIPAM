@@ -18,7 +18,7 @@ How to move a ROXIPAM install to another machine (a new VPS, a bigger box, anoth
    ```
 
 3. **Back up** the database, `.env` and `public/uploads/` on the old server ([how](backups.md#taking-a-backup)) and copy them over (`scp`, `rsync`).
-4. **Restore** them on the new server ([how](backups.md#restoring)). Keep the new server's database password in `.env`, but bring over `APP_KEY`, `DEPLOY_SECRET_KEY`, `APP_URL`, `VIRTUALIZOR_*`, `PROVISION_*` and anything else you set.
+4. **Restore** them on the new server ([how](backups.md#restoring)). Keep the new server's database password in `.env`, but bring over `APP_KEY`, `DEPLOY_SECRET_KEY`, `APP_URL`, `PROVISION_*` and anything else you set.
 5. **Point DNS** at the new server and, if you use HTTPS, get certificates there (the installer does it; by hand `certbot --nginx -d <domain>`). Domains provisioned from the app: press **Provision** for each on Platform → Domains once DNS has moved.
 6. **Check:** sign in, open Scanners (nodes come online within a minute or two), run a small scan.
 

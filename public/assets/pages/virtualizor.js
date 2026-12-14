@@ -93,7 +93,7 @@
         <div class="stat clickable" onclick="virtFilter('orphaned')"><div class="stat-label"><i class="fa-solid fa-link-slash"></i> Orphaned IPs</div><div class="stat-value sm" style="${orphaned ? 'color:var(--amber)' : ''}">${orphaned}</div><div class="stat-foot">stale links awaiting review</div></div>`;
 
       document.getElementById('manage-notice').innerHTML = canWrite && !manage.enabled
-        ? `<div class="virt-notice"><i class="fa-solid fa-lock"></i> Adding servers here is disabled: ${esc(manage.reason)}. Servers from .env keep working.</div>` : '';
+        ? `<div class="virt-notice"><i class="fa-solid fa-lock"></i> Adding and editing servers is disabled: ${esc(manage.reason)}.</div>` : '';
       const addBtn = document.getElementById('add-server');
       if (addBtn) { addBtn.disabled = !manage.enabled; addBtn.title = manage.enabled ? '' : manage.reason; }
 
@@ -110,23 +110,19 @@
   function renderServers() {
     const box = document.getElementById('servers-list');
     if (!servers.length) {
-      box.innerHTML = `<div class="empty"><i class="fa-solid fa-server"></i>No servers configured. ${canWrite && manage.enabled ? 'Add one here, or set' : 'Set'} VIRTUALIZOR_n_NAME / _IP / _KEY / _PASS in .env and restart.</div>`;
+      box.innerHTML = `<div class="empty"><i class="fa-solid fa-server"></i>No servers configured.${canWrite && manage.enabled ? ' Add one with Add Server.' : ''}</div>`;
       return;
     }
     let html = '<div class="table-wrap"><table class="grid"><thead><tr><th>Name</th><th>Host</th><th>VPS</th><th>Linked IPs</th><th>Orphaned</th><th>Last sync</th><th style="text-align:right">Actions</th></tr></thead><tbody>';
     servers.forEach(s => {
-      const src = s.source === 'env'
-        ? `<span class="pill-tag" style="color:var(--paper-dim);border-color:var(--line-2)" title="Configured in .env slot ${s.env_slot}; read-only here">from .env</span>`
-        : '<span class="pill-tag" style="color:var(--cyan);border-color:rgba(77,225,255,0.3)" title="Added in the UI; credentials encrypted at rest">ui</span>';
       const sum = s.last_sync_summary || {};
       const detail = s.last_sync_status && s.last_sync_status !== 'failed' && sum.pages ? `<div class="virt-sub">${sum.pages} page${sum.pages === 1 ? '' : 's'}, ${sum.ipv4 || 0} IPv4, ${sum.ipv6 || 0} IPv6</div>` : '';
       const power = sum.power && sum.power !== 'ok' && sum.power !== 'skipped'
         ? `<div class="virt-sub" style="color:var(--amber)" title="${esc(sum.power_error || 'The panel did not report power state for these VPS')}">power: ${sum.power_unknown || 0} unknown</div>` : '';
       const err = s.credential_problem || s.last_sync_error || (sum.guard || '');
       const since = s.failing_since ? `<div class="virt-sub">failing since ${fmtRel(s.failing_since)}</div>` : '';
-      const ui = s.source === 'ui';
       html += `<tr>
-        <td style="font-weight:600"><i class="fa-solid fa-server muted" style="margin-right:8px"></i>${esc(s.name)} ${src}</td>
+        <td style="font-weight:600"><i class="fa-solid fa-server muted" style="margin-right:8px"></i>${esc(s.name)}</td>
         <td class="ip-cell">${esc(s.host)}</td>
         <td class="mono">${s.vps_count == null ? '<span class="muted">-</span>' : s.vps_count}</td>
         <td><span class="badge badge-green">${s.linked_ips}</span></td>
@@ -135,7 +131,7 @@
         <td><div class="cell-actions">
           ${canExecute ? `<button class="btn btn-sm btn-ghost" onclick="testServer(${s.id}, this)"><i class="fa-solid fa-plug-circle-check"></i> Test</button>` : ''}
           <button class="btn btn-sm btn-ghost btn-icon" title="Show this server's VPS" onclick="virtFilter('all', ${s.id})"><i class="fa-solid fa-cubes"></i></button>
-          ${canWrite && ui ? `<button class="btn btn-sm btn-ghost btn-icon" title="Edit" onclick="editServer(${s.id})" ${manage.enabled ? '' : 'disabled'}><i class="fa-solid fa-pen"></i></button>
+          ${canWrite ? `<button class="btn btn-sm btn-ghost btn-icon" title="Edit" onclick="editServer(${s.id})" ${manage.enabled ? '' : 'disabled'}><i class="fa-solid fa-pen"></i></button>
             <button class="btn btn-sm btn-danger btn-icon" title="Remove" onclick="removeServer(${s.id})"><i class="fa-solid fa-trash"></i></button>` : ''}
           <a href="${esc(s.panel_url)}" target="_blank" rel="noopener" class="btn btn-sm btn-ghost btn-icon" title="Open panel"><i class="fa-solid fa-arrow-up-right-from-square"></i></a>
         </div></td>
@@ -282,7 +278,7 @@
   };
 
   function serverForm(s) {
-    const edit = !!s;
+    const edit = !!s && s.has_credentials;
     s = s || { name: '', host: '' };
     return `
       <div class="form-row">

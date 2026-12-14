@@ -102,8 +102,11 @@ Loads `tests/fixtures/v1-sample.sql`, a synthetic database at schema version 1 (
 
 | Step | Expectation |
 |---|---|
-| up (1 -> 3) | Row counts and all original columns unchanged; every row now belongs to the one default tenant; settings split into install-wide keys and per-tenant `tenant_settings` |
+| up (1 -> 6) | Row counts and all original columns unchanged; every row now belongs to the one default tenant; settings split into install-wide keys and per-tenant `tenant_settings`; the fixture's `.env`-era Virtualizor server keeps its id without credentials, `env_slot` is gone, `source` only takes `'ui'`, and the UI-added server's sealed credentials still open |
 | re-run | Nothing changes at all |
+| `--down 5` | Only version 6 is removed: `env_slot` and the `.env`-era server's slot come back; going up again equals the first up |
+| `--down 4` | Refused, changing nothing, while a Proxmox VE server exists (`--down 5` still works then); once it is removed, versions 6 and 5 (Proxmox VE) are removed, the Virtualizor servers kept; going up again equals the first up |
+| `--down 3` | Versions 6, 5 and 4 (sign-in factors) are removed; going up again equals the first up |
 | `--down 2` | Only version 3 (shared scanner nodes) is removed; going up again equals the first up |
 | `--down 1` | Refused while another tenant owns rows; otherwise every table is identical to the original version 1 database |
 | up again | Identical to the first up |
@@ -117,7 +120,7 @@ It also checks that a fresh install from `database/schema.sql` ends with exactly
 **Success** ends with a line like:
 
 ```text
-PASS: v1 -> v3 -> re-run -> v2 -> v3 -> v1 -> v3 on MariaDB 10.6.28-MariaDB-ubu2204
+PASS: v1 -> v6 -> re-run -> v5 -> v6 -> v3 -> v6 -> v2 -> v6 -> v1 -> v6 on MariaDB 10.6.28-MariaDB-ubu2204
 ```
 
 **Failure** prints `FAIL <what>` lines as it goes (for example a table whose checksum changed, or a key present in `schema.sql` but not in the migrated database), then `FAIL: N check(s) failed`, and exits 1.
@@ -132,10 +135,10 @@ Runs `tests/tenant-split-check.php`, which rehearses the [tenant split example](
 
 **What it proves.**
 
-1. `bin/tenant.php apply-plan` stops on conflicts it cannot resolve by itself (for example a Virtualizor `.env` slot without `VIRTUALIZOR_n_TENANT`); `--dry-run` prints exact counts and changes nothing; applying works; a second apply is a no-op.
+1. `bin/tenant.php apply-plan` stops on conflicts it cannot resolve by itself (for example expected counts that do not match); `--dry-run` prints exact counts and changes nothing; applying works; a second apply is a no-op.
 2. Row totals are unchanged apart from the new tenant's defaults, every moved row keeps its id and content and only changes `tenant_id`, and everything else stays where it was.
 3. `apply-plan --reverse` restores every row exactly, and the plan applies cleanly again afterwards.
-4. With the app running (`php -S`, guard enforcing): logins per host, the client role's narrowing, super-admin switching, a multi-node scan through the agent API, a classic scan, ping, notifications, exposure and a Virtualizor sync against the stub all land in the right tenant, and nothing raises `TenantScopeError`.
+4. With the app running (`php -S`, guard enforcing): logins per host, the client role's narrowing, super-admin switching, a multi-node scan through the agent API, a classic scan, ping, notifications, exposure, entering the credentials of the fixture's `.env`-era Virtualizor server, re-pointing both servers at the stub and a sync all land in the right tenant, and nothing raises `TenantScopeError`.
 
 **Time.** About 26 seconds.
 

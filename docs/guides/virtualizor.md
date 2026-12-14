@@ -25,40 +25,36 @@ Connect ROXIPAM to your [Virtualizor](https://www.virtualizor.com/) hypervisors 
 1. In the Virtualizor master admin panel, go to **Configuration → API Credentials** (or **Server Info** on older builds) and create an **Admin API** key and password.
 2. Give the key these permissions: `vs` (List Virtual Servers) for sync, `sso` (Single Sign On) for the SSO button.
 3. If the key has an **IP restriction**, add the ROXIPAM server's outgoing IP, or every call is rejected.
-4. Add the server, **in the app** or **in `.env`**.
+4. Make sure `DEPLOY_SECRET_KEY` is set in `.env` (the installer generates one; by hand: `php -r 'echo base64_encode(random_bytes(32)), PHP_EOL;'`). It encrypts the API credentials, so without it the **Add Server** button is disabled and the page says why.
+5. On the Virtualizor page press **Add Server**, enter a name, the host and the key/password, press **Test** (it says how many VPS the API returned), then **Add**.
 
-### In the app (recommended)
+The name is the label shown in the app and stored as the server each address belongs to. The host is the hostname or IP the panel is reached at (`https://` and the port are stripped); ROXIPAM always uses HTTPS on port **4085** (the Admin API port, not the end-user API on 4083). Servers belong to the [tenant](tenants.md) you add them in.
 
-Needs `DEPLOY_SECRET_KEY` in `.env` (it encrypts the credentials). On the Virtualizor page press **Add Server**, enter a name, the host and the key/password, press **Test** (it says how many VPS the API returned), then **Add**. Servers can be edited, tested and removed there. The key and password are encrypted at rest (XChaCha20-Poly1305, bound to the server and its host) and never shown again; changing the host asks for them again. Without `DEPLOY_SECRET_KEY` the Add button is disabled and the page says why.
+Servers can be edited, tested and removed on the same page. Set the sync interval and stale policy under **Servers** there too.
 
-### In `.env`
+### How the credentials are stored
 
-One block per server, numbered 1 to 10:
+Servers live only in the database (`virtualizor_servers`); nothing about them is read from `.env`. The API key and password are encrypted with `DEPLOY_SECRET_KEY` (XChaCha20-Poly1305), bound to the server's id and host, and never shown again: a copy pasted onto another server row, or a host changed in the database, no longer opens. Changing the host in the app asks for the key and password again; a name-only edit keeps them. Back up `DEPLOY_SECRET_KEY` apart from your database dumps ([backups](../operations/backups.md)).
 
-```ini
-VIRTUALIZOR_1_NAME=Hypervisor A
-VIRTUALIZOR_1_IP=hv-a.example.com
-VIRTUALIZOR_1_KEY=your_admin_api_key
-VIRTUALIZOR_1_PASS=your_admin_api_pass
+A server that shows **no API credentials are stored for this server** (for example one that came from `.env` before the upgrade described in [upgrading](../operations/upgrading.md#moving-virtualizor-servers-from-env-to-the-app)) keeps its VPS records and IP links; edit it and enter the key and password to bring it back.
 
-VIRTUALIZOR_2_NAME=Hypervisor B
-VIRTUALIZOR_2_IP=hv-b.example.com
-VIRTUALIZOR_2_KEY=...
-VIRTUALIZOR_2_PASS=...
-```
+### Rotating the encryption key
 
-- `_NAME` is the label shown in the app and stored as the server each address belongs to.
-- `_IP` is the hostname or IP the panel is reached at (no `https://`, no port). ROXIPAM always uses HTTPS on port **4085** (the Admin API port, not the end-user API on 4083).
-- `_TENANT` (optional) is the slug of the [tenant](tenants.md) that owns this server; without it the default tenant owns it.
-- `.env` servers appear marked **from .env** and are read-only in the app. Their credentials stay in `.env`.
+There is no re-encryption step: a new key makes every stored credential unreadable until it is entered again.
 
-Restart PHP-FPM (or the container) and the worker after changing `.env`. Set the sync interval and stale policy under **Servers** on the Virtualizor page.
+1. Have each panel's Admin API key and password at hand (create a new key pair in Virtualizor if you no longer have them).
+2. Generate a new key (`php -r 'echo base64_encode(random_bytes(32)), PHP_EOL;'`), replace `DEPLOY_SECRET_KEY` in `.env`, and restart PHP-FPM (or the container) and the worker.
+3. Every server now shows **stored credentials cannot be decrypted** and its syncs fail. Press **Edit** on each, enter the key and password, **Test**, **Save**. Their VPS records and IP links are kept.
+
+The same key also encrypts remembered [scanner deploy credentials](scanner-nodes.md); they stop opening too, so enter them again on the next redeploy.
 
 ## Troubleshooting
 
-- **Self-signed panel certificate:** set `VIRTUALIZOR_VERIFY_TLS=false`.
-- **"Manage VPS" link opens the wrong page:** set `VIRTUALIZOR_VPS_ACT=vpsmanage` (the default is `managevps`; it differs between Virtualizor versions).
-- **Sync marked Incomplete:** the server has more VPS than `VIRTUALIZOR_PAGE_SIZE` × `VIRTUALIZOR_MAX_PAGES` (50 × 100 by default); raise the page cap.
+These are install-wide [system settings](../reference/settings.md#system-settings-super-admin) without a UI field; set them with SQL as shown there.
+
+- **Self-signed panel certificate:** set `virtualizor_verify_tls` to `false`.
+- **"Manage VPS" link opens the wrong page:** set `virtualizor_vps_act` to `vpsmanage` (the default is `managevps`; it differs between Virtualizor versions).
+- **Sync marked Incomplete:** the server has more VPS than `virtualizor_page_size` × `virtualizor_max_pages` (50 × 100 by default); raise the page cap.
 
 ## Permissions
 
@@ -67,6 +63,6 @@ Restart PHP-FPM (or the container) and the worker after changing `.env`. Set the
 ## For developers
 
 - Virtualizor only accepts the Admin API key and password as URL query parameters (a POST body is ignored), so every request URL carries them. ROXIPAM never writes those URLs to logs, error messages, audit entries or API responses; errors are reduced to a status or a scrubbed message.
-- The VPS list (`act=vs`) is paged 50 at a time until a short page, capped at `VIRTUALIZOR_MAX_PAGES`. The list does not carry power state, so the sync then asks `act=vs&vs_status=<ids>` (GET, 50 ids per request): `1` running, `0` stopped, `2` suspended; suspension and lock flags (`suspended`, `nw_suspended`/`network_status`, `band_suspend`, `locked`/`lock_status`) win over power. This call is display data only and never fails a sync.
+- The VPS list (`act=vs`) is paged 50 at a time (`virtualizor_page_size`) until a short page, capped at `virtualizor_max_pages`. The list does not carry power state, so the sync then asks `act=vs&vs_status=<ids>` (GET, 50 ids per request): `1` running, `0` stopped, `2` suspended; suspension and lock flags (`suspended`, `nw_suspended`/`network_status`, `band_suspend`, `locked`/`lock_status`) win over power. This call is display data only and never fails a sync.
 - Each linked address stores the id of the server it came from. Older links are moved to server ids by the migration, matching the link's host against a server host, then the server name; unmatched links are counted and left alone.
 - A MySQL named lock keeps scheduled and manual syncs apart. Code: `src/Virtualizor/`.

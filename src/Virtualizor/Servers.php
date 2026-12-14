@@ -7,22 +7,15 @@ namespace App\Virtualizor;
 use App\Hypervisor\Sealer;
 use App\Hypervisor\ServerRegistry;
 use App\Support\Database;
-use App\Support\Tenant;
 
 /**
- * The server registry, per tenant. `.env` slots (VIRTUALIZOR_{1..10}_*) belong to the default tenant,
- * or to the tenant whose slug VIRTUALIZOR_{n}_TENANT names, and are mirrored into virtualizor_servers
- * as read-only rows so every server has a stable id that IPs and VPS records point at; their
- * credentials are never stored, they are read from the environment at use. Servers added in the
- * UI store their API key/pass sealed with XChaCha20-Poly1305 under DEPLOY_SECRET_KEY, bound to
- * the row id and host, so a ciphertext copied to another row or re-pointed at another host does
- * not open.
+ * The server registry, per tenant. Servers are added in the UI and live only in
+ * virtualizor_servers; their API key/pass are sealed with XChaCha20-Poly1305 under
+ * DEPLOY_SECRET_KEY, bound to the row id and host, so a ciphertext copied to another row or
+ * re-pointed at another host does not open.
  */
 final class Servers implements ServerRegistry
 {
-    /** @var array<int, true> tenants whose .env slots this process has mirrored */
-    private static array $envSynced = [];
-
     public static function provider(): string
     {
         return 'virtualizor';
@@ -66,97 +59,14 @@ final class Servers implements ServerRegistry
         return is_string($host) ? self::normalizeHost($host) : null;
     }
 
-    /** @return array<int, array{slot:int,name:string,host:?string,key:string,pass:string,tenant:?int}> */
-    public static function envSlots(): array
-    {
-        $out = [];
-        $default = null;
-        for ($i = 1; $i <= 10; $i++) {
-            $ip = env("VIRTUALIZOR_{$i}_IP");
-            $key = env("VIRTUALIZOR_{$i}_KEY");
-            $pass = env("VIRTUALIZOR_{$i}_PASS");
-            if ($ip && $key && $pass) {
-                $out[$i] = [
-                    'slot' => $i,
-                    'name' => mb_substr((string) env("VIRTUALIZOR_{$i}_NAME", "SERVER{$i}"), 0, 191),
-                    'host' => self::normalizeHost((string) $ip),
-                    'key'  => (string) $key,
-                    'pass' => (string) $pass,
-                    'tenant' => self::slotTenant($i, $default),
-                ];
-            }
-        }
-        return $out;
-    }
-
-    /** The tenant owning slot $i: the one VIRTUALIZOR_{i}_TENANT names (null when no tenant has that slug), else the default. */
-    private static function slotTenant(int $i, ?int &$default): ?int
-    {
-        $slug = trim((string) env("VIRTUALIZOR_{$i}_TENANT", ''));
-        if ($slug === '') {
-            return $default ??= Tenant::defaultIdOrNull();
-        }
-        $id = Database::scalar('SELECT id FROM tenants WHERE slug = ?', [$slug]);
-        return $id === null ? null : (int) $id;
-    }
-
-    /** Mirrors the current tenant's .env slots into the table once per process and tenant. */
-    public static function syncEnv(bool $force = false): void
-    {
-        $tenant = Tenant::id();
-        if (isset(self::$envSynced[$tenant]) && !$force) {
-            return;
-        }
-        self::$envSynced[$tenant] = true;
-        $slots = array_filter(self::envSlots(), static fn ($s) => $s['host'] !== null && $s['tenant'] === $tenant);
-        $rows = Database::all("SELECT id, env_slot, name, host FROM virtualizor_servers WHERE tenant_id = @tenant AND source = 'env'");
-        $kept = [];
-        foreach ($rows as $row) {
-            $slot = (int) $row['env_slot'];
-            if (isset($slots[$slot]) && $slots[$slot]['host'] === $row['host'] && !isset($kept[$slot])) {
-                $kept[$slot] = (int) $row['id'];
-                if ($row['name'] !== $slots[$slot]['name']) {
-                    Database::run('UPDATE virtualizor_servers SET name = ? WHERE id = ? AND tenant_id = @tenant', [$slots[$slot]['name'], $row['id']]);
-                }
-                continue;
-            }
-            self::remove((int) $row['id']);
-        }
-        foreach ($slots as $slot => $s) {
-            if (!isset($kept[$slot])) {
-                self::releaseSlot($slot, $tenant);
-                Database::run(
-                    "INSERT INTO virtualizor_servers (tenant_id, source, env_slot, name, host) VALUES (@tenant, 'env', ?, ?, ?)",
-                    [$slot, $s['name'], $s['host']]
-                );
-            }
-        }
-    }
-
-    /**
-     * env_slot is unique across tenants: when VIRTUALIZOR_{n}_TENANT moved a slot, its row in the
-     * previous tenant is removed (as that tenant's own sync would) before this tenant takes it.
-     */
-    private static function releaseSlot(int $slot, int $tenant): void
-    {
-        $row = Tenant::system(static fn () => Database::get('SELECT id, tenant_id FROM virtualizor_servers WHERE env_slot = ?', [$slot]));
-        if ($row && (int) $row['tenant_id'] !== $tenant) {
-            Tenant::run((int) $row['tenant_id'], static fn () => self::remove((int) $row['id']));
-        }
-    }
-
-    /** Rows (no credentials), .env servers first. */
+    /** Rows (credentials still sealed). */
     public static function rows(): array
     {
-        self::syncEnv();
-        return Database::all(
-            "SELECT * FROM virtualizor_servers WHERE tenant_id = @tenant AND provider = 'virtualizor' ORDER BY source = 'env' DESC, env_slot, name, id"
-        );
+        return Database::all("SELECT * FROM virtualizor_servers WHERE tenant_id = @tenant AND provider = 'virtualizor' ORDER BY name, id");
     }
 
     public static function row(int $id): ?array
     {
-        self::syncEnv();
         return Database::get("SELECT * FROM virtualizor_servers WHERE id = ? AND tenant_id = @tenant AND provider = 'virtualizor'", [$id]);
     }
 
@@ -165,25 +75,33 @@ final class Servers implements ServerRegistry
     {
         $row['key'] = '';
         $row['pass'] = '';
-        if ($row['source'] === 'env') {
-            $slot = self::envSlots()[(int) $row['env_slot']] ?? null;
-            if ($slot === null || $slot['tenant'] !== (int) $row['tenant_id']) {
-                $row['credential_problem'] = 'the .env slot is no longer configured';
-                return $row;
-            }
-            $row['key'] = $slot['key'];
-            $row['pass'] = $slot['pass'];
-            return $row;
-        }
         $creds = self::open((int) $row['id'], (string) $row['host'], $row['credentials'] ?? null);
+        $problem = $creds === null ? self::credentialProblem($row) : null;
         unset($row['credentials']);
-        if ($creds === null) {
-            $row['credential_problem'] = 'stored credentials cannot be decrypted (DEPLOY_SECRET_KEY missing or changed); edit the server and enter them again';
+        if ($problem !== null) {
+            $row['credential_problem'] = $problem . '; edit the server and enter them again';
             return $row;
         }
         $row['key'] = $creds['key'];
         $row['pass'] = $creds['pass'];
         return $row;
+    }
+
+    public static function hasCredentials(array $row): bool
+    {
+        return Sealer::isSealed($row['credentials'] ?? null);
+    }
+
+    /** Why a row's credentials cannot be used, or null when they open. */
+    public static function credentialProblem(array $row): ?string
+    {
+        if (!self::hasCredentials($row)) {
+            $stored = (string) ($row['credentials'] ?? '');
+            return 'no API credentials are stored for this server' . (str_starts_with($stored, Migration::ENV_SLOT_MARK)
+                ? ' (it was configured in .env slot ' . substr($stored, strlen(Migration::ENV_SLOT_MARK)) . ', which is no longer read)' : '');
+        }
+        return self::open((int) $row['id'], (string) $row['host'], $row['credentials']) === null
+            ? 'stored credentials cannot be decrypted (DEPLOY_SECRET_KEY missing or changed)' : null;
     }
 
     public static function runtimeAll(): array
@@ -249,7 +167,9 @@ final class Servers implements ServerRegistry
             }
             $creds = self::open($id, $host, $row['credentials'] ?? null);
             if ($creds === null) {
-                throw new \InvalidArgumentException('The stored credentials cannot be decrypted; enter the API key and password again');
+                throw new \InvalidArgumentException(self::hasCredentials($row)
+                    ? 'The stored credentials cannot be decrypted; enter the API key and password again'
+                    : 'No API credentials are stored for this server; enter the API key and password');
             }
             $key ??= $creds['key'];
             $pass ??= $creds['pass'];

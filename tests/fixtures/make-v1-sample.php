@@ -8,15 +8,20 @@ declare(strict_types=1);
  * Virtualizor servers and VPS, findings, ping history, notifications and audit rows). Every
  * address is from the TEST-NET ranges and every name is made up; no live data.
  *
- * Run it against a database that the release before tenancy (1f7ac64) has just migrated,
- * with the Virtualizor .env slots the check uses, then dump it:
+ * Virt-2 is a server added in the UI: its API key/pass are sealed under FIXTURE_DEPLOY_KEY (the
+ * DEPLOY_SECRET_KEY the checks run with). Virt-1 is a server from the .env era (source 'env',
+ * env_slot 1, no stored credentials), which schema version 6 turns into a server without
+ * credentials. It is written as a UI row first and switched by --env-row after the second
+ * migrate.php run, so the v1 release (which drops .env rows whose slot is not configured) keeps it.
+ *
+ * Run it against a database that the release before tenancy (1f7ac64, in the ROXIPAM-private
+ * archive) has just migrated, then dump it:
  *
  *   git worktree add /tmp/v1 1f7ac64 && (cd /tmp/v1 && composer install)
- *   VIRTUALIZOR_1_IP=virt1.example.test VIRTUALIZOR_1_KEY=k VIRTUALIZOR_1_PASS=p VIRTUALIZOR_1_NAME=Virt-1 \
- *   VIRTUALIZOR_2_IP=virt2.example.test VIRTUALIZOR_2_KEY=k VIRTUALIZOR_2_PASS=p VIRTUALIZOR_2_NAME=Virt-2 \
- *     DB_DATABASE=v1sample php /tmp/v1/database/migrate.php
+ *   DB_DATABASE=v1sample php /tmp/v1/database/migrate.php
  *   DB_DATABASE=v1sample php tests/fixtures/make-v1-sample.php
- *   (the same env) DB_DATABASE=v1sample php /tmp/v1/database/migrate.php    # notification groups
+ *   DB_DATABASE=v1sample php /tmp/v1/database/migrate.php    # notification groups
+ *   DB_DATABASE=v1sample php tests/fixtures/make-v1-sample.php --env-row
  *   mariadb-dump --skip-dump-date --skip-comments v1sample > tests/fixtures/v1-sample.sql
  */
 
@@ -27,6 +32,15 @@ $pdo = new PDO(
     [PDO::ATTR_ERRMODE => PDO::ERRMODE_EXCEPTION]
 );
 $pdo->exec("SET time_zone = '+00:00'");
+
+/** base64 of 32 bytes; a test value, not a secret. */
+const FIXTURE_DEPLOY_KEY = 'cm94aXBhbS12MS1maXh0dXJlLW5vdC1hLXNlY3JldCE=';
+
+if (in_array('--env-row', $argv, true)) {
+    $pdo->exec("UPDATE virtualizor_servers SET source = 'env', env_slot = 1, credentials = NULL, created_by = NULL WHERE name = 'Virt-1'");
+    echo "Virt-1 is now .env slot 1\n";
+    exit(0);
+}
 if ((int) $pdo->query("SELECT value FROM schema_meta WHERE name = 'version'")->fetchColumn() !== 1
     || (int) $pdo->query('SELECT COUNT(*) FROM users')->fetchColumn() !== 0) {
     fwrite(STDERR, "expects a freshly migrated schema-version-1 database with no users\n");
@@ -253,10 +267,16 @@ $ins('exposure_rules', ['scope' => 'subnet', 'subnet_id' => $subnets[1], 'ip' =>
 $ins('exposure_rules', ['scope' => 'ip', 'subnet_id' => null, 'ip' => '203.0.113.12', 'port_from' => 3306, 'port_to' => 3306, 'action' => 'sensitive', 'severity' => 'alert', 'label' => 'DB', 'note' => '', 'created_by' => $users['admin'], 'created_at' => $at(8001)]);
 
 $servers = [];
-foreach ([[1, 'Virt-1', 'virt1.example.test'], [2, 'Virt-2', 'virt2.example.test']] as [$slot, $name, $host]) {
-    $servers[$name] = (int) $pdo->query("SELECT id FROM virtualizor_servers WHERE env_slot = {$slot}")->fetchColumn();
-    $pdo->prepare("UPDATE virtualizor_servers SET last_sync_at = ?, last_sync_status = 'ok', last_success_at = ?, vps_count = 16, last_sync_summary = '{\"vps\":16}' WHERE id = ?")
-        ->execute([$at(86000), $at(86000), $servers[$name]]);
+foreach ([['Virt-1', 'virt1.example.test', 'k-virt1'], ['Virt-2', 'virt2.example.test', 'k-virt2']] as [$name, $host, $apiKey]) {
+    $servers[$name] = $ins('virtualizor_servers', [
+        'source' => 'ui', 'name' => $name, 'host' => $host, 'created_by' => $users['admin'],
+        'last_sync_at' => $at(86000), 'last_sync_status' => 'ok', 'last_success_at' => $at(86000), 'vps_count' => 16, 'last_sync_summary' => '{"vps":16}',
+    ]);
+    $nonce = random_bytes(SODIUM_CRYPTO_AEAD_XCHACHA20POLY1305_IETF_NPUBBYTES);
+    $sealed = sodium_crypto_aead_xchacha20poly1305_ietf_encrypt(
+        json_encode(['key' => $apiKey, 'pass' => 'fixture']), "roxipam:virtualizor:{$servers[$name]}:{$host}", $nonce, base64_decode(FIXTURE_DEPLOY_KEY)
+    );
+    $pdo->prepare('UPDATE virtualizor_servers SET credentials = ? WHERE id = ?')->execute(['v1:' . base64_encode($nonce . $sealed), $servers[$name]]);
 }
 for ($v = 1; $v <= 32; $v++) {
     $server = $v % 2 ? 'Virt-1' : 'Virt-2';

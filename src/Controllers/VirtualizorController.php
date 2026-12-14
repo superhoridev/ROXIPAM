@@ -66,11 +66,7 @@ final class VirtualizorController
 
     private static function serverOut(array $row, array $counts): array
     {
-        $problem = null;
-        if ($row['source'] === 'ui') {
-            $problem = Servers::open((int) $row['id'], (string) $row['host'], $row['credentials'] ?? null) === null
-                ? 'stored credentials cannot be decrypted (DEPLOY_SECRET_KEY missing or changed)' : null;
-        }
+        $problem = Servers::credentialProblem($row);
         $id = (int) $row['id'];
         return [
             'id'                => $id,
@@ -78,7 +74,7 @@ final class VirtualizorController
             'host'              => $row['host'],
             'ip'                => $row['host'],
             'source'            => $row['source'],
-            'env_slot'          => $row['env_slot'] === null ? null : (int) $row['env_slot'],
+            'has_credentials'   => Servers::hasCredentials($row),
             'panel_url'         => Client::baseUrl((string) $row['host']),
             'linked_ips'        => (int) ($counts[$id]['linked'] ?? 0),
             'orphaned_ips'      => (int) ($counts[$id]['orphaned'] ?? 0),
@@ -146,7 +142,7 @@ final class VirtualizorController
         Acl::require('virtualizor', 'write');
         $problem = Servers::manageProblem();
         if ($problem !== null) {
-            Http::error('Managing Virtualizor servers in the UI is disabled: ' . $problem . '. Servers from .env still work.', 409);
+            Http::error('Managing Virtualizor servers is disabled: ' . $problem, 409);
         }
     }
 
@@ -168,14 +164,11 @@ final class VirtualizorController
         Http::json(['id' => $id, 'message' => "Server {$name} added"], 201);
     }
 
-    private static function uiRow(string $id): array
+    private static function serverRow(string $id): array
     {
         $row = Servers::row((int) $id);
         if (!$row) {
             Http::error('Server not found', 404);
-        }
-        if ($row['source'] !== 'ui') {
-            Http::error('This server comes from .env and is read-only here; change it in .env', 409);
         }
         return $row;
     }
@@ -183,7 +176,7 @@ final class VirtualizorController
     public function updateServer(string $id): void
     {
         self::requireManage();
-        $row = self::uiRow($id);
+        $row = self::serverRow($id);
         [$name, $host, $key, $pass] = self::serverInput();
         if (($key === null) !== ($pass === null)) {
             Http::error('Enter both the API key and the API password, or leave both blank to keep the saved ones', 422);
@@ -208,7 +201,7 @@ final class VirtualizorController
     public function deleteServer(string $id): void
     {
         Acl::require('virtualizor', 'write');
-        $row = self::uiRow($id);
+        $row = self::serverRow($id);
         Servers::remove((int) $row['id']);
         Audit::log(Auth::id(), self::username(), 'virtualizor.server.delete', $row['name'], ['id' => (int) $row['id'], 'host' => $row['host']]);
         Http::json(['ok' => true]);
@@ -223,12 +216,12 @@ final class VirtualizorController
         $existingId = (int) Http::input('id', 0);
         if (($key === null || $pass === null) && $existingId > 0) {
             $row = Servers::row($existingId);
-            if (!$row || $row['source'] !== 'ui' || $row['host'] !== $host) {
+            if (!$row || $row['host'] !== $host) {
                 Http::error('Enter the API key and password to test a different host', 422);
             }
             $creds = Servers::open($existingId, $host, $row['credentials'] ?? null);
             if ($creds === null) {
-                Http::error('The stored credentials cannot be decrypted; enter them again', 422);
+                Http::error(Servers::hasCredentials($row) ? 'The stored credentials cannot be decrypted; enter them again' : 'No API credentials are stored for this server; enter them', 422);
             }
             $key ??= $creds['key'];
             $pass ??= $creds['pass'];

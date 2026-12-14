@@ -15,7 +15,7 @@ use RuntimeException;
  */
 final class Migrator
 {
-    public const VERSION = 5;
+    public const VERSION = 6;
 
     /** Tables added by schema version 4 (sign-in factors), dropped by --down 3. */
     public const V4_TABLES = ['webauthn_credentials', 'user_recovery_codes', 'user_totp', 'auth_throttle'];
@@ -187,7 +187,8 @@ final class Migrator
     }
 
     /**
-     * Reverses the schema to $target: 5 -> 4 deletes every Proxmox VE server (its guests, and the
+     * Reverses the schema to $target: 6 -> 5 brings back virtualizor_servers.env_slot and puts
+     * servers that came from a .env slot back on it, 5 -> 4 deletes every Proxmox VE server (its guests, and the
      * links of its IPs) and drops the provider columns, 4 -> 3 drops the sign-in factor tables (TOTP, recovery codes,
      * passkeys and the sign-in throttle), 3 -> 2 drops shared scanner nodes (every shared node is
      * unshared first, which fails other tenants' queued work on it), 2 -> 1 drops tenancy. The code
@@ -196,17 +197,21 @@ final class Migrator
      */
     public static function down(callable $say, int $target): void
     {
-        if (!in_array($target, [1, 2, 3, 4], true)) {
-            throw new RuntimeException("Only --down 4, --down 3, --down 2 or --down 1 is supported (schema version {$target} requested)");
+        if (!in_array($target, [1, 2, 3, 4, 5], true)) {
+            throw new RuntimeException("Only --down 5, --down 4, --down 3, --down 2 or --down 1 is supported (schema version {$target} requested)");
         }
         Tenant::system(static function () use ($say, $target): void {
-            if (self::columnExists('virtualizor_servers', 'provider')) {
+            if ($target <= 4 && self::columnExists('virtualizor_servers', 'provider')) {
                 self::assertV5Reversible($say);
             }
             if ($target === 1 && Database::tableExists('tenants')) {
                 TenancyMigration::assertReversible($say);
             }
-            if (self::columnExists('virtualizor_servers', 'provider')) {
+            if (VirtualizorMigration::down($say) || self::storedVersion() > 5) {
+                self::stamp(5);
+                $say('✓ Schema is at version 5.');
+            }
+            if ($target <= 4 && self::columnExists('virtualizor_servers', 'provider')) {
                 self::downV5($say);
             }
             $v4 = array_values(array_filter(self::V4_TABLES, static fn (string $t): bool => $target <= 3 && Database::tableExists($t)));

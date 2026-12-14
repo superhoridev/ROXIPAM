@@ -30,6 +30,11 @@ final class Sealer
         return null;
     }
 
+    public static function isSealed(?string $value): bool
+    {
+        return $value !== null && str_starts_with($value, self::PREFIX);
+    }
+
     public static function ad(string $provider, int $id, string $host): string
     {
         return "roxipam:{$provider}:{$id}:{$host}";

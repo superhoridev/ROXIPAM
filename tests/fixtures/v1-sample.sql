@@ -817,7 +817,7 @@ CREATE TABLE `virtualizor_servers` (
 
 LOCK TABLES `virtualizor_servers` WRITE;
 /*!40000 ALTER TABLE `virtualizor_servers` DISABLE KEYS */;
-INSERT INTO `virtualizor_servers` VALUES (1,'env',1,'Virt-1','virt1.example.test',NULL,NULL,'2026-12-11 06:16:15',NULL,'2026-12-01 23:53:20','ok',NULL,'{\"vps\":16}','2026-12-01 23:53:20',NULL,16),(2,'env',2,'Virt-2','virt2.example.test',NULL,NULL,'2026-12-11 06:16:15',NULL,'2026-12-01 23:53:20','ok',NULL,'{\"vps\":16}','2026-12-01 23:53:20',NULL,16);
+INSERT INTO `virtualizor_servers` VALUES (1,'env',1,'Virt-1','virt1.example.test',NULL,NULL,'2026-12-11 06:16:15',NULL,'2026-12-01 23:53:20','ok',NULL,'{\"vps\":16}','2026-12-01 23:53:20',NULL,16),(2,'ui',NULL,'Virt-2','virt2.example.test','v1:JKhTSwSEK9tcKcdZ7BsmOD28FXax30Mqa3xeacP3HCu4vin/XUjiwxG6KC9k17ZO8hB/EKVBdM5wuH/qYg2Ec/g9ImkhmQvgLIE=',2,'2026-12-11 06:16:15',NULL,'2026-12-01 23:53:20','ok',NULL,'{\"vps\":16}','2026-12-01 23:53:20',NULL,16);
 /*!40000 ALTER TABLE `virtualizor_servers` ENABLE KEYS */;
 UNLOCK TABLES;
 DROP TABLE IF EXISTS `virtualizor_vps`;

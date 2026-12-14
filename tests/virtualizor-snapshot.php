@@ -13,11 +13,13 @@ declare(strict_types=1);
  *   php tests/virtualizor-snapshot.php --root=.                     > new.json
  *   diff old.json new.json
  *
- * Scenario: an .env server and a UI server; sync (adds, links, power state); the stub then drops a
+ * Scenario: two servers added in the UI; sync (adds, links, power state); the stub then drops a
  * VPS, moves an IP between VPS and removes an IP; sync (orphans, relink); resolve one orphan as
  * free and one as unlink; a failing server (wrong key); a scheduled sync from bin/worker.php --once.
  * Ids and timestamps are normalised, and the database dumps leave out the columns schema version
- * 5 added (V5_COLUMNS), so a version 4 checkout and a version 5 one compare. DB_* must point at a MariaDB the script may create and drop
+ * 5 added (V5_COLUMNS) and the env_slot column version 6 dropped, so checkouts of versions 4 to 6
+ * compare. TLS verification is turned off both ways, the virtualizor_verify_tls system setting and
+ * the environment variable releases before version 6 read. DB_* must point at a MariaDB the script may create and drop
  * a scratch database in; it needs a free 127.0.0.1:4085 for the stub.
  */
 
@@ -47,7 +49,7 @@ $tmp = sys_get_temp_dir() . '/virt-snap-' . getmypid();
 $vpsFile = "{$tmp}/vps.json";
 $appEnv = [
     'DB_DATABASE' => $db, 'TENANT_GUARD' => 'enforce', 'DEPLOY_SECRET_KEY' => base64_encode(random_bytes(32)), 'APP_KEY' => base64_encode(random_bytes(32)),
-    'VIRTUALIZOR_VERIFY_TLS' => 'false', 'VIRTUALIZOR_1_IP' => 'localhost', 'VIRTUALIZOR_1_KEY' => 'key-env', 'VIRTUALIZOR_1_PASS' => 'x', 'VIRTUALIZOR_1_NAME' => 'Virt-Env',
+    'VIRTUALIZOR_VERIFY_TLS' => 'false',
 ];
 $prefix = '';
 foreach ($appEnv as $k => $v) {
@@ -75,6 +77,7 @@ register_shutdown_function(static function () use (&$procs, $pdo, $db, $tmp): vo
 
 $run('database/migrate.php');
 $run('bin/create-admin.php snap-admin', "snapshot-pass-1\n");
+$q("INSERT INTO settings (`key`, value) VALUES ('virtualizor_verify_tls', 'false') ON DUPLICATE KEY UPDATE value = VALUES(value)");
 $tid = (int) $q('SELECT id FROM tenants ORDER BY id LIMIT 1')->fetchColumn();
 $q("INSERT INTO subnets (tenant_id, cidr, name) VALUES (?, '10.0.0.0/24', 'LAN')", [$tid]);
 $subnet = (int) $q('SELECT LAST_INSERT_ID()')->fetchColumn();
@@ -95,7 +98,7 @@ $list([
     ],
 ]);
 $procs[] = proc_open(
-    'exec env VIRTUALIZOR_STUB_FILE=' . escapeshellarg($vpsFile) . ' ' . escapeshellarg(PHP_BINARY) . ' ' . escapeshellarg($self . '/tests/stubs/virtualizor-api.php') . ' --tls',
+    'exec env STUB_VPS_FILE=' . escapeshellarg($vpsFile) . ' ' . escapeshellarg(PHP_BINARY) . ' ' . escapeshellarg($self . '/tests/stubs/virtualizor-api.php') . ' --tls',
     [0 => ['file', '/dev/null', 'r'], 1 => ['file', "{$tmp}/stub.log", 'a'], 2 => ['file', "{$tmp}/stub.log", 'a']],
     $p1
 );
@@ -135,6 +138,7 @@ $http = static function (string $method, string $path, ?array $body = null) use 
 
 $snap = [];
 $http('POST', '/api/auth/login', ['username' => 'snap-admin', 'password' => 'snapshot-pass-1']);
+$snap['create_env'] = $http('POST', '/api/virtualizor/servers', ['name' => 'Virt-Env', 'host' => 'localhost', 'key' => 'key-env', 'pass' => 'x']);
 $snap['create_ui'] = $http('POST', '/api/virtualizor/servers', ['name' => 'Virt-UI', 'host' => '127.0.0.1', 'key' => 'key-ui', 'pass' => 'x']);
 $snap['create_dup'] = $http('POST', '/api/virtualizor/servers', ['name' => 'Virt-UI', 'host' => '127.0.0.1', 'key' => 'key-ui', 'pass' => 'x']);
 $snap['test_draft'] = $http('POST', '/api/virtualizor/servers/test', ['name' => 'Probe', 'host' => '127.0.0.1', 'key' => 'key-ui', 'pass' => 'x']);
@@ -150,7 +154,7 @@ $state = static function () use ($q, $http): array {
     foreach ($ips as $id) {
         $out["ip_{$id}"] = $http('GET', "/api/virtualizor/ips/{$id}");
     }
-    $v4 = static fn (array $rows) => array_map(static fn (array $r) => array_diff_key($r, array_flip(V5_COLUMNS)), $rows);
+    $v4 = static fn (array $rows) => array_map(static fn (array $r) => array_diff_key($r, array_flip([...V5_COLUMNS, 'env_slot'])), $rows);
     $out['db_vps'] = $v4($q('SELECT * FROM virtualizor_vps ORDER BY server_id, vpsid')->fetchAll());
     $out['db_servers'] = $v4($q('SELECT * FROM virtualizor_servers ORDER BY id')->fetchAll());
     $out['db_ips'] = $q('SELECT * FROM ip_addresses ORDER BY id')->fetchAll();

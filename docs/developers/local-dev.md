@@ -161,20 +161,16 @@ Answers the Admin API calls ROXIPAM makes (`act=vs`, paged, `vs_status`, `act=ss
 cat > /tmp/vps.json <<'JSON'
 {"key-acme": [{"vpsid": 101, "hostname": "web1.example.com", "ips": ["192.0.2.1", "192.0.2.2"]}]}
 JSON
-VIRTUALIZOR_STUB_FILE=/tmp/vps.json php tests/stubs/virtualizor-api.php --tls --listen=127.0.0.1:4085
+STUB_VPS_FILE=/tmp/vps.json php tests/stubs/virtualizor-api.php --tls --listen=127.0.0.1:4085
 ```
 
-The keys of the JSON object are API keys, so different servers (or tenants) can get different lists from one stub; `"*"` answers any key. The file is re-read on every request, so you can edit it between syncs. Then point a server at it, for example in `.env`:
+The keys of the JSON object are API keys, so different servers (or tenants) can get different lists from one stub; `"*"` answers any key. The file is re-read on every request, so you can edit it between syncs. Then point a server at it. The stub's certificate is self-signed, so turn TLS verification off for this development database first:
 
-```dotenv
-VIRTUALIZOR_VERIFY_TLS=false
-VIRTUALIZOR_1_NAME=Lab panel
-VIRTUALIZOR_1_IP=127.0.0.1
-VIRTUALIZOR_1_KEY=key-acme
-VIRTUALIZOR_1_PASS=anything
+```bash
+mysql roxy_ipam -e "INSERT INTO settings (\`key\`, value) VALUES ('virtualizor_verify_tls', 'false') ON DUPLICATE KEY UPDATE value = VALUES(value)"
 ```
 
-Every request re-reads `.env`, so `php -S` needs no restart (variables exported in the shell that started it still win). Press **Sync now** on the Virtualizor page, or let the worker's scheduler do it (restart `bin/worker.php` first if it was already running, since a running daemon keeps the environment it started with). The full option list is in the comment at the top of the stub.
+With `DEPLOY_SECRET_KEY` set in `.env`, press **Add Server** on the Virtualizor page: name `Lab panel`, host `127.0.0.1`, API key `key-acme`, any password. **Test** should report one VPS. Press **Sync now**, or let the worker's scheduler do it. The full option list is in the comment at the top of the stub.
 
 ## 8. Run a scanner agent locally
 
