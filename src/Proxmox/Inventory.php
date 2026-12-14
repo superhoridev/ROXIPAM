@@ -15,10 +15,12 @@ namespace App\Proxmox;
  *
  * Proxmox filters /cluster/resources by the token's ACL and answers 200 with what is left, so a
  * token without VM.Audit gets an empty list that looks exactly like an empty cluster. An empty list
- * is therefore checked against /access/permissions: no VM.Audit on /vms is a permission failure
- * (`problem` names the privilege and the fix), VM.Audit present is a real empty cluster (`empty`
- * = 'confirmed'), and a check that cannot be made leaves `empty` = 'unchecked' with the reason in
- * `empty_error`. Node figures missing for want of Sys.Audit on /nodes become a warning naming it.
+ * (no guest and no template) is therefore checked against /access/permissions: VM.Audit reaching
+ * no guest at all (not on / or /vms with propagation, nor on any pool or guest) is a permission
+ * failure (`problem` names the privilege and the fix); VM.Audit reaching guests somewhere means
+ * the cluster, or the part the token may see, is empty (`empty` = 'confirmed'); a check that
+ * cannot be made leaves `empty` = 'unchecked' with the reason in `empty_error`. Node figures
+ * missing because Sys.Audit reaches no node become a warning naming it.
  */
 final class Inventory
 {
@@ -64,14 +66,23 @@ final class Inventory
 
         $empty = null;
         $emptyError = null;
-        if (!$raw) {
-            $p = Client::privileges($server, '/vms');
-            $requests += $p['attempts'];
-            if ($p['ok'] && !in_array('VM.Audit', $p['privileges'], true)) {
+        $acl = null;
+        $permissions = static function () use ($server, &$requests, &$acl): array {
+            if ($acl === null) {
+                $acl = Client::permissions($server);
+                $requests += $acl['attempts'];
+            }
+            return $acl;
+        };
+        if (!$raw && $templates > 0) {
+            $empty = 'confirmed';
+        } elseif (!$raw) {
+            $p = $permissions();
+            if ($p['ok'] && !Client::seesGuests($p['acl'])) {
                 $token = (string) ($server['token_id'] ?? 'the token');
                 $fix = Client::grantHint($server, 'VM.Audit', '/vms');
                 return $fail(
-                    Client::scrub("The API token {$token} lacks VM.Audit on /vms, so Proxmox hid every guest (empty list, HTTP 200): a permission problem, not an empty cluster. Nothing was reconciled; stored guests are kept.", $server),
+                    Client::scrub("The API token {$token} lacks VM.Audit on /vms and on every pool and guest, so Proxmox hid them all (empty list, HTTP 200): a permission problem, not an empty cluster. Nothing was reconciled; stored guests are kept.", $server),
                     ['kind' => 'permission', 'privilege' => 'VM.Audit', 'path' => '/vms', 'fix' => $fix]
                 );
             }
@@ -104,9 +115,8 @@ final class Inventory
             usort($nodes, static fn ($a, $b) => strcmp($a['node'], $b['node']));
             $blind = array_filter($nodes, static fn ($n) => $n['cpu'] === null && $n['mem_mb'] === null && $n['uptime'] === null);
             if (!$nodes || count($blind) === count($nodes)) {
-                $p = Client::privileges($server, '/nodes');
-                $requests += $p['attempts'];
-                if ($p['ok'] && !in_array('Sys.Audit', $p['privileges'], true)) {
+                $p = $permissions();
+                if ($p['ok'] && !Client::reaches($p['acl'], 'Sys.Audit', ['/nodes'])) {
                     $warnings[] = 'node figures: the API token ' . ($server['token_id'] ?? '') . ' lacks Sys.Audit on /nodes, so Proxmox hides node CPU, memory and uptime'
                         . ($nodes ? '' : ' and the node list') . '. ' . Client::grantHint($server, 'Sys.Audit', '/nodes', true);
                 }

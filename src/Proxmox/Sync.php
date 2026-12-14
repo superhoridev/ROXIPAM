@@ -431,7 +431,7 @@ final class Sync
             $stored = self::storedGuests($sid);
             if ($stale || $stored > 0) {
                 $why = ($stat['empty'] ?? null) === 'confirmed'
-                    ? 'although the token holds VM.Audit on /vms, so the cluster itself looks empty'
+                    ? 'although the token may see guests (it holds VM.Audit), so the cluster, or the part of it the token may see, is empty'
                     : 'and the token\'s permissions could not be checked';
                 $stat['guard'] = "Proxmox returned an empty guest list {$why}. Nothing was reconciled: {$stored} stored guest(s) and "
                     . count($stale) . ' linked IP(s) are kept, because a sync never removes everything on one empty read.';

@@ -35,8 +35,9 @@ declare(strict_types=1);
  *   "headers"         a 200 with 1 MiB of response headers
  * Like Proxmox, the token's privileges filter rather than refuse the lists: without VM.Audit
  * /cluster/resources is an empty list (HTTP 200), without Sys.Audit /nodes lists the nodes with no
- * CPU, memory or uptime. GET /access/permissions?path=<p> answers {"<p>": {"<privilege>": 1}} with
- * the token's privileges (the same on every path).
+ * CPU, memory or uptime. GET /access/permissions answers {"<path>": {"<privilege>": <propagate>}}:
+ * the token's "acl" when it has one (then /cluster/resources lists only the guests it reaches, see
+ * fake_audits), else its privileges on "/" (the same everywhere).
  * A 403 carries the privilege in the status line and in "message", like Proxmox:
  *   HTTP/1.1 403 Permission check failed (/vms/100, VM.PowerMgmt)
  */
@@ -119,6 +120,27 @@ function fake_denied(string $path, string $priv): array
     return fake_json(403, null, $msg, $msg);
 }
 
+/**
+ * Whether the token may audit a guest. A token with "acl" ({"<path>": {"<privilege>": <propagate>}})
+ * is scoped like Proxmox: VM.Audit on / or /vms counts only when it propagates, on the guest's
+ * /vms/<vmid> or on its pool always. A token without "acl" has its privileges everywhere.
+ */
+function fake_audits(array $token, array $g): bool
+{
+    if (!isset($token['acl'])) {
+        return in_array('VM.Audit', $token['privs'] ?? [], true);
+    }
+    foreach ($token['acl'] as $path => $privs) {
+        if (!array_key_exists('VM.Audit', $privs)) {
+            continue;
+        }
+        if ((in_array($path, ['/', '/vms'], true) && $privs['VM.Audit']) || $path === '/vms/' . $g['vmid'] || (isset($g['pool']) && $path === '/pool/' . $g['pool'])) {
+            return true;
+        }
+    }
+    return false;
+}
+
 /** @return array{0: int, 1: string, 2: string, 3?: string} status, reason, body, fault */
 function fake_handle(string $file, string $method, string $path, string $auth): array
 {
@@ -165,15 +187,19 @@ function fake_handle(string $file, string $method, string $path, string $auth): 
         ));
     }
     if ($method === 'GET' && preg_match('#^/access/permissions(?:\?path=([^&]*))?$#', $path, $pm)) {
-        $aclPath = isset($pm[1]) ? rawurldecode($pm[1]) : '/';
-        return fake_json(200, [$aclPath => (object) array_fill_keys($token['privs'] ?? [], 1)]);
+        $acl = $token['acl'] ?? ['/' => array_fill_keys($token['privs'] ?? [], 1)];
+        if (isset($pm[1])) {
+            $aclPath = rawurldecode($pm[1]);
+            $acl = [$aclPath => $acl[$aclPath] ?? $acl['/'] ?? []];
+        }
+        return fake_json(200, array_map(static fn ($p) => (object) $p, $acl));
     }
     if ($method === 'GET' && preg_match('#^/cluster/resources(\?type=vm)?$#', $path)) {
-        if (!$can('VM.Audit')) {
-            return fake_json(200, []);
-        }
         $out = [];
         foreach ($state['guests'] as $g) {
+            if (!fake_audits($token, $g)) {
+                continue;
+            }
             $r = array_diff_key($g, array_flip(['config', 'agent', 'lxc_interfaces']));
             $r['id'] = $g['type'] . '/' . $g['vmid'];
             $r['template'] = (int) ($g['template'] ?? 0);

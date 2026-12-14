@@ -226,24 +226,65 @@ final class Client
     }
 
     /**
-     * The token's effective privileges on one ACL path, from GET /access/permissions?path=<path>,
-     * which every token may ask about itself. Proxmox answers {"<path>": {"<privilege>": 0|1}}.
+     * The token's effective permissions on every path Proxmox considers (GET /access/permissions,
+     * which every token may ask about itself): {"<path>": {"<privilege>": <propagate 0|1>}}.
      *
-     * @return array{ok: bool, privileges?: list<string>, error?: string, attempts: int}
+     * @return array{ok: bool, acl?: array<string, array<string, bool>>, error?: string, attempts: int}
      */
-    public static function privileges(#[\SensitiveParameter] array $server, string $path): array
+    public static function permissions(#[\SensitiveParameter] array $server): array
     {
-        $r = self::request($server, 'GET', '/access/permissions?path=' . rawurlencode($path));
+        $r = self::request($server, 'GET', '/access/permissions');
         if (!$r['ok']) {
             return ['ok' => false, 'error' => $r['error'], 'attempts' => $r['attempts']];
         }
-        $data = $r['data'];
-        $set = is_array($data) ? ($data[$path] ?? []) : null;
-        if (!is_array($set)) {
+        if (!is_array($r['data'])) {
             return ['ok' => false, 'error' => 'the permission list (/access/permissions) is not an object', 'attempts' => $r['attempts']];
         }
-        $privs = array_values(array_filter(array_map('strval', array_keys($set)), static fn ($p) => (bool) preg_match('/^[A-Za-z.]{1,64}$/', $p)));
-        return ['ok' => true, 'privileges' => $privs, 'attempts' => $r['attempts']];
+        $acl = [];
+        foreach ($r['data'] as $path => $privs) {
+            if (!is_string($path) || !is_array($privs)) {
+                return ['ok' => false, 'error' => 'the permission list (/access/permissions) is malformed', 'attempts' => $r['attempts']];
+            }
+            foreach ($privs as $priv => $propagate) {
+                if (is_string($priv) && preg_match('/^[A-Za-z.]{1,64}$/', $priv)) {
+                    $acl[$path][$priv] = (bool) $propagate;
+                }
+            }
+        }
+        return ['ok' => true, 'acl' => $acl, 'attempts' => $r['attempts']];
+    }
+
+    /**
+     * Whether the permissions let the token use $priv on anything under $roots: a grant on a
+     * guest, node or pool counts whether or not it propagates, a grant on / or a root path only
+     * when it propagates (a non-propagating /vms grant reaches no guest).
+     */
+    public static function reaches(array $acl, string $priv, array $roots): bool
+    {
+        foreach ($acl as $path => $privs) {
+            if (!array_key_exists($priv, $privs)) {
+                continue;
+            }
+            $path = (string) $path;
+            if ($path === '/' || in_array($path, $roots, true)) {
+                if ($privs[$priv]) {
+                    return true;
+                }
+                continue;
+            }
+            foreach ($roots as $root) {
+                if (str_starts_with($path, $root . '/')) {
+                    return true;
+                }
+            }
+        }
+        return false;
+    }
+
+    /** VM.Audit somewhere it reaches guests: / or /vms (propagating), a pool or a single guest. */
+    public static function seesGuests(array $acl): bool
+    {
+        return self::reaches($acl, 'VM.Audit', ['/vms', '/pool']);
     }
 
     /** Version and a guest count for the add/edit form's Test button and the server list's. */
@@ -261,10 +302,10 @@ final class Client
         $guests = array_filter($list, static fn ($g) => is_array($g) && in_array($g['type'] ?? '', ['qemu', 'lxc'], true) && empty($g['template']));
         $nodes = self::request($server, 'GET', '/nodes');
         $warning = $nodes['ok'] ? null : $nodes['error'];
-        if (!$guests) {
-            $p = self::privileges($server, '/vms');
-            if ($p['ok'] && !in_array('VM.Audit', $p['privileges'], true)) {
-                $warning = "No guests are visible because the API token {$server['token_id']} lacks VM.Audit on /vms; Proxmox hides guests from it instead of refusing. " . self::grantHint($server, 'VM.Audit', '/vms');
+        if (!$list) {
+            $p = self::permissions($server);
+            if ($p['ok'] && !self::seesGuests($p['acl'])) {
+                $warning = "No guests are visible because the API token {$server['token_id']} lacks VM.Audit on /vms (and on every pool and guest); Proxmox hides guests from it instead of refusing. " . self::grantHint($server, 'VM.Audit', '/vms');
             } elseif (!$p['ok']) {
                 $warning = 'No guests are visible and the token\'s permissions could not be checked (' . $p['error'] . '); an empty cluster and a token without VM.Audit on /vms look the same.';
             }
