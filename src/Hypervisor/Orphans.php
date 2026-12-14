@@ -15,10 +15,11 @@ use App\Support\Database;
 final class Orphans
 {
     /**
-     * $label names the provider in messages and history ("Virtualizor", "Proxmox"). With $provider
-     * set, an orphan whose server row belongs to another provider is refused.
+     * $label names the provider in messages and history ("Virtualizor", "Proxmox"). An orphan whose
+     * server row belongs to another provider is refused, so each provider's write permission only
+     * reaches its own links; a link with no server row (pre-v3 data) counts as Virtualizor's.
      */
-    public static function resolve(int $ipId, string $action, string $actor, string $label, ?string $provider = null): array
+    public static function resolve(int $ipId, string $action, string $actor, string $label, string $provider): array
     {
         $row = Database::get('SELECT id, ip, status, os, vmid, vname, vserver, virt_server_id, virt_orphaned_at FROM ip_addresses WHERE id = ? AND tenant_id = @tenant', [$ipId]);
         if (!$row) {
@@ -27,12 +28,10 @@ final class Orphans
         if ($row['virt_orphaned_at'] === null) {
             return ['ok' => false, 'error' => 'This IP is not flagged orphaned'];
         }
-        if ($provider !== null) {
-            $owner = $row['virt_server_id'] === null ? null
-                : Database::scalar('SELECT provider FROM virtualizor_servers WHERE id = ? AND tenant_id = @tenant', [$row['virt_server_id']]);
-            if ($owner !== $provider) {
-                return ['ok' => false, 'error' => "This IP is not linked to a {$label} server"];
-            }
+        $owner = $row['virt_server_id'] === null ? null
+            : Database::scalar('SELECT provider FROM virtualizor_servers WHERE id = ? AND tenant_id = @tenant', [$row['virt_server_id']]);
+        if ($owner !== $provider && !($owner === null && $provider === 'virtualizor')) {
+            return ['ok' => false, 'error' => "This IP is not linked to a {$label} server"];
         }
         if ($row['status'] === 'reserved') {
             return ['ok' => false, 'error' => "Reserved IPs are never changed by the {$label} integration"];

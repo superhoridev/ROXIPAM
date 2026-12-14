@@ -348,15 +348,27 @@ $pveIp = (int) $q("SELECT id FROM ip_addresses WHERE tenant_id = ? AND vmid IS N
 $q("UPDATE ip_addresses SET vmid = '100', vname = 'web', vserver = 'pve-fixture', virt_server_id = ?, virtualizor_link = 'https://pve.example.test:8443/#v1:0:=qemu%2F100:4:::::::' WHERE id = ?", [$pveId, $pveIp]);
 $q("INSERT INTO tenant_settings (tenant_id, `key`, value) VALUES (?, 'proxmox_last_sync', '2026-01-01T00:00:00+00:00')", [$tid]);
 [$rc, $out] = $migrate($db, '--down 4');
+$stillThere = (int) $q("SELECT COUNT(*) FROM virtualizor_servers WHERE provider = 'proxmox'")->fetchColumn() === 1
+    && $q('SELECT virt_server_id FROM ip_addresses WHERE id = ?', [$pveIp])->fetchColumn() !== null
+    && (int) $q("SELECT value FROM schema_meta WHERE name = 'version'")->fetchColumn() === 5;
+if ($rc === 0 || !$stillThere || !str_contains($out, 'Refusing to reverse schema version 5')) {
+    $fail("--down 4 with a Proxmox server configured (exit {$rc}) did not refuse before changing anything:\n{$out}");
+} else {
+    echo "  ok   --down 4 refuses while a Proxmox server exists, nothing changed\n";
+}
+$q('UPDATE ip_addresses SET vmid = NULL, vname = NULL, vserver = NULL, virtualizor_link = NULL, virt_server_id = NULL WHERE id = ?', [$pveIp]);
+$q('DELETE FROM virtualizor_vps WHERE server_id = ?', [$pveId]);
+$q('DELETE FROM virtualizor_servers WHERE id = ?', [$pveId]);
+[$rc, $out] = $migrate($db, '--down 4');
 $v5Left = (int) $q("SELECT COUNT(*) FROM information_schema.COLUMNS WHERE TABLE_SCHEMA = ? AND ((TABLE_NAME = 'virtualizor_servers' AND COLUMN_NAME IN ('provider', 'api_port', 'token_name', 'verify_tls')) OR (TABLE_NAME = 'virtualizor_vps' AND COLUMN_NAME IN ('node', 'tags', 'pool', 'ip_source', 'ip_override')))", [$db])->fetchColumn();
 $ipAfter = $q('SELECT vmid, virt_server_id, virtualizor_link FROM ip_addresses WHERE id = ?', [$pveIp])->fetch();
 $virtAfter = $q("SELECT id, name, host, credentials FROM virtualizor_servers ORDER BY id")->fetchAll();
 if ($rc !== 0 || $v5Left !== 0 || (int) $q("SELECT value FROM schema_meta WHERE name = 'version'")->fetchColumn() !== 4
-    || !str_contains($out, 'deleted 1 Proxmox server(s), 1 guest record(s), unlinked 1 IP(s)') || $ipAfter['vmid'] !== null || $ipAfter['virt_server_id'] !== null
+    || !str_contains($out, 'deleted 1 Proxmox tenant setting(s)') || $ipAfter['vmid'] !== null || $ipAfter['virt_server_id'] !== null
     || $virtAfter !== $virtBefore || array_intersect(Migrator::V4_TABLES, $tables($db)) !== Migrator::V4_TABLES) {
-    $fail("--down 4 (exit {$rc}) did not remove the Proxmox server and the version 5 columns at version 4, keeping the rest:\n{$out}");
+    $fail("--down 4 (exit {$rc}) did not remove the Proxmox settings and the version 5 columns at version 4, keeping the rest:\n{$out}");
 } else {
-    echo '  ok   --down 4 deleted the Proxmox server, its guest and its IP link, dropped ' . count(Migrator::V5_COLUMNS) . ' columns, version 4, Virtualizor servers and the version 4 tables kept' . "\n";
+    echo '  ok   --down 4 after removing the server: deleted the Proxmox settings, dropped ' . count(Migrator::V5_COLUMNS) . ' columns, version 4, Virtualizor servers and the version 4 tables kept' . "\n";
 }
 foreach (['virtualizor_servers', 'virtualizor_vps'] as $t) {
     preg_match('/AUTO_INCREMENT=(\d+)/', $s1[$t]['create'], $m);

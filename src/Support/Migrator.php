@@ -200,6 +200,9 @@ final class Migrator
             throw new RuntimeException("Only --down 4, --down 3, --down 2 or --down 1 is supported (schema version {$target} requested)");
         }
         Tenant::system(static function () use ($say, $target): void {
+            if (self::columnExists('virtualizor_servers', 'provider')) {
+                self::assertV5Reversible($say);
+            }
             if ($target === 1 && Database::tableExists('tenants')) {
                 TenancyMigration::assertReversible($say);
             }
@@ -243,21 +246,29 @@ final class Migrator
      * 5 -> 4: Proxmox servers go first (their IPs are unlinked, guests and rows deleted), then the
      * v5 columns, so no Proxmox row is ever left behind looking like a Virtualizor one.
      */
+    /**
+     * Version 4 has no place for Proxmox servers, their sealed tokens, guests' IP overrides or their
+     * links, and a sync cannot bring them back, so the downgrade refuses while any server is left.
+     */
+    private static function assertV5Reversible(callable $say): void
+    {
+        $rows = Database::all(
+            "SELECT t.slug, COUNT(*) AS n FROM virtualizor_servers s LEFT JOIN tenants t ON t.id = s.tenant_id
+             WHERE s.provider <> 'virtualizor' GROUP BY s.tenant_id, t.slug ORDER BY s.tenant_id"
+        );
+        if ($rows) {
+            $say('  Proxmox VE servers are still configured:');
+            foreach ($rows as $r) {
+                $say('    tenant ' . ($r['slug'] ?? '?') . ": {$r['n']} server(s)");
+            }
+            throw new RuntimeException('Refusing to reverse schema version 5: Proxmox VE servers exist. Remove them on the Proxmox VE page (this unlinks their IPs) and run again.');
+        }
+    }
+
     private static function downV5(callable $say): void
     {
         $say('→ Reversing schema version 5 (Proxmox VE)...');
         Tenant::system(static fn () => Database::transaction(static function () use ($say): void {
-            $ids = array_map('intval', array_column(Database::all("SELECT id FROM virtualizor_servers WHERE provider <> 'virtualizor'"), 'id'));
-            if ($ids) {
-                $in = implode(',', $ids);
-                $ips = Database::run(
-                    "UPDATE ip_addresses SET vmid = NULL, vname = NULL, vserver = NULL, virtualizor_link = NULL, virt_server_id = NULL, virt_orphaned_at = NULL
-                     WHERE virt_server_id IN ({$in})"
-                )->changes;
-                $guests = Database::run("DELETE FROM virtualizor_vps WHERE server_id IN ({$in})")->changes;
-                Database::run("DELETE FROM virtualizor_servers WHERE id IN ({$in})");
-                $say('  deleted ' . count($ids) . " Proxmox server(s), {$guests} guest record(s), unlinked {$ips} IP(s)");
-            }
             $settings = Database::run("DELETE FROM tenant_settings WHERE `key` LIKE 'proxmox\\_%'")->changes;
             if ($settings) {
                 $say("  deleted {$settings} Proxmox tenant setting(s)");

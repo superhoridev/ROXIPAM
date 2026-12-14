@@ -113,10 +113,10 @@
     let html = '<div class="table-wrap"><table class="grid"><thead><tr><th>Name</th><th>API</th><th>Guests</th><th>Linked IPs</th><th>Orphaned</th><th>Last sync</th><th style="text-align:right">Actions</th></tr></thead><tbody>';
     servers.forEach(s => {
       const sum = s.last_sync_summary || {};
-      const nodes = (sum.nodes || []).map(n => `<span class="pve-node ${n.status === 'online' ? 'up' : 'down'}" title="${n.status}${n.cpu != null ? ', CPU ' + n.cpu + '%' : ''}${n.maxmem_mb ? ', RAM ' + ram(n.mem_mb) + ' / ' + ram(n.maxmem_mb) : ''}">${esc(n.node)}</span>`).join('');
+      const nodes = (sum.nodes || []).map(n => `<span class="pve-node ${n.status === 'online' ? 'up' : 'down'}" title="${esc(n.status)}${n.cpu != null ? ', CPU ' + n.cpu + '%' : ''}${n.maxmem_mb ? ', RAM ' + ram(n.mem_mb) + ' / ' + ram(n.maxmem_mb) : ''}">${esc(n.node)}</span>`).join('');
       const tls = s.verify_tls ? '' : '<span class="pill-tag" style="color:var(--amber);border-color:rgba(255,138,85,0.35)" title="TLS certificate is not verified for this server">TLS unverified</span>';
       const detail = s.last_sync_status && s.last_sync_status !== 'failed' && sum.guests != null
-        ? `<div class="virt-sub">${sum.qemu || 0} VMs, ${sum.lxc || 0} CTs, ${sum.ipv4 || 0} IPv4, ${sum.ipv6 || 0} IPv6${sum.kept ? ', ' + sum.kept + ' link(s) kept (addresses unknown)' : ''}</div>` : '';
+        ? `<div class="virt-sub">${sum.qemu || 0} VMs, ${sum.lxc || 0} CTs, ${sum.ipv4 || 0} IPv4, ${sum.ipv6 || 0} IPv6${sum.kept ? ', ' + sum.kept + ' link(s) kept (addresses not fully read)' : ''}</div>` : '';
       const warn = (sum.warnings || []).length ? `<div class="pve-warn" title="${esc(sum.warnings.join('\n'))}"><i class="fa-solid fa-triangle-exclamation"></i> ${esc(sum.warnings[0])}</div>` : '';
       const err = s.credential_problem || s.last_sync_error || sum.guard || '';
       const since = s.failing_since ? `<div class="virt-sub">failing since ${fmtRel(s.failing_since)}</div>` : '';

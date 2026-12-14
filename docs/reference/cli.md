@@ -297,7 +297,7 @@ php database/migrate.php --help
 |---|---|
 | (none) | Creates the database if it is missing and the database user may, applies `database/schema.sql` and every column/index change, seeds default settings, tags and sensitive-port rules, records the schema version. Safe to re-run. It never creates a user. |
 | `--schema-only` | Applies the schema without seeding. The version is not recorded, so the app finishes the seeding itself later. |
-| `--down 4` | Reverses schema version 5 (Proxmox VE): deletes every Proxmox server with its guest records, unlinks the addresses linked to them, and drops the provider columns. Virtualizor servers, VPS and links are untouched. |
+| `--down 4` | Reverses schema version 5 (Proxmox VE): drops the provider columns. Refuses, changing nothing, while any tenant still has a Proxmox server: remove them on the Proxmox VE page first. Virtualizor servers, VPS and links are untouched. |
 | `--down 3` | Reverses schema version 4 (sign-in factors): drops every authenticator-app enrolment, recovery code and passkey, and the sign-in throttle. Users sign in with a password only. |
 | `--down 2` | Reverses schema version 3 (shared scanner nodes): every shared node is unshared first, which fails other tenants' queued and running work on it, then the column is dropped. |
 | `--down 1` | Reverses to version 1 (also undoes version 2, tenants). **Refused while any tenant other than the default owns rows.** |

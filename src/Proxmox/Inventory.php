@@ -69,12 +69,12 @@ final class Inventory
                     $offline[$n['node']] = true;
                 }
                 $nodes[] = [
-                    'node' => mb_substr($n['node'], 0, 64), 'status' => $online ? 'online' : (string) ($n['status'] ?? 'unknown'),
+                    'node' => mb_substr($n['node'], 0, 64), 'status' => $online ? 'online' : (($n['status'] ?? null) === 'offline' ? 'offline' : 'unknown'),
                     'cpu' => isset($n['cpu']) && is_numeric($n['cpu']) ? round((float) $n['cpu'] * 100, 1) : null,
-                    'maxcpu' => isset($n['maxcpu']) ? (int) $n['maxcpu'] : null,
-                    'mem_mb' => isset($n['mem']) ? (int) round($n['mem'] / 1048576) : null,
-                    'maxmem_mb' => isset($n['maxmem']) ? (int) round($n['maxmem'] / 1048576) : null,
-                    'uptime' => isset($n['uptime']) ? (int) $n['uptime'] : null,
+                    'maxcpu' => isset($n['maxcpu']) && is_numeric($n['maxcpu']) ? (int) $n['maxcpu'] : null,
+                    'mem_mb' => isset($n['mem']) && is_numeric($n['mem']) ? (int) round((float) $n['mem'] / 1048576) : null,
+                    'maxmem_mb' => isset($n['maxmem']) && is_numeric($n['maxmem']) ? (int) round((float) $n['maxmem'] / 1048576) : null,
+                    'uptime' => isset($n['uptime']) && is_numeric($n['uptime']) ? (int) $n['uptime'] : null,
                 ];
             }
             usort($nodes, static fn ($a, $b) => strcmp($a['node'], $b['node']));
@@ -118,14 +118,19 @@ final class Inventory
             }
             $addrs = [];
             $source = 'none';
+            $complete = true;
             if ($g['type'] === 'lxc') {
                 $lc = Discovery::lxcConfig($config);
                 $guest['mac'] = $lc['mac'];
                 $addrs = $lc['addrs'];
                 $source = $addrs ? 'lxc-config' : 'none';
+                if ($lc['dynamic']) {
+                    $complete = false;
+                }
                 if ($lc['dynamic'] && $guest['state'] === 'running') {
                     $ifs = $call($base . '/interfaces', false);
                     if ($ifs['ok']) {
+                        $complete = true;
                         $live = Discovery::lxcInterfaces($ifs['data']);
                         if ($live) {
                             $addrs = array_merge($addrs, $live);
@@ -145,6 +150,9 @@ final class Inventory
                         $guest['suspend_reason'] = (string) $st['data']['qmpstatus'];
                     }
                 }
+                if ($qc['agent']) {
+                    $complete = false;
+                }
                 if ($qc['agent'] && $guest['state'] === 'running') {
                     $ag = $call($base . '/agent/network-get-interfaces', false);
                     $list = $ag['ok'] ? Discovery::agentInterfaces($ag['data']) : null;
@@ -152,6 +160,7 @@ final class Inventory
                     if ($found !== null && ($found['ipv4'] || $found['ipv6'])) {
                         $addrs = $list;
                         $source = 'agent';
+                        $complete = true;
                     } elseif (!$ag['ok'] && ($ag['kind'] ?? '') === 'permission') {
                         $agentDenied ??= $ag['error'];
                     }
@@ -166,6 +175,7 @@ final class Inventory
             $guest['ipv6'] = $split['ipv6'];
             $guest['ip_source'] = $split['ipv4'] || $split['ipv6'] ? $source : 'none';
             $guest['ip_known'] = $guest['ip_source'] !== 'none';
+            $guest['ip_complete'] = $guest['ip_known'] && $complete;
             $guests[(string) $vmid] = $guest;
         }
         if ($agentDenied !== null) {
@@ -224,6 +234,7 @@ final class Inventory
             'ipv6' => [],
             'ip_source' => 'none',
             'ip_known' => false,
+            'ip_complete' => false,
             'error' => null,
         ];
     }

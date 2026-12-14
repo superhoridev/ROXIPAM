@@ -15,7 +15,7 @@ Connect ROXIPAM to your [Proxmox VE](https://www.proxmox.com/en/products/proxmox
   - **Unlink and mark free.**
   - **Leave linked:** nothing changes (the count shows in the sync result).
 
-  A guest whose addresses could not be found this time (for example a VM with only the guest agent, while it is stopped) **keeps** its links; the server row says how many were kept.
+  A guest whose addresses could not be read completely this time **keeps** its links: a VM with the guest agent enabled whose agent did not answer (or that is stopped), or a DHCP container whose live interfaces could not be read (or that is stopped), even when a static or cloud-init address was found. The server row says how many links were kept. Set the addresses by hand (IP override) to make such a guest reconcile normally.
 
   ![The Orphaned filter: a removed container's address with Free and Unlink](../assets/proxmox/orphans.png)
 
@@ -188,6 +188,6 @@ Every call has a timeout (`PROXMOX_TIMEOUT`, 15 seconds) and a read is retried o
 ## For developers
 
 - Code: `src/Proxmox/` (`Client` transport and error messages, `Inventory` reads one server, `Discovery` parses addresses, `Sync` links and reconciles, `Servers` the registry, `Provider` the scheduler hook). Shared with Virtualizor through `src/Hypervisor/` (`Sealer`, `ServerRegistry`, `SyncProvider`, `Scheduler`, `Orphans`).
-- Proxmox servers are rows of `virtualizor_servers` with `provider = 'proxmox'`, their guests rows of `virtualizor_vps`, and links the same `ip_addresses.virt_*` columns (schema version 5). `php database/migrate.php --down 4` deletes every Proxmox server, its guests and its links, and drops those columns.
+- Proxmox servers are rows of `virtualizor_servers` with `provider = 'proxmox'`, their guests rows of `virtualizor_vps`, and links the same `ip_addresses.virt_*` columns (schema version 5). `php database/migrate.php --down 4` drops those columns, and refuses while any Proxmox server is still configured (remove them on this page first).
 - Authentication is `Authorization: PVEAPIToken=<id>=<secret>` only; no tickets, no passwords. A 403's privilege is parsed from Proxmox's `Permission check failed (<path>, <privilege>)`.
 - `tests/fake-proxmox.php` is a fake API with a fixture cluster and fault injection; `scripts/check-proxmox.sh` drives the whole flow against it. See [Testing](../developers/testing.md).

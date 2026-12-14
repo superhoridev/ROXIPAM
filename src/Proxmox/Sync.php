@@ -222,6 +222,7 @@ final class Sync
                 $g['ipv6'] = $overrides[(string) $vmid]['ipv6'];
                 $g['ip_source'] = 'override';
                 $g['ip_known'] = true;
+                $g['ip_complete'] = true;
             } elseif ($g['error'] !== null) {
                 $unread++;
             }
@@ -403,7 +404,7 @@ final class Sync
                 continue;
             }
             $g = $guests[(string) $r['vmid']] ?? null;
-            if ($g !== null && !$g['ip_known']) {
+            if ($g !== null && !$g['ip_complete']) {
                 $stat['kept']++;
                 continue;
             }

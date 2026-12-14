@@ -334,12 +334,33 @@ $ok(count($orph) === 1 && $orph[0]['vmid'] === '101' && $orph[0]['ips'][0]['ip']
 $r = $http('GET', '/api/virtualizor/vps');
 $ok(($r['json']['orphans'] ?? null) === [], 'the Virtualizor orphan view does not list it');
 $orphanIp = (int) $orph[0]['ips'][0]['id'];
+$r = $http('POST', "/api/virtualizor/orphans/{$orphanIp}", ['action' => 'free']);
+$ok($r['status'] >= 400 && $q('SELECT virt_orphaned_at FROM ip_addresses WHERE id = ?', [$orphanIp])->fetchColumn() !== null, "the Virtualizor orphan action refuses a Proxmox orphan ({$r['status']})");
 $r = $http('POST', "/api/proxmox/orphans/{$ipId}", ['action' => 'free']);
 $ok($r['status'] === 409, "resolving an IP that is not orphaned is refused ({$r['status']})");
 $r = $http('POST', "/api/proxmox/orphans/{$orphanIp}", ['action' => 'free']);
 $ip40 = $q('SELECT status, vmid, virt_server_id, virt_orphaned_at FROM ip_addresses WHERE id = ?', [$orphanIp])->fetch();
 $ok($r['status'] === 200 && $ip40['status'] === 'free' && $ip40['vmid'] === null && $ip40['virt_server_id'] === null && $ip40['virt_orphaned_at'] === null, 'resolved: freed and unlinked');
 $ok(str_contains((string) $q("SELECT details FROM ip_history WHERE ip_id = ? ORDER BY id DESC LIMIT 1", [$orphanIp])->fetchColumn(), 'Proxmox: orphan reviewed, unlinked from guest 101'), 'the history says so');
+
+// ---------------------------------------------------------------------------------------------
+$step('Partial discovery: a DHCP address whose live read fails keeps its link');
+$setState(static function (array &$s): void {
+    foreach ($s['guests'] as &$g) {
+        if ($g['vmid'] === 200) {
+            $g['config']['net1'] = 'name=eth1,bridge=vmbr0,hwaddr=BC:24:11:00:02:01,ip=dhcp,type=veth';
+            $g['lxc_interfaces'] = [['name' => 'lo', 'inet' => '127.0.0.1/8'], ['name' => 'eth0', 'inet' => '192.0.2.30/24'], ['name' => 'eth1', 'inet' => '192.0.2.31/24']];
+        }
+    }
+});
+$r = $http('POST', '/api/proxmox/sync');
+$ok(($links()['192.0.2.31'] ?? '') === "200@{$sid}", 'the DHCP address read from the live interfaces is linked: ' . json_encode($links()));
+$setState(static function (array &$s): void { $s['faults'] = ['GET /nodes/pve2/lxc/200/interfaces' => '500']; });
+$r = $http('POST', '/api/proxmox/sync');
+$srv = $r['json']['servers'][0] ?? [];
+$ok(($links()['192.0.2.31'] ?? '') === "200@{$sid}" && ($links()['192.0.2.30'] ?? '') === "200@{$sid}" && ($srv['kept'] ?? 0) >= 1 && ($srv['orphaned'] ?? -1) === 0,
+    'only the static address was read: the DHCP link is kept, not orphaned: ' . json_encode(array_intersect_key($srv, array_flip(['status', 'kept', 'orphaned', 'warnings']))));
+$setState(static function (array &$s): void { $s['faults'] = []; });
 
 // ---------------------------------------------------------------------------------------------
 $step('An IP linked to a Virtualizor VPS is not taken over');

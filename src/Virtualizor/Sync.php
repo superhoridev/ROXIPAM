@@ -424,6 +424,6 @@ final class Sync
     /** Review action for an orphaned IP: `free` releases it, `unlink` keeps its status and drops the link. */
     public static function resolveOrphan(int $ipId, string $action, string $actor): array
     {
-        return Orphans::resolve($ipId, $action, $actor, 'Virtualizor');
+        return Orphans::resolve($ipId, $action, $actor, 'Virtualizor', 'virtualizor');
     }
 }

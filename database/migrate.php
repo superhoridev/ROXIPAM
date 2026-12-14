@@ -23,9 +23,9 @@ if (in_array('--help', $argv, true) || in_array('-h', $argv, true)) {
 
       --schema-only   apply the schema without seeding; the version is not
                       recorded, so the app still completes the seeding itself.
-      --down 4        reverse schema version 5 (Proxmox VE) back to version 4:
-                      deletes every Proxmox server with its guest records and
-                      unlinks the IPs linked to them. Virtualizor is untouched.
+      --down 4        reverse schema version 5 (Proxmox VE) back to version 4.
+                      Refuses while a Proxmox server exists: remove them on
+                      the Proxmox VE page first. Virtualizor is untouched.
       --down 3        reverse schema version 4 (sign-in factors) back to version
                       3: drops every TOTP enrolment, recovery code and passkey,
                       and the sign-in throttle. Users sign in with a password only.

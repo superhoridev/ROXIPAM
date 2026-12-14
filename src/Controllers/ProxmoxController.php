@@ -39,7 +39,7 @@ final class ProxmoxController
             'name'               => $row['name'],
             'host'               => $row['host'],
             'port'               => $port ?? Client::DEFAULT_PORT,
-            'address'            => $row['host'] . ($port !== null ? ':' . $port : ''),
+            'address'            => (str_contains((string) $row['host'], ':') ? '[' . $row['host'] . ']' : $row['host']) . ($port !== null ? ':' . $port : ''),
             'token_id'           => $row['token_name'],
             'verify_tls'         => $row['verify_tls'] === null || (bool) (int) $row['verify_tls'],
             'panel_url'          => Client::baseUrl((string) $row['host'], $port),
