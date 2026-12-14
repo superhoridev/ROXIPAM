@@ -108,7 +108,7 @@
       ? `<span class="gd-src stale" title="Live figures could not be read">from the last sync${s.synced_at ? ', ' + esc(fmtRel(s.synced_at)) : ''}</span>`
       : `<span class="gd-src">${s.cached ? 'cached ' + (n(s.age) ?? 0) + ' s ago' : 'live'}</span>`;
     const ignoredAll = g.ip_source === 'ignored';
-    const addrsAge = g.ip_source === 'override' ? '<span class="gd-src">set by hand</span>'
+    const addrsAge = g.ip_source === 'override' ? `<span class="gd-src${g.ip_stale ? ' stale' : ''}">set by hand${g.ip_stale ? ' · stale' : ''}</span>`
       : (g.ip_read_at ? `<span class="gd-src${g.ip_stale ? ' stale' : ''}">reported ${esc(fmtRel(g.ip_read_at))}${g.ip_stale ? ' · stale' : ''}</span>` : '');
     const addrs = ignoredAll ? [] : [...(g.addresses || []).map(a => a.ip_id ? `<a href="/ip/detail?id=${Number(a.ip_id)}">${esc(a.ip)}</a>` : `<span>${esc(a.ip)}</span>`),
       ...((g.addresses ? [] : g.ipv4) || []).map(ip => `<span>${esc(ip)}</span>`), ...(g.ipv6 || []).map(ip => `<span class="v6">${esc(ip)}</span>`)];

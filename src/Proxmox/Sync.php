@@ -256,10 +256,12 @@ final class Sync
 
     private static function upsertGuest(int $serverId, array $g): void
     {
-        // A source answered this run (possibly with no address at all): the set replaces the cache
-        // and the read is stamped. 'none' means nothing was read, so the cached set and its
-        // timestamp stay as they are (AddressCache).
-        $read = $g['ip_source'] !== 'none';
+        // Two different successes: the config read fine (name, OS and MAC may be updated) and a
+        // source answered with addresses, possibly an empty list (the set replaces the cache and the
+        // read is stamped). 'none' means nothing answered, so the cached set and its timestamp stay
+        // as they are (AddressCache) while the rest of the row still follows the config.
+        $readMeta = $g['error'] === null || $g['ip_source'] === 'override';
+        $readAddr = $g['ip_source'] !== 'none';
         $usage = $g['cpu_percent'] !== null || $g['ram_used_mb'] !== null;
         Database::run(
             'INSERT INTO virtualizor_vps
@@ -280,8 +282,9 @@ final class Sync
                 $g['ram_mb'], $g['cores'], $g['disk_gb'], $g['mac'],
                 json_encode($g['ipv4'], JSON_UNESCAPED_SLASHES), json_encode($g['ipv6'], JSON_UNESCAPED_SLASHES),
                 $g['cpu_percent'], $g['ram_used_mb'], $g['disk_used_gb'], $g['net_in'], $g['net_out'], $usage ? gmdate('Y-m-d H:i:s') : null,
-                $g['node'], $g['tags'], $g['pool'], $g['ip_source'], $read ? 1 : 0,
-                $read ? 1 : 0, $read ? 1 : 0, $read ? 1 : 0, $read ? 1 : 0, $read ? 1 : 0, $read ? 1 : 0, $read ? 1 : 0,
+                $g['node'], $g['tags'], $g['pool'], $g['ip_source'], $readAddr ? 1 : 0,
+                $readMeta ? 1 : 0, $readMeta ? 1 : 0, $readMeta ? 1 : 0,
+                $readAddr ? 1 : 0, $readAddr ? 1 : 0, $readAddr ? 1 : 0, $readAddr ? 1 : 0,
             ]
         );
     }

@@ -369,18 +369,25 @@ final class ProxmoxController
         foreach (['ipv4', 'ipv6', 'ip_override'] as $k) {
             $r[$k] = $r[$k] !== null && $r[$k] !== '' ? (json_decode((string) $r[$k], true) ?: []) : ($k === 'ip_override' ? null : []);
         }
-        // The cache holds what was read; the filter is applied again here, so an address excluded by
-        // an ignored range disappears the moment the class is switched on, without waiting for a sync.
-        $ignore = self::ignoreFilter();
-        if ($r['ipv4']) {
-            $r['ipv4'] = array_values(array_filter($r['ipv4'], static fn (string $ip): bool => !$ignore->matches($ip)));
-        }
-        if ($r['ipv6']) {
-            $r['ipv6'] = array_values(array_filter($r['ipv6'], static fn (string $ip): bool => !$ignore->matches($ip)));
+        // An operator override is what the operator typed, so it is never filtered and never stale.
+        // Everything else is filtered again here on the way out, so an address excluded by an ignored
+        // range disappears the moment the class is switched on, without waiting for a sync.
+        $override = !empty($r['ip_override']);
+        if (!$override) {
+            $ignore = self::ignoreFilter();
+            foreach (['ipv4', 'ipv6'] as $k) {
+                if ($r[$k]) {
+                    $r[$k] = array_values(array_filter($r[$k], static fn (string $ip): bool => !$ignore->matches($ip)));
+                }
+            }
         }
         $r['ip_read_at'] = $r['ip_read_at'] ?? null;
-        $r['ip_stale'] = AddressCache::isStale($r['ip_read_at'] === null ? null : (string) $r['ip_read_at'], $r['ip_source'] ?? null);
-        $r['ip_age_seconds'] = AddressCache::ageSeconds($r['ip_read_at'] === null ? null : (string) $r['ip_read_at'], $r['ip_source'] ?? null);
+        // The exemption follows the override that exists now, not the source stored with the set: once
+        // an override is cleared, the addresses it left behind age like any other set.
+        $source = $override ? 'override' : ($r['ip_source'] ?? null);
+        $cached = $source === 'override' ? 'cached' : $source;
+        $r['ip_stale'] = AddressCache::isStale($r['ip_read_at'] === null ? null : (string) $r['ip_read_at'], $cached);
+        $r['ip_age_seconds'] = AddressCache::ageSeconds($r['ip_read_at'] === null ? null : (string) $r['ip_read_at'], $cached);
         foreach (['id', 'ram_mb', 'cores', 'server_id', 'linked_ips', 'orphaned_ips', 'ram_used_mb', 'net_in', 'net_out'] as $k) {
             if (array_key_exists($k, $r) && $r[$k] !== null) {
                 $r[$k] = (int) $r[$k];

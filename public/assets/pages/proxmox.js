@@ -57,7 +57,7 @@
     return `<div class="head">${g.cores ?? '-'} vCPU${cpu}</div>${meter('RAM', g.ram_used_mb, g.ram_mb, ram)}${meter('Disk', g.disk_used_gb, g.disk_gb, gb)}`;
   }
   function addressAge(g) {
-    if (g.ip_source === 'override') return 'set by hand';
+    if (g.ip_source === 'override') return 'set by hand' + (g.ip_stale ? ' <span class="warn">(stale)</span>' : '');
     if (!g.ip_read_at) return '';
     return 'reported ' + fmtRel(g.ip_read_at) + (g.ip_stale ? ' <span class="warn">(stale)</span>' : '');
   }

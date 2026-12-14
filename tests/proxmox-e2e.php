@@ -888,6 +888,49 @@ $http('PUT', "/api/proxmox/guests/{$guestId('100')}/ips", ['ips' => null]);
 $http('POST', '/api/proxmox/sync');
 $ok($row100()['ipv4'] === '["192.0.2.77"]' && $row100()['ip_source'] === 'agent', 'clearing the override returns to discovery');
 
+// 4b. An override is what the operator typed, so the ignored ranges never hide it — even in private
+// space, where discovery would drop the same address.
+$r = $http('PUT', "/api/proxmox/guests/{$guestId('104')}/ips", ['ips' => ['10.0.0.5']]);
+$ok($r['status'] === 200, "a private override is accepted ({$r['status']}): " . substr($r['body'], 0, 200));
+$http('POST', '/api/proxmox/sync');
+$g = array_column($http('GET', '/api/proxmox/guests')['json']['guests'] ?? [], null, 'vpsid');
+$ok(($g['104']['addresses'][0]['ip'] ?? null) === '10.0.0.5' && ($g['104']['ip_source'] ?? '') === 'override',
+    'the serve-time filter leaves an operator override alone: ' . json_encode($g['104'] ?? null));
+$detail = $http('GET', "/api/proxmox/guests/{$guestId('104')}/detail");
+$ok(str_contains($detail['body'], '10.0.0.5'), 'and the guest panel shows it: ' . substr($detail['body'], 0, 300));
+$http('PUT', "/api/proxmox/guests/{$guestId('104')}/ips", ['ips' => null]);
+$http('POST', '/api/proxmox/sync');
+
+// 4c. A guest with no address source is still a guest whose name and OS follow its config: the
+// address cache decides only about addresses.
+$setState(static function (array &$s): void {
+    $s['guests'][] = ['vmid' => 105, 'type' => 'qemu', 'node' => 'pve1', 'name' => 'bare-guest', 'status' => 'running', 'maxcpu' => 2, 'cpu' => 0.0,
+        'maxmem' => 1073741824, 'mem' => 0, 'maxdisk' => 10737418240, 'disk' => 0,
+        'config' => ['name' => 'bare-guest', 'ostype' => 'l26', 'net0' => 'virtio=BC:24:11:00:01:05,bridge=vmbr0']];
+});
+$http('POST', '/api/proxmox/sync');
+$before105 = $q("SELECT hostname, os_name, ipv4, ip_source FROM virtualizor_vps WHERE server_id = ? AND vpsid = '105'", [$sid])->fetch();
+$ok(($before105['ip_source'] ?? null) === 'none' && ($before105['hostname'] ?? null) === 'bare-guest',
+    'the new fixture guest has a name and no address source at all: ' . json_encode($before105));
+$setState(static function (array &$s): void {
+    foreach ($s['guests'] as &$g) {
+        if ((int) $g['vmid'] === 105) {
+            $g['name'] = 'bare-renamed';
+            $g['config']['name'] = 'bare-renamed';
+            $g['config']['ostype'] = 'win11';
+        }
+    }
+});
+$http('POST', '/api/proxmox/sync');
+$after105 = $q("SELECT hostname, os_name, ipv4, ip_source FROM virtualizor_vps WHERE server_id = ? AND vpsid = '105'", [$sid])->fetch();
+$ok(($after105['hostname'] ?? null) === 'bare-renamed' && ($after105['os_name'] ?? null) === 'win11'
+    && $after105['ipv4'] === $before105['ipv4'] && $after105['ip_source'] === 'none',
+    'a guest with no address source still takes a new name and OS from its config, and its address set stays empty: ' . json_encode([$before105, $after105]));
+$setState(static function (array &$s): void {
+    $s['guests'] = array_values(array_filter($s['guests'], static fn ($g) => (int) $g['vmid'] !== 105));
+});
+$http('POST', '/api/proxmox/sync');
+
 // 5. The staleness window: older than the window is marked stale, 0 never is.
 $r = $http('PUT', '/api/proxmox/settings', ['ip_stale_hours' => 1]);
 $ok($r['status'] === 200 && ($r['json']['settings']['ip_stale_hours'] ?? null) === 1, 'the staleness window is saved');
@@ -897,6 +940,14 @@ $ok(($g['100']['ip_stale'] ?? false) === true && ($g['100']['ip_age_seconds'] ??
 $http('PUT', '/api/proxmox/settings', ['ip_stale_hours' => 0]);
 $g = array_column($http('GET', '/api/proxmox/guests')['json']['guests'] ?? [], null, 'vpsid');
 $ok(($g['100']['ip_stale'] ?? true) === false, '0 = never stale');
+// 6. A set left behind by a cleared override ages like any other: the exemption follows the override
+// that exists now, not the source stored on the row.
+$q("UPDATE virtualizor_vps SET ip_override = NULL, ip_source = 'override', ip_read_at = UTC_TIMESTAMP() - INTERVAL 30 HOUR WHERE server_id = ? AND vpsid = '104'", [$sid]);
+$http('PUT', '/api/proxmox/settings', ['ip_stale_hours' => 1]);
+$g = array_column($http('GET', '/api/proxmox/guests')['json']['guests'] ?? [], null, 'vpsid');
+$ok(($g['104']['ip_stale'] ?? false) === true && ($g['104']['ip_age_seconds'] ?? 0) >= 86400,
+    'a set left by a cleared override goes stale past the window: ' . json_encode($g['104'] ?? null));
+$http('PUT', '/api/proxmox/settings', ['ip_stale_hours' => 24]);
 $http('PUT', '/api/proxmox/settings', ['ip_stale_hours' => 24]);
 $r = $http('PUT', '/api/proxmox/settings', ['ip_stale_hours' => -1]);
 $ok($r['status'] === 422, "a negative window is refused ({$r['status']})");
