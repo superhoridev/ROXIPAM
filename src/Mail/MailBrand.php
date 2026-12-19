@@ -36,7 +36,7 @@ final class MailBrand
         if ($domain === '') {
             $domain = $appDomain;
         }
-        if ($domain !== '' && $domain === $appDomain && preg_match('#^https?://#i', $app) && !self::mapped($domain)) {
+        if ($domain !== '' && $domain === $appDomain && preg_match('#^https?://#i', $app) && ($domain !== $requestDomain || !self::mapped($domain))) {
             $port = parse_url($app, PHP_URL_PORT);
             $base = strtolower((string) parse_url($app, PHP_URL_SCHEME)) . '://' . $domain . ($port ? ':' . $port : '');
             return new self(Branding::all($tenantId, $domain), $domain, $base);
@@ -79,7 +79,7 @@ final class MailBrand
         return $here === self::appDomain() && Tenant::defaultIdOrNull() === $tenantId ? $here : null;
     }
 
-    /** Whether $domain is mapped to a tenant: then the request's own scheme and port apply, as for any mapped domain. */
+    /** Whether $domain is mapped to a tenant: a request on it then keeps its own scheme and port, as on any mapped domain. */
     private static function mapped(string $domain): bool
     {
         return Tenant::system(static fn () => Database::scalar('SELECT 1 FROM domains WHERE domain = ?', [$domain])) !== null;
