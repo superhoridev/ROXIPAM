@@ -406,6 +406,8 @@ SERVER_SECURITY_ONLY=helper scripts/check-server-security.sh   # only the provis
 SERVER_SECURITY_ONLY=app scripts/check-server-security.sh      # only the app half
 ```
 
+Before anything runs, it checks that `bin/provision-domain.sh` is tracked `100755` and executable in the working tree; `sudo` refuses the helper if a `git pull` resets it to `0644`.
+
 Two halves. First `tests/provision-helper-check.sh` runs as root in a throwaway `ubuntu:24.04` container (built once as `roxipam-provision-test:1` with nginx, sudo, openssl and curl) with the checkout mounted read-only: it installs the helper and `deploy/ipam-provision.sudoers` as an install does, starts nginx, stubs certbot and `systemctl`, and attacks the helper as `www-data` through sudo. Then `tests/server-security.php` runs against a throwaway MariaDB and the real app on `php -S`, starts `bin/agent.php` against the hostile panel `tests/stubs/agent-panel.php`, and `tests/server-security-render-check.mjs` opens the branding image URLs in Chromium. The list of what each half attacks is in [Server-side security](security.md#server-side-security).
 
 **Time.** About 3 minutes, most of it the real-nmap agent runs. **Success** ends with `PASS: provisioning helper, N checks`, `PASS: render check, N checks` and `PASS: server-side security (ROX-103 findings 3-9), N checks`.
