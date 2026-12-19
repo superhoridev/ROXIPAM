@@ -106,11 +106,11 @@ For a privileged scan ROXIPAM adds nmap's `--privileged` flag, which tells nmap 
 
 | Where | How to allow privileged scans |
 |---|---|
-| Main server, bare metal | Either give the nmap binary file capabilities (`setcap cap_net_raw,cap_net_admin,cap_net_bind_service+eip $(which nmap)`, keep `NMAP_SUDO=false`), or set `NMAP_SUDO=true` with a sudoers rule letting the worker user run nmap. See [Manual install](../operations/manual-install.md). |
+| Main server, bare metal | Give the nmap binary file capabilities (`setcap cap_net_raw,cap_net_admin,cap_net_bind_service+eip $(which nmap)`; the installer does it in its default `caps` mode). There is no sudo mode: a sudoers rule for nmap is root for the worker user. See [Manual install](../operations/manual-install.md#privileged-scans-syn-os-detection-icmp-ping). |
 | Main server, Docker Compose | The worker container runs as root with `NET_RAW` and `NET_ADMIN` capabilities, so privileged scans work as shipped. |
 | Remote scanner node | Turn on **Privileged scans** for the node and redeploy: the deploy gives the `roxipam-agent` user its own copy of nmap with capabilities. A multi-node privileged scan is refused for a node that reported it cannot run privileged nmap. See [Scanner nodes](../guides/scanner-nodes.md). |
 
-Each node reports how it gets raw sockets (`root`, `sudo`, `caps`, or none) in its heartbeat; the check is a real SYN probe of 127.0.0.1.
+Each node reports how it gets raw sockets (`root`, `caps`, or none) in its heartbeat; the check is a real SYN probe of 127.0.0.1. If nmap still cannot open raw sockets when a custom scan asks for them, that chunk runs again as a TCP connect scan (`-sT`, without OS detection or raw-packet host discovery) and the scan's nmap output says so.
 
 ## How an IP's status is decided
 

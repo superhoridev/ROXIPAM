@@ -124,8 +124,8 @@ code, `.env` or your data**:
 
 - system packages present, PHP extensions loaded, PHP-FPM/nginx/MariaDB running
 - PHP dependencies reinstalled from `composer.lock`
-- file permissions: `storage/` and `public/uploads/` writable by www-data, `.env` 640 root:www-data (only ever tightened)
-- privileged scans: nmap capabilities, or the sudoers rule
+- file permissions: `storage/` (including `storage/branding/`, the uploaded logos) and `public/uploads/` writable by www-data, `.env` 640 root:www-data (only ever tightened)
+- privileged scans: nmap capabilities (and removing the root-equivalent nmap sudoers rule an older version wrote for the removed `sudo` mode)
 - the provisioning sudoers rule and the tailnet listener, if enabled
 - systemd units rewritten if missing, then enabled and started
 - the nginx site rewritten and re-enabled if missing, and the certificate requested if HTTPS is on but none exists
@@ -133,7 +133,7 @@ code, `.env` or your data**:
 
 Use it after a manual change went wrong, after removing a file by mistake,
 after an uninstall that kept the data, or to switch the scan mode
-(`--privileged-scans sudo`) or the extras. Edited config files are kept
+(`--privileged-scans caps` or `off`) or the extras. Edited config files are kept
 unless you choose to replace them (see [Upgrade](#upgrade)).
 
 ```bash

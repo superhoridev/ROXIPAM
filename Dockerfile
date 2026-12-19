@@ -28,7 +28,7 @@ RUN composer install --no-dev --no-interaction --no-progress --optimize-autoload
 
 COPY . .
 
-RUN mkdir -p storage/cache storage/logs public/uploads/branding \
+RUN mkdir -p storage/cache storage/logs storage/branding public/uploads/branding \
     && chown -R www-data:www-data storage public/uploads
 
 EXPOSE 80

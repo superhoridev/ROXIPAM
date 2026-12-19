@@ -1,6 +1,6 @@
 # Browser and identity security: threats, invariants and checks
 
-This page is for anyone who changes a page, a script under `public/assets/`, a route, the sign-in or session code, or a dependency. It lists the attacks on the browser-facing side of ROXIPAM that have been checked, the rules the code follows to stop them, and the check that proves each rule. The server-side surface (commands, files, uploads, outbound requests) and the hypervisor integrations have their own pages: [Hypervisor security](hypervisor-security.md); SQL injection is covered in [Testing](testing.md#sql-injection-lint).
+This page is for anyone who changes a page, a script under `public/assets/`, a route, the sign-in or session code, or a dependency. It lists the attacks on the browser-facing side of ROXIPAM that have been checked, the rules the code follows to stop them, and the check that proves each rule. The server-side surface (root helpers, commands, temporary files, uploads, error answers) is covered in [Server-side security](#server-side-security) at the end of this page; the hypervisor integrations have their own page, [Hypervisor security](hypervisor-security.md); SQL injection is covered in [Testing](testing.md#sql-injection-lint).
 
 This is a record of a review, not a guarantee. The checks show that the attacks listed here fail against the current code. They do not show that no other attack exists.
 
@@ -82,3 +82,49 @@ The render check runs headless desktop Chromium. It does not show how Safari/Web
 
 - The CSP allows inline scripts (see above).
 - The Google Fonts stylesheet has no integrity hash.
+
+## Server-side security
+
+This part records the server-side review (ROX-103): what runs as root or as another user on the web user's behalf, what reaches a command line, what is written to shared temporary directories and what an error answer may contain.
+
+### Who attacks, and how
+
+| Attacker | Reaches | Examples |
+|---|---|---|
+| Code running as the web user (`www-data`), from any foothold | The sudoers rules, files the web user can write, the shared `/tmp` | Getting root through a sudo helper; planting a symlink where root or the scanner writes |
+| A user with Branding write | Uploaded logos and favicons | An SVG with script served from the app's own origin |
+| A user with Scanners write | A node's Server URL, which ends up in a command an admin pastes as root | Shell syntax in the URL |
+| A compromised panel, or anyone who can tamper with its answers or database | What a scanner agent is told to scan | nmap options (`--script`, `-oN`) in place of IP addresses or scan options |
+| Any signed-in user | Error answers | Database details in a 500 |
+
+### Invariants
+
+**Root helpers trust nothing they are given.** The only sudoers rule ROXIPAM ships is `deploy/ipam-provision.sudoers`, for `bin/provision-domain.sh`, limited to its `add`, `renew` and `remove` actions. The helper takes plain values only, validates every one against a strict pattern (domain, web root, PHP-FPM socket, listen addresses, email), refuses unknown or repeated options, generates the nginx config from its own template and never reads a file or path the caller names. The web root it accepts must be root-owned and not group- or world-writable, like the helper and its directories (the installer checks the helper's path). `renew` and `remove` act only on domains it provisioned. certbot gets the email as one argument of a bash array. `nginx -t` with rollback stays as a last check, not the boundary. See [How the helper stays safe](../guides/branding-and-domains.md#how-the-helper-stays-safe).
+
+**No sudo for nmap.** A sudoers rule for nmap is root for its user (NSE scripts, output files), whatever arguments it is restricted to. The installer has no sudo mode (`--privileged-scans caps|off`); it gives nmap file capabilities, removes an `ipam-nmap` rule it wrote earlier and warns about one it did not write. The scanner never builds a sudo command, and `NMAP_SUDO` is ignored. Raw-socket scans get `--privileged`; if nmap then cannot open raw sockets, the chunk runs again as a connect scan. Remote nodes get raw sockets from the deploy's capability copy of nmap, and every deploy removes `NMAP_SUDO` from the node's env file.
+
+**Only IPv4 addresses and allowlisted options reach nmap.** `Scanner::checkedScan()` refuses any target that is not a plain IPv4 address, any scan type outside `quick`, `standard`, `deep`, `custom`, and re-normalises a custom profile with `ScanProfile::normalize()` before building the argument list, on the server's worker and on every agent. The agent additionally drops non-IPv4 entries from an assignment and refuses an unknown scan type before calling the scanner. Commands are started with an argument array, never a shell.
+
+**No predictable names in shared temporary directories.** nmap's XML and text output, and the agent bundle the server builds, go into a new directory with a random name and mode 0700 (`Scanner::privateTempDir()`), removed afterwards. The provisioning helper uses `mktemp -d` per run.
+
+**Uploads are never served from the web root.** Branding images are stored in `storage/branding/` and served only by `BrandingController::sendImage()` (`/logo.png`, `/favicon.ico`) with `default-src 'none'; style-src 'unsafe-inline'; sandbox` and `nosniff`. The front controller never serves a file under `/uploads/`, and the installer's and the helper's nginx sites answer it with 404. An SVG upload must also pass `SvgGuard` (no script, event handlers, foreign HTML, outside links, attribute animation, DOCTYPE, entities, processing instructions, or CSS that imports or loads a URL). Files left in `public/uploads/branding/` by an older version are moved out on the next request; anything that is not a plain image goes to `storage/branding-quarantine/`.
+
+**Generated shell is quoted.** Every value spliced into the copy-paste install command is passed through `escapeshellarg()`, and the env file is a quoted heredoc. A node's Server URL may only contain the characters of a host, port and plain path (`ServerUrl::plain()`), as a second line of defence; `RemoteScript` already quoted every value it splices.
+
+**Errors do not leak.** A controller never sends an exception message with a 5xx status; database errors reach the front controller, which answers a generic 400/409 for bad input and logs the details. Input is checked before it reaches a column (subnet names, branding text). Audit rows are clamped to their columns, and when an audit insert still fails, the tenant gets a danger notification "Audit record not saved" in addition to the PHP log line.
+
+### The checks
+
+`scripts/check-server-security.sh` (about 3 minutes; see [Testing](testing.md#server-side-security-check)):
+
+- **Provisioning helper**, in an Ubuntu container with real nginx and sudo and a stub certbot, attacked as `www-data` through the shipped sudoers rule: the audit's root-file disclosure and cron-RCE calls, nginx directive injection through every value, symlinked, relative and web-user-owned roots, option games, certbot option injection through the email, the reach of the sudoers rule, renew/remove of a domain it did not provision, symlinks at the old fixed `/tmp` names, the 0700 work directory; and the working paths (HTTP, certificate, HTTPS, partial, renew, remove, rollback), with `nginx -t` on every generated config.
+- **Uploads**: 17 kinds of hostile SVG refused for both logo and favicon, a plain SVG and a PNG stored outside the web root and served with the sandbox CSP, `/uploads/` answering 404, legacy files moved or quarantined; in Chromium, an SVG with script served as `/logo.png` and opened as a page runs nothing.
+- **Scanner agent**: the real `bin/agent.php` against a hostile panel (`tests/stubs/agent-panel.php`) handing out IPs, a custom profile and a scan type carrying `--script`, `-iL` and `-oN`; with the stub nmap no option reaches nmap, and with real nmap the NSE script never runs and no file is written. The connect-scan fallback when nmap has no raw sockets.
+- **nmap temp files**: symlinks planted at the old predictable names are not followed, the output directory is fresh, 0700 and removed; `NMAP_SUDO=true` runs no sudo.
+- **Install command**: Server URLs with shell syntax refused; a hostile `APP_URL` reaches `curl` as one argument and runs nothing.
+- **Errors and audit**: over-long subnet names and branding text answer 400 without SQL; no controller sends an exception message with a 5xx; a 300-character audit target is clamped and kept; a failing audit insert raises the notification.
+- **Installer and deploy**: `--privileged-scans sudo` is refused; a deploy removes `NMAP_SUDO` from the node's env file with the switch on or off.
+
+### What the checks cannot show
+
+Certificate issuance by Let's Encrypt and a reload of the production nginx (with its own modules and other sites) are not exercised: certbot is a stub and the container's nginx is stock. Whether a live host's helper path and web root are root-owned is for the operator to check (`namei -l`, see the provisioning steps).

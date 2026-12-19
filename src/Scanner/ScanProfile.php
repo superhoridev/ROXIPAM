@@ -175,6 +175,18 @@ final class ScanProfile
         return $p;
     }
 
+    /**
+     * The profile without anything that needs raw sockets: a TCP connect scan, no OS detection and
+     * no raw-packet host discovery. Used when nmap on this host turns out not to be privileged.
+     */
+    public static function unprivileged(array $p): array
+    {
+        $p['technique'] = '-sT';
+        $p['os_detection'] = false;
+        $p['ping'] = 'none';
+        return $p;
+    }
+
     public static function describe(array $p): string
     {
         $bits = [];

@@ -46,7 +46,9 @@ if (($_SERVER['REQUEST_METHOD'] ?? 'GET') === 'OPTIONS') {
 
 $requestPath = parse_url($_SERVER['REQUEST_URI'] ?? '/', PHP_URL_PATH) ?: '/';
 $requestPath = '/' . ltrim(rawurldecode($requestPath), '/');
-if ($requestPath !== '/' && !str_contains($requestPath, '..') && !str_contains($requestPath, "\0") && !str_starts_with($requestPath, '/api/')) {
+// Nothing under /uploads/ is ever served as a file: branding images live outside the web root
+// and go out through /logo.png and /favicon.ico with a sandbox CSP.
+if ($requestPath !== '/' && !str_contains($requestPath, '..') && !str_contains($requestPath, "\0") && !str_starts_with($requestPath, '/api/') && !str_starts_with(strtolower($requestPath), '/uploads/')) {
     $candidate = __DIR__ . $requestPath;
     $realBase = realpath(__DIR__);
     $realFile = realpath($candidate);

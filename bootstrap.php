@@ -17,9 +17,10 @@ ini_set('log_errors', '1');
 
 date_default_timezone_set('UTC');
 
-foreach (['storage/cache', 'storage/logs', 'public/uploads/branding'] as $dir) {
+foreach (['storage/cache', 'storage/logs', 'storage/branding'] as $dir) {
     $full = __DIR__ . '/' . $dir;
     if (!is_dir($full)) {
         @mkdir($full, 0770, true);
     }
 }
+\App\Support\Branding::moveLegacyUploads();

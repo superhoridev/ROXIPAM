@@ -28,6 +28,7 @@ ROXIPAM has no unit-test framework. Its tests are end-to-end checks: each one bu
 | `scripts/check-email-auth.sh` | Email verification and email sign-in codes: links only the signed-in owner can use, once, for the address they were sent to; codes mailed only after the password, single use, bound to the sign-in, expiring, burned after 5 tries, rate-limited; email codes refused or switched off with an authenticator app or passkey; no account enumeration; driven in Chromium | same as the mail check | about 40 s |
 | `php tests/xss-sink-lint.php` | No inline event handler in the page scripts puts a value anywhere but through `jsArg()` or as a number | PHP | under 1 s |
 | `scripts/check-browser-security.sh` | CSRF on every state-changing route, session flags, ids, rotation, lifetime and invalidation, delegated privileges, API keys, redirects, security headers, the sign-in lock and email header injection; then stored and reflected payloads in every free-text column on every page, forged cross-site requests, framing, the service worker's caches and the emails, in Chromium (see [Browser and identity security](security.md)) | same as the mail check, plus Playwright from `scripts/docs` | 4-6 min |
+| `scripts/check-server-security.sh` | The server-side findings of ROX-103: the provisioning helper and its sudoers rule attacked as www-data (in a container with real nginx and sudo), hostile SVG uploads and the upload location, the scanner agent fed by a hostile panel, nmap temp files, the generated install command, no sudo for nmap, error answers and audit rows; then the branding image URLs in Chromium (see [Server-side security](security.md#server-side-security)) | Docker, PHP with `curl`, `composer install`, nmap (the real-nmap part is skipped without it), plus Playwright from `scripts/docs` | about 3 min (the first run builds a small Ubuntu image) |
 | Syntax lint (`php -l`, `node --check`, `bash -n`, `shellcheck`) | Nothing is syntactically broken | PHP, Node.js, ShellCheck | a few seconds |
 
 \*Measured on a 4-core cloud VM with the MariaDB images already pulled. The first run also downloads `mariadb:10.6` and `mariadb:11` (a few hundred MB). Times include starting the database container.
@@ -387,14 +388,29 @@ for f in public/assets/*.js public/assets/pages/*.js; do node --check "$f" || ec
 for f in install.sh bin/provision-domain.sh scripts/*.sh; do bash -n "$f" || echo "FAIL $f"; done
 
 # Shell scripts: ShellCheck (about 2 s)
-shellcheck install.sh scripts/*.sh bin/provision-domain.sh
+shellcheck install.sh scripts/*.sh bin/provision-domain.sh tests/provision-helper-check.sh
 ```
 
 Each prints nothing (or only the PHP "No syntax errors" lines, filtered out above) when everything is fine. A failure names the file and line.
 
-ShellCheck is clean on `install.sh` and `scripts/*.sh`. On `bin/provision-domain.sh` it currently reports two SC2046 warnings (an unquoted `$(email_args)`, which splits into several certbot arguments on purpose) and two SC2015 notes. Do not add new findings; if a finding is intended, add a `# shellcheck disable=SCxxxx` line with a short reason.
+ShellCheck is clean on `install.sh`, `scripts/*.sh`, `bin/provision-domain.sh` and `tests/provision-helper-check.sh`. Do not add new findings; if a finding is intended, add a `# shellcheck disable=SCxxxx` line with a short reason.
 
 Do not run `bash -n` or ShellCheck on `tests/stubs/nmap` and `tests/stubs/ping`: they are PHP scripts.
+
+## Server-side security check
+
+```bash
+scripts/check-server-security.sh
+MARIADB_IMAGE=mariadb:11 scripts/check-server-security.sh
+SERVER_SECURITY_ONLY=helper scripts/check-server-security.sh   # only the provisioning helper, about 5 s
+SERVER_SECURITY_ONLY=app scripts/check-server-security.sh      # only the app half
+```
+
+Two halves. First `tests/provision-helper-check.sh` runs as root in a throwaway `ubuntu:24.04` container (built once as `roxipam-provision-test:1` with nginx, sudo, openssl and curl) with the checkout mounted read-only: it installs the helper and `deploy/ipam-provision.sudoers` as an install does, starts nginx, stubs certbot and `systemctl`, and attacks the helper as `www-data` through sudo. Then `tests/server-security.php` runs against a throwaway MariaDB and the real app on `php -S`, starts `bin/agent.php` against the hostile panel `tests/stubs/agent-panel.php`, and `tests/server-security-render-check.mjs` opens the branding image URLs in Chromium. The list of what each half attacks is in [Server-side security](security.md#server-side-security).
+
+**Time.** About 3 minutes, most of it the real-nmap agent runs. **Success** ends with `PASS: provisioning helper, N checks`, `PASS: render check, N checks` and `PASS: server-side security (ROX-103 findings 3-9), N checks`.
+
+**Failure** prints `FAIL <what>` lines and a count. Without nmap on the machine the real-nmap part is skipped with a note; `SERVER_SECURITY_NO_BROWSER=1` skips Chromium, and says so. The PHP half creates and removes files under `storage/branding/`, `storage/branding-quarantine/` and `public/uploads/branding/` in the checkout, so do not run it from a live install.
 
 ## Ignored address ranges
 
@@ -473,6 +489,7 @@ The lint reads `public/assets/` only: every inline event handler built in a temp
 | Sign-in, sessions, `Csrf`, `TwoFactor`, `EmailTwoFactor`, `EmailVerification`, the Security or Users page | Email sign-in check, browser security check, tenant isolation suite, SQL injection fuzz |
 | A page, a template, a route, `public/index.php` headers | Browser security check, `php tests/xss-sink-lint.php` |
 | `src/Support/IgnoredAddresses.php` or the settings page | `php tests/ignored-ranges.php`, Proxmox VE end to end, tenant isolation suite |
+| `bin/provision-domain.sh`, `deploy/ipam-provision.sudoers`, `Provisioner`, `Scanner`, `ScanProfile`, `bin/agent.php`, `RemoteScript`, `ServerUrl`, branding uploads, `Audit` | Server-side security check, plus `shellcheck` for shell files |
 | Only `public/assets/*.js` | `node --check`, `php tests/xss-sink-lint.php`, then the browser security check |
 | Only docs | Nothing, but check your links |
 
@@ -492,6 +509,7 @@ php tests/tenant-sql-lint.php \
   && scripts/check-email-auth.sh \
   && php tests/xss-sink-lint.php \
   && scripts/check-browser-security.sh \
+  && scripts/check-server-security.sh \
   && scripts/check-sql-injection.sh
 ```
 

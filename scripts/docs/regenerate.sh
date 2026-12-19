@@ -48,12 +48,15 @@ fi
 
 [ -f vendor/autoload.php ] || composer install --no-interaction --no-progress
 
-# The demo serves this checkout's public/uploads/branding. It never writes there, but files already
-# in it (a real install's logos) would show up in the pictures, so run from a clean checkout instead.
-if find "$root/public/uploads/branding" -mindepth 1 -maxdepth 1 ! -name .gitkeep | grep -q .; then
-  echo "regenerate: public/uploads/branding holds uploaded files; run this from a clean checkout so they stay out of the screenshots" >&2
-  exit 1
-fi
+# The demo serves this checkout's storage/branding (and moves anything left in the old
+# public/uploads/branding there). It never writes there, but files already in it (a real install's
+# logos) would show up in the pictures, so run from a clean checkout instead.
+for d in "$root/storage/branding" "$root/public/uploads/branding"; do
+  if [ -d "$d" ] && find "$d" -mindepth 1 -maxdepth 1 ! -name .gitkeep | grep -q .; then
+    echo "regenerate: ${d#"$root"/} holds uploaded files; run this from a clean checkout so they stay out of the screenshots" >&2
+    exit 1
+  fi
+done
 stamp="$(mktemp "${TMPDIR:-/tmp}/roxipam-docs.XXXXXX")"
 
 pids=()

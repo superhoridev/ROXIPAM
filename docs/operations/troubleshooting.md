@@ -69,9 +69,17 @@ The custom scan uses a raw-socket option (SYN/ACK/FIN/Null/Xmas, OS detection, I
 
 The worker's systemd unit gives nmap fewer capabilities than nmap's file capabilities need. `CapabilityBoundingSet` must include every capability set on nmap (`CAP_NET_RAW CAP_NET_ADMIN CAP_NET_BIND_SERVICE`).
 
-### "sudo: unable to change to root gid" / "error initializing audit plugin sudoers_audit"
+### "NMAP_SUDO is set but no longer used" in the log
 
-You use sudo mode (`NMAP_SUDO=true`) but the worker unit still has `AmbientCapabilities`, which forces `NoNewPrivileges`. Remove the `AmbientCapabilities` and `CapabilityBoundingSet` lines, `daemon-reload` and restart the worker.
+nmap never runs through sudo any more (a sudoers rule for nmap is root for the web user). Remove `NMAP_SUDO` from `.env` and `/etc/sudoers.d/ipam-nmap`, and give nmap file capabilities instead: [Privileged scans](manual-install.md#privileged-scans-syn-os-detection-icmp-ping). Running the installer again (`--repair`) does both for an install it made.
+
+### "nmap could not open raw sockets on this node" in a scan's output
+
+A custom scan asked for a raw-socket option, nmap could not open raw sockets, and the chunk ran again as a TCP connect scan. Give nmap its capabilities back (see the previous entries; on a remote node, deploy again with **Privileged scans** on).
+
+### A logo upload is refused: "this SVG was refused because ..."
+
+The SVG contains something that could run script or load another document (see [Branding](../guides/branding-and-domains.md)). Export it as a plain SVG (most editors have an "optimized" or "plain" option) or upload a PNG.
 
 ### Automatic scans do not run
 

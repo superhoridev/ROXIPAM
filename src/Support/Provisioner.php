@@ -99,67 +99,11 @@ final class Provisioner
         ];
     }
 
-    public static function singleServerBlock(string $domain, string $root, string $fpm): string
-    {
-        $out = "server {\n";
-        $out .= self::listenLines('80');
-        $out .= "    server_name {$domain};\n\n";
-        $out .= "    location /.well-known/acme-challenge/ { root /var/www/certbot; }\n";
-        $out .= "    location / { return 301 https://\$host\$request_uri; }\n";
-        $out .= "}\n\n";
-        $out .= "server {\n";
-        $out .= self::listenLines('443', true, true);
-        $out .= "    server_name {$domain};\n\n";
-        $out .= "    ssl_certificate     /etc/letsencrypt/live/{$domain}/fullchain.pem;\n";
-        $out .= "    ssl_certificate_key /etc/letsencrypt/live/{$domain}/privkey.pem;\n";
-        $out .= "    ssl_protocols TLSv1.2 TLSv1.3;\n";
-        $out .= "    ssl_ciphers HIGH:!aNULL:!MD5;\n\n";
-        $out .= "    root {$root};\n";
-        $out .= "    index index.php;\n\n";
-        $out .= "    client_max_body_size 12m;\n\n";
-        $out .= "    location / {\n        try_files \$uri \$uri/ /index.php\$is_args\$args;\n    }\n\n";
-        $out .= "    location ~ \\.php\$ {\n";
-        $out .= "        include fastcgi_params;\n";
-        $out .= "        fastcgi_pass {$fpm};\n";
-        $out .= "        fastcgi_param SCRIPT_FILENAME \$document_root/index.php;\n";
-        $out .= "        fastcgi_param HTTP_HOST \$host;\n";
-        $out .= "    }\n\n";
-        $out .= "    location ~* \\.(?:css|js|gif|png|jpg|jpeg|svg|ico|webp|woff2?)\$ {\n";
-        $out .= "        try_files \$uri /index.php\$is_args\$args;\n";
-        $out .= "        expires 7d;\n";
-        $out .= "        access_log off;\n";
-        $out .= "    }\n\n";
-        $out .= "    location ~ /\\.(?!well-known) { deny all; }\n";
-        $out .= "}\n";
-        return $out;
-    }
-
-    private static function fallbackHttpOnlyBlock(string $domain, string $root, string $fpm): string
-    {
-        $out = "server {\n";
-        $out .= self::listenLines('80');
-        $out .= "    server_name {$domain};\n\n";
-        $out .= "    location /.well-known/acme-challenge/ { root /var/www/certbot; }\n\n";
-        $out .= "    root {$root};\n";
-        $out .= "    index index.php;\n\n";
-        $out .= "    client_max_body_size 12m;\n\n";
-        $out .= "    location / {\n        try_files \$uri \$uri/ /index.php\$is_args\$args;\n    }\n\n";
-        $out .= "    location ~ \\.php\$ {\n";
-        $out .= "        include fastcgi_params;\n";
-        $out .= "        fastcgi_pass {$fpm};\n";
-        $out .= "        fastcgi_param SCRIPT_FILENAME \$document_root/index.php;\n";
-        $out .= "        fastcgi_param HTTP_HOST \$host;\n";
-        $out .= "    }\n\n";
-        $out .= "    location ~* \\.(?:css|js|gif|png|jpg|jpeg|svg|ico|webp|woff2?)\$ {\n";
-        $out .= "        try_files \$uri /index.php\$is_args\$args;\n";
-        $out .= "        expires 7d;\n";
-        $out .= "        access_log off;\n";
-        $out .= "    }\n\n";
-        $out .= "    location ~ /\\.(?!well-known) { deny all; }\n";
-        $out .= "}\n";
-        return $out;
-    }
-
+    /**
+     * Runs the root helper. It takes only plain values (domain, webroot, PHP-FPM socket, listen
+     * addresses, Let's Encrypt email), validates each one itself and writes the nginx config from
+     * its own template: nothing staged by the web user ever reaches root.
+     */
     public static function provision(string $domain): array
     {
         if (!self::enabled()) {
@@ -171,35 +115,42 @@ final class Provisioner
         }
 
         $root = (string) env('PROVISION_WEBROOT', '/var/www/ipam/public');
+        $root = realpath($root) ?: $root;
         $fpm = (string) env('PROVISION_FPM', 'unix:/run/php/php8.3-fpm.sock');
-        $email = (string) env('PROVISION_LE_EMAIL', '');
-        $helper = (string) env('PROVISION_HELPER', base_path('bin/provision-domain.sh'));
-        $sudo = (string) env('SUDO_PATH', '/usr/bin/sudo');
+        [$addr, $addr6] = self::listenAddresses();
+        $addr6 = strtolower($addr6);
 
-        $stageDir = base_path('storage/cache/nginx');
-        if (!is_dir($stageDir)) {
-            @mkdir($stageDir, 0775, true);
+        $cmd = array_merge(self::helper(), ['add', $domain, '--root', $root, '--fpm', $fpm]);
+        $cmd = array_merge($cmd, self::emailArgs());
+        if ($addr !== '') {
+            array_push($cmd, '--listen4', $addr);
         }
-        $stagedHttps = $stageDir . '/ipam-' . $domain . '.conf';
-        $stagedHttp = $stageDir . '/ipam-' . $domain . '.http.conf';
-        if (@file_put_contents($stagedHttps, self::singleServerBlock($domain, $root, $fpm)) === false) {
-            return ['ok' => false, 'error' => 'Could not write staged config'];
+        if ($addr6 !== '') {
+            array_push($cmd, '--listen6', $addr6);
         }
-        if (@file_put_contents($stagedHttp, self::fallbackHttpOnlyBlock($domain, $root, $fpm)) === false) {
-            @unlink($stagedHttps);
-            return ['ok' => false, 'error' => 'Could not write staged config'];
-        }
-
-        $cmd = [$sudo, '-n', $helper, 'add', $domain, $stagedHttps, $email, $stagedHttp];
         $res = self::run($cmd);
-
-        @unlink($stagedHttps);
-        @unlink($stagedHttp);
 
         if ($res['code'] !== 0) {
             return ['ok' => false, 'error' => trim($res['err'] ?: $res['out']) ?: 'Provisioning failed', 'output' => $res['out'] . $res['err']];
         }
         return ['ok' => true, 'message' => trim($res['out']) ?: 'Provisioned', 'output' => $res['out'] . $res['err']];
+    }
+
+    /** @return list<string> sudo -n and the helper */
+    private static function helper(): array
+    {
+        return [
+            (string) env('SUDO_PATH', '/usr/bin/sudo'),
+            '-n',
+            (string) env('PROVISION_HELPER', base_path('bin/provision-domain.sh')),
+        ];
+    }
+
+    /** @return list<string> */
+    private static function emailArgs(): array
+    {
+        $email = trim((string) env('PROVISION_LE_EMAIL', ''));
+        return $email !== '' ? ['--email', $email] : [];
     }
 
     public static function deprovision(string $domain): array
@@ -211,9 +162,7 @@ final class Provisioner
         if (!self::isValidDomain($domain)) {
             return ['ok' => false, 'error' => 'Invalid domain'];
         }
-        $helper = (string) env('PROVISION_HELPER', base_path('bin/provision-domain.sh'));
-        $sudo = (string) env('SUDO_PATH', '/usr/bin/sudo');
-        $res = self::run([$sudo, '-n', $helper, 'remove', $domain]);
+        $res = self::run(array_merge(self::helper(), ['remove', $domain]));
         if ($res['code'] !== 0) {
             return ['ok' => false, 'error' => trim($res['err'] ?: $res['out']) ?: 'Removal failed'];
         }
@@ -229,10 +178,7 @@ final class Provisioner
         if (!self::isValidDomain($domain)) {
             return ['ok' => false, 'error' => 'Invalid domain'];
         }
-        $helper = (string) env('PROVISION_HELPER', base_path('bin/provision-domain.sh'));
-        $sudo = (string) env('SUDO_PATH', '/usr/bin/sudo');
-        $email = (string) env('PROVISION_LE_EMAIL', '');
-        $res = self::run([$sudo, '-n', $helper, 'renew', $domain, '', $email]);
+        $res = self::run(array_merge(self::helper(), ['renew', $domain], self::emailArgs()));
         if ($res['code'] !== 0) {
             return ['ok' => false, 'error' => trim($res['err'] ?: $res['out']) ?: 'Renewal failed', 'output' => $res['out'] . $res['err']];
         }

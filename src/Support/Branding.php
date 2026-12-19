@@ -37,7 +37,22 @@ final class Branding
         'color_text', 'color_text_dim',
     ];
 
-    public const UPLOAD_DIR = 'public/uploads/branding';
+    /** Uploaded logos and favicons: outside the web root, served only by BrandingController::sendImage(). */
+    public const UPLOAD_DIR = 'storage/branding';
+    /** Where uploads lived before: inside the web root, where a web server could serve them directly. */
+    public const LEGACY_UPLOAD_DIR = 'public/uploads/branding';
+    /** Files from the legacy directory that are not plain images (or are SVGs with active content). */
+    public const QUARANTINE_DIR = 'storage/branding-quarantine';
+
+    /** Longest value of each branding text field, in characters. */
+    public const TEXT_LIMITS = [
+        'site_name'      => 100,
+        'tagline'        => 150,
+        'login_subtitle' => 200,
+        'footer_text'    => 500,
+    ];
+
+    public const IMAGE_EXTENSIONS = ['png', 'jpg', 'jpeg', 'gif', 'svg', 'webp', 'ico'];
     public const DEFAULT_LOGO = 'public/assets/brand/logo.gif';
     public const DEFAULT_FAVICON = 'public/assets/brand/favicon.ico';
 
@@ -151,6 +166,53 @@ final class Branding
         }
         $default = base_path(self::DEFAULT_FAVICON);
         return is_file($default) ? $default : null;
+    }
+
+    /**
+     * Moves uploads left in the web root by an older version into UPLOAD_DIR, so no web server can
+     * serve them directly any more. Plain images move as they are; anything else, and any SVG with
+     * active content, goes to QUARANTINE_DIR (never served) instead. Runs on every boot and is a
+     * no-op once the old directory is empty. Returns what it did, one line per file.
+     *
+     * @return list<string>
+     */
+    public static function moveLegacyUploads(): array
+    {
+        $legacy = base_path(self::LEGACY_UPLOAD_DIR);
+        if (!is_dir($legacy)) {
+            return [];
+        }
+        $names = array_values(array_filter(scandir($legacy) ?: [], static fn (string $n): bool => $n !== '.' && $n !== '..' && $n !== '.gitkeep' && $n !== '.htaccess'));
+        if ($names === []) {
+            return [];
+        }
+        $done = [];
+        foreach ($names as $name) {
+            $from = $legacy . '/' . $name;
+            if (is_link($from) || !is_file($from)) {
+                continue;
+            }
+            $ext = strtolower(pathinfo($name, PATHINFO_EXTENSION));
+            $safe = preg_match('/^[A-Za-z0-9._-]+$/', $name) && in_array($ext, self::IMAGE_EXTENSIONS, true);
+            if ($safe && $ext === 'svg') {
+                $why = SvgGuard::problem((string) @file_get_contents($from));
+                $safe = $why === null;
+            }
+            $dir = base_path($safe ? self::UPLOAD_DIR : self::QUARANTINE_DIR);
+            if (!is_dir($dir) && !@mkdir($dir, 0770, true) && !is_dir($dir)) {
+                continue;
+            }
+            $to = $dir . '/' . basename($name);
+            if (is_file($to)) {
+                $to = $dir . '/' . date('YmdHis') . '-' . basename($name);
+            }
+            if (@rename($from, $to) || (@copy($from, $to) && @unlink($from))) {
+                $line = ($safe ? 'moved ' : 'quarantined ') . self::LEGACY_UPLOAD_DIR . '/' . $name . ' to ' . ($safe ? self::UPLOAD_DIR : self::QUARANTINE_DIR) . '/' . basename($to);
+                error_log('[Branding] ' . $line);
+                $done[] = $line;
+            }
+        }
+        return $done;
     }
 
     public static function publicPayload(?string $domain = null): array

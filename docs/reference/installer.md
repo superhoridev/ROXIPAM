@@ -38,7 +38,7 @@ Settings are resolved in this order, first match wins:
 2. `ROXIPAM_*` environment variables
 3. `--answers FILE`
 4. the answers saved by the last run (`/etc/roxipam/install.conf`)
-5. for an existing install, the values in its `.env` (database, `APP_URL`, `NMAP_SUDO`)
+5. for an existing install, the values in its `.env` (database, `APP_URL`; an old `NMAP_SUDO=true` means the removed sudo mode and becomes `caps`)
 6. defaults
 
 ## Interfaces
@@ -193,8 +193,8 @@ Run `bash install.sh --help` for the same list.
 
 | Option | Default | Meaning |
 |--------|---------|---------|
-| `--privileged-scans caps\|sudo\|off` | `caps` | How the local worker gets raw sockets for SYN/OS-detection scans: file capabilities on nmap, a sudoers rule for nmap only, or none. |
-| `--with-provisioning` / `--without-provisioning` | off | One-click domain provisioning from the panel: a sudoers rule letting www-data run `bin/provision-domain.sh` as root. |
+| `--privileged-scans caps\|off` | `caps` | How the local worker gets raw sockets for SYN/OS-detection scans: file capabilities on nmap, or none. There is no `sudo` mode any more (a sudoers rule for nmap is root for the web user: nmap runs any NSE script); `--privileged-scans sudo` is refused, and an install that used it moves to `caps` on its next run, which removes the rule. |
+| `--with-provisioning` / `--without-provisioning` | off | One-click domain provisioning from the panel: a sudoers rule letting www-data run `bin/provision-domain.sh` as root, only with its `add`, `renew` and `remove` actions. The installer refuses unless the helper and every directory above it are root-owned and not group- or world-writable. |
 | `--with-tailnet-listener` / `--without-tailnet-listener` | off | An nginx listener on this host's Tailscale IPv4 that serves only `/api/agent/*`, for scanner nodes on your tailnet. |
 
 ### Source of the code
@@ -258,7 +258,7 @@ hand. Unknown names are ignored.
 | `ORG_NAME` | `Homelab` | empty = `Default` |
 | `DB_MODE` | `local` / `external` | |
 | `DB_HOST`, `DB_PORT`, `DB_NAME`, `DB_USER` | `db.lan`, `3306`, `roxy_ipam`, `roxy_ipam` | the password is never stored |
-| `PRIV_MODE` | `caps` / `sudo` / `off` | |
+| `PRIV_MODE` | `caps` / `off` | an old `sudo` is read as `caps` |
 | `PROVISIONING`, `TAILNET` | `yes` / `no` | |
 | `PHP_VERSION` | `8.3` | empty = automatic |
 | `SOURCE` | `git` / `local` / `tarball` | |
@@ -322,7 +322,7 @@ first organisation.
 
 | Path | Mode / owner | What |
 |------|--------------|------|
-| `/var/www/ipam/` | root; `storage/`, `public/uploads/` www-data | the code (a git checkout with the git source) |
+| `/var/www/ipam/` | root; `storage/` (with `storage/branding/`, the uploaded logos), `public/uploads/` www-data | the code (a git checkout with the git source) |
 | `/var/www/ipam/.env` | 640 root:www-data | secrets: `SESSION_SECRET`, `DEPLOY_SECRET_KEY`, `APP_KEY`, DB password. Written once. Upgrades never change a value in it; they only add a missing `APP_KEY` (after ending an unterminated last line). Every install, upgrade and repair sets it to mode 640 with group www-data (a non-root owner of a hand-made install is kept), removing extra permission bits and never adding any beyond that |
 | `/etc/roxipam/install.conf` | 600 root | answers and bookkeeping, no secrets |
 | `/etc/roxipam/managed.sha256` | 600 root | checksums of the config files the installer wrote, to spot hand edits |
@@ -333,8 +333,7 @@ first organisation.
 | `/etc/nginx/sites-available/ipam-agent-tailnet` (+ link) | 644 | tailnet listener (optional) |
 | `/etc/systemd/system/nginx.service.d/roxipam-tailnet.conf` | 644 | orders nginx after tailscaled (optional) |
 | `/etc/systemd/system/ipam-worker.service`, `ipam-ping-monitor.service` | 644 | the daemons, enabled |
-| `/etc/sudoers.d/ipam-nmap` | 440 | `sudo` scan mode only: www-data may run nmap as root |
-| `/etc/sudoers.d/ipam-provision` | 440 | provisioning only: www-data may run `bin/provision-domain.sh` as root |
+| `/etc/sudoers.d/ipam-provision` | 440 | provisioning only: www-data may run `bin/provision-domain.sh add\|renew\|remove ...` as root |
 | `/etc/apt/apt.conf.d/99roxipam-nmap-caps` | 644 | `caps` mode: re-applies nmap's capabilities after apt upgrades it |
 | `/var/www/certbot/` | | ACME webroot |
 | `/etc/letsencrypt/live/<domain>/` | | certificate (certbot renews it with its own timer) |

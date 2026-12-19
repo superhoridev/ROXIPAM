@@ -1,25 +1,32 @@
 # ROXIPAM domain auto-provisioning
 #
-# Grants the web server user (www-data) permission to run ONLY the provisioning
-# helper as root, with no password. This is the single privileged entry point
-# for writing nginx site files, obtaining Let's Encrypt certificates, and
-# reloading nginx.
+# Lets the web server user (www-data) run ONLY the provisioning helper as root, with no password,
+# and only with one of its three actions. The helper is the single privileged entry point for
+# writing nginx site files, obtaining Let's Encrypt certificates and reloading nginx.
 #
 # Install:
-#   sudo cp deploy/ipam-provision.sudoers /etc/sudoers.d/ipam-provision
-#   sudo chmod 0440 /etc/sudoers.d/ipam-provision
+#   sudo install -o root -g root -m 0440 deploy/ipam-provision.sudoers /etc/sudoers.d/ipam-provision
 #   sudo visudo -c            # validate syntax
+#
+# The helper, its directory and every parent directory must be owned by root and not group- or
+# world-writable: whoever can change the helper is root. Check with:
+#   namei -l /var/www/ipam/bin/provision-domain.sh
 #
 # Adjust the path if you installed elsewhere than /var/www/ipam.
 # Adjust the user if your PHP-FPM pool does not run as www-data.
 
-www-data ALL=(root) NOPASSWD: /var/www/ipam/bin/provision-domain.sh
+Cmnd_Alias ROXIPAM_PROVISION = /var/www/ipam/bin/provision-domain.sh add *, \
+                               /var/www/ipam/bin/provision-domain.sh renew *, \
+                               /var/www/ipam/bin/provision-domain.sh remove *
+www-data ALL=(root) NOPASSWD: ROXIPAM_PROVISION
 
 # Notes:
-# - The helper validates its own domain argument against a strict regex before
-#   touching anything, so a compromised web process still cannot pass arbitrary
-#   shell into it.
-# - The helper runs `nginx -t` before every reload and rolls back the site file
-#   if the test fails, so a bad config will not take nginx down.
-# - certbot must be installed (apt install certbot) and the acme-challenge
-#   webroot /var/www/certbot must be writable by root (the helper creates it).
+# - The caller is treated as hostile. The helper takes plain values only (domain, webroot,
+#   PHP-FPM socket, listen addresses, Let's Encrypt email), validates every one of them, and writes
+#   the nginx config from its own template. It never reads a file or path the caller names.
+# - Its scratch files live in a private directory created per run (mktemp -d, mode 0700).
+# - renew and remove act only on domains the helper provisioned (sites-available/ipam-<domain>.conf).
+# - `nginx -t` runs before every reload and a failing config is rolled back; that is a last check,
+#   not the security boundary.
+# - certbot must be installed (apt install certbot); the helper creates the acme-challenge webroot
+#   /var/www/certbot.

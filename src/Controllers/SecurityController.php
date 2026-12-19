@@ -237,6 +237,8 @@ final class SecurityController
         $name = Passkeys::cleanName(Http::input('name'));
         try {
             $id = Passkeys::register($uid, $tid, Http::body(), $name);
+        } catch (\PDOException $e) {
+            throw $e;
         } catch (\RuntimeException $e) {
             $this->audit($tid, 'auth.passkey_register_failed', $username, ['domain' => Passkeys::rpId(), 'reason' => $e->getMessage()]);
             Http::error($e->getMessage(), 400);

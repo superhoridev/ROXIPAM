@@ -115,11 +115,20 @@ by hand shows the output and stops on errors. It never creates a user.
 
 ## 7. Set permissions
 
-The web server writes to `storage/` (rate-limit cache) and
-`public/uploads/branding/` (uploaded logos):
+The web server writes to `storage/` (rate-limit cache, and `storage/branding/` for the logos
+uploaded on the Branding page). Uploads are kept outside the web root and only ever served by the
+app with a sandbox Content-Security-Policy; `public/uploads/branding/` is where older versions kept
+them, and the app moves anything left there into `storage/` on its next request:
 
 ```bash
+sudo install -d -o www-data -g www-data -m 0770 /var/www/ipam/storage/branding
 sudo chown -R www-data:www-data /var/www/ipam/storage /var/www/ipam/public/uploads
+```
+
+In your nginx site, never serve `/uploads/` as files (the installer's site does this):
+
+```nginx
+location ^~ /uploads/ { return 404; }
 ```
 
 ## 8. Obtain a TLS certificate
@@ -351,11 +360,8 @@ not need elevated privileges. A Custom scan that selects a raw technique (SYN,
 ACK, FIN, Null, Xmas), OS detection (`-O`), or ICMP/TCP host discovery needs raw
 socket access, and nmap will otherwise print "You are not root" and quit.
 
-The worker runs as `www-data`. There are two verified ways to enable privileged
-scans; pick one.
-
-**Option A - Linux capabilities (recommended, no sudo).** Grant the nmap binary
-the capabilities it needs:
+The worker runs as `www-data`. Give the nmap binary file capabilities; this is
+the only supported way:
 
 ```bash
 sudo apt install -y libcap2-bin
@@ -371,47 +377,29 @@ fails with "nmap exited with code 127".
 That is all that is required. When a scan uses a privileged option, the worker
 automatically adds nmap's `--privileged` flag so nmap uses the granted
 capabilities instead of checking for a root uid. Preset scans run without it.
-Leave `NMAP_SUDO=false` (the default) for this mode. If nmap lives at a
-non-standard path, set `NMAP_PATH` in `.env` and run `setcap` against that same
-path.
+If nmap lives at a non-standard path, set `NMAP_PATH` in `.env` and run
+`setcap` against that same path.
 
-**Option B - sudo mode.** If you would rather use sudo (both methods are
-verified to work), the important thing is that the worker unit must **not** set
-`AmbientCapabilities`. That directive forces `NoNewPrivileges=yes`, and under
-`NoNewPrivileges` sudo cannot elevate and fails with "sudo: unable to change to
-root gid: Operation not permitted" / "error initializing audit plugin
-sudoers_audit". This is the single most common reason sudo scans fail.
+If a raw-socket scan still finds nmap without raw sockets (the capabilities were
+lost, for example after an nmap upgrade without the installer's apt hook), the
+chunk is not failed: it runs again as a TCP connect scan without OS detection,
+and the scan's nmap output says so.
 
-Steps:
+**There is no sudo mode.** Older versions offered `NMAP_SUDO=true` with a
+sudoers rule like `www-data ALL=(root) NOPASSWD: /usr/bin/nmap`. Such a rule is
+root for `www-data`: sudo restricts the program, not its arguments, and nmap
+runs any NSE script (`--script`) and writes any file (`-oN`) it is told to. The
+app ignores `NMAP_SUDO` now. If you set it up by hand, remove both:
 
-1. Add a scoped, passwordless sudoers rule for nmap only:
+```bash
+sudo rm -f /etc/sudoers.d/ipam-nmap
+sudo sed -i '/^NMAP_SUDO=/d' /var/www/ipam/.env
+```
 
-   ```bash
-   echo 'www-data ALL=(root) NOPASSWD: /usr/bin/nmap' | sudo tee /etc/sudoers.d/ipam-nmap
-   sudo chmod 440 /etc/sudoers.d/ipam-nmap
-   sudo visudo -c -f /etc/sudoers.d/ipam-nmap   # should print "parsed OK"
-   ```
+and put the `AmbientCapabilities` and `CapabilityBoundingSet` lines back in the
+worker unit if you removed them for sudo mode.
 
-2. Set `NMAP_SUDO=true` in `.env` (and `SUDO_PATH` if sudo is not at
-   `/usr/bin/sudo`). The worker will run `sudo -n nmap ...`.
-
-3. Edit `/etc/systemd/system/ipam-worker.service` and **remove** these two
-   lines, then `sudo systemctl daemon-reload && sudo systemctl restart
-   ipam-worker`:
-
-   ```ini
-   AmbientCapabilities=CAP_NET_RAW CAP_NET_ADMIN
-   CapabilityBoundingSet=CAP_NET_RAW CAP_NET_ADMIN CAP_NET_BIND_SERVICE
-   ```
-
-   With sudo mode, nmap runs as real root so it does not need those
-   capabilities. If you want the extra hardening back, you can instead keep the
-   worker unprivileged and add `NoNewPrivileges=no` explicitly, but the simplest
-   working setup is just to drop the two lines above.
-
-Do not enable both Option A capabilities and Option B sudo at once. Pick one.
-
-If you configure neither, preset scans still work; only the privileged custom
+Without capabilities, preset scans still work; only the privileged custom
 options fail with the "not root" message.
 
 ## 11. First login

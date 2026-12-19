@@ -85,10 +85,9 @@ Root never runs anything from the agent-owned folder: the bundle is checked and 
 ```bash
 sudo apt-get install -y php-cli php-xml nmap iputils-ping curl
 sudo useradd --system --home-dir /opt/roxipam-agent --shell /usr/sbin/nologin roxipam-agent
-sudo mkdir -p /opt/roxipam-agent/releases/1.3.1-manual
-curl -fsSL -H 'Authorization: Bearer <token>' https://ipam.example.com/api/agent/bundle \
-  | sudo tar -xz -C /opt/roxipam-agent/releases/1.3.1-manual
-sudo ln -sfn /opt/roxipam-agent/releases/1.3.1-manual /opt/roxipam-agent/current
+sudo mkdir -p '/opt/roxipam-agent/releases/1.3.2-manual'
+curl -fsSL -H 'Authorization: Bearer <token>' 'https://ipam.example.com/api/agent/bundle' | sudo tar -xz -C '/opt/roxipam-agent/releases/1.3.2-manual'
+sudo ln -sfn '/opt/roxipam-agent/releases/1.3.2-manual' /opt/roxipam-agent/current
 sudo chown -R roxipam-agent:roxipam-agent /opt/roxipam-agent
 sudo tee /etc/roxipam-agent.env >/dev/null <<'ENV'
 AGENT_URL=https://ipam.example.com
@@ -101,13 +100,15 @@ sudo systemctl daemon-reload && sudo systemctl enable --now roxipam-agent
 journalctl -u roxipam-agent -f
 ```
 
-Use the snippet the page shows: it carries your real URL, token and the current agent version. The `releases/<version>` folders plus the `current` link are what let the agent [update itself](#agent-self-update). Agents installed with the older flat layout (`/opt/roxipam-agent/bin/agent.php`) keep working but cannot update themselves; one **Deploy** converts them.
+Use the snippet the page shows: it carries your real URL, token and the current agent version. Every value in it is shell-quoted, and a Server URL may only contain the characters a host, port and plain path need (no `$`, backticks, quotes, `;`, `|`, `&`, braces or spaces), so pasting it runs nothing that came from the URL. The `releases/<version>` folders plus the `current` link are what let the agent [update itself](#agent-self-update). Agents installed with the older flat layout (`/opt/roxipam-agent/bin/agent.php`) keep working but cannot update themselves; one **Deploy** converts them.
 
 The bundle holds only what the agent needs (`bin/agent.php`, `src/Scanner/*`, `src/Support/IpUtils.php`, `helpers.php` and the systemd unit): no Composer, no `vendor/`, no database driver. A full git checkout also works: `php bin/agent.php` with `AGENT_URL` and `AGENT_TOKEN` in the environment or in the checkout's `.env`.
 
 ## What the agent does
 
 It sends a heartbeat with its version and abilities (nmap version, whether nmap is privileged, IPv6 route, UDP probe support, and from 1.3.0 its network addresses and routes), claims a job, runs it, posts results, and repeats every `AGENT_POLL_SECONDS` (10 by default). If the server is unreachable it backs off (up to 5 minutes) and keeps trying; results for a running job are retried for up to `AGENT_RESULT_RETRY_MINUTES` (30). If it restarts in the middle of a scan, it claims the job again and starts it over.
+
+The agent treats the panel's answers as untrusted input: it scans only entries that are plain IPv4 addresses (and logs how many it dropped), refuses a scan type other than `quick`, `standard`, `deep` and `custom`, and re-checks a custom profile against the same allowlist the panel uses before building the nmap command, so a compromised panel or a tampered answer cannot put nmap options such as `--script` or `-oN` on the node's command line. nmap's output files go to a new private (0700) temporary directory per run, removed after the parse.
 
 A node counts as **online** if it sent a heartbeat in the last `AGENT_ONLINE_SECONDS` (90 by default).
 
@@ -127,15 +128,24 @@ Only the agent user gets raw sockets; `/usr/bin/nmap` and every other user are u
 
 When the node can be redeployed without typing a secret (Tailscale SSH, or saved credentials) and you have `scanners` execute, flipping the switch starts that deploy at once; otherwise the Deploy dialog opens. Until a deploy applies it, the switch shows **pending**.
 
-The badge always shows what the agent *reports* (checked every ten minutes and whenever the nmap binary changes): `root` when the agent runs as root, `sudo` with `NMAP_SUDO`, `caps` when `NMAP_PATH` can really open a raw socket.
+The badge always shows what the agent *reports* (checked every ten minutes and whenever the nmap binary changes): `root` when the agent runs as root, `caps` when `NMAP_PATH` can really open a raw socket. (Agents older than 1.3.2 could also report `sudo`.)
 
-**Manual alternative (sudo), root-equivalent:** set `NMAP_SUDO=true` in `/etc/roxipam-agent.env` and add `roxipam-agent ALL=(root) NOPASSWD: /usr/bin/nmap` to sudoers. nmap under sudo can run arbitrary code as root (NSE scripts), so this makes the agent user effectively root. The switch does not manage this; turning it on replaces it (the deploy removes `NMAP_SUDO` and tells you to delete the sudoers rule).
+If a custom scan asks for a raw-socket option and the node's nmap turns out not to have raw sockets after all (the switch is off, or the copy lost its capabilities), the agent does not fail the chunk: it runs it again as a TCP connect scan (`-sT`, no OS detection, no raw-packet host discovery) and says so in the scan's nmap output.
+
+**No sudo for nmap.** Agents no longer run nmap through sudo (from 1.3.2 on, `NMAP_SUDO` is ignored). Earlier versions documented a manual alternative, `NMAP_SUDO=true` plus a sudoers rule `roxipam-agent ALL=(root) NOPASSWD: /usr/bin/nmap`; that rule makes the agent user root (nmap runs any NSE script and writes any file it is told to). If a node still has it, remove it and use the switch above instead:
+
+```bash
+sudo rm -f /etc/sudoers.d/<the file with the roxipam-agent nmap rule>
+sudo sed -i '/^NMAP_SUDO=/d' /etc/roxipam-agent.env
+```
+
+Every deploy removes `NMAP_SUDO` from `/etc/roxipam-agent.env` (whether the switch is on or off) and names any sudoers file that still mentions `roxipam-agent` and nmap; it does not edit sudoers files itself.
 
 The built-in `local` node's rights come from the main server's worker setup ([Privileged scans](../operations/manual-install.md#privileged-scans-syn-os-detection-icmp-ping)); its switch only shows what it reports.
 
 ## Agent self-update
 
-Every heartbeat reply carries the server's agent version. When it differs, an agent installed with the release layout downloads the new bundle, unpacks it next to the running one, checks every file, runs the new agent's self-test, switches the `current` link and restarts into it. Any failure leaves the old version running and shows in the **Version** column (it retries that version after an hour). If the new version crashes three times in a row before reaching the server, the agent switches back and leaves that version alone for a day.
+Every heartbeat reply carries the server's agent version (`NodeInfo::VERSION`, 1.3.2 at the time of writing). When it differs, an agent installed with the release layout downloads the new bundle, unpacks it next to the running one, checks every file, runs the new agent's self-test, switches the `current` link and restarts into it. Any failure leaves the old version running and shows in the **Version** column (it retries that version after an hour). If the new version crashes three times in a row before reaching the server, the agent switches back and leaves that version alone for a day.
 
 So once a node is deployed, **upgrading the main server is enough**. To opt a node out, put `AGENT_AUTO_UPDATE=false` in its `/etc/roxipam-agent.env`.
 

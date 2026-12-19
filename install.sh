@@ -183,9 +183,11 @@ Database (first install)
   --db-password PASS             For external; prefer ROXIPAM_DB_PASSWORD.
 
 Optional parts
-  --privileged-scans caps|sudo|off
+  --privileged-scans caps|off
                                  How the local worker gets raw-socket nmap
                                  (default caps: file capabilities on nmap).
+                                 There is no sudo mode: a sudoers rule for nmap
+                                 is root for the web user (NSE scripts).
   --with-provisioning            Enable one-click domain provisioning
                                  (sudoers rule for bin/provision-domain.sh). Off by default.
   --without-provisioning         Remove that sudoers rule if the installer added it.
@@ -939,7 +941,11 @@ parse_args() {
     # process (git gets the token back only while it fetches).
     unset ROXIPAM_ADMIN_PASSWORD ROXIPAM_DB_PASSWORD ROXIPAM_GIT_TOKEN
 
-    case "$OPT_PRIV" in ""|caps|sudo|off) ;; *) die "--privileged-scans must be caps, sudo or off" ;; esac
+    case "$OPT_PRIV" in
+        ""|caps|off) ;;
+        sudo) die "--privileged-scans sudo was removed: a sudoers rule for nmap lets the web user run any NSE script as root. Use caps (the default) or off" ;;
+        *) die "--privileged-scans must be caps or off" ;;
+    esac
     case "$OPT_DB" in ""|local|external) ;; *) die "--db must be local or external" ;; esac
     case "$OPT_SOURCE" in ""|git|local|tarball) ;; *) die "--source must be git, local or tarball" ;; esac
     case "$OPT_MODE" in ""|install|upgrade|repair|uninstall) ;; *) die "--mode must be install, upgrade, repair or uninstall" ;; esac
@@ -1308,6 +1314,12 @@ load_settings() {
     TLS_EMAIL=${OPT_TLS_EMAIL:-${S_TLS_EMAIL:-}}
     DB_MODE=${OPT_DB:-${S_DB_MODE:-}}
     PRIV_MODE=${OPT_PRIV:-${S_PRIV_MODE:-}}
+    PRIV_FROM_SUDO=0
+    if [ "$PRIV_MODE" = "sudo" ]; then
+        # An earlier run chose the removed sudo mode: move to file capabilities and remove the rule.
+        PRIV_MODE=caps
+        PRIV_FROM_SUDO=1
+    fi
     PROVISIONING=${OPT_PROVISIONING:-${S_PROVISIONING:-no}}
     TAILNET=${OPT_TAILNET:-${S_TAILNET:-no}}
     REPO=${OPT_REPO:-${S_REPO:-}}
@@ -1345,7 +1357,8 @@ load_settings() {
             nmap_sudo=$(env_get NMAP_SUDO "$env" || echo false)
             nmap_bin=$(command -v nmap || true)
             if [ "$nmap_sudo" = "true" ]; then
-                PRIV_MODE=sudo
+                PRIV_MODE=caps
+                PRIV_FROM_SUDO=1
             elif [ -n "$nmap_bin" ] && command -v getcap >/dev/null 2>&1 && getcap "$(readlink -f "$nmap_bin")" 2>/dev/null | grep -q cap_net_raw; then
                 PRIV_MODE=caps
             else
@@ -1363,7 +1376,10 @@ load_settings() {
         TLS=${TLS:-yes}
     fi
     PRIV_EXPLICIT=0
-    if [ -n "$OPT_PRIV" ] || [ "$FRESH" = "1" ]; then PRIV_EXPLICIT=1; fi
+    if [ -n "$OPT_PRIV" ] || [ "$FRESH" = "1" ] || [ "$PRIV_FROM_SUDO" = "1" ]; then PRIV_EXPLICIT=1; fi
+    if [ "$PRIV_FROM_SUDO" = "1" ]; then
+        warn "privileged scans were in the removed sudo mode (root-equivalent); switching to file capabilities (caps) and removing the nmap sudoers rule"
+    fi
 }
 
 # Decide where the code comes from, validate everything, pick PHP. Safe to
@@ -1383,7 +1399,7 @@ finalize_settings() {
     fi
 
     # Validate.
-    case "$PRIV_MODE" in caps|sudo|off) ;; *) die "privileged scans must be caps, sudo or off (got '$PRIV_MODE')" ;; esac
+    case "$PRIV_MODE" in caps|off) ;; *) die "privileged scans must be caps or off (got '$PRIV_MODE')" ;; esac
     case "$DB_MODE" in local|external) ;; *) die "the database must be local or external (got '$DB_MODE')" ;; esac
     case "$TLS" in yes|no) ;; *) die "TLS must be yes or no (got '$TLS')" ;; esac
     case "$PROVISIONING" in yes|no) ;; *) die "provisioning must be yes or no (got '$PROVISIONING')" ;; esac
@@ -1940,7 +1956,6 @@ ask_db() {
 ask_priv() {
     ui_menu "Privileged scans" "SYN scans and OS detection need raw sockets. How should the local scan worker get them?" "$PRIV_MODE" \
         caps "File capabilities on nmap (recommended)" \
-        sudo "Passwordless sudo for nmap only" \
         off "No raw sockets: preset scans only" || return 1
     PRIV_MODE=$UI_REPLY
     PRIV_EXPLICIT=1
@@ -2492,9 +2507,11 @@ sync_tree() {
         die "$INSTALL_DIR exists and is not empty; pick another --install-dir"
     fi
     local excludes=(--exclude=/.git --exclude=/.env --exclude=/vendor --exclude=/storage/cache/*
-                    --exclude=/storage/logs/* --exclude=/public/uploads/branding/* --exclude=/data)
+                    --exclude=/storage/logs/* --exclude=/storage/branding/* --exclude=/storage/branding-quarantine
+                    --exclude=/public/uploads/branding/* --exclude=/data)
     (cd "$src" && find . -path ./.git -prune -o -path ./vendor -prune -o -path ./data -prune \
-        -o -path ./storage/cache -prune -o -path ./storage/logs -prune -o -path ./public/uploads/branding -prune \
+        -o -path ./storage/cache -prune -o -path ./storage/logs -prune -o -path ./storage/branding -prune \
+        -o -path ./storage/branding-quarantine -prune -o -path ./public/uploads/branding -prune \
         -o -name .env -prune -o -type f -print) | sed 's#^\./##' | sort >"$new"
     mkdir -p "$INSTALL_DIR"
     as_owner rsync -rlpt --chmod=go-w "${excludes[@]}" "$src/" "$INSTALL_DIR/"
@@ -2528,7 +2545,7 @@ composer_install() {
 
 fix_permissions() {
     local d
-    for d in storage storage/cache storage/logs public/uploads public/uploads/branding; do
+    for d in storage storage/cache storage/logs storage/branding public/uploads public/uploads/branding; do
         mkdir -p "$INSTALL_DIR/$d"
     done
     chown -R "$APP_USER:$APP_GROUP" "$INSTALL_DIR/storage" "$INSTALL_DIR/public/uploads"
@@ -2600,7 +2617,6 @@ write_env() {
         printf 'NMAP_PATH\t%s\n' "$(dotenv_value "$nmap_path")"
         printf 'MTR_PATH\t%s\n' "$(dotenv_value "$mtr_path")"
         printf 'PING_PATH\t%s\n' "$(dotenv_value "$ping_path")"
-        printf 'NMAP_SUDO\t%s\n' "$(dotenv_value "$([ "$PRIV_MODE" = sudo ] && echo true || echo false)")"
         printf 'SUDO_PATH\t%s\n' "$(dotenv_value "$(command -v sudo || echo /usr/bin/sudo)")"
         printf 'DEPLOY_SECRET_KEY\t%s\n' "$(dotenv_value "$(openssl rand -base64 32)")"
         printf 'APP_KEY\t%s\n' "$(dotenv_value "$(openssl rand -base64 32)")"
@@ -2697,12 +2713,8 @@ check_env_keys() {
     if [ "$PROVISIONING" = "yes" ] && [ "$(env_get PROVISION_ENABLED "$env" || true)" != "true" ]; then
         warn "provisioning is enabled in sudoers but .env has PROVISION_ENABLED != true; set it in .env to show the panel controls"
     fi
-    if [ "$PRIV_EXPLICIT" = "1" ]; then
-        local want
-        want=$([ "$PRIV_MODE" = sudo ] && echo true || echo false)
-        if [ "$(env_get NMAP_SUDO "$env" || echo false)" != "$want" ]; then
-            warn "privileged scans are '$PRIV_MODE' but .env has NMAP_SUDO=$(env_get NMAP_SUDO "$env" || echo false); set NMAP_SUDO=$want in .env"
-        fi
+    if [ "$(env_get NMAP_SUDO "$env" || echo false)" = "true" ]; then
+        warn ".env has NMAP_SUDO=true, which is ignored now (nmap never runs through sudo); remove the line from .env"
     fi
 }
 
@@ -2798,6 +2810,16 @@ setup_privileges() {
     if [ "$PRIV_EXPLICIT" = "0" ]; then
         info "keeping the current mode; pass --privileged-scans to change it"
     fi
+    # The removed sudo mode's rule (user ALL=(root) NOPASSWD: nmap) is root for the web user: nmap
+    # runs any NSE script it is given. It goes on every run, whatever the mode.
+    if [ -f "$sudoers" ]; then
+        if [ -n "$(managed_sha "$sudoers")" ]; then
+            rm -f "$sudoers"; managed_record "$sudoers" ""
+            ok "removed $sudoers (the nmap sudoers rule is root-equivalent; nmap uses file capabilities)"
+        else
+            warn "$sudoers exists but was not written by this installer; it lets its user run nmap as root, which is root for that user (NSE scripts). Remove it: sudo rm $sudoers"
+        fi
+    fi
     case "$PRIV_MODE" in
         caps)
             setcap cap_net_raw,cap_net_admin,cap_net_bind_service+eip "$nmap_real"
@@ -2805,31 +2827,11 @@ setup_privileges() {
                 "$nmap_real" "$nmap_real" >"$TMPD/hook"
             install_managed "$hook" 644 "$TMPD/hook"
             ok "$(getcap "$nmap_real")"
-            if [ "$PRIV_EXPLICIT" = "1" ] && [ -f "$sudoers" ] && [ -n "$(managed_sha "$sudoers")" ]; then
-                rm -f "$sudoers"; managed_record "$sudoers" ""
-                info "removed $sudoers (sudo mode is off)"
-            fi
-            ;;
-        sudo)
-            printf '# Written by the ROXIPAM installer: lets the worker run nmap (only) as root.\n%s ALL=(root) NOPASSWD: %s\n' \
-                "$APP_USER" "$nmap_real" >"$TMPD/sudoers"
-            visudo -cqf "$TMPD/sudoers" || die "generated sudoers rule failed visudo -c"
-            install_managed "$sudoers" 440 "$TMPD/sudoers"
-            if [ "$PRIV_EXPLICIT" = "1" ] && getcap "$nmap_real" | grep -q cap_net_raw; then
-                setcap -r "$nmap_real" || true
-                info "removed file capabilities from nmap (sudo mode; never enable both)"
-            fi
-            if [ "$PRIV_EXPLICIT" = "1" ] && [ -f "$hook" ] && [ -n "$(managed_sha "$hook")" ]; then
-                rm -f "$hook"; managed_record "$hook" ""
-            fi
             ;;
         off)
             if [ "$PRIV_EXPLICIT" = "1" ]; then
                 if getcap "$nmap_real" | grep -q cap_net_raw; then setcap -r "$nmap_real" || true; fi
-                local f
-                for f in "$sudoers" "$hook"; do
-                    if [ -f "$f" ] && [ -n "$(managed_sha "$f")" ]; then rm -f "$f"; managed_record "$f" ""; fi
-                done
+                if [ -f "$hook" ] && [ -n "$(managed_sha "$hook")" ]; then rm -f "$hook"; managed_record "$hook" ""; fi
             fi
             info "preset scans work; SYN/OS-detection custom options will report 'not root'"
             ;;
@@ -2872,8 +2874,7 @@ render_units() {
     # The bounding set must cover every capability in nmap's file caps
     # (setcap ...net_bind_service+eip): the kernel refuses to exec a binary
     # whose permitted file caps the bounding set would strip, and every scan
-    # then fails with "nmap exited with code 127". sudo mode must not set
-    # AmbientCapabilities at all (it implies NoNewPrivileges, which breaks sudo).
+    # then fails with "nmap exited with code 127".
     # off: no ambient raw-socket capabilities for the worker or anything it
     # runs; the bounding set still lets ping use its own file capability.
     case "$PRIV_MODE" in
@@ -3042,6 +3043,11 @@ nginx_app_body() {
         expires 7d;
         add_header Cache-Control "public";
         access_log off;
+    }
+
+    # Branding uploads live outside the web root now; nothing here is ever served as a file.
+    location ^~ /uploads/ {
+        return 404;
     }
 
     location / {

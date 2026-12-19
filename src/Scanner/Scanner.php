@@ -209,10 +209,35 @@ final class Scanner
         return $score + $atlasScore;
     }
 
-    private static function buildNmapArgs(array $targets, string $scanType, int $jobId, bool $retryStealth = false, ?array $customParams = null): array
+    /** The scan types nmap is run with; anything else is refused before nmap starts. */
+    public const SCAN_TYPES = ['quick', 'standard', 'deep', 'custom'];
+
+    /**
+     * Checks what nmap is about to be given: every target a plain IPv4 address (nothing that nmap
+     * could read as an option), a known scan type, and a custom profile re-normalised so only
+     * allowlisted values reach the command line. Throws instead of scanning anything else.
+     *
+     * @return array{0: list<string>, 1: string, 2: ?array}
+     */
+    public static function checkedScan(array $targets, string $scanType, ?array $customParams): array
     {
-        $xmlFile = sys_get_temp_dir() . "/nmap-{$jobId}-" . (int) (microtime(true) * 1000) . '.xml';
-        $normalFile = $xmlFile . '.txt';
+        if (!in_array($scanType, self::SCAN_TYPES, true)) {
+            throw new \InvalidArgumentException('Unknown scan type');
+        }
+        foreach ($targets as $ip) {
+            if (!is_string($ip) || !IpUtils::isValidIPv4($ip)) {
+                throw new \InvalidArgumentException('Scan targets must be IPv4 addresses');
+            }
+        }
+        $customParams = $scanType === 'custom' && $customParams !== null ? ScanProfile::normalize($customParams) : null;
+        return [array_values($targets), $scanType, $customParams];
+    }
+
+    private static function buildNmapArgs(array $targets, string $scanType, string $outDir, bool $retryStealth = false, ?array $customParams = null): array
+    {
+        [$targets, $scanType, $customParams] = self::checkedScan($targets, $scanType, $customParams);
+        $xmlFile = $outDir . '/nmap.xml';
+        $normalFile = $outDir . '/nmap.txt';
 
         if ($scanType === 'custom' && $customParams !== null) {
             $args = ScanProfile::buildArgs($retryStealth ? ScanProfile::stealthy($customParams) : $customParams, $xmlFile, $targets);
@@ -454,38 +479,42 @@ final class Scanner
         };
     }
 
+    /**
+     * nmap runs as the worker or agent user with file capabilities on the binary, never through sudo
+     * (a sudoers rule for nmap is root for whoever may use it: NSE scripts and output options run
+     * and write as root). Raw-socket scans get --privileged so nmap uses those capabilities.
+     */
     private static function runNmap(int $jobId, array $chunk, string $scanType, bool $retryStealth, ?array $customParams): string
     {
-        ['args' => $args, 'xmlFile' => $xmlFile, 'normalFile' => $normalFile] = self::buildNmapArgs($chunk, $scanType, $jobId, $retryStealth, $customParams);
-        $nmap = (string) env('NMAP_PATH', '/usr/bin/nmap');
+        $outDir = self::privateTempDir('roxipam-nmap-');
+        try {
+            ['args' => $args, 'xmlFile' => $xmlFile, 'normalFile' => $normalFile] = self::buildNmapArgs($chunk, $scanType, $outDir, $retryStealth, $customParams);
+            $nmap = (string) env('NMAP_PATH', '/usr/bin/nmap');
 
-        $needsPrivilege = self::argsNeedPrivilege($args);
-        $useSudo = filter_var(env('NMAP_SUDO', false), FILTER_VALIDATE_BOOLEAN);
+            if (filter_var(env('NMAP_SUDO', false), FILTER_VALIDATE_BOOLEAN)) {
+                self::warnNmapSudo();
+            }
+            $command = array_merge([$nmap], self::argsNeedPrivilege($args) ? ['--privileged'] : [], $args);
+            echo "[Scan {$jobId}] Chunk running: " . implode(' ', $command) . "\n";
 
-        if ($useSudo) {
-            $sudo = (string) env('SUDO_PATH', '/usr/bin/sudo');
-            $command = array_merge([$sudo, '-n', $nmap], $needsPrivilege ? ['--privileged'] : [], $args);
-        } else {
-            $command = array_merge([$nmap], $needsPrivilege ? ['--privileged'] : [], $args);
-        }
-        echo "[Scan {$jobId}] Chunk running: " . implode(' ', $command) . "\n";
+            [$code, $stderr] = self::runProcessRaw($command, 600);
 
-        [$code, $stderr] = self::runProcessRaw($command, 600);
-
-        $xmlOutput = '';
-        if (is_file($xmlFile)) {
-            $xmlOutput = (string) @file_get_contents($xmlFile);
-            @unlink($xmlFile);
-        }
-
-        $normalOutput = '';
-        if (is_file($normalFile)) {
-            $normalOutput = (string) @file_get_contents($normalFile);
-            @unlink($normalFile);
+            $xmlOutput = is_file($xmlFile) && !is_link($xmlFile) ? (string) @file_get_contents($xmlFile) : '';
+            $normalOutput = is_file($normalFile) && !is_link($normalFile) ? (string) @file_get_contents($normalFile) : '';
+        } finally {
+            self::removeTree($outDir);
         }
         if (trim($normalOutput) !== '') {
-            $existing = self::$nmapOutputBuffer[$jobId] ?? '';
-            self::$nmapOutputBuffer[$jobId] = $existing === '' ? $normalOutput : $existing . "\n\n" . $normalOutput;
+            self::appendNmapOutput($jobId, $normalOutput);
+        }
+
+        if ($customParams !== null && self::argsNeedPrivilege($args) && self::lacksRawSockets((string) $stderr)) {
+            // This nmap cannot open raw sockets (no file capabilities, e.g. an agent whose nmap
+            // copy lost them): run the chunk again as a TCP connect scan instead of failing it.
+            $note = '[ROXIPAM] nmap could not open raw sockets on this node, so the chunk ran again as a TCP connect scan (-sT) without OS detection or raw-packet host discovery.';
+            echo "[Scan {$jobId}] {$note}\n";
+            self::appendNmapOutput($jobId, $note);
+            return self::runNmap($jobId, $chunk, $scanType, $retryStealth, ScanProfile::unprivileged(ScanProfile::normalize($customParams)));
         }
 
         if ($code !== 0 && $xmlOutput === '') {
@@ -729,6 +758,70 @@ final class Scanner
                 return;
             }
         }
+    }
+
+    private static function appendNmapOutput(int $jobId, string $text): void
+    {
+        $existing = self::$nmapOutputBuffer[$jobId] ?? '';
+        self::$nmapOutputBuffer[$jobId] = $existing === '' ? $text : $existing . "\n\n" . $text;
+    }
+
+    /** nmap's messages when a raw-socket scan type, OS detection or raw ping is not permitted. */
+    public static function lacksRawSockets(string $stderr): bool
+    {
+        $lc = strtolower($stderr);
+        return str_contains($lc, 'requires root privileges') || str_contains($lc, "couldn't open a raw socket")
+            || str_contains($lc, 'operation not permitted') || str_contains($lc, 'dnet: failed to open device');
+    }
+
+    private static bool $warnedNmapSudo = false;
+
+    private static function warnNmapSudo(): void
+    {
+        if (!self::$warnedNmapSudo) {
+            self::$warnedNmapSudo = true;
+            error_log('[Scanner] NMAP_SUDO is set but no longer used: nmap never runs through sudo. Remove NMAP_SUDO from .env and the nmap sudoers rule; give nmap file capabilities instead (see docs/guides/scanner-nodes.md).');
+        }
+    }
+
+    /** A new directory only this user can enter (0700), with an unguessable name, for one run's files. */
+    public static function privateTempDir(string $prefix): string
+    {
+        $base = rtrim(sys_get_temp_dir(), '/');
+        for ($i = 0; $i < 5; $i++) {
+            $dir = $base . '/' . $prefix . bin2hex(random_bytes(12));
+            $old = umask(0077);
+            try {
+                $made = @mkdir($dir, 0700);
+            } finally {
+                umask($old);
+            }
+            if ($made) {
+                @chmod($dir, 0700);
+                return $dir;
+            }
+        }
+        throw new \RuntimeException('Could not create a private temporary directory');
+    }
+
+    /** Removes a directory made by privateTempDir() and the files in it (never following links). */
+    public static function removeTree(string $dir): void
+    {
+        if ($dir === '' || is_link($dir) || !is_dir($dir)) {
+            return;
+        }
+        foreach (scandir($dir) ?: [] as $entry) {
+            if ($entry === '.' || $entry === '..') {
+                continue;
+            }
+            $path = $dir . '/' . $entry;
+            if (is_dir($path) && !is_link($path)) {
+                self::removeTree($path);
+            } else {
+                @unlink($path);
+            }
+        }
+        @rmdir($dir);
     }
 
     public static function takeNmapOutput(int $jobId): string

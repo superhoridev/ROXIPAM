@@ -10,7 +10,7 @@ What to back up, how often, and how to bring an install back from a backup.
 | **`.env`** | `/var/www/ipam/.env` | Database password and the keys below. |
 | **`APP_KEY`** | inside `.env` | Encrypts users' authenticator-app (TOTP) secrets. Back it up **with** the database and never change it: without it, authenticator codes stop working (recovery codes and passkeys still do). |
 | **`DEPLOY_SECRET_KEY`** | inside `.env` | Decrypts saved SSH deploy credentials, every hypervisor server's API credentials and the SMTP relay's password. Keep a copy **somewhere other than your database backups**: whoever has both can read those credentials. |
-| **Uploaded logos** | `/var/www/ipam/public/uploads/` | Branding images. |
+| **Uploaded logos** | `/var/www/ipam/storage/branding/` | Branding images (older versions kept them in `public/uploads/`; they are moved on the first request after the upgrade). |
 | **Installer settings** | `/etc/roxipam/` | The options your install was made with (no secrets). |
 | **nginx and systemd files** | `/etc/nginx/sites-available/ipam*`, `/etc/systemd/system/ipam-*.service` | Only if you edited them; the installer can recreate them. |
 
@@ -21,7 +21,7 @@ You do not need to back up scanner nodes: a redeploy recreates them.
 ```bash
 sudo mkdir -p /root/roxipam-backups
 sudo sh -c 'mysqldump --single-transaction --routines roxy_ipam | gzip > /root/roxipam-backups/db-$(date +%F).sql.gz'
-sudo tar -czf /root/roxipam-backups/files-$(date +%F).tar.gz -C /var/www/ipam .env public/uploads
+sudo tar -czf /root/roxipam-backups/files-$(date +%F).tar.gz -C /var/www/ipam .env storage/branding
 sudo chmod 600 /root/roxipam-backups/*
 ```
 
@@ -47,7 +47,7 @@ Docker: see [Docker Compose → Backups](docker-compose.md#backups).
    gunzip -c db-2026-12-01.sql.gz | sudo mysql roxy_ipam
    ```
 
-4. Put back `.env` (or at least copy `APP_KEY`, `DEPLOY_SECRET_KEY` and your settings into the new one, keeping the new database password) and `public/uploads/`, then fix ownership:
+4. Put back `.env` (or at least copy `APP_KEY`, `DEPLOY_SECRET_KEY` and your settings into the new one, keeping the new database password) and `storage/branding/` (or an old backup's `public/uploads/`, which the app moves on its first request), then fix ownership:
 
    ```bash
    sudo chown root:www-data /var/www/ipam/.env && sudo chmod 640 /var/www/ipam/.env
