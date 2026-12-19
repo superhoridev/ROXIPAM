@@ -23,6 +23,7 @@ ROXIPAM has no unit-test framework. Its tests are end-to-end checks: each one bu
 | `scripts/check-hypervisor-security.sh` | Hostile hypervisors cannot steer requests, leak credentials, inject markup, exhaust the worker or act past roles and rate limits; no credential-shaped strings in the tree | same, plus Playwright from `scripts/docs` | about 30 s |
 | `scripts/check-console-relay.sh` | The Proxmox console relay: every refusal, the console itself, a fresh ticket per connection, hostile viewers and a hostile Proxmox, re-checks that end open consoles, no credential anywhere; nginx with the shipped block; the console page rendered in Chromium | same, plus nginx and Playwright from `scripts/docs` | about 25 s |
 | `scripts/check-virtualizor-console.sh` | The Virtualizor console through the relay: every refusal, the console over Virtualizor's noVNC websocket and over the VNC port, fresh VNC details per connection, hostile viewers and a hostile Virtualizor, re-checks, the button and the page, no credential or VNC password anywhere; nginx with the shipped block | same, plus nginx; needs 127.0.0.1:4085 free | about 20 s |
+| `scripts/check-mail.sh` | The SMTP relay, mailer and branded templates: super-admin only, the password sealed and never shown or logged, Test over STARTTLS and implicit TLS, every failure readable within `MAIL_TIMEOUT` and scrubbed, the rate limit, templates with no remote CSS, scripts or tracking, rendered in Chromium at desktop and phone width | same (plus the `openssl` command and PHP `pcntl`), plus Playwright from `scripts/docs` | about 30 s |
 | Syntax lint (`php -l`, `node --check`, `bash -n`, `shellcheck`) | Nothing is syntactically broken | PHP, Node.js, ShellCheck | a few seconds |
 
 \*Measured on a 4-core cloud VM with the MariaDB images already pulled. The first run also downloads `mariadb:10.6` and `mariadb:11` (a few hundred MB). Times include starting the database container.
@@ -316,6 +317,25 @@ Runs `tests/ping-monitor.php` against a throwaway MariaDB with two tenants, guar
 
 **Time.** About 35 seconds (8 with `--no-live`). **Success** ends with `N checks, 0 failed`.
 
+## Mail
+
+```bash
+scripts/check-mail.sh
+MARIADB_IMAGE=mariadb:11 scripts/check-mail.sh
+MAIL_NO_BROWSER=1 scripts/check-mail.sh            # without the Chromium render step
+RENDER_SHOTS=/tmp/mail-shots scripts/check-mail.sh # keep the screenshots
+```
+
+Runs `tests/mail.php` against a throwaway MariaDB, the real app (`php -S`, guard enforcing, trusting a CA the check creates) and four instances of `tests/stubs/smtp-sink.php`, a fake SMTP server on random local ports that stores what it receives and can be told to misbehave (STARTTLS, implicit TLS, an untrusted self-signed certificate, and plain without sign-in). It never talks to a real mail server.
+
+**What it proves.** Scrubbing removes the username and password in clear, base64 and the AUTH PLAIN blob. Every template is one 600 px table with inline styles and no script, form, `<style>`, `<link>`, remote CSS, `@import` or tracking, carries a plain-text part, escapes a hostile site name, ignores a colour that is not `#rrggbb`, links only the tenant's host, and honours a per-domain branding override. The settings API answers 401 signed out and 403 to a tenant admin, a viewer, another tenant's admin, a request without the XHR header and one from another origin. Eighteen invalid values (a scheme or port in the host, a host list, header injection in the from name, username or password, credentials without encryption...) are each a 400 that saves nothing. The password is sealed (`v1:`), never in an answer, the audit log or the app log; a save without it keeps it; a changed host or username needs it again; without `DEPLOY_SECRET_KEY` it is refused with the reason; a re-run of `migrate.php` keeps the keys install-wide. **Send test** delivers exactly one message over STARTTLS and over implicit TLS, signed in, multipart with text and HTML, without `X-Mailer` or the server's host name. An unknown CA is refused while verification is on and accepted with it off. A refused sign-in that echoes the credentials, a refused sender, recipient or message, a missing STARTTLS, a closed connection, a refused port, an unresolvable host, a server that never greets and one that drips a byte a second each answer 502 with the right category inside `MAIL_TIMEOUT` (4 s in the check) and store nothing; a stored password that does not open and an empty relay answer 409. The sixth test in 15 minutes is a 429 and sends nothing. The preview needs Branding access, shows only the caller's tenant and its own domains, and is served under a CSP that runs nothing.
+
+`tests/mail-render-check.mjs` then renders each template in Chromium at 1280 and 375 px wide: no horizontal scrolling, the frame 600 px on the desktop and inside the phone's screen, every visible text at 4.5:1 contrast or better, and still 4.5:1 with every CSS background removed (what a client that strips background styles shows). It also drives the preview page's Desktop/Phone switch and **System > Mail**, where the password field stays empty and **Send test** against a relay that refuses the sign-in shows the reason, scrubbed.
+
+**What it cannot prove.** A real provider: its TLS setup, whether it accepts the sign-in, whether its SPF/DKIM/DMARC let the mail into an inbox, and how Gmail, Outlook and Apple Mail draw the HTML (Chromium is not a mail client; the structure follows what those clients support). Pressing **Send test** after deploying with real details covers the first three.
+
+**Time.** About 30 seconds. **Success** ends with `N render checks, 0 failed.` and `N checks, 0 failed`.
+
 ## Virtualizor behaviour snapshot
 
 ```bash
@@ -389,6 +409,7 @@ It needs a free `127.0.0.1:4085` for the Virtualizor stub. **Time.** About 30 se
 | `install.sh`, `bin/create-admin.php`, setup pages | Fresh-install check, `bash -n` and ShellCheck |
 | `src/Hypervisor/`, `src/Virtualizor/`, `src/Proxmox/`, their controllers or pages | Hypervisor security check, Proxmox VE end to end, guest-aware alerting, Virtualizor snapshot, tenant isolation suite |
 | Notifications, the scanner's persist step, the ping monitor | Guest-aware alerting, tenant isolation suite |
+| `src/Mail/`, the mail settings or a template | Mail check, tenant isolation suite, SQL injection fuzz |
 | `src/Support/IgnoredAddresses.php` or the settings page | `php tests/ignored-ranges.php`, Proxmox VE end to end, tenant isolation suite |
 | Only `public/assets/*.js` | `node --check`, then try the page in a browser |
 | Only docs | Nothing, but check your links |
@@ -405,6 +426,7 @@ php tests/tenant-sql-lint.php \
   && scripts/check-proxmox.sh \
   && scripts/check-guest-alerts.sh \
   && scripts/check-hypervisor-security.sh \
+  && scripts/check-mail.sh \
   && scripts/check-sql-injection.sh
 ```
 

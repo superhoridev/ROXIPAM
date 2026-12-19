@@ -136,4 +136,19 @@ INSERT INTO settings (`key`, value) VALUES ('virtualizor_verify_tls', 'false')
 
 Deleting the row (``DELETE FROM settings WHERE `key` = 'virtualizor_verify_tls'``) goes back to the default. Until schema version 6 the four `virtualizor_*` keys were `.env` variables; an upgrade does not copy them over (see [upgrading](../operations/upgrading.md#moving-virtualizor-servers-from-env-to-the-app)).
 
+### Mail relay
+
+The SMTP relay every organisation sends through, edited on **System > Mail** or with `PUT /api/system/mail` (super-admins only; see [Mail](../operations/mail.md)). These keys are not seeded and are not accepted by `PUT /api/system/settings`. Running `migrate.php` never moves them into a tenant.
+
+| Key | Default | Allowed | What it does |
+|---|---|---|---|
+| `smtp_host` | empty | a host name or IP address | The relay. Empty means mail is off. |
+| `smtp_port` | `587` | 1 to 65535 | Its port. |
+| `smtp_encryption` | `starttls` | `starttls`, `tls`, `none` | STARTTLS after connecting, TLS from the first byte, or none (then no username or password may be stored). |
+| `smtp_verify_tls` | `true` | `true`, `false` | Check the relay's certificate and name against the system CA store. |
+| `smtp_username` | empty | up to 191 characters | The SMTP account; empty for a relay without sign-in. |
+| `smtp_password` | empty | sealed | The password, sealed under `DEPLOY_SECRET_KEY` with the username and bound to the host (`v1:` prefix). Never returned; set it through the page or the API, never with SQL. |
+| `smtp_from_address` | empty | an email address | The sender. Required once a host is set. |
+| `smtp_from_name` | empty | up to 100 characters | The sender's display name. |
+
 The System Settings page itself labels `scan_timeout` as "not read yet". The ping interval is a tenant setting: see [Ping monitor](#ping-monitor).

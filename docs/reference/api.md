@@ -427,6 +427,9 @@ All need super-admin. See [Tenants](../guides/tenants.md) and [CLI: tenant.php](
 | PUT | `/api/platform/users/{id}/super-admin` | Promote or demote (never the last one). | `is_super_admin` |
 | GET | `/api/system/settings` | Install-wide settings with defaults and limits. | |
 | PUT | `/api/system/settings` | Change install-wide settings. See [Settings](settings.md#system-settings-super-admin). | `max_concurrent_scans`, `scan_timeout` (`ping_monitor_interval` is a tenant setting now, refused here with 400) |
+| GET | `/api/system/mail` | The SMTP relay: `host`, `port`, `encryption`, `verify_tls`, `username`, `from_address`, `from_name`, `configured`, `has_password`, `password_problem` (why a stored password does not open), `sealing_problem`. The password itself is never returned. | |
+| PUT | `/api/system/mail` | Save the relay. A missing key keeps its value; a missing or empty `password` keeps the stored one; changing `host` or `username` needs `password` again. 400 with the reason for any invalid value. See [Mail](../operations/mail.md). | `host`, `port`, `encryption` (`starttls`, `tls`, `none`), `verify_tls`, `username`, `password`, `clear_password`, `from_address`, `from_name` |
+| POST | `/api/system/mail/test` | Send one test message through the saved relay. `200 {ok, to, ms}`; `409 {ok: false, error, category}` when the relay is not set up or its password does not open; `502 {ok: false, error, category}` when sending failed (`connect`, `tls`, `timeout`, `auth`, `sender`, `recipient`, `data`, `other`); 429 past five per 15 minutes. Audited. | `to` |
 
 ## HTML pages and other routes
 
@@ -437,6 +440,8 @@ These return HTML, not JSON. Pages redirect to `/login` when logged out and to `
 | `/setup` (GET, POST) | First-run page; only until the first admin exists. Has its own CSRF token and optional `SETUP_TOKEN`. |
 | `/login` | public |
 | `/` | logged in (dashboard) |
+| `/mail/preview` | branding:read. Every email template with sample data in your organisation's branding. |
+| `/mail/preview/{template}` | branding:read. One template's HTML as sent (`?format=text` for the plain-text part, `?domain=` one of your organisation's domains), under a CSP that runs nothing. |
 | `/subnets`, `/subnets/detail` | subnets:read |
 | `/scan` | scans:read |
 | `/scanners` | scanners:read |

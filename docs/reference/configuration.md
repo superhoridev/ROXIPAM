@@ -68,11 +68,19 @@ Used by **Scanners > Deploy**. See [Scanner nodes](../guides/scanner-nodes.md).
 
 | Name | Default | What it does | Read by | Restart needed |
 |---|---|---|---|---|
-| `DEPLOY_SECRET_KEY` | empty | 32 random bytes, base64. Encrypts SSH credentials you choose to "Remember for redeploys", the API credentials of every Virtualizor server and the API tokens of Proxmox VE servers (servers are added on their pages and stored in the database only; see [Virtualizor](../guides/virtualizor.md#rotating-the-encryption-key) for rotating this key). Empty (or not exactly 32 bytes) means those features are off: no Virtualizor or Proxmox VE server can be added or synced. Generate one with `php -r 'echo base64_encode(random_bytes(32)), PHP_EOL;'`. Back it up separately from database dumps: losing it makes stored credentials unreadable. Needs the PHP `sodium` extension. | web, deploy runner, worker | web: next request; worker restart |
+| `DEPLOY_SECRET_KEY` | empty | 32 random bytes, base64. Encrypts SSH credentials you choose to "Remember for redeploys", the API credentials of every Virtualizor server, the API tokens of Proxmox VE servers and the SMTP relay's password (servers are added on their pages and stored in the database only; see [Virtualizor](../guides/virtualizor.md#rotating-the-encryption-key) for rotating this key). Empty (or not exactly 32 bytes) means those features are off: no Virtualizor or Proxmox VE server can be added or synced. Generate one with `php -r 'echo base64_encode(random_bytes(32)), PHP_EOL;'`. Back it up separately from database dumps: losing it makes stored credentials unreadable. Needs the PHP `sodium` extension. | web, deploy runner, worker | web: next request; worker restart |
 | `PHP_CLI_PATH` | auto | PHP command-line binary used to start `bin/deploy.php` from the web app. When empty: the running PHP if it is the CLI, else `php` next to it, `/usr/bin/php`, `/usr/local/bin/php`. | web | next request |
 | `TAILSCALE_PATH` | auto | `tailscale` binary for tailnet address detection and Tailscale SSH deploys. When empty it is searched in `PATH`, `/usr/bin`, `/usr/local/bin`, `/usr/sbin`. | web, deploy runner | next request |
 | `DEPLOY_HEARTBEAT_TIMEOUT` | `120` (minimum 30) | Seconds a deploy waits for the newly installed agent's first heartbeat. | deploy runner | next deploy |
 | `DEPLOY_SCRIPT_TIMEOUT` | `900` (minimum 120) | Seconds the remote install script may run. | deploy runner | next deploy |
+
+## Mail
+
+The relay itself is set in the app (**System > Mail**, see [Mail](../operations/mail.md)); its password needs `DEPLOY_SECRET_KEY`.
+
+| Name | Default | What it does | Read by | Restart needed |
+|---|---|---|---|---|
+| `MAIL_TIMEOUT` | `15` (clamped 1 to 60) | Seconds one message may take from connecting to the relay to its last answer, TLS and sign-in included. The request that sends it waits at most this long. | web | next request |
 
 ## Proxmox VE
 

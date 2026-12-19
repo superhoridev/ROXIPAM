@@ -204,6 +204,7 @@ final class FrontendController
     public function virtualizor(): void { $this->requirePage('virtualizor'); $this->shell('virtualizor', 'Virtualizor', 'virtualizor', 'virtualizor'); }
     public function proxmox(): void { $this->requirePage('proxmox'); $this->shell('proxmox', 'Proxmox VE', 'proxmox', 'proxmox'); }
     public function branding(): void { $this->requirePage('branding'); $this->shell('branding', 'Branding', 'branding', 'branding'); }
+    public function mailPreview(): void { $this->requirePage('branding'); $this->shell('mail-preview', 'Email preview', 'branding', null, ['templates' => MailController::catalogue()]); }
     public function ipDetail(): void { $this->shell('ip-detail', 'IP Detail', 'subnets', 'ip-detail'); }
     public function tenants(): void { $this->requireSuperAdmin(); $this->shell('tenants', 'Tenants', 'tenants', 'tenants'); }
     public function domains(): void { $this->requireSuperAdmin(); $this->shell('domains', 'Domains', 'domains', 'domains'); }

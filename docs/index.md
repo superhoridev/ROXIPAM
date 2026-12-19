@@ -35,6 +35,7 @@ Running the server day to day.
 - [Docker Compose](operations/docker-compose.md)
 - [Upgrading](operations/upgrading.md) and [upgrading with the installer](operations/upgrading-with-installer.md)
 - [Backups and restore](operations/backups.md)
+- [Mail](operations/mail.md): the SMTP relay for sign-in codes and address checks, what is sent and what a failure means.
 - [Moving to a new server](operations/moving-servers.md)
 - [Splitting a tenant](operations/tenant-split-example.md): moving users, nodes and pools to a new tenant with `bin/tenant.php`, with a worked example plan.
 - [Troubleshooting](operations/troubleshooting.md): common errors, logs, the tenant-guard emergency switch.

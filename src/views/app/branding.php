@@ -6,6 +6,7 @@
         <label class="mono" style="font-size:12px;color:var(--paper-dim)">Editing:</label>
         <select class="select" id="brand-domain" style="min-width:200px"><option value="">Default (all domains)</option></select>
         <?php endif; ?>
+        <a class="btn btn-ghost" href="/mail/preview"><i class="fa-solid fa-envelope-open-text"></i> Email preview</a>
         <button class="btn btn-primary" id="brand-save"><i class="fa-solid fa-floppy-disk"></i> Save Branding</button>
     </div>
 </div>
