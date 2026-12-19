@@ -23,7 +23,7 @@ final class Pwa
     public const MARK = 'public/assets/brand/mark-512.png';
 
     /** Static files the service worker precaches (under public/assets/); public and the same for every tenant. */
-    public const SHELL_ASSETS = ['app.css', 'app.js', 'pwa.js'];
+    public const SHELL_ASSETS = ['app.css', 'app.js', 'pwa.js', 'login.js'];
 
     private const CACHE_DIR = 'storage/cache/pwa';
     private const SW_TEMPLATE = 'src/views/pwa/sw.js';

@@ -180,7 +180,7 @@ for (const [w, h] of [[390, 844], [360, 800]]) {
     await pp.unroute('**/api/' + provider + '/servers');
     const early = m.consoles.map(c => c === 'on' ? 'on' : c === 'missing' ? 'missing' : 'off');
     ok(early.includes('on') && JSON.stringify(late) === JSON.stringify(early), `${label} at ${w}px: guests answering before the servers end with the same console controls (${JSON.stringify(late)} vs ${JSON.stringify(early)})`);
-    const gid = await pp.evaluate(() => { const a = document.querySelector('#guest-list .gd-open, #vps-list .gd-open'); return a ? Number((a.getAttribute('onclick').match(/\d+/) || [0])[0]) : 0; });
+    const gid = await pp.evaluate(() => { const a = document.querySelector('#guest-list .gd-open, #vps-list .gd-open'); return a ? Number(JSON.parse(a.getAttribute('data-args') || '[0]')[0]) : 0; });
     await pp.evaluate(([p, i]) => window.GuestPanel.open(p, i), [provider, gid]);
     await pp.waitForSelector('.gd-drawer .gd-body', { timeout: 15000 }).catch(() => {});
     await pp.waitForTimeout(300);

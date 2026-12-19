@@ -411,7 +411,7 @@ async function gifs(browser, state) {
     await page.waitForTimeout(1800);
     await page.evaluate(() => window.scrollTo({ top: 0, behavior: 'smooth' }));
     await page.waitForTimeout(400);
-    const info = page.locator(`button[onclick="scanDetails(${job.id})"]`).first();
+    const info = page.locator(`button[data-action="scanDetails"][data-args="[${job.id}]"]`).first();
     await smoothClick(page, info);
     await page.waitForSelector('#app-modal');
     await page.waitForTimeout(1500);
