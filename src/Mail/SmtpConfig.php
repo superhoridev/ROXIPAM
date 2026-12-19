@@ -6,18 +6,25 @@ namespace App\Mail;
 
 use App\Hypervisor\Sealer;
 use App\Support\Database;
+use App\Support\Settings;
 use App\Support\SystemSettings;
 use App\Support\Tenant;
 
 /**
- * The install-wide SMTP relay, in the `settings` table (super-admin only; every tenant sends through
- * it, each with its own branding). The password is sealed like the hypervisor credentials
+ * An SMTP relay: the install-wide Main SMTP (scope MAIN, the `settings` table, super-admin only) or
+ * one tenant's own relay (scope = the tenant id, `tenant_settings` keys tenant_smtp_*, that tenant's
+ * Settings write). A tenant's mail goes through its own relay when that is configured and through
+ * the Main SMTP otherwise (relayFor()). The password is sealed like the hypervisor credentials
  * (Hypervisor\Sealer: XChaCha20-Poly1305 under DEPLOY_SECRET_KEY), together with the username and
- * bound to the host, so a sealed value copied to another install, or a host changed without typing
- * the password again, does not open. The password is never returned by any endpoint.
+ * bound to the scope and the host, so a sealed value copied to another install, to another tenant
+ * or between a tenant and the Main SMTP, or a host changed without typing the password again, does
+ * not open. The password is never returned by any endpoint.
  */
 final class SmtpConfig
 {
+    public const MAIN = 0;
+    public const TENANT_PREFIX = 'tenant_';
+
     public const ENCRYPTIONS = ['none', 'starttls', 'tls'];
     public const DEFAULT_PORTS = ['none' => 25, 'starttls' => 587, 'tls' => 465];
 
@@ -34,20 +41,29 @@ final class SmtpConfig
     ];
 
     /**
-     * @return array{host: string, port: int, encryption: string, verify_tls: bool, username: string, sealed: string, from_address: string, from_name: string}
+     * @return array{scope: int, host: string, port: int, encryption: string, verify_tls: bool, username: string, sealed: string, from_address: string, from_name: string}
      */
-    public static function load(): array
+    public static function load(int $scope = self::MAIN): array
     {
-        $stored = Tenant::system(static function (): array {
-            $out = [];
-            foreach (Database::all("SELECT `key`, value FROM settings WHERE `key` LIKE 'smtp\\_%'") as $row) {
-                $out[(string) $row['key']] = (string) $row['value'];
-            }
-            return $out;
-        });
+        $stored = $scope === self::MAIN
+            ? Tenant::system(static function (): array {
+                $out = [];
+                foreach (Database::all("SELECT `key`, value FROM settings WHERE `key` LIKE 'smtp\\_%'") as $row) {
+                    $out[(string) $row['key']] = (string) $row['value'];
+                }
+                return $out;
+            })
+            : Tenant::run($scope, static function (): array {
+                $out = [];
+                foreach (Database::all("SELECT `key`, value FROM tenant_settings WHERE tenant_id = @tenant AND `key` LIKE 'tenant\\_smtp\\_%'") as $row) {
+                    $out[substr((string) $row['key'], strlen(self::TENANT_PREFIX))] = (string) $row['value'];
+                }
+                return $out;
+            });
         $v = static fn (string $k): string => $stored[$k] ?? self::KEYS[$k];
         $enc = in_array($v('smtp_encryption'), self::ENCRYPTIONS, true) ? $v('smtp_encryption') : 'starttls';
         return [
+            'scope' => $scope,
             'host' => $v('smtp_host'),
             'port' => (int) $v('smtp_port') ?: self::DEFAULT_PORTS[$enc],
             'encryption' => $enc,
@@ -66,9 +82,40 @@ final class SmtpConfig
         return $cfg['host'] !== '' && $cfg['from_address'] !== '';
     }
 
-    public static function ad(string $host): string
+    /**
+     * The relay mail for $tenantId goes through: the tenant's own (its id) when it is configured,
+     * else the Main SMTP (MAIN). Null (no tenant: install-wide mail) is always MAIN.
+     */
+    public static function relayFor(?int $tenantId): int
     {
-        return Sealer::ad('smtp', 0, strtolower($host));
+        if ($tenantId === null || $tenantId <= 0) {
+            return self::MAIN;
+        }
+        return self::configured(self::load($tenantId)) ? $tenantId : self::MAIN;
+    }
+
+    /** Whether mail for $tenantId can be sent at all: through its own relay or the Main SMTP. */
+    public static function ready(?int $tenantId): bool
+    {
+        return self::configured(self::load(self::relayFor($tenantId)));
+    }
+
+    /** The sealing context: the scope (0 for the Main SMTP, else the tenant id) and the host. */
+    public static function ad(string $host, int $scope = self::MAIN): string
+    {
+        return Sealer::ad('smtp', $scope, strtolower($host));
+    }
+
+    /** "the Main SMTP" or "this organisation's SMTP", for messages. */
+    public static function label(int $scope): string
+    {
+        return $scope === self::MAIN ? 'the Main SMTP' : "this organisation's SMTP";
+    }
+
+    /** Where the relay of $scope is edited, for messages. */
+    public static function where(int $scope): string
+    {
+        return $scope === self::MAIN ? 'a super-admin enters it under System settings > Main SMTP' : 'an admin enters it under Settings > Mail';
     }
 
     /** The stored password in clear, '' when none is stored, null when it is stored but does not open. */
@@ -77,7 +124,7 @@ final class SmtpConfig
         if ($cfg['sealed'] === '') {
             return '';
         }
-        $open = Sealer::open(self::ad($cfg['host']), $cfg['sealed'], ['username', 'password']);
+        $open = Sealer::open(self::ad($cfg['host'], (int) ($cfg['scope'] ?? self::MAIN)), $cfg['sealed'], ['username', 'password']);
         if ($open === null || $open['username'] !== $cfg['username']) {
             return null;
         }
@@ -85,14 +132,17 @@ final class SmtpConfig
     }
 
     /** What the settings page shows: everything but the password, which is only "stored" or not. */
-    public static function view(): array
+    public static function view(int $scope = self::MAIN): array
     {
-        $cfg = self::load();
+        $cfg = self::load($scope);
         $problem = null;
         if ($cfg['sealed'] !== '' && self::password($cfg) === null) {
-            $problem = 'The stored password cannot be decrypted (DEPLOY_SECRET_KEY missing or changed); enter it again';
+            $problem = $scope === self::MAIN
+                ? 'The stored password cannot be decrypted (DEPLOY_SECRET_KEY missing or changed); enter it again'
+                : 'The stored password cannot be decrypted (it was not saved for this organisation, or DEPLOY_SECRET_KEY changed); enter it again';
         }
-        return [
+        $out = [
+            'scope' => $scope === self::MAIN ? 'main' : 'tenant',
             'host' => $cfg['host'],
             'port' => $cfg['port'],
             'encryption' => $cfg['encryption'],
@@ -107,6 +157,20 @@ final class SmtpConfig
             'encryptions' => self::ENCRYPTIONS,
             'default_ports' => self::DEFAULT_PORTS,
         ];
+        if ($scope !== self::MAIN) {
+            $out['in_use'] = self::configured($cfg) ? 'tenant' : 'main';
+            $out['main_configured'] = self::configured(self::load(self::MAIN));
+        }
+        return $out;
+    }
+
+    /** Removes a tenant's own relay: its mail goes through the Main SMTP again. Returns whether one was stored. */
+    public static function clear(int $scope): bool
+    {
+        if ($scope === self::MAIN) {
+            throw new \InvalidArgumentException('The Main SMTP is not removed this way');
+        }
+        return Tenant::run($scope, static fn (): bool => Database::run("DELETE FROM tenant_settings WHERE tenant_id = @tenant AND `key` LIKE 'tenant\\_smtp\\_%'")->changes > 0);
     }
 
     /**
@@ -117,9 +181,9 @@ final class SmtpConfig
      *
      * @return array<string, mixed>
      */
-    public static function save(array $in): array
+    public static function save(array $in, int $scope = self::MAIN): array
     {
-        $cur = self::load();
+        $cur = self::load($scope);
         $str = static function (string $key, string $current, int $max) use ($in): string {
             if (!array_key_exists($key, $in) || $in[$key] === null) {
                 return $current;
@@ -194,7 +258,7 @@ final class SmtpConfig
             if (Sealer::problem() !== null) {
                 throw new \InvalidArgumentException('The password cannot be stored: ' . Sealer::problem());
             }
-            $sealed = Sealer::seal(self::ad($host), ['username' => $username, 'password' => $newPassword]);
+            $sealed = Sealer::seal(self::ad($host, $scope), ['username' => $username, 'password' => $newPassword]);
         } elseif ($sealed !== '' && ($host !== $cur['host'] || $username !== $cur['username'])) {
             throw new \InvalidArgumentException('Changing the host or the username needs the password again');
         }
@@ -212,11 +276,19 @@ final class SmtpConfig
             'smtp_from_address' => $fromAddress,
             'smtp_from_name' => $fromName,
         ];
-        Tenant::system(static fn () => Database::transaction(static function () use ($values): void {
-            foreach ($values as $k => $v) {
-                SystemSettings::set($k, $v);
-            }
-        }));
+        if ($scope === self::MAIN) {
+            Tenant::system(static fn () => Database::transaction(static function () use ($values): void {
+                foreach ($values as $k => $v) {
+                    SystemSettings::set($k, $v);
+                }
+            }));
+        } else {
+            Tenant::run($scope, static fn () => Database::transaction(static function () use ($values): void {
+                foreach ($values as $k => $v) {
+                    Settings::set(self::TENANT_PREFIX . $k, $v);
+                }
+            }));
+        }
 
         $changes = [];
         $before = ['host' => $cur['host'], 'port' => $cur['port'], 'encryption' => $cur['encryption'], 'verify_tls' => $cur['verify_tls'], 'username' => $cur['username'], 'from_address' => $cur['from_address'], 'from_name' => $cur['from_name']];

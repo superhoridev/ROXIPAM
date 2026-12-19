@@ -553,7 +553,7 @@ foreach (array_keys(Templates::ALL) as $i => $name) {
     });
     if (isset($data['url'])) {
         try {
-            Mailer::sendTemplate($name, 'victim@example.com', MailBrand::forTenant($tenantA), ['url' => "javascript:_x('mail')//https://ipam.example.com/"] + $data);
+            Mailer::sendTemplate($name, 'victim@example.com', MailBrand::forTenant($tenantA), ['url' => "javascript:_x('mail')//https://ipam.example.com/"] + $data, $tenantA);
             $ok(false, "{$name}: a javascript: link was sent");
         } catch (InvalidArgumentException) {
             $ok(true, '');
@@ -561,7 +561,7 @@ foreach (array_keys(Templates::ALL) as $i => $name) {
         $data['url'] = 'https://ipam.example.com/verify-email?token=x"><img src=x onerror=_x(\'mail\')>';
     }
     try {
-        Mailer::sendTemplate($name, 'victim@example.com', MailBrand::forTenant($tenantA), $data);
+        Mailer::sendTemplate($name, 'victim@example.com', MailBrand::forTenant($tenantA), $data, $tenantA);
         $sentOk = true;
     } catch (Throwable $e) {
         $sentOk = false;

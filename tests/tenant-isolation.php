@@ -284,7 +284,8 @@ $seed = static function (int $tid, string $mark, string $side) use ($ins, $q): a
     $t['domain'] = $ins('domains', ['tenant_id' => $tid, 'domain' => $t['domain_name'], 'is_primary' => 0]);
     $ins('roles', ['tenant_id' => $tid, 'name' => 'auditor', 'label' => "Auditor {$mark}"]);
     $ins('role_permissions', ['tenant_id' => $tid, 'role' => 'auditor', 'resource' => 'ips', 'action' => 'read', 'allowed' => 1]);
-    foreach (['ripe_atlas_api_key' => "ripe-{$low}-secret-9876", 'ping_monitor_enabled' => 'true', 'branding_footer_text' => "Footer {$mark}", 'virtualizor_sync_interval' => '0'] as $k => $v) {
+    foreach (['ripe_atlas_api_key' => "ripe-{$low}-secret-9876", 'ping_monitor_enabled' => 'true', 'branding_footer_text' => "Footer {$mark}", 'virtualizor_sync_interval' => '0',
+        'tenant_smtp_host' => "smtp-{$low}.example.test", 'tenant_smtp_username' => "relay-{$low}", 'tenant_smtp_from_name' => "NOC {$mark}"] as $k => $v) {
         $q('INSERT INTO tenant_settings (tenant_id, `key`, value) VALUES (?, ?, ?) ON DUPLICATE KEY UPDATE value = VALUES(value)', [$tid, $k, $v]);
     }
 
@@ -697,6 +698,10 @@ $cases = [
     'GET /api/settings/ignored-ranges' => [['GET', '/api/settings/ignored-ranges', null, 'any']],
     'PUT /api/settings/ignored-ranges' => [['PUT', '/api/settings/ignored-ranges', ['classes' => ['private_ipv4' => false], 'custom' => '203.0.113.0/24'], 'any']],
     'DELETE /api/settings/ignored-ranges' => [['DELETE', '/api/settings/ignored-ranges', null, 'any']],
+    'GET /api/settings/mail' => [['GET', '/api/settings/mail', null, 'any']],
+    'PUT /api/settings/mail' => [['PUT', '/api/settings/mail', ['from_name' => 'Hijack'], 'any'], ['PUT', '/api/settings/mail', ['host' => '', 'username' => '', 'clear_password' => true, 'from_address' => ''], 'any']],
+    'DELETE /api/settings/mail' => [['DELETE', '/api/settings/mail', null, 'any']],
+    'POST /api/settings/mail/test' => [['POST', '/api/settings/mail/test', ['to' => 'rcpt@example.com'], 'any']],
 
     'GET /api/groups' => [['GET', '/api/groups', null, 'any']],
     'POST /api/groups' => [['POST', '/api/groups', ['name' => 'COLO-01'], 'any']],

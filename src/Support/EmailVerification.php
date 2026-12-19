@@ -73,7 +73,7 @@ final class EmailVerification
     /**
      * Mails a new verification link to the user's stored, unverified address, replacing earlier
      * links. Returns ['status' => 'sent'] or a status of 'none' (no address), 'verified',
-     * 'not_configured' (no relay), 'cooldown' or 'limited' (with 'retry' seconds) or 'failed'
+     * 'not_configured' (neither the tenant's SMTP nor the Main SMTP is set up), 'cooldown' or 'limited' (with 'retry' seconds) or 'failed'
      * (with the MailError). Rate limits: one per RESEND_COOLDOWN, five per user per hour.
      *
      * @return array{status: string, retry?: int, error?: MailError, address?: string}
@@ -88,7 +88,7 @@ final class EmailVerification
         if ($user['email_verified_at'] !== null) {
             return ['status' => 'verified'];
         }
-        if (!SmtpConfig::configured()) {
+        if (!SmtpConfig::ready($tenantId)) {
             return ['status' => 'not_configured'];
         }
         $last = Tenant::run($tenantId, static fn () => Database::scalar(
@@ -114,7 +114,7 @@ final class EmailVerification
         try {
             Mailer::sendTemplate('verify-email', $address, $brand, [
                 'url' => $brand->url('/verify-email?token=' . $token), 'username' => (string) $user['username'], 'hours' => intdiv(self::TTL, 3600), 'address' => $address,
-            ]);
+            ], $tenantId);
         } catch (MailError $e) {
             return ['status' => 'failed', 'error' => $e, 'address' => $address];
         }

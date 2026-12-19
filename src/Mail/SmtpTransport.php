@@ -23,15 +23,18 @@ final class SmtpTransport implements Transport
     {
     }
 
-    public static function fromSettings(): self
+    /** The relay of $scope (SmtpConfig::MAIN or a tenant id), as saved. */
+    public static function fromSettings(int $scope = SmtpConfig::MAIN): self
     {
-        $cfg = SmtpConfig::load();
+        $cfg = SmtpConfig::load($scope);
         if (!SmtpConfig::configured($cfg)) {
-            throw new MailError('not_configured', 'Mail is not set up: a super-admin enters the SMTP server under System settings > Mail');
+            throw new MailError('not_configured', $scope === SmtpConfig::MAIN
+                ? 'Mail is not set up: a super-admin enters the SMTP server under System settings > Main SMTP'
+                : "This organisation's SMTP is not set up: an admin enters it under Settings > Mail");
         }
         $password = SmtpConfig::password($cfg);
         if ($password === null) {
-            throw new MailError('config', 'The stored SMTP password cannot be decrypted (DEPLOY_SECRET_KEY missing or changed); a super-admin enters it again under System settings > Mail');
+            throw new MailError('config', 'The stored SMTP password of ' . SmtpConfig::label($scope) . ' cannot be decrypted; ' . SmtpConfig::where($scope) . ' again');
         }
         return new self($cfg, $password, self::timeout());
     }

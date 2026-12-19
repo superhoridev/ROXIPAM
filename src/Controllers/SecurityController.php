@@ -115,7 +115,7 @@ final class SecurityController
             'sent' => 'A verification link was sent to ' . $r['address'] . '. Open it while signed in to confirm the address.',
             'none' => 'There is no email address on your account',
             'verified' => 'Your address is already verified',
-            'not_configured' => 'This server cannot send mail yet, so the address stays unverified; a super-admin sets up mail under System',
+            'not_configured' => 'This server cannot send mail yet, so the address stays unverified; an admin sets up mail under Settings > Mail',
             'cooldown' => 'A link was sent moments ago; ask again in ' . (int) $r['retry'] . ' s',
             'limited' => 'Too many links were sent; try again in ' . Throttle::minutes((int) $r['retry']) . ' minute(s)',
             default => 'The link could not be sent right now: ' . $r['error']->getMessage(),

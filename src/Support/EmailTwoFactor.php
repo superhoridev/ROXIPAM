@@ -13,7 +13,7 @@ use App\Mail\SmtpConfig;
  * An emailed one-time code as a user's second factor, for users without an authenticator app or a
  * passkey. The rule, enforced here and not only in the page:
  *
- *  - it can be turned on only with a verified address, a configured mail relay, no TOTP secret
+ *  - it can be turned on only with a verified address, a configured mail relay (the tenant's own or the Main SMTP), no TOTP secret
  *    (an abandoned setup does not count) and no passkey;
  *  - setting up TOTP or adding a passkey turns it off (those are stronger), and so does changing the
  *    address; an admin's 2FA reset turns it off too;
@@ -48,7 +48,7 @@ final class EmailTwoFactor
             'enabled' => $v['email_2fa'],
             'active' => $v['email_2fa'] && $v['verified'] && !$f['totp'] && $f['passkeys'] === 0,
             'blocked_by' => $blocked,
-            'mail_ready' => SmtpConfig::configured(),
+            'mail_ready' => SmtpConfig::ready($tenantId),
             'recovery_left' => $f['recovery_left'],
         ];
     }
@@ -68,7 +68,7 @@ final class EmailTwoFactor
             $s['blocked_by'] === 'passkey' => 'Email codes are off while you have a passkey; remove your passkeys first, or set up an authenticator app instead',
             $s['address'] === null => 'Add an email address first',
             !$s['verified'] => 'Verify your email address first: open the link we sent to it',
-            !$s['mail_ready'] => 'This server cannot send mail yet; ask a super-admin to set up mail under System',
+            !$s['mail_ready'] => 'This server cannot send mail yet; ask an admin to set up mail under Settings > Mail',
             default => null,
         };
     }
@@ -160,7 +160,7 @@ final class EmailTwoFactor
         try {
             Mailer::sendTemplate('two-factor-code', (string) $state['email'], MailBrand::forUserOf($tid), [
                 'code' => $code, 'username' => (string) $p['username'], 'minutes' => intdiv(self::TTL, 60), 'ip' => $ip, 'at' => gmdate('Y-m-d H:i') . ' UTC',
-            ]);
+            ], $tid);
         } catch (MailError $e) {
             Tenant::run($tid, static function () use ($uid, $p, $e, $ip): void {
                 Database::run('DELETE FROM email_login_codes WHERE user_id = ? AND tenant_id = @tenant', [$uid]);

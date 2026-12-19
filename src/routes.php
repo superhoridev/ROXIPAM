@@ -127,6 +127,10 @@ $router->put('/api/settings', 'SettingsController@update');
 $router->get('/api/settings/ignored-ranges', 'SettingsController@ignoredRanges');
 $router->put('/api/settings/ignored-ranges', 'SettingsController@saveIgnoredRanges');
 $router->delete('/api/settings/ignored-ranges', 'SettingsController@resetIgnoredRanges');
+$router->get('/api/settings/mail', 'MailController@tenantSettings');
+$router->put('/api/settings/mail', 'MailController@tenantSave');
+$router->delete('/api/settings/mail', 'MailController@tenantClear');
+$router->post('/api/settings/mail/test', 'MailController@tenantTest');
 
 $router->get('/api/groups', 'GroupController@index');
 $router->post('/api/groups', 'GroupController@store');

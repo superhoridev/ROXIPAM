@@ -172,6 +172,7 @@ foreach ($adminNav as $navItem) {
 <script src="/assets/app.js?v=<?= (int) @filemtime(__DIR__ . '/../../../public/assets/app.js') ?>"></script>
 <?php if (($pageScript ?? '') === 'security'): ?><script src="/assets/passkeys.js?v=<?= (int) @filemtime(__DIR__ . '/../../../public/assets/passkeys.js') ?>"></script><?php endif; ?>
 <?php if (in_array($pageScript ?? '', ['proxmox', 'virtualizor'], true)): ?><script src="/assets/hypervisor-guest.js?v=<?= (int) @filemtime(__DIR__ . '/../../../public/assets/hypervisor-guest.js') ?>"></script><?php endif; ?>
+<?php if (in_array($pageScript ?? '', ['system', 'settings'], true)): ?><script src="/assets/mail-relay.js?v=<?= (int) @filemtime(__DIR__ . '/../../../public/assets/mail-relay.js') ?>"></script><?php endif; ?>
 <?php if (!empty($pageScript)): ?><script src="/assets/pages/<?= e($pageScript) ?>.js?v=<?= (int) @filemtime(__DIR__ . '/../../../public/assets/pages/' . basename((string) $pageScript) . '.js') ?>"></script><?php endif; ?>
 </body>
 </html>

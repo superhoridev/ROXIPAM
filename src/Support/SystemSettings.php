@@ -17,7 +17,7 @@ final class SystemSettings
      * `settings` overrides it. max_foreign_running caps how many other tenants' assignments one
      * shared scanner node runs at once; the virtualizor_* keys tune the Virtualizor Admin API
      * client for every tenant's servers; the smtp_* keys are the install-wide mail relay
-     * (App\Mail\SmtpConfig, edited under System settings > Mail, password sealed).
+     * (App\Mail\SmtpConfig, edited under System settings > Main SMTP, password sealed; each tenant may add its own as tenant_smtp_* keys).
      */
     public const UNSEEDED = [
         'max_foreign_running' => '2',
