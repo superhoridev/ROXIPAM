@@ -815,6 +815,12 @@ $cases = [
 
     'GET /logo.png' => [['GET', '/logo.png', null, 'any']],
     'GET /favicon.ico' => [['GET', '/favicon.ico', null, 'any']],
+    'GET /manifest.webmanifest' => [['GET', '/manifest.webmanifest', null, 'any']],
+    'GET /pwa/([a-z0-9-]+)\.png' => [['GET', '/pwa/icon-192.png', null, 'any']],
+    'GET /apple-touch-icon.png' => [['GET', '/apple-touch-icon.png', null, 'any']],
+    'GET /apple-touch-icon-precomposed.png' => [['GET', '/apple-touch-icon-precomposed.png', null, 'any']],
+    'GET /sw.js' => [['GET', '/sw.js', null, 'any']],
+    'GET /offline' => [['GET', '/offline', null, 'any']],
 
     'POST /login' => [['POST', '/login', ['__form' => ['username' => 'no-such-user', 'password' => 'wrong-password']], 'any']],
     'GET /login/2fa' => [['GET', '/login/2fa', null, 'any']],

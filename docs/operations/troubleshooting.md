@@ -103,6 +103,8 @@ The server cannot reach the range (routing, firewall), or the hosts drop everyth
 
 **Logo or favicon does not change.** Your nginx config serves `/logo.png` or `/favicon.ico` as static files. Remove that alias; those paths must go through PHP. Then hard-refresh the browser.
 
+**Phone does not offer to install the app, or the app shows the wrong icon.** Open `/manifest.webmanifest` and `/sw.js` on that domain: the first must answer `application/manifest+json`, the second `application/javascript` with `Cache-Control: no-cache`, and both must come from PHP (an nginx rule that serves `.js` or `.png` files statically breaks them). Installing needs HTTPS. A new icon or name reaches an installed app only when the phone next checks it; reinstall to see it at once. See [Installing it as an app](../guides/branding-and-domains.md#installing-it-as-an-app).
+
 **Wrong branding or tenant on a domain.** The real `Host` header is not reaching PHP. Keep `fastcgi_param HTTP_HOST $host;` (nginx) or `ProxyPreserveHost On` (Apache proxies).
 
 **Provision fails to get a certificate.** DNS must already point at this server and port 80 must be reachable. The domain still works over HTTP; press Provision again once DNS has propagated.

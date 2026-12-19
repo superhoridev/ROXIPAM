@@ -18,7 +18,8 @@ final class Setup
     private const WEB_WAIT = 10;
     private const CLI_WAIT = 300;
 
-    private const ADMIN_GATE_EXEMPT = ['/setup', '/logo.png', '/favicon.ico', '/api/branding'];
+    private const ADMIN_GATE_EXEMPT = ['/setup', '/logo.png', '/favicon.ico', '/api/branding', '/manifest.webmanifest', '/sw.js', '/offline',
+        '/pwa/icon-192.png', '/pwa/icon-512.png', '/pwa/maskable-512.png', '/apple-touch-icon.png', '/apple-touch-icon-precomposed.png'];
 
     /** Front controller hook: returns when the request may be routed, otherwise responds and exits. */
     public static function web(string $path): void
