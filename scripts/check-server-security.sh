@@ -1,6 +1,9 @@
 #!/usr/bin/env bash
 # The ROX-103 server-side findings, attacked the way the audit proved them.
 #
+# The cheap preflight also fails unless bin/provision-domain.sh is tracked 100755 and
+# executable in the working tree: sudo refuses it if a git pull drops the exec bit.
+#
 # 1. tests/provision-helper-check.sh in a throwaway Ubuntu container (real nginx and sudo, stub
 #    certbot): the domain-provisioning helper and its sudoers rule, attacked as www-data.
 # 2. tests/server-security.php against a throwaway MariaDB: SVG uploads, the scanner agent fed by a
@@ -16,6 +19,13 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 only="${SERVER_SECURITY_ONLY:-}"
 status=0
+
+helper=bin/provision-domain.sh
+mode="$(git ls-files -s -- "$helper" | awk 'NR == 1 { print $1 }')"
+if [ "$mode" != "100755" ] || [ ! -x "$helper" ]; then
+    echo "FAIL: $helper must be tracked 100755 and executable in the working tree (git mode ${mode:-missing}); sudo refuses it without +x." >&2
+    exit 1
+fi
 
 if [ "$only" != "app" ]; then
     image_tag="roxipam-provision-test:1"
