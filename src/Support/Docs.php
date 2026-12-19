@@ -39,7 +39,7 @@ final class Docs
             'notifications', 'monitoring-and-tools', 'branding-and-domains', 'tenants', 'users-roles-acl', 'account-security',
         ],
         'operations'      => [
-            'manual-install', 'docker-compose', 'upgrading-with-installer', 'upgrading', 'backups', 'moving-servers',
+            'manual-install', 'docker-compose', 'upgrading-with-installer', 'upgrading', 'backups', 'mail', 'moving-servers',
             'tenant-split-example', 'troubleshooting', 'uninstalling',
         ],
         'reference'       => ['configuration', 'cli', 'api', 'permissions', 'scan-types', 'settings', 'installer'],

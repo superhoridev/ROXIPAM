@@ -34,6 +34,9 @@ $router->get('/api/platform/users', 'PlatformController@users');
 $router->put('/api/platform/users/(\d+)/super-admin', 'PlatformController@setSuperAdmin');
 $router->get('/api/system/settings', 'PlatformController@systemSettings');
 $router->put('/api/system/settings', 'PlatformController@updateSystemSettings');
+$router->get('/api/system/mail', 'MailController@settings');
+$router->put('/api/system/mail', 'MailController@save');
+$router->post('/api/system/mail/test', 'MailController@test');
 
 $router->get('/api/branding', 'BrandingController@publicConfig');
 $router->get('/api/branding/admin', 'BrandingController@apiGet');
@@ -263,6 +266,8 @@ $router->get('/audit', 'FrontendController@audit');
 $router->get('/virtualizor', 'FrontendController@virtualizor');
 $router->get('/proxmox', 'FrontendController@proxmox');
 $router->get('/branding', 'FrontendController@branding');
+$router->get('/mail/preview', 'FrontendController@mailPreview');
+$router->get('/mail/preview/([a-z0-9-]+)', 'MailController@preview');
 $router->get('/scanners', 'FrontendController@scanners');
 $router->get('/exposure', 'FrontendController@exposure');
 $router->get('/ip/detail', 'FrontendController@ipDetail');

@@ -589,6 +589,11 @@ $cases = [
     ],
     'GET /api/system/settings' => [['GET', '/api/system/settings', null, 'deny']],
     'PUT /api/system/settings' => [['PUT', '/api/system/settings', ['max_concurrent_scans' => 1], 'deny']],
+    'GET /api/system/mail' => [['GET', '/api/system/mail', null, 'deny']],
+    'PUT /api/system/mail' => [['PUT', '/api/system/mail', ['host' => 'smtp.example.com', 'from_address' => 'ipam@example.com'], 'deny']],
+    'POST /api/system/mail/test' => [['POST', '/api/system/mail/test', ['to' => 'rcpt@example.com'], 'deny']],
+    'GET /mail/preview' => [['GET', '/mail/preview', null, 'any']],
+    'GET /mail/preview/([a-z0-9-]+)' => [['GET', '/mail/preview/two-factor-code', null, 'any'], ['GET', '/mail/preview/verify-email?domain=' . urlencode($b['domain_name']), null, 'any']],
 
     'GET /api/branding' => [['GET', '/api/branding', null, 'any']],
     'GET /api/branding/admin' => [['GET', '/api/branding/admin', null, 'any']],

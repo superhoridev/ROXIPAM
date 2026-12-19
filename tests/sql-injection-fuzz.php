@@ -468,6 +468,10 @@ $cases = [
     'PUT /api/platform/users/(\d+)/super-admin' => ['PUT', "/api/platform/users/{$a['users']['spare']}/super-admin", ['is_super_admin' => false], 'admin', []],
     'GET /api/system/settings' => ['GET', '/api/system/settings', null, 'admin', []],
     'PUT /api/system/settings' => ['PUT', '/api/system/settings', ['max_concurrent_scans' => 2], 'admin', ['slots' => ['max_concurrent_scans', 'max_foreign_running', 'virtualizor_verify_tls']]],
+    'GET /api/system/mail' => ['GET', '/api/system/mail', null, 'admin', []],
+    'PUT /api/system/mail' => ['PUT', '/api/system/mail', ['host' => 'smtp.example.com', 'port' => 587, 'encryption' => 'starttls', 'from_address' => 'ipam@example.com', 'from_name' => 'ROXIPAM'], 'admin', ['slots' => ['host', 'port', 'encryption', 'verify_tls', 'username', 'password', 'clear_password', 'from_address', 'from_name']]],
+    'POST /api/system/mail/test' => ['POST', '/api/system/mail/test', ['to' => 'rcpt@example.com'], 'admin', ['slots' => ['to'], 'expect' => [409], 'before' => static fn () => $q("DELETE FROM settings WHERE `key` = 'smtp_host'")]],
+    'GET /mail/preview/([a-z0-9-]+)' => ['GET', '/mail/preview/two-factor-code', null, 'admin', ['slots' => ['domain', 'format']]],
 
     'GET /api/branding' => ['GET', '/api/branding', null, 'anon', []],
     'GET /api/branding/admin' => ['GET', '/api/branding/admin', null, 'admin', []],
@@ -681,7 +685,7 @@ $cases = [
     'GET /help/search-index.json' => ['GET', '/help/search-index.json', null, 'admin', []],
     'GET /help/assets/(.+)' => ['GET', '/help/assets/account-security/admin-reset-2fa.png', null, 'admin', []],
 ];
-foreach (['/login', '/', '/subnets', '/scan', '/groups', '/history', '/alerts', '/settings', '/users', '/permissions', '/tags', '/audit', '/virtualizor', '/proxmox', '/branding', '/scanners', '/exposure', '/tenants', '/domains', '/super-admins', '/system', '/security', '/help'] as $page) {
+foreach (['/login', '/', '/subnets', '/scan', '/groups', '/history', '/alerts', '/settings', '/users', '/permissions', '/tags', '/audit', '/virtualizor', '/proxmox', '/branding', '/mail/preview', '/scanners', '/exposure', '/tenants', '/domains', '/super-admins', '/system', '/security', '/help'] as $page) {
     $cases["GET {$page}"] ??= ['GET', $page, null, $page === '/login' ? 'anon' : 'admin', []];
 }
 

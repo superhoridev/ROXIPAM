@@ -16,7 +16,8 @@ final class SystemSettings
      * System keys that are not seeded: the code falls back to the value here, and a row in
      * `settings` overrides it. max_foreign_running caps how many other tenants' assignments one
      * shared scanner node runs at once; the virtualizor_* keys tune the Virtualizor Admin API
-     * client for every tenant's servers.
+     * client for every tenant's servers; the smtp_* keys are the install-wide mail relay
+     * (App\Mail\SmtpConfig, edited under System settings > Mail, password sealed).
      */
     public const UNSEEDED = [
         'max_foreign_running' => '2',
@@ -24,6 +25,7 @@ final class SystemSettings
         'virtualizor_vps_act' => 'managevps',
         'virtualizor_page_size' => '50',
         'virtualizor_max_pages' => '100',
+        ...\App\Mail\SmtpConfig::KEYS,
     ];
 
     /**
