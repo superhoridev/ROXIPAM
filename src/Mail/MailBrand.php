@@ -11,9 +11,10 @@ use App\Support\Tenant;
 /**
  * A tenant's branding as an email needs it: the site name, the palette (each colour checked to be a
  * plain #rrggbb, else the panel default) and absolute URLs on the tenant's own host for the logo and
- * links. The domain is the host the request came in on when it serves that tenant (so a per-domain
- * branding override applies, and a super-admin switched to another tenant gets that tenant's host,
- * also from an unmapped host, which serves the default tenant), else the tenant's primary domain, else APP_URL's host.
+ * links. The domain is the host the request came in on when that host is one of the tenant's mapped
+ * domains (so a per-domain branding override applies), or APP_URL's host for the tenant it serves;
+ * else the tenant's primary domain, else APP_URL's host. Any other Host header is only what the
+ * client sent, so it never becomes a link (ZOR-1094).
  */
 final class MailBrand
 {
@@ -25,19 +26,20 @@ final class MailBrand
     public static function forTenant(int $tenantId, ?string $domain = null): self
     {
         $requestDomain = Branding::currentDomain();
-        $primary = (string) Tenant::system(static fn () => Database::scalar(
-            'SELECT domain FROM domains WHERE tenant_id = ? ORDER BY is_primary DESC, id LIMIT 1',
-            [$tenantId]
-        ));
         if ($domain !== null && $domain !== '') {
             $domain = Branding::normalizeDomain($domain);
         } else {
-            $owner = $requestDomain === '' ? null : Tenant::system(static fn () => Database::scalar('SELECT tenant_id FROM domains WHERE domain = ?', [$requestDomain]));
-            $domain = $requestDomain !== '' && (int) ($owner ?? Tenant::hostId()) === $tenantId ? $requestDomain : $primary;
+            $domain = self::trustedRequestDomain($tenantId) ?? self::primaryDomain($tenantId);
         }
         $app = (string) env('APP_URL', '');
+        $appDomain = self::appDomain();
         if ($domain === '') {
-            $domain = Branding::normalizeDomain((string) parse_url($app, PHP_URL_HOST));
+            $domain = $appDomain;
+        }
+        if ($domain !== '' && $domain === $appDomain && preg_match('#^https?://#i', $app) && ($domain !== $requestDomain || !self::mapped($domain))) {
+            $port = parse_url($app, PHP_URL_PORT);
+            $base = strtolower((string) parse_url($app, PHP_URL_SCHEME)) . '://' . $domain . ($port ? ':' . $port : '');
+            return new self(Branding::all($tenantId, $domain), $domain, $base);
         }
         $https = $domain === $requestDomain && $requestDomain !== ''
             ? self::requestIsHttps()
@@ -50,24 +52,50 @@ final class MailBrand
     }
 
     /**
-     * The branding for mail to a user of $tenantId: the request host when it belongs to that tenant
-     * (so links open where the user is signed in), else the tenant's primary domain.
+     * The branding for mail to a user of $tenantId: the request host when it is one of that
+     * tenant's domains or APP_URL's host serving it (so links open where the user is signed in),
+     * else the tenant's primary domain, else APP_URL's host.
      */
     public static function forUserOf(int $tenantId): self
     {
+        return self::forTenant($tenantId);
+    }
+
+    /**
+     * The request's domain when mail for $tenantId may link to it: a domain mapped to that tenant,
+     * or APP_URL's host when it is unmapped and serves that tenant (the default tenant). Null for
+     * any other Host header.
+     */
+    private static function trustedRequestDomain(int $tenantId): ?string
+    {
         $here = Branding::currentDomain();
-        if ($here !== '') {
-            $mapped = Tenant::system(static fn () => Database::scalar('SELECT tenant_id FROM domains WHERE domain = ?', [$here]));
-            $default = Tenant::defaultIdOrNull();
-            if (($mapped !== null && (int) $mapped === $tenantId) || ($mapped === null && $default === $tenantId)) {
-                return self::forTenant($tenantId, $here);
-            }
+        if ($here === '') {
+            return null;
         }
-        $primary = (string) Tenant::system(static fn () => Database::scalar('SELECT domain FROM domains WHERE tenant_id = ? ORDER BY is_primary DESC, id LIMIT 1', [$tenantId]));
-        if ($primary === '') {
-            $primary = Branding::normalizeDomain((string) parse_url((string) env('APP_URL', ''), PHP_URL_HOST));
+        $owner = Tenant::system(static fn () => Database::scalar('SELECT tenant_id FROM domains WHERE domain = ?', [$here]));
+        if ($owner !== null) {
+            return (int) $owner === $tenantId ? $here : null;
         }
-        return self::forTenant($tenantId, $primary !== '' ? $primary : null);
+        return $here === self::appDomain() && Tenant::defaultIdOrNull() === $tenantId ? $here : null;
+    }
+
+    /** Whether $domain is mapped to a tenant: a request on it then keeps its own scheme and port, as on any mapped domain. */
+    private static function mapped(string $domain): bool
+    {
+        return Tenant::system(static fn () => Database::scalar('SELECT 1 FROM domains WHERE domain = ?', [$domain])) !== null;
+    }
+
+    private static function primaryDomain(int $tenantId): string
+    {
+        return (string) Tenant::system(static fn () => Database::scalar(
+            'SELECT domain FROM domains WHERE tenant_id = ? ORDER BY is_primary DESC, id LIMIT 1',
+            [$tenantId]
+        ));
+    }
+
+    private static function appDomain(): string
+    {
+        return Branding::normalizeDomain((string) parse_url((string) env('APP_URL', ''), PHP_URL_HOST));
     }
 
     private static function requestIsHttps(): bool

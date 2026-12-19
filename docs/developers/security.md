@@ -42,7 +42,7 @@ This is a record of a review, not a guarantee. The checks show that the attacks 
 
 **Service worker.** It never touches `/api/`, the console relay, other origins or anything but GET. It never stores a page, and caches only the offline page and versioned shell assets fetched without cookies. See [Testing](testing.md) for `scripts/check-pwa.sh`.
 
-**Email.** Header values such as the subject and the From name pass through PHPMailer, which strips line breaks. Every value in the HTML goes through `Layout::e()`, and the only links are `http(s)` URLs that the app builds.
+**Email.** Links take their host from the request only when it is a domain mapped to the recipient's organisation, or `APP_URL`'s host for the default organisation; otherwise from the organisation's primary domain, else `APP_URL` (`MailBrand::forTenant`). Header values such as the subject and the From name pass through PHPMailer, which strips line breaks. Every value in the HTML goes through `Layout::e()`, and the only links are `http(s)` URLs that the app builds.
 
 **Rate limits.** Password, second-step code, passkey, emailed-code, verification-link and mail-test attempts are throttled and locked per account and address (`Throttle::LIMITS`; see [Account security](../guides/account-security.md#failed-sign-ins)). API keys are 192 random bits, so they are not rate-limited.
 
@@ -61,7 +61,7 @@ This is a record of a review, not a guarantee. The checks show that the attacks 
 - **Privileges**: an operator granted Users write cannot make or touch an admin or change their own role, and nothing changes when they try. Viewer and client sessions get no 2xx from any route outside their own account and notifications, and no shared table or other account changes. API keys follow revocation, demotion and deletion.
 - **Redirects**: 13 hostile `next=` values (`//host`, `/\host`, `https:`, `javascript:`, tab, CR/LF and encoded variants) never leave the site, and neither do a hostile verification token or a Help path.
 - **Rate limit**: the sixth wrong password is locked out, even when it is the right one.
-- **Email**: each template is sent to the fake SMTP server with a CR/LF `Bcc:` and markup in the site name, tagline, user name and other values. There is one recipient and no injected header, and a `javascript:` link is refused.
+- **Email**: links in mail sent from a request with a foreign `Host` use `APP_URL` (`tests/email-auth.php`). Each template is sent to the fake SMTP server with a CR/LF `Bcc:` and markup in the site name, tagline, user name and other values. There is one recipient and no injected header, and a `javascript:` link is refused.
 - **Render check (Chromium)**: every free-text column in the database (about 140, over 1,000 values) gets a payload built for HTML, attribute, JavaScript-string and JSON-in-attribute contexts. Each calls `_x(<column number>)`. Then about 70 pages are opened, with their Edit buttons, detail rows and tabs, in both tenants. So are the global search and about 16 pages with reflected payloads. The test fails if a payload runs, becomes an element, or would run from an inline handler when clicked (each handler runs in a sandbox where every other name is inert, so nothing needs clicking), or if a `javascript:` URL appears. Every page must also load with no CSP violation and no script error. Forged form posts and fetches from the attacker's pages, same-site and cross-site, change nothing and sign nobody out. The app does not render inside another site's frame. The service worker caches nothing signed-in before or after logout, and serves the offline page, not a stored copy, when offline. The emails' HTML runs nothing.
 
 To run it: `composer install`, `cd scripts/docs && npm ci && npx playwright install chromium`, then `scripts/check-browser-security.sh` (or with `MARIADB_IMAGE=mariadb:11`). `RENDER_SHOTS=<dir>` keeps screenshots. `BROWSER_SECURITY_NO_BROWSER=1` skips the Chromium half, and says so.
@@ -82,4 +82,3 @@ The render check runs headless desktop Chromium. It does not show how Safari/Web
 
 - The CSP allows inline scripts (see above).
 - The Google Fonts stylesheet has no integrity hash.
-- Email links take their host from the request when the request's domain belongs to the user's tenant (or is unmapped and the user is in the default tenant). Only a signed-in user or an admin can make the app send such a mail, so a forged `Host` header only affects mail they trigger themselves. Mapping every domain you use, and setting `APP_URL`, avoids relying on the request host (ZOR-1094).
