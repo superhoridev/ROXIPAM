@@ -11,8 +11,9 @@ use App\Support\Tenant;
 /**
  * A tenant's branding as an email needs it: the site name, the palette (each colour checked to be a
  * plain #rrggbb, else the panel default) and absolute URLs on the tenant's own host for the logo and
- * links. The domain is the host the request came in on (so a per-domain branding override applies),
- * else the tenant's primary domain, else APP_URL's host.
+ * links. The domain is the host the request came in on unless another tenant owns it (so a
+ * per-domain branding override applies, and a super-admin switched to another tenant gets that
+ * tenant's host), else the tenant's primary domain, else APP_URL's host.
  */
 final class MailBrand
 {
@@ -24,12 +25,15 @@ final class MailBrand
     public static function forTenant(int $tenantId, ?string $domain = null): self
     {
         $requestDomain = Branding::currentDomain();
-        $domain = $domain !== null && $domain !== '' ? Branding::normalizeDomain($domain) : $requestDomain;
-        if ($domain === '') {
-            $domain = (string) Tenant::system(static fn () => Database::scalar(
-                'SELECT domain FROM domains WHERE tenant_id = ? ORDER BY is_primary DESC, id LIMIT 1',
-                [$tenantId]
-            ));
+        $primary = (string) Tenant::system(static fn () => Database::scalar(
+            'SELECT domain FROM domains WHERE tenant_id = ? ORDER BY is_primary DESC, id LIMIT 1',
+            [$tenantId]
+        ));
+        if ($domain !== null && $domain !== '') {
+            $domain = Branding::normalizeDomain($domain);
+        } else {
+            $owner = $requestDomain === '' ? null : Tenant::system(static fn () => Database::scalar('SELECT tenant_id FROM domains WHERE domain = ?', [$requestDomain]));
+            $domain = $requestDomain !== '' && ($owner === null || (int) $owner === $tenantId) ? $requestDomain : $primary;
         }
         $app = (string) env('APP_URL', '');
         if ($domain === '') {

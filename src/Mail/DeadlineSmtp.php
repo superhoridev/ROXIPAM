@@ -40,13 +40,61 @@ final class DeadlineSmtp extends SMTP
         return parent::connect($host, $port, min((int) $timeout, $this->remaining()), $options);
     }
 
+    /**
+     * PHPMailer's startTLS() with the handshake held to the deadline: the time left is measured
+     * after the server's reply to STARTTLS (which may itself come late), and the negotiation runs
+     * non-blocking, since a blocking one waits for the connect timeout whatever the stream's is.
+     */
     public function startTLS()
     {
         $this->stage = 'tls';
-        if (is_resource($this->smtp_conn)) {
-            stream_set_timeout($this->smtp_conn, $this->remaining());
+        if (!$this->sendCommand('STARTTLS', 'STARTTLS', 220)) {
+            return false;
         }
-        return parent::startTLS();
+        if (!is_resource($this->smtp_conn)) {
+            return false;
+        }
+        if ((int) (stream_get_meta_data($this->smtp_conn)['unread_bytes'] ?? 0) > 0) {
+            $this->setError('STARTTLS command failed', 'Unexpected data received before TLS negotiation');
+            $this->close();
+            return false;
+        }
+        if ($this->expired()) {
+            $this->setError('timed out', 'the time limit for the whole conversation was reached before TLS negotiation');
+            return false;
+        }
+        $conn = $this->smtp_conn;
+        $method = STREAM_CRYPTO_METHOD_TLS_CLIENT | STREAM_CRYPTO_METHOD_TLSv1_2_CLIENT | STREAM_CRYPTO_METHOD_TLSv1_3_CLIENT;
+        set_error_handler(function (...$args) {
+            return $this->errorHandler(...$args);
+        });
+        stream_set_blocking($conn, false);
+        try {
+            do {
+                $ok = stream_socket_enable_crypto($conn, true, $method);
+                if ($ok !== 0) {
+                    break;
+                }
+                $left = $this->deadline - microtime(true);
+                if ($left <= 0) {
+                    break;
+                }
+                $r = [$conn];
+                $w = $e = null;
+                if (@stream_select($r, $w, $e, (int) $left, (int) (($left - (int) $left) * 1_000_000)) === false) {
+                    break;
+                }
+            } while (true);
+        } finally {
+            if (is_resource($conn)) {
+                stream_set_blocking($conn, true);
+            }
+            restore_error_handler();
+        }
+        if ($ok !== true && $this->expired()) {
+            $this->setError('timed out', 'the time limit for the whole conversation was reached during TLS negotiation');
+        }
+        return $ok === true;
     }
 
     public function authenticate($username, $password, $authtype = null, $OAuth = null)

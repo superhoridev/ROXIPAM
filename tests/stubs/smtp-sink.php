@@ -22,6 +22,7 @@ declare(strict_types=1);
  *   hang          accepts the connection and never says anything
  *   close         closes the connection right after accepting it
  *   no-starttls   does not offer STARTTLS (starttls mode)
+ *   tls-stall     answers STARTTLS after 3.5 seconds, then never negotiates TLS (starttls mode)
  *
  * One process per connection (pcntl_fork), so a hanging client never blocks the next one.
  */
@@ -141,6 +142,12 @@ while (true) {
             if ($mode !== 'starttls' || $tls || $behaviour === 'no-starttls') {
                 $say('502 5.5.1 STARTTLS not offered');
                 continue;
+            }
+            if ($behaviour === 'tls-stall') {
+                usleep(3_500_000);
+                $say('220 2.0.0 Ready to start TLS');
+                sleep(120);
+                exit(0);
             }
             $say('220 2.0.0 Ready to start TLS');
             if (!@stream_socket_enable_crypto($c, true, STREAM_CRYPTO_METHOD_TLS_SERVER)) {

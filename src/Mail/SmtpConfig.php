@@ -198,7 +198,7 @@ final class SmtpConfig
         } elseif ($sealed !== '' && ($host !== $cur['host'] || $username !== $cur['username'])) {
             throw new \InvalidArgumentException('Changing the host or the username needs the password again');
         }
-        if ($sealed !== '' && $encryption === 'none') {
+        if (($sealed !== '' || $username !== '') && $encryption === 'none') {
             throw new \InvalidArgumentException('A username and password are only sent over STARTTLS or TLS; choose one, or clear them for a relay that needs no sign-in');
         }
 
