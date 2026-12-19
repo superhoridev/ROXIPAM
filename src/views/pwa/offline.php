@@ -37,14 +37,22 @@ $accent = \App\Support\Pwa::color($b, 'accent_color');
     <p class="site"><?= e($name) ?></p>
     <h1 class="state"><span class="dot" aria-hidden="true"></span>You are offline</h1>
     <p>This page needs a connection to <?= e($name) ?>. Nothing here is stored on this device, so there is no saved copy to show.</p>
-    <p>It loads again as soon as the connection is back.</p>
+    <p>It loads again by itself once the server can be reached.</p>
     <button type="button" id="retry">Try again</button>
 </main>
 <script>
 (function () {
     var again = function () { location.pathname === '/offline' ? location.assign('/') : location.reload(); };
     document.getElementById('retry').addEventListener('click', again);
-    window.addEventListener('online', again);
+    var timer = null;
+    var probe = function () {
+        clearTimeout(timer);
+        fetch('/offline', { cache: 'no-store', credentials: 'omit' })
+            .then(function (r) { if (!r.ok) throw new Error(String(r.status)); again(); })
+            .catch(function () { timer = setTimeout(probe, 5000); });
+    };
+    window.addEventListener('online', probe);
+    timer = setTimeout(probe, 5000);
 })();
 </script>
 </body>

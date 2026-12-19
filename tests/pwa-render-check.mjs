@@ -57,9 +57,18 @@ const login = async (page, key) => {
   await page.fill('#password', state.password);
   await Promise.all([page.waitForURL(`${origin(key)}/`), page.click('#login-form button[type="submit"]')]);
 };
+const showsOfflinePage = (page) => page.evaluate(() => !!document.body && /You are offline/.test(document.body.textContent) && !document.querySelector('.sidebar')).catch(() => false);
+// Going back online, a page showing the offline page reloads itself; wait for that so the next
+// navigation is not aborted by it, and check it happened.
 const offline = async (context, pages, on) => {
-  for (const p of pages) p.__quiet = on;
+  const waiting = on ? [] : (await Promise.all(pages.map(async (p) => ((await showsOfflinePage(p)) ? p : null)))).filter(Boolean);
   await context.setOffline(on);
+  for (const p of waiting) {
+    const back = await p.waitForFunction(() => !!document.body && !/You are offline/.test(document.body.textContent), null, { timeout: 15000 }).then(() => true, () => false);
+    await p.waitForLoadState('load').catch(() => null);
+    ok(back, `back online, the offline page reloads itself (${p.url()})`);
+  }
+  for (const p of pages) p.__quiet = on;
 };
 
 const browser = await chromium.launch({ args: ['--host-resolver-rules=MAP *.localhost 127.0.0.1'] });
