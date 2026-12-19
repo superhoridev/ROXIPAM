@@ -24,7 +24,7 @@
           <td style="text-align:right"><div class="cell-actions">
             <button class="btn btn-sm btn-ghost btn-icon" title="Edit" data-edit="${u.id}"><i class="fa-solid fa-pen"></i></button>
             ${window.APP.isAdmin && (u.totp || u.passkeys || u.email_2fa) ? `<button class="btn btn-sm btn-ghost btn-icon" title="Reset 2FA" aria-label="Reset 2FA for ${esc(u.username)}" data-reset2fa="${u.id}" data-name="${esc(u.username)}"><i class="fa-solid fa-user-lock"></i></button>` : ''}
-            <button class="btn btn-sm btn-danger btn-icon" title="Delete" onclick="delUser(${u.id},${jsArg(u.username)})"><i class="fa-solid fa-trash"></i></button>
+            <button class="btn btn-sm btn-danger btn-icon" title="Delete" ${act('delUser', u.id, u.username)}><i class="fa-solid fa-trash"></i></button>
           </div></td>
         </tr>`;
       });
@@ -75,7 +75,7 @@
       <div class="field"><label>Email</label><input class="input mono" type="email" id="u-email" autocomplete="off" spellcheck="false" autocapitalize="none" maxlength="191"><small>Optional. It starts unverified: we email a link the user opens while signed in.</small></div>
       <div class="field"><label>Role</label><select class="select" id="u-role">${roleOpts('viewer')}</select></div>
       <div class="field"><label>Group</label><select class="select" id="u-group">${groupOpts('')}</select><small>Assigns which IP group this user can see (used for client accounts).</small></div>`,
-      '<button class="btn btn-ghost" onclick="Modal.close()">Cancel</button><button class="btn btn-primary" id="u-save">Create</button>');
+      '<button class="btn btn-ghost" data-action="closeModal">Cancel</button><button class="btn btn-primary" id="u-save">Create</button>');
     document.getElementById('u-save').onclick = async () => {
       const body = { username: document.getElementById('u-name').value.trim(), password: document.getElementById('u-pass').value, email: document.getElementById('u-email').value.trim(), role: document.getElementById('u-role').value, group_id: document.getElementById('u-group').value || null };
       if (!body.username || !body.password) { toast('Username and password required', 'warn'); return; }
@@ -88,7 +88,7 @@
       <div class="field"><label>Role</label><select class="select" id="u-role">${roleOpts(u.role)}</select></div>
       <div class="field"><label>Group</label><select class="select" id="u-group">${groupOpts(u.group_id)}</select><small>Assigns which IP group this user can see (used for client accounts).</small></div>
       <div class="field"><label>New Password</label><input class="input" type="password" id="u-pass" name="new-user-password" autocomplete="new-password" placeholder="Leave blank to keep current"></div>`,
-      '<button class="btn btn-ghost" onclick="Modal.close()">Cancel</button><button class="btn btn-primary" id="u-save">Save</button>');
+      '<button class="btn btn-ghost" data-action="closeModal">Cancel</button><button class="btn btn-primary" id="u-save">Save</button>');
     document.getElementById('u-save').onclick = async () => {
       const body = { role: document.getElementById('u-role').value, group_id: document.getElementById('u-group').value || null };
       const pw = document.getElementById('u-pass').value; if (pw) body.password = pw;
@@ -101,4 +101,6 @@
     try { await API.del('/api/users/' + uid); toast('Deleted', 'ok'); load(); } catch (e) { toast(e.message, 'err'); }
   };
   load();
+  onAction('delUser', (...a) => window.delUser(...a));
+  onAction('newUser', () => window.newUser());
 })();

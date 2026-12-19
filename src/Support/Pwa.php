@@ -142,6 +142,22 @@ final class Pwa
         return substr(sha1(json_encode([self::GENERATOR, $source, @filemtime($source), @filesize($source), self::color($b, 'color_bg')])), 0, 12);
     }
 
+    /**
+     * The offline page's policy: the site's, with its one inline script allowed by hash. The page is
+     * precached and must work with no network, so the script stays inline; a hash (unlike a nonce)
+     * stays valid in the cached copy and allows that exact script only.
+     */
+    public static function offlinePolicy(string $html): string
+    {
+        $hashes = '';
+        if (preg_match_all('#<script>(.*?)</script>#s', $html, $m)) {
+            foreach ($m[1] as $script) {
+                $hashes .= " 'sha256-" . base64_encode(hash('sha256', $script, true)) . "'";
+            }
+        }
+        return str_replace("script-src 'self'", "script-src 'self'" . $hashes, Http::CSP);
+    }
+
     /** The service worker script for this host, with its cache name and precache list filled in. */
     public static function serviceWorker(): string
     {

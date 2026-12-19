@@ -6,7 +6,7 @@ $consensus = \App\Scanner\Consensus::normalizeMode(\App\Support\Settings::get('s
 <div class="page-head">
     <div><h1 class="page-title">Scanners</h1><div class="page-sub">Distributed Scanner Nodes</div></div>
     <?php if ($canWrite): ?>
-    <div class="page-head-actions"><button class="btn btn-primary" onclick="newScanner()"><i class="fa-solid fa-plus"></i> Add Node</button></div>
+    <div class="page-head-actions"><button class="btn btn-primary" data-action="newScanner"><i class="fa-solid fa-plus"></i> Add Node</button></div>
     <?php endif; ?>
 </div>
 

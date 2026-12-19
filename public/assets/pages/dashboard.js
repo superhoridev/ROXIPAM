@@ -147,7 +147,7 @@
       ips.forEach(ip => {
         const statusColor = ip.status === 'in_use' ? 'var(--green)' : (ip.status === 'reserved' ? 'var(--amber)' : 'var(--paper-dim)');
         const statusLabel = ip.status === 'in_use' ? 'In Use' : (ip.status === 'reserved' ? 'Reserved' : (guestHeld(ip) ? 'Offline' : 'Free'));
-        html += `<tr style="cursor:pointer" onclick="window.location='/ip/detail?id=${ip.id}'">
+        html += `<tr style="cursor:pointer" data-href="/ip/detail?id=${Number(ip.id)}">
           <td class="mono" style="font-weight:600;color:var(--cyan)">${esc(ip.ip)}</td>
           <td>${ip.hostname ? esc(ip.hostname) : '<span class="muted">-</span>'}</td>
           <td><span style="color:${statusColor}">${statusLabel}</span></td>

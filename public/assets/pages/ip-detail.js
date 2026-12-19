@@ -17,7 +17,7 @@
           ${ip.power ? `<dt>Guest Power</dt><dd>${powerBadge(ip.power, ip.guest)} ${guestCondition(ip)}${ip.guest && ip.guest.synced_at ? `<div class="cell-meta">synced ${fmtRel(ip.guest.synced_at)}</div>` : ''}</dd>` : ''}
           <dt>Exposure</dt><dd id="ipd-exposure"><span class="muted">-</span></dd>
           <dt>Server</dt><dd>${ip.vserver ? `<span class="badge badge-blue"><i class="fa-solid fa-server" style="margin-right:5px"></i>${esc(ip.vserver)}</span>` : '<span class="muted">-</span>'}</dd>
-          <dt>VM ID</dt><dd id="ipd-vmid">${ip.vmid ? ((window.APP && window.APP.isAdmin) ? `<a href="#" onclick="vpsSSO(${ip.id}, event)" class="mono" title="Open in Virtualizor (managevps)">${esc(ip.vmid)} <i class="fa-solid fa-up-right-from-square" style="font-size:10px"></i></a>` : `<span class="mono">${esc(ip.vmid)}</span>`) : '<span class="muted">-</span>'}</dd>
+          <dt>VM ID</dt><dd id="ipd-vmid">${ip.vmid ? ((window.APP && window.APP.isAdmin) ? `<a href="#" ${act('vpsSSO', ip.id)} class="mono" title="Open in Virtualizor (managevps)">${esc(ip.vmid)} <i class="fa-solid fa-up-right-from-square" style="font-size:10px"></i></a>` : `<span class="mono">${esc(ip.vmid)}</span>`) : '<span class="muted">-</span>'}</dd>
           <dt>vName</dt><dd>${ip.vname ? `<span style="color:var(--magenta)">${esc(ip.vname)}</span>` : '<span class="muted">-</span>'}</dd>
           <dt>Hostname</dt><dd>${esc(ip.hostname || '-')}</dd>
           <dt>OS</dt><dd>${osBadge(ip.os)}</dd>

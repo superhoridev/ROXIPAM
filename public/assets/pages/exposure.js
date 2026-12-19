@@ -324,7 +324,7 @@
       const d = await API.get('/api/exposure/coverage');
       const sched = d.auto_scan.enabled && d.auto_scan.interval !== 'disabled' ? `every ${esc(d.auto_scan.interval)}` : 'auto-scan off';
       box.innerHTML = '<div class="table-wrap"><table class="grid"><thead><tr><th>Subnet</th><th>Scheduled scan runs on</th><th>Last scan</th><th>Last external check</th><th>Open findings</th></tr></thead><tbody>'
-        + d.subnets.map(s => `<tr class="clickable" onclick="window.location='/subnets/detail?id=${s.id}#scanning'">
+        + d.subnets.map(s => `<tr class="clickable" data-href="/subnets/detail?id=${Number(s.id)}#scanning">
           <td><div style="font-weight:600">${esc(s.name)}</div><div class="cell-meta mono">${esc(s.cidr)}</div></td>
           <td>${s.auto_scan_nodes.map(n => `<span class="pill-tag">${esc(n)}</span>`).join('')}${s.auto_scan_external ? '<span class="badge badge-amber">+ external nodes</span>' : ''}<div class="cell-meta">${sched}</div></td>
           <td class="nowrap">${when(s.last_scan_at)}</td>

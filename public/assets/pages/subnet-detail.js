@@ -42,9 +42,9 @@
     rows.forEach(ip => {
       html += `<tr>
         <td class="sel-col"><label class="sel-hit"><input type="checkbox" class="sd-sel" data-sel="${ip.id}" aria-label="Select ${esc(ip.ip)}"></label></td>
-        <td class="ip-cell clickable" onclick="window.location='/ip/detail?id=${ip.id}'">${esc(ip.ip)}${ip.ping_monitored ? ' <i class="fa-solid fa-heart-pulse" style="color:var(--magenta);font-size:11px" title="Ping monitored"></i>' : ''}</td>
+        <td class="ip-cell clickable" data-href="/ip/detail?id=${Number(ip.id)}">${esc(ip.ip)}${ip.ping_monitored ? ' <i class="fa-solid fa-heart-pulse" style="color:var(--magenta);font-size:11px" title="Ping monitored"></i>' : ''}</td>
         <td>${ip.vserver ? `<span class="badge badge-blue" style="font-size:11px">${esc(ip.vserver)}</span>` : '<span class="muted">-</span>'}</td>
-        <td>${ip.vmid ? ((window.APP && window.APP.isAdmin) ? `<a href="#" onclick="vpsSSO(${ip.id}, event)" class="mono" style="font-size:12px;color:var(--cyan)" title="Open in Virtualizor">${esc(ip.vmid)}</a>` : `<span class="mono" style="font-size:12px;color:var(--cyan)">${esc(ip.vmid)}</span>`) : '<span class="muted">-</span>'}</td>
+        <td>${ip.vmid ? ((window.APP && window.APP.isAdmin) ? `<a href="#" ${act('vpsSSO', ip.id)} class="mono" style="font-size:12px;color:var(--cyan)" title="Open in Virtualizor">${esc(ip.vmid)}</a>` : `<span class="mono" style="font-size:12px;color:var(--cyan)">${esc(ip.vmid)}</span>`) : '<span class="muted">-</span>'}</td>
         <td>${ip.vname ? `<span style="color:var(--magenta)">${esc(ip.vname)}</span>` : '<span class="muted">-</span>'}</td>
         <td>${esc(ip.hostname || '') || '<span class="muted">-</span>'}</td>
         <td>${statusBadge(ip.status, ip)}</td>
@@ -54,8 +54,8 @@
         <td>${tags(ip.tags)}</td>
         <td class="muted mono nowrap" style="font-size:12px">${ip.last_seen ? fmtRel(ip.last_seen) : '-'}</td>
         <td style="text-align:right"><div class="cell-actions">
-          <button class="btn btn-sm btn-ghost btn-icon" title="Edit" onclick="editIp(${jsArg(ip)})"><i class="fa-solid fa-pen"></i></button>
-          <button class="btn btn-sm btn-danger btn-icon" title="Delete" onclick="delIp(${ip.id},${jsArg(ip.ip)})"><i class="fa-solid fa-trash"></i></button>
+          <button class="btn btn-sm btn-ghost btn-icon" title="Edit" ${act('editIp', ip)}><i class="fa-solid fa-pen"></i></button>
+          <button class="btn btn-sm btn-danger btn-icon" title="Delete" ${act('delIp', ip.id, ip.ip)}><i class="fa-solid fa-trash"></i></button>
         </div></td>
       </tr>`;
     });
@@ -173,11 +173,11 @@
       <div class="field"><label>Notes</label><textarea class="input" id="ip-notes">${esc(ip?.notes || '')}</textarea></div>`;
   }
   window.newIp = function () {
-    Modal.open('Add IP', ipForm(null), `<button class="btn btn-ghost" onclick="Modal.close()">Cancel</button><button class="btn btn-primary" id="ip-save">Create</button>`);
+    Modal.open('Add IP', ipForm(null), `<button class="btn btn-ghost" data-action="closeModal">Cancel</button><button class="btn btn-primary" id="ip-save">Create</button>`);
     document.getElementById('ip-save').onclick = () => saveIp(null);
   };
   window.editIp = function (ip) {
-    Modal.open('Edit ' + ip.ip, ipForm(ip), `<button class="btn btn-ghost" onclick="Modal.close()">Cancel</button><button class="btn btn-primary" id="ip-save">Save</button>`);
+    Modal.open('Edit ' + ip.ip, ipForm(ip), `<button class="btn btn-ghost" data-action="closeModal">Cancel</button><button class="btn btn-primary" id="ip-save">Save</button>`);
     document.getElementById('ip-save').onclick = () => saveIp(ip.id, ip);
   };
   async function saveIp(ipId, ip) {
@@ -247,4 +247,7 @@
 
   load();
   loadScanning();
+  onAction('delIp', (...a) => window.delIp(...a));
+  onAction('editIp', (...a) => window.editIp(...a));
+  onAction('newIp', () => window.newIp());
 })();

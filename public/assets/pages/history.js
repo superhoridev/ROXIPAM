@@ -26,7 +26,7 @@
         if (!change) change = '<span class="muted">' + esc(h.details || 'updated') + '</span>';
         html += `<tr>
           <td class="muted mono nowrap" style="font-size:12px">${fmtDate(h.created_at)}</td>
-          <td class="ip-cell clickable" onclick="window.location='/ip/detail?id=${h.ip_id}'">${esc(h.ip)}</td>
+          <td class="ip-cell clickable" data-href="/ip/detail?id=${Number(h.ip_id)}">${esc(h.ip)}</td>
           <td class="muted">${esc(h.subnet_name || '')}</td>
           <td>${change}</td>
           <td>${h.changed_by === 'scanner' ? '<span class="badge badge-magenta"><i class="fa-solid fa-terminal"></i>scanner</span>' : '<span class="badge badge-gray">' + esc(h.changed_by) + '</span>'}</td>

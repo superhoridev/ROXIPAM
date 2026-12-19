@@ -4,8 +4,8 @@
         <div class="page-sub">Network Overview</div>
     </div>
     <div class="page-head-actions">
-        <button class="btn btn-ghost" onclick="window.location='/subnets'"><i class="fa-solid fa-sitemap"></i> Subnets</button>
-        <button class="btn btn-primary" onclick="window.location='/scan'"><i class="fa-solid fa-terminal"></i> New Scan</button>
+        <button class="btn btn-ghost" data-href="/subnets"><i class="fa-solid fa-sitemap"></i> Subnets</button>
+        <button class="btn btn-primary" data-href="/scan"><i class="fa-solid fa-terminal"></i> New Scan</button>
     </div>
 </div>
 

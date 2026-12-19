@@ -10,11 +10,11 @@
         const card = el('div', 'stat');
         card.style.cursor = 'pointer';
         card.style.borderColor = (g.color || '#ff2bd6') + '55';
-        card.onclick = () => window.location = '/groups/detail?id=' + g.id;
+        card.dataset.href = '/groups/detail?id=' + Number(g.id);
         card.innerHTML = `
           <div class="flex-between">
             <div class="stat-label"><i class="fa-solid fa-layer-group" style="color:${esc(g.color)}"></i> ${esc(g.name)}</div>
-            <span onclick="event.stopPropagation()"><button class="btn btn-sm btn-danger btn-icon" onclick="delGroup(${g.id},${jsArg(g.name)})"><i class="fa-solid fa-trash"></i></button></span>
+            <span data-stop><button class="btn btn-sm btn-danger btn-icon" ${act('delGroup', g.id, g.name)}><i class="fa-solid fa-trash"></i></button></span>
           </div>
           <div class="stat-value sm" style="color:${esc(g.color)}">${g.member_count}</div>
           <div class="stat-foot">${esc(g.description || 'members')}</div>`;
@@ -28,7 +28,7 @@
       <div class="field"><label>Description</label><input class="input" id="g-desc" value="${esc(g?.description || '')}"></div></div>`;
   }
   window.newGroup = function () {
-    Modal.open('Add Group', form(null), '<button class="btn btn-ghost" onclick="Modal.close()">Cancel</button><button class="btn btn-primary" id="g-save">Create</button>');
+    Modal.open('Add Group', form(null), '<button class="btn btn-ghost" data-action="closeModal">Cancel</button><button class="btn btn-primary" id="g-save">Create</button>');
     document.getElementById('g-save').onclick = save;
   };
   async function save() {
@@ -41,4 +41,6 @@
     try { await API.del('/api/groups/' + gid); toast('Deleted', 'ok'); load(); } catch (e) { toast(e.message, 'err'); }
   };
   load();
+  onAction('delGroup', (...a) => window.delGroup(...a));
+  onAction('newGroup', () => window.newGroup());
 })();

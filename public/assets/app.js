@@ -1,5 +1,11 @@
 'use strict';
 
+/** The signed-in page's boot data (role, tenant), from the layout's JSON block: no inline script. */
+(function () {
+  const boot = document.getElementById('app-boot');
+  if (boot) { try { window.APP = JSON.parse(boot.textContent); } catch (e) { window.APP = {}; } }
+})();
+
 const API = {
   async req(method, path, body) {
     const opts = {
@@ -58,10 +64,36 @@ function esc(s) {
   return String(s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 }
 
-/** A value as a JavaScript literal for an inline handler in a double-quoted attribute: onclick="f(${jsArg(v)})". */
-function jsArg(v) {
-  return esc(JSON.stringify(v === undefined ? null : v));
+/*
+ * Markup never carries script: the CSP allows no inline handler. A control names its action instead:
+ * act('delTag', t.id, t.name) gives data-action="delTag" data-args="[...]" (JSON, escaped for the
+ * attribute), and one delegated listener calls the handler registered with onAction('delTag', fn)
+ * with those arguments and the element as `this`. data-href="/path" makes an element a link to a
+ * path on this site; a click inside a data-stop area goes no further than its own controls.
+ */
+const ACTIONS = Object.create(null);
+function onAction(name, fn) { ACTIONS[name] = fn; }
+function act(name, ...args) {
+  return `data-action="${esc(name)}"` + (args.length ? ` data-args="${esc(JSON.stringify(args))}"` : '');
 }
+document.addEventListener('click', (e) => {
+  const t = e.target instanceof Element ? e.target.closest('[data-action], [data-href], [data-stop]') : null;
+  if (!t || t.hasAttribute('data-stop') || t.disabled) return;
+  if (t.hasAttribute('data-href')) {
+    const href = t.getAttribute('data-href');
+    if (/^\/(?![\/\\])/.test(href)) window.location = href;
+    return;
+  }
+  const fn = ACTIONS[t.dataset.action];
+  if (typeof fn !== 'function') return;
+  if (t.tagName === 'A') e.preventDefault();
+  let args = [];
+  try { args = t.dataset.args ? JSON.parse(t.dataset.args) : []; } catch (err) { return; }
+  fn.apply(t, Array.isArray(args) ? args : []);
+});
+onAction('closeModal', () => Modal.close());
+onAction('logout', () => logout());
+onAction('vpsSSO', (id) => vpsSSO(id));
 
 function fmtDate(s) {
   if (!s) return '-';
@@ -109,7 +141,7 @@ function freeCheckRows(checks) {
 }
 /** The outcome of setting addresses free: refused (nothing changed) or done with some kept as offline. */
 function showFreeChecks(title, lede, checks) {
-  Modal.open(title, `<p class="bulk-lede">${lede}</p>${freeCheckRows(checks)}`, '<button class="btn btn-primary" onclick="Modal.close()">OK</button>', { large: true });
+  Modal.open(title, `<p class="bulk-lede">${lede}</p>${freeCheckRows(checks)}`, '<button class="btn btn-primary" data-action="closeModal">OK</button>', { large: true });
 }
 
 const POWER_BADGE = { running: ['badge-green', 'Running'], stopped: ['badge-gray', 'Stopped'], unknown: ['badge-gray', 'Unknown'] };
@@ -217,7 +249,7 @@ function initSearch() {
         let html = '';
         if (d.subnets && d.subnets.length) {
           html += '<div class="search-group-label">Subnets</div>';
-          d.subnets.forEach(s => { html += `<div class="search-hit" onclick="window.location='/subnets/detail?id=${s.id}'"><i class="fa-solid fa-sitemap muted"></i><span class="h-ip">${esc(s.name)}</span><span class="h-sub">${esc(s.cidr)}</span></div>`; });
+          d.subnets.forEach(s => { html += `<div class="search-hit" data-href="/subnets/detail?id=${Number(s.id)}"><i class="fa-solid fa-sitemap muted"></i><span class="h-ip">${esc(s.name)}</span><span class="h-sub">${esc(s.cidr)}</span></div>`; });
         }
         if (d.ips && d.ips.length) {
           html += '<div class="search-group-label">IP Addresses</div>';
@@ -227,7 +259,7 @@ function initSearch() {
             if (ip.vmid) meta.push('VM ' + esc(ip.vmid));
             if (ip.vname) meta.push(esc(ip.vname));
             if (ip.vserver) meta.push(esc(ip.vserver));
-            html += `<div class="search-hit" onclick="window.location='/ip/detail?id=${ip.id}'"><span class="h-ip">${esc(ip.ip)}</span><span class="h-sub">${meta.join(' · ')}</span></div>`;
+            html += `<div class="search-hit" data-href="/ip/detail?id=${Number(ip.id)}"><span class="h-ip">${esc(ip.ip)}</span><span class="h-sub">${meta.join(' · ')}</span></div>`;
           });
         }
         results.innerHTML = html || '<div class="empty" style="padding:20px">No matches</div>';
