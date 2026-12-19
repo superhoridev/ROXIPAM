@@ -259,6 +259,21 @@ try {
     ok(m.topbarPadT === 47 && m.topbarH === 64 + 47 && m.sidebarTop === 64 + 47 && m.contentPadB === 60 + 34,
       `phone portrait: the top bar pads under the status bar, the drawer opens below it, the content clears the home indicator: ${JSON.stringify(m)}`);
     await shot(p, 'phone-dashboard');
+    const sa = await phone.newPage();
+    const sacdp = await phone.newCDPSession(sa);
+    await sacdp.send('Emulation.setSafeAreaInsetsOverride', { insets: { top: 47, right: 0, bottom: 34, left: 0 } });
+    await login(sa, 'alpha');
+    const switched = await sa.evaluate(async () => {
+      const h = { 'X-Requested-With': 'XMLHttpRequest', 'Content-Type': 'application/json' };
+      const list = await fetch('/api/tenants', { headers: h }).then((r) => r.json());
+      const rows = Array.isArray(list) ? list : (list.tenants || []);
+      const other = rows.find((t) => !t.is_default && t.id !== (window.APP.tenant || {}).id);
+      return other ? fetch('/api/tenants/switch', { method: 'POST', headers: h, body: JSON.stringify({ tenant_id: other.id }) }).then((r) => r.status) : 0;
+    });
+    await sa.reload();
+    const strip = await sa.$eval('.tenant-strip', (e) => parseFloat(getComputedStyle(e).top)).catch(() => null);
+    ok(switched === 200 && strip === 64 + 47, `phone: a super-admin's tenant strip sticks below the taller top bar (switch ${switched}, top ${strip})`);
+    await sa.close();
     await p.goto(`${origin('beta')}/console/proxmox/999999`);
     m = await measure(p);
     ok(m.conBarPadT === 47 && m.conScreenMB === 34, `phone console: the bar clears the status bar, the screen the home indicator: ${JSON.stringify(m)}`);

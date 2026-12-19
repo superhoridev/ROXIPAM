@@ -866,6 +866,11 @@ tr.is-suspended { opacity: .72; }
 .topbar { height: calc(var(--topbar-h) + var(--safe-t)); padding-top: var(--safe-t); padding-right: calc(26px + var(--safe-r)); }
 .content { padding-left: calc(26px + var(--safe-l)); padding-right: calc(26px + var(--safe-r)); padding-bottom: calc(60px + var(--safe-b)); }
 .toast-wrap { right: calc(24px + var(--safe-r)); bottom: calc(24px + var(--safe-b)); }
+.tenant-strip { top: calc(var(--topbar-h) + var(--safe-t)); }
+@media (min-width: 961px) {
+    .help-side, .help-onpage { top: calc(var(--topbar-h) + var(--safe-t) + 20px); max-height: calc(100vh - var(--topbar-h) - var(--safe-t) - 40px); }
+}
+.help-doc h2, .help-doc h3, .help-doc h4 { scroll-margin-top: calc(var(--topbar-h) + var(--safe-t) + 16px); }
 .modal-overlay { padding: calc(60px + var(--safe-t)) calc(20px + var(--safe-r)) calc(60px + var(--safe-b)) calc(20px + var(--safe-l)); }
 @media (max-width: 960px) {
     .topbar { padding-left: calc(12px + var(--safe-l)); padding-right: calc(12px + var(--safe-r)); }
