@@ -304,6 +304,20 @@ $r = $x->login('frank-next', PASSWORD, '/verify-email?token=abc');
 $ok($r['status'] === 303 && $r['location'] === '/verify-email?token=abc', 'a same-site next is kept: ' . $r['location']);
 $resetThrottle();
 
+$step('Links never take their host from a Host header nobody configured');
+foreach (['evil.example', 'evil.example:8443', 'www.evil.example'] as $i => $host) {
+    $addUser($tA, "host-probe-{$i}");
+    $x = $client(['Host: ' . $host]);
+    $ok($x->login("host-probe-{$i}")['status'] === 303, "a default-tenant user signs in through Host: {$host}");
+    $before = $mails();
+    $r = $x->req('PUT', '/api/auth/email', ['email' => "host-probe-{$i}@example.com", 'password' => PASSWORD]);
+    [, , $text] = $lastMail();
+    [$link] = $linkIn($text);
+    $ok($r['status'] === 200 && $mails() === $before + 1 && str_starts_with((string) $link, $base . '/verify-email?token=') && !str_contains($text, 'evil.example'),
+        "Host: {$host}: the link and the mail use APP_URL's host, not the request's: " . $link);
+}
+$resetThrottle();
+
 $step('Verification: who can use the link');
 $anon = $client();
 $r = $anon->req('GET', '/verify-email?token=' . $token1, null, false);
@@ -623,7 +637,7 @@ $recipients = [];
 foreach (glob("{$sink}/msg-*.json") ?: [] as $f) {
     $recipients[] = json_decode((string) file_get_contents($f), true)['rcpt'][0] ?? '';
 }
-$stored = ['alice@example.com', 'alice2@example.com', 'bob@example.net', 'carol@example.com', 'carol-old@example.com', 'dave@example.com'];
+$stored = ['host-probe-0@example.com', 'host-probe-1@example.com', 'host-probe-2@example.com', 'alice@example.com', 'alice2@example.com', 'bob@example.net', 'carol@example.com', 'carol-old@example.com', 'dave@example.com'];
 $ok(array_diff(array_unique($recipients), $stored) === [], 'every message went to an address stored on a user: ' . implode(' ', array_unique($recipients)));
 
 // ---------------------------------------------------------------------------------------------
