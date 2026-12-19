@@ -20,6 +20,22 @@ A **Live Preview** shows the result before you save. Changes apply straight away
 
 The uploaded images are served at `/logo.png` and `/favicon.ico`, and the text and colours at `GET /api/branding`. If you write your own nginx config, do not serve those two paths as static files: they must go through PHP so branding can replace them.
 
+## Installing it as an app
+
+ROXIPAM is an installable web app (a PWA). On a phone, Chrome and Edge offer **Install app** in their menu (Android may also show its own install banner), and Safari on iPhone and iPad uses **Share → Add to Home Screen**. On a desktop, Chrome and Edge show an install button in the address bar. The panel never shows a prompt of its own.
+
+The installed app opens in its own window without the browser bar, and takes everything from the domain it was installed from:
+
+- **Name:** the site name (the home-screen label uses its first word when the name is longer than 12 characters).
+- **Colours:** the primary colour for the status bar, the page background for the splash screen.
+- **Icon:** the uploaded logo, centred on the page background colour, at 192 and 512 px, a 512 px *maskable* version that Android can crop to a circle or squircle, and a 180 px icon for iOS. Without a logo, the default ROXIPAM mark is used. PNG logos always work; JPG, WEBP and GIF logos need the PHP `gd` extension, and SVG and ICO logos are not used for icons. Without a usable logo, the icon falls back to the default mark on your colours.
+
+Each domain has its own app, so per-domain branding gives each domain its own name and icon. A super-admin working in another tenant does not change what gets installed: the app always shows the domain's own branding. After a branding change, phones pick up the new icon and name the next time they check the app, which can take a day; reinstalling shows it at once.
+
+**What works offline:** nothing that shows data. Every page and every API call goes to the server each time; nothing signed-in is stored on the device. With no connection, a page load shows a short *You are offline* page in your colours (it checks every few seconds and reloads by itself once the server answers), and a page that is already open says it is offline at the bottom of the screen. The only things stored on the device are that offline page and the panel's own CSS and JavaScript files (the same for everyone), which are deleted at logout and whenever a new version of the panel is deployed.
+
+The app is served from these paths, which must reach PHP (do not serve them as static files in your own nginx config): `/manifest.webmanifest`, `/sw.js`, `/offline`, `/pwa/*.png`, `/apple-touch-icon.png`. Installing needs HTTPS (or `localhost`).
+
 ## Domains: which address lands where
 
 One install can answer on many domains. Each domain is **mapped** to a tenant: visitors on it land in that tenant, see its branding, and its users log in there. Hosts that match no domain (the server's IP, `localhost`, a tailnet name) land in the **default tenant**.

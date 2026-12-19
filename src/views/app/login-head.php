@@ -7,10 +7,11 @@ $logoUrl = $payload['logo_url'];
 <html lang="en">
 <head>
     <meta charset="utf-8">
-    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
     <title><?= e($payload['title']) ?></title>
     <link rel="icon" href="<?= e($payload['favicon_url']) ?>">
     <meta name="theme-color" content="<?= e($primary) ?>">
+<?php require __DIR__ . '/pwa-head.php'; ?>
     <link rel="preconnect" href="https://fonts.googleapis.com">
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
     <link href="https://fonts.googleapis.com/css2?family=Michroma&family=Rajdhani:wght@500;600;700&family=Share+Tech+Mono&family=Titillium+Web:wght@300;400;600&display=swap" rel="stylesheet">
@@ -18,7 +19,8 @@ $logoUrl = $payload['logo_url'];
     <link rel="stylesheet" href="/assets/app.css?v=<?= (int) @filemtime(__DIR__ . '/../../../public/assets/app.css') ?>">
     <style>
         :root { <?= \App\Support\Branding::cssVars() ?> }
-        .login-page { min-height: 100vh; display: flex; align-items: center; justify-content: center; padding: 24px; position: relative; z-index: 1; }
+        .login-page { min-height: 100vh; display: flex; align-items: center; justify-content: center; padding: 24px; position: relative; z-index: 1;
+            padding: max(24px, env(safe-area-inset-top)) max(24px, env(safe-area-inset-right)) max(24px, env(safe-area-inset-bottom)) max(24px, env(safe-area-inset-left)); }
         .login-frame {
             position: relative; width: 100%; max-width: 400px; padding: 40px 34px 30px;
             background: linear-gradient(180deg, rgba(30,16,36,0.75), rgba(12,7,18,0.7)); border: 1px solid rgba(255,43,214,0.3);

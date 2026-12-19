@@ -14,7 +14,8 @@ roxipam/
 │   ├── assets/
 │   │   ├── app.css                 the app's styles (brand colours, layout, components)
 │   │   ├── app.js                  shared browser code: API helper, toasts, modals, search, notifications bell, tenant switcher, sidebar
-│   │   ├── brand/                  default logo.png, logo.gif and favicon.ico
+│   │   ├── pwa.js                  every page: registers the service worker, clears its caches at logout, the offline notice
+│   │   ├── brand/                  default logo.png, logo.gif and favicon.ico; mark-512.png, the source of the app icons
 │   │   ├── pages/                  one script per page (dashboard.js, subnets.js, scan.js, exposure.js, help.js, ...)
 │   │   └── vendor/mermaid/         pinned Mermaid build for diagrams in /help
 │   └── uploads/branding/           logos and favicons uploaded on the Branding page (not in git)
@@ -24,6 +25,7 @@ roxipam/
 │   │   ├── AgentController.php     /api/agent/*: what scanner agents call (heartbeat, claim, progress, results, bundle)
 │   │   ├── FrontendController.php  renders the HTML pages, including /help
 │   │   ├── HelpController.php      /help search index and documentation images
+│   │   ├── PwaController.php       the installable app: /manifest.webmanifest, /sw.js, /offline, icons
 │   │   ├── PlatformController.php  super-admin: domains, users, super-admins, install-wide settings
 │   │   ├── TenantController.php    super-admin: tenants, switching, suspend/resume, moves, platform audit
 │   │   ├── ScannerController.php   scanner node admin (tokens, sharing, allowed subnets)
@@ -47,6 +49,8 @@ roxipam/
 │   │   ├── Settings.php            per-tenant settings (tenant_settings)
 │   │   ├── SystemSettings.php      install-wide settings (settings)
 │   │   ├── Branding.php            names, colours, logos, per-domain branding
+│   │   ├── Pwa.php                 the installable app: manifest, icons (cached in storage/cache/pwa), service worker, head tags
+│   │   ├── Png.php                 PNG decode, scale and encode without GD, for the app icons
 │   │   ├── Notifications.php       notifications and their grouping
 │   │   ├── Audit.php               audit log entries and the notify() shortcut
 │   │   ├── Docs.php                renders docs/*.md for /help (path checks, link rewriting, cache, nav, search)
@@ -110,7 +114,8 @@ roxipam/
 │   │   ├── GuestAlerts.php         what an offline or recovery means given the guest's power state
 │   │   └── FreeGuard.php           setting an IP free asks its hypervisor first (running refuses, stopped keeps it offline)
 │   └── views/
-│       ├── app/                    page shell (layout.php), login, and one view per page
+│       ├── app/                    page shell (layout.php), login, and one view per page; pwa-head.php, the app's head tags
+│       ├── pwa/                    sw.js (the service worker template) and offline.php (the offline page)
 │       └── setup/                  admin.php (the /setup form), status.php (database problems, upgrading)
 ├── bin/                            command-line programs
 │   ├── worker.php                  scan worker daemon (--once for one pass)
@@ -142,6 +147,7 @@ roxipam/
 │   ├── check-free-guard.sh         setting an IP free asks the hypervisor first (fake Proxmox, Virtualizor stub)
 │   ├── check-hypervisor-security.sh  secret scan, hostile-hypervisor checks and the render check
 │   ├── check-sql-injection.sh      SQL injection fuzz of every route
+│   ├── check-pwa.sh                the installable app: manifest, icons, service worker, offline, logout, safe areas
 │   ├── docs/                       demo data, screenshot/GIF capture and the docs link checker
 │   └── brand/                      make-logo.py and sheen.json: regenerate the default logo and favicon
 ├── tests/
@@ -157,6 +163,8 @@ roxipam/
 │   ├── proxmox-e2e.php             run by check-proxmox.sh: Proxmox VE end to end against the fake API
 │   ├── guest-alerts.php            run by check-guest-alerts.sh: guest-aware alerting and flap coalescing
 │   ├── free-guard.php              run by check-free-guard.sh: setting an IP free asks the hypervisor first
+│   ├── pwa.php                     run by check-pwa.sh: manifest, icons, service worker and offline page per host
+│   ├── pwa-render-check.mjs        the installable app in Chromium: worker, caches, offline, logout, update, safe areas
 │   ├── fake-proxmox.php            fake Proxmox VE API (TLS server, fixture cluster, fault injection)
 │   ├── hypervisor-security.php     run by check-hypervisor-security.sh: the integrations against hostile APIs
 │   ├── hypervisor-render-check.mjs Chromium render of hostile hypervisor strings (Playwright)
@@ -167,7 +175,8 @@ roxipam/
 │   ├── lib/ws-client.php           the websocket + RFB test client both relay tests share
 │   ├── fixtures/
 │   │   ├── v1-sample.sql           synthetic schema-version-1 database (documentation IP ranges, made-up names)
-│   │   └── make-v1-sample.php      how that fixture was generated
+│   │   ├── make-v1-sample.php      how that fixture was generated
+│   │   └── png/                    small PNGs of every colour type and bit depth, with Pillow's RGBA checksums
 │   └── stubs/
 │       ├── nmap                    fake nmap (PHP script)
 │       ├── ping                    fake ping (PHP script)
@@ -175,7 +184,7 @@ roxipam/
 │       ├── pve-console.php         stub Proxmox console (vncproxy, vncwebsocket, RFB)
 │       └── vnc-server.php          stub VNC server (RFB 3.8, VNC Authentication) for the Virtualizor console
 ├── storage/                        writable by the app (contents not in git)
-│   ├── cache/                      rate-limit counters, tenant guard markers, staged nginx configs
+│   ├── cache/                      rate-limit counters, tenant guard markers, staged nginx configs, app icons (pwa/)
 │   └── logs/                       schema.log, tenant-guard.log
 ├── vendor/                         Composer packages (not in git; run composer install)
 ├── install.sh                      one-command installer and upgrader

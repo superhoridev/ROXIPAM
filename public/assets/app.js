@@ -388,6 +388,7 @@ function initSidebar() {
 
 async function logout() {
   try { await API.post('/api/auth/logout', {}); } catch (e) {}
+  if (window.RoxPwa) { try { await window.RoxPwa.clearCaches(); } catch (e) {} }
   window.location = '/login';
 }
 

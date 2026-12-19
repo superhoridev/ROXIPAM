@@ -247,6 +247,13 @@ $router->get('/admin/branding', 'FrontendController@legacyAdmin');
 $router->get('/logo.png', 'BrandingController@serveLogo');
 $router->get('/favicon.ico', 'BrandingController@serveFavicon');
 
+$router->get('/manifest.webmanifest', 'PwaController@manifest');
+$router->get('/pwa/([a-z0-9-]+)\.png', 'PwaController@icon');
+$router->get('/apple-touch-icon.png', 'PwaController@appleTouchIcon');
+$router->get('/apple-touch-icon-precomposed.png', 'PwaController@appleTouchIcon');
+$router->get('/sw.js', 'PwaController@serviceWorker');
+$router->get('/offline', 'PwaController@offline');
+
 $router->get('/setup', 'SetupController@show');
 $router->post('/setup', 'SetupController@store');
 $router->get('/login', 'FrontendController@login');

@@ -5,7 +5,7 @@
 # ///
 """Regenerate the default ROXIPAM mark in public/assets/brand/.
 
-    uv run scripts/brand/make-logo.py                 # writes logo.png, logo.gif, favicon.ico
+    uv run scripts/brand/make-logo.py                 # writes logo.png, mark-512.png, logo.gif, favicon.ico
     uv run scripts/brand/make-logo.py --letter R --out-dir /tmp/brand
 
 The glyph is Assistant (OFL, Google Fonts) at weight 755, the face and weight
@@ -19,7 +19,8 @@ laid over any glyph. Brightness is the green channel (flat magenta is
 #ff00ff), and the colour ramp maps it back to the original pink tones.
 `extract` rebuilds sheen.json from a reference GIF and PNG.
 
-Outputs keep the originals' format: 256x256 RGBA PNG; 400x400 GIF, 75 frames
+Outputs keep the originals' format: 256x256 RGBA PNG (and the same still at
+512x512, mark-512.png, the source of the installable app's icons); 400x400 GIF, 75 frames
 at 40 ms, looping forever, one-bit transparency, stored as frame deltas with
 128 sheen levels; ICO with 16, 32, 48 and 64 px 32-bit bitmaps. Replacing the
 files by hand (a hand-drawn mark) needs no change anywhere else.
@@ -56,6 +57,7 @@ BASELINE = 0.93046
 SUPERSAMPLE = 8
 GIF_ALPHA_THRESHOLD = 0.45
 PNG_SIZE = 256
+MARK_SIZE = 512
 GIF_SIZE = 400
 ICO_SIZES = (16, 32, 48, 64)
 TRANSPARENT = 255
@@ -228,6 +230,7 @@ def build(args: argparse.Namespace) -> None:
     out.mkdir(parents=True, exist_ok=True)
 
     still(args.letter, font_path, sheen, PNG_SIZE).save(out / "logo.png", optimize=True)
+    still(args.letter, font_path, sheen, MARK_SIZE).save(out / "mark-512.png", optimize=True)
 
     frames = animation(args.letter, font_path, sheen)
     write_gif(
@@ -245,7 +248,7 @@ def build(args: argparse.Namespace) -> None:
         append_images=icons[:-1],
         bitmap_format="bmp",
     )
-    for name in ("logo.png", "logo.gif", "favicon.ico"):
+    for name in ("logo.png", "mark-512.png", "logo.gif", "favicon.ico"):
         print(f"{out / name}  {(out / name).stat().st_size} bytes")
 
 

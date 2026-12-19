@@ -646,7 +646,7 @@ final class ProxmoxController
             $fallback = GuestFeatures::outLink((string) $srv['host'], $port ?? Client::DEFAULT_PORT, Client::guestUrl((string) $srv['host'], $port, (string) $g['virt'], (string) $g['vpsid']));
         }
         $host = preg_replace('/[^A-Za-z0-9.:\[\]\-]/', '', (string) ($_SERVER['HTTP_HOST'] ?? '')) ?: 'localhost';
-        header("Content-Security-Policy: default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; connect-src 'self' wss://{$host} ws://{$host}; base-uri 'none'; form-action 'none'; frame-ancestors 'none'");
+        header("Content-Security-Policy: default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; connect-src 'self' wss://{$host} ws://{$host}; manifest-src 'self'; worker-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'");
         header('Cache-Control: no-store');
         $name = $g !== null ? (string) ($g['vps_name'] ?: ($g['hostname'] ?: $g['vpsid'])) : 'Guest';
         echo render('app/console', ['c' => [
