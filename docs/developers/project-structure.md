@@ -13,7 +13,8 @@ roxipam/
 │   ├── .htaccess                   Apache: send every request that is not a file to index.php
 │   ├── assets/
 │   │   ├── app.css                 the app's styles (brand colours, layout, components)
-│   │   ├── app.js                  shared browser code: API helper, toasts, modals, search, notifications bell, tenant switcher, sidebar
+│   │   ├── app.js                  shared browser code: API helper, toasts, modals, delegated actions (act/onAction), search, notifications bell, tenant switcher, sidebar
+│   │   ├── login.js, login-2fa.js  the sign-in pages (busy button, passkeys, code countdown); no page has inline script
 │   │   ├── pwa.js                  every page: registers the service worker, clears its caches at logout, the offline notice
 │   │   ├── brand/                  default logo.png, logo.gif and favicon.ico; mark-512.png, the source of the app icons
 │   │   ├── pages/                  one script per page (dashboard.js, subnets.js, scan.js, exposure.js, help.js, ...)
@@ -170,7 +171,7 @@ roxipam/
 │   ├── pwa-render-check.mjs        the installable app in Chromium: worker, caches, offline, logout, update, safe areas
 │   ├── browser-security.php        run by check-browser-security.sh: CSRF, sessions, privileges, redirects, headers, email headers
 │   ├── browser-security-render-check.mjs  hostile stored and reflected values, forged requests, framing, caches, in Chromium
-│   ├── xss-sink-lint.php           inline event handlers interpolate only jsArg() or numbers (no database)
+│   ├── xss-sink-lint.php           no script in markup: on*= handlers, javascript: URLs, inline <script> (no database)
 │   ├── provision-helper-check.sh   run by check-server-security.sh in a container: the root helper attacked as www-data
 │   ├── server-security.php         run by check-server-security.sh: uploads, agent input, nmap temp files, install command, errors
 │   ├── server-security-render-check.mjs  branding image URLs opened as pages in Chromium
