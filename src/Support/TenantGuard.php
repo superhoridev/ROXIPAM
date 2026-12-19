@@ -26,7 +26,8 @@ final class TenantGuard
         'notification_groups', 'notifications', 'ping_history', 'ping_targets', 'role_permissions', 'roles',
         'scan_assignments', 'scan_jobs', 'scan_observations', 'scanner_deploys', 'scanner_ip_perspectives',
         'scanner_nodes', 'scanner_perspectives', 'subnets', 'tags', 'tenant_settings', 'virtualizor_servers',
-        'virtualizor_vps', 'users', 'user_totp', 'user_recovery_codes', 'webauthn_credentials',
+        'virtualizor_vps', 'users', 'user_totp', 'user_recovery_codes', 'webauthn_credentials', 'email_verifications',
+        'email_login_codes',
     ];
 
     public const LOG_FILE = 'storage/logs/tenant-guard.log';

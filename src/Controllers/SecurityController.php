@@ -7,6 +7,8 @@ use App\Support\Audit;
 use App\Support\Auth;
 use App\Support\Branding;
 use App\Support\Database;
+use App\Support\EmailTwoFactor;
+use App\Support\EmailVerification;
 use App\Support\Http;
 use App\Support\Login;
 use App\Support\Passkeys;
@@ -63,7 +65,97 @@ final class SecurityController
     public function status(): void
     {
         [$uid, $tid] = $this->self();
-        Http::json(TwoFactor::status($uid, $tid) + ['passkeys_here' => Passkeys::supportedHere(), 'domain' => Passkeys::rpId()]);
+        $email = EmailTwoFactor::status($uid, $tid);
+        $email['refusal'] = $email['enabled'] ? null : EmailTwoFactor::refusal($uid, $tid);
+        Http::json(TwoFactor::status($uid, $tid) + ['passkeys_here' => Passkeys::supportedHere(), 'domain' => Passkeys::rpId(), 'email' => $email]);
+    }
+
+    /**
+     * PUT /api/auth/email {email, password}: sets (or with an empty email removes) the user's own
+     * address. It starts unverified, earlier links and codes stop working, email sign-in codes turn
+     * off, and a verification link is mailed when the server can send mail.
+     */
+    public function setEmail(): void
+    {
+        [$uid, $tid, $username] = $this->self();
+        $this->reauth($uid, $tid, $username);
+        $raw = Http::input('email', '');
+        $address = is_string($raw) ? trim($raw) : null;
+        if ($address === null || ($address !== '' && !EmailVerification::validAddress($address))) {
+            Http::error('Enter a valid email address (at most 191 characters), or leave it empty to remove it', 400);
+        }
+        $before = EmailVerification::state($uid, $tid)['email'];
+        $r = EmailVerification::setAddress($uid, $tid, $address === '' ? null : $address);
+        if ($r['changed']) {
+            $this->audit($tid, 'auth.email_changed', $username, ['from' => $before, 'to' => $address === '' ? null : $address, 'email_2fa_off' => $r['email_2fa_off']]);
+        }
+        $sent = $address !== '' && $r['changed'] ? $this->sendVerification($uid, $tid, $username) : null;
+        Http::json(['ok' => true, 'changed' => $r['changed'], 'email_2fa_off' => $r['email_2fa_off'], 'verification' => $sent, 'email' => EmailTwoFactor::status($uid, $tid)]);
+    }
+
+    /** POST /api/auth/email/verify: mails a new verification link to the user's own unverified address. */
+    public function resendVerification(): void
+    {
+        [$uid, $tid, $username] = $this->self();
+        $sent = $this->sendVerification($uid, $tid, $username);
+        $code = match ($sent['status']) {
+            'sent' => 200,
+            'cooldown', 'limited' => 429,
+            'failed' => 502,
+            default => 409,
+        };
+        Http::json(['ok' => $code === 200] + $sent + ($code !== 200 ? ['error' => $sent['message']] : []), $code);
+    }
+
+    /** @return array{status: string, retry?: int, message: string} */
+    private function sendVerification(int $uid, int $tid, string $username): array
+    {
+        $r = EmailVerification::send($uid, $tid);
+        $message = match ($r['status']) {
+            'sent' => 'A verification link was sent to ' . $r['address'] . '. Open it while signed in to confirm the address.',
+            'none' => 'There is no email address on your account',
+            'verified' => 'Your address is already verified',
+            'not_configured' => 'This server cannot send mail yet, so the address stays unverified; a super-admin sets up mail under System',
+            'cooldown' => 'A link was sent moments ago; ask again in ' . (int) $r['retry'] . ' s',
+            'limited' => 'Too many links were sent; try again in ' . Throttle::minutes((int) $r['retry']) . ' minute(s)',
+            default => 'The link could not be sent right now: ' . $r['error']->getMessage(),
+        };
+        if ($r['status'] === 'sent') {
+            $this->audit($tid, 'auth.email_verification_sent', $username, ['to' => $r['address']]);
+        } elseif ($r['status'] === 'failed') {
+            $this->audit($tid, 'auth.email_verification_failed', $username, ['to' => $r['address'], 'category' => $r['error']->category, 'error' => $r['error']->getMessage()]);
+        }
+        $out = ['status' => $r['status'], 'message' => $message];
+        if (isset($r['retry'])) {
+            $out['retry'] = (int) $r['retry'];
+        }
+        return $out;
+    }
+
+    /** POST /api/auth/email-2fa/enable {password}: email codes on (refused with TOTP, a passkey or an unverified address); new recovery codes. */
+    public function emailTwoFactorEnable(): void
+    {
+        [$uid, $tid, $username] = $this->self();
+        $this->reauth($uid, $tid, $username);
+        try {
+            $codes = EmailTwoFactor::enable($uid, $tid);
+        } catch (\DomainException $e) {
+            Http::error($e->getMessage(), 409);
+        }
+        $this->audit($tid, 'auth.email_2fa_enabled', $username, ['to' => EmailTwoFactor::mask((string) EmailVerification::state($uid, $tid)['email'])]);
+        Http::json(['ok' => true, 'recovery_codes' => $codes]);
+    }
+
+    /** POST /api/auth/email-2fa/disable {password}: email codes off; recovery codes go too unless an authenticator app is on. */
+    public function emailTwoFactorDisable(): void
+    {
+        [$uid, $tid, $username] = $this->self();
+        $this->reauth($uid, $tid, $username);
+        if (!EmailTwoFactor::disable($uid, $tid)) {
+            Http::error('Email sign-in codes are not on', 409);
+        }
+        $this->audit($tid, 'auth.email_2fa_disabled', $username, ['reason' => 'turned off by the user']);
+        Http::json(['ok' => true]);
     }
 
     public function totpSetup(): void
@@ -97,6 +189,7 @@ final class SecurityController
             Http::error('That code does not match. Check the time on your phone and try the next code.', 400);
         }
         $this->audit($tid, 'auth.totp_enabled', $username);
+        EmailTwoFactor::supersede($uid, $tid, $username, 'an authenticator app');
         Http::json(['ok' => true, 'recovery_codes' => $codes]);
     }
 
@@ -115,8 +208,8 @@ final class SecurityController
     {
         [$uid, $tid, $username] = $this->self();
         $this->reauth($uid, $tid, $username);
-        if (!TwoFactor::totpEnabled($uid, $tid)) {
-            Http::error('Recovery codes come with an authenticator app; set one up first', 409);
+        if (!TwoFactor::totpEnabled($uid, $tid) && !EmailTwoFactor::active($uid, $tid)) {
+            Http::error('Recovery codes come with an authenticator app or email sign-in codes; turn one on first', 409);
         }
         $codes = TwoFactor::newRecoveryCodes($uid, $tid);
         $this->audit($tid, 'auth.recovery_codes_regenerated', $username);
@@ -149,6 +242,7 @@ final class SecurityController
             Http::error($e->getMessage(), 400);
         }
         $this->audit($tid, 'auth.passkey_registered', $username, ['id' => $id, 'name' => $name, 'domain' => Passkeys::rpId()]);
+        EmailTwoFactor::supersede($uid, $tid, $username, 'a passkey');
         Http::json(['id' => $id, 'name' => $name, 'domain' => Passkeys::rpId()], 201);
     }
 
@@ -253,7 +347,7 @@ final class SecurityController
     {
         $this->requireXhr();
         $recovery = trim((string) Http::input('recovery_code', ''));
-        $r = Login::secondFactor($recovery !== '' ? $recovery : (string) Http::input('code', ''), $recovery !== '' ? 'recovery' : 'totp');
+        $r = Login::secondFactor($recovery !== '' ? $recovery : (string) Http::input('code', ''), $recovery !== '' ? 'recovery' : 'code');
         match ($r['status']) {
             'ok' => Http::json(['id' => Auth::id(), 'username' => Auth::username(), 'role' => Auth::role(), 'group_id' => Auth::groupId(), 'next' => $r['next']]),
             'locked' => Http::error('Too many attempts. Try again in ' . Throttle::minutes((int) $r['retry']) . ' minute(s).', 429),
@@ -261,7 +355,32 @@ final class SecurityController
             'suspended' => Http::error('This organisation is suspended', 403),
             'invalid' => Http::error('Invalid credentials', 401),
             'unreadable' => Http::error('Authenticator codes cannot be checked right now. Use a recovery code.', 401),
+            'code_expired' => Http::error('That code expired, was replaced or was tried too often. Send a new code.', 401),
             default => Http::error('Invalid code', 401),
+        };
+    }
+
+    /** Anonymous with a pending email sign-in: POST /api/auth/2fa/resend sends a new code (cooldown and limits apply). */
+    public function secondFactorResend(): void
+    {
+        $this->requireXhr();
+        $p = Login::pending();
+        if ($p === null) {
+            Http::error('The sign-in expired. Start again.', 401);
+        }
+        if (($p['method'] ?? '') !== 'email') {
+            Http::error('This sign-in does not use emailed codes', 409);
+        }
+        $r = EmailTwoFactor::issue($p);
+        $_SESSION['mfa']['sent'] = $r;
+        if ($r['status'] === 'sent') {
+            $_SESSION['mfa']['expires'] = time() + EmailTwoFactor::TTL;
+        }
+        match ($r['status']) {
+            'sent' => Http::json(['ok' => true, 'expires_in' => EmailTwoFactor::TTL]),
+            'cooldown', 'limited' => Http::json(['error' => 'Wait before asking for another code', 'retry' => (int) $r['retry']], 429),
+            'failed' => Http::json(['error' => 'The code could not be sent right now. Try again shortly, or use a recovery code.'], 502),
+            default => Http::error('Email codes are not available for this sign-in', 409),
         };
     }
 

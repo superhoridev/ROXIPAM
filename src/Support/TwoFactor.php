@@ -162,18 +162,20 @@ final class TwoFactor
     }
 
     /**
-     * Admin reset: removes TOTP, recovery codes and every passkey, so the user signs in with the
-     * password alone and enrols again. Runs in the current (acting) tenant, where the caller found
+     * Admin reset: removes TOTP, recovery codes and every passkey and turns emailed codes off, so the
+     * user signs in with the password alone and enrols again. Runs in the current (acting) tenant, where the caller found
      * the user.
      *
-     * @return array{totp: int, recovery_codes: int, passkeys: int}
+     * @return array{totp: int, recovery_codes: int, passkeys: int, email_codes: int}
      */
     public static function reset(int $userId): array
     {
+        Database::run('DELETE FROM email_login_codes WHERE user_id = ? AND tenant_id = @tenant', [$userId]);
         return [
             'totp' => Database::run('DELETE FROM user_totp WHERE user_id = ? AND tenant_id = @tenant', [$userId])->changes,
             'recovery_codes' => Database::run('DELETE FROM user_recovery_codes WHERE user_id = ? AND tenant_id = @tenant', [$userId])->changes,
             'passkeys' => Database::run('DELETE FROM webauthn_credentials WHERE user_id = ? AND tenant_id = @tenant', [$userId])->changes,
+            'email_codes' => Database::run('UPDATE users SET email_2fa = 0 WHERE id = ? AND tenant_id = @tenant AND email_2fa = 1', [$userId])->changes,
         ];
     }
 

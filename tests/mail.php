@@ -165,7 +165,14 @@ $setHost = static function (?string $host): void {
 $setHost('ipam.example.com');
 $own = MailBrand::forTenant($tA);
 $switched = MailBrand::forTenant($tB);
+$setHost('192.0.2.10');
+$hostId = new ReflectionProperty(Tenant::class, 'hostId');
+$hostId->setValue(null, $tA);
+$unmappedOwn = MailBrand::forTenant($tA);
+$unmappedSwitched = MailBrand::forTenant($tB);
+$hostId->setValue(null, null);
 $setHost(null);
+$ok($unmappedOwn->domain === '192.0.2.10' && $unmappedSwitched->domain === 'b.example.net', "from an unmapped host (the default tenant's), the default tenant mails that host and a switched tenant its own: {$unmappedOwn->domain} / {$unmappedSwitched->domain}");
 $ok($own->domain === 'ipam.example.com' && $switched->domain === 'b.example.net' && str_starts_with($switched->logoUrl(), 'https://b.example.net/'), "a super-admin switched to another tenant mails that tenant's host, not the one they came in on: {$switched->logoUrl()}");
 $override = Tenant::run($tA, static fn () => MailBrand::forTenant($tA, 'net.example.com'));
 $ok($override->siteName() === 'Net Override' && $override->baseUrl === 'https://net.example.com', 'the per-domain branding override applies to its domain');

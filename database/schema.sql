@@ -46,6 +46,8 @@ CREATE TABLE IF NOT EXISTS users (
     group_id      INT NULL,
     created_at    DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
     last_login_at DATETIME NULL,
+    email_verified_at DATETIME NULL,
+    email_2fa     TINYINT(1) NOT NULL DEFAULT 0,
     UNIQUE KEY uniq_users_tenant_id (tenant_id, id),
     CONSTRAINT fk_users_tenant FOREIGN KEY (tenant_id)
         REFERENCES tenants(id),
@@ -705,6 +707,37 @@ CREATE TABLE IF NOT EXISTS user_recovery_codes (
     created_at  DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
     KEY idx_recovery_t_user (tenant_id, user_id),
     CONSTRAINT fk_recovery_user_t FOREIGN KEY (tenant_id, user_id)
+        REFERENCES users(tenant_id, id) ON DELETE CASCADE ON UPDATE CASCADE
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+CREATE TABLE IF NOT EXISTS email_verifications (
+    id          INT AUTO_INCREMENT PRIMARY KEY,
+    tenant_id   INT NOT NULL,
+    user_id     INT NOT NULL,
+    address     VARCHAR(191) NOT NULL,
+    token_hash  CHAR(64) NOT NULL,
+    expires_at  DATETIME NOT NULL,
+    used_at     DATETIME NULL,
+    created_at  DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    UNIQUE KEY uniq_email_verification_token (token_hash),
+    KEY idx_email_verification_t_user (tenant_id, user_id),
+    CONSTRAINT fk_email_verification_user_t FOREIGN KEY (tenant_id, user_id)
+        REFERENCES users(tenant_id, id) ON DELETE CASCADE ON UPDATE CASCADE
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+CREATE TABLE IF NOT EXISTS email_login_codes (
+    id          INT AUTO_INCREMENT PRIMARY KEY,
+    tenant_id   INT NOT NULL,
+    user_id     INT NOT NULL,
+    binding     CHAR(64) NOT NULL,
+    code_hash   CHAR(64) NOT NULL,
+    salt        CHAR(32) NOT NULL,
+    attempts    INT NOT NULL DEFAULT 0,
+    expires_at  DATETIME NOT NULL,
+    used_at     DATETIME NULL,
+    created_at  DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    KEY idx_email_login_code_t_user (tenant_id, user_id),
+    CONSTRAINT fk_email_login_code_user_t FOREIGN KEY (tenant_id, user_id)
         REFERENCES users(tenant_id, id) ON DELETE CASCADE ON UPDATE CASCADE
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 

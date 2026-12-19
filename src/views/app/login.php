@@ -1,5 +1,5 @@
 <?php
-/** @var string $csrf @var ?string $error @var ?string $notice @var string $username @var bool $passkeys */
+/** @var string $csrf @var ?string $error @var ?string $notice @var string $username @var bool $passkeys @var string $next */
 require __DIR__ . '/login-head.php';
 ?>
 <body>
@@ -15,6 +15,7 @@ require __DIR__ . '/login-head.php';
         <div class="login-err<?= !empty($error) ? ' show' : '' ?>" id="login-err" role="alert"><?= e($error ?? '') ?></div>
         <form id="login-form" method="post" action="/login">
             <input type="hidden" name="csrf" value="<?= e($csrf) ?>">
+            <?php if (($next ?? '/') !== '/'): ?><input type="hidden" name="next" value="<?= e($next) ?>"><?php endif; ?>
             <div class="field">
                 <label for="username">Username</label>
                 <input class="input" type="text" id="username" name="username" value="<?= e($username) ?>" autocomplete="username<?= $passkeys ? ' webauthn' : '' ?>" autocapitalize="none" autocorrect="off" spellcheck="false" <?= $username === '' ? 'autofocus' : '' ?> required>
@@ -60,7 +61,8 @@ window.addEventListener('pageshow', (e) => {
     const errBox = document.getElementById('login-err');
     block.hidden = false;
     const showErr = (msg) => { errBox.textContent = msg; errBox.classList.add('show'); };
-    const done = (res) => { window.location.assign(res.next || '/'); };
+    const nextField = document.querySelector('#login-form input[name="next"], form input[name="next"]');
+    const done = (res) => { window.location.assign(res.next && res.next !== '/' ? res.next : (nextField ? nextField.value : '/')); };
     const fail = (e) => {
         if (!e || e.name === 'AbortError') return;
         if (e.status) { showErr(e.message); return; }

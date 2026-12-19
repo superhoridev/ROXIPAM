@@ -15,7 +15,7 @@ use RuntimeException;
  */
 final class Migrator
 {
-    public const VERSION = 9;
+    public const VERSION = 10;
 
     /** Tables added by schema version 4 (sign-in factors), dropped by --down 3. */
     public const V4_TABLES = ['webauthn_credentials', 'user_recovery_codes', 'user_totp', 'auth_throttle'];
@@ -67,6 +67,16 @@ final class Migrator
      */
     public const V9_COLUMNS = [
         ['virtualizor_vps', 'ip_read_at', 'DATETIME NULL'],
+    ];
+
+    /**
+     * Schema version 10 (email sign-in codes and address verification): the tables, created from
+     * database/schema.sql, and the users columns, dropped by --down 9.
+     */
+    public const V10_TABLES = ['email_login_codes', 'email_verifications'];
+    public const V10_COLUMNS = [
+        ['users', 'email_verified_at', 'DATETIME NULL'],
+        ['users', 'email_2fa', 'TINYINT(1) NOT NULL DEFAULT 0'],
     ];
 
     private const COLUMNS = [
@@ -184,7 +194,7 @@ final class Migrator
         $default = Tenant::defaultIdOrNull();
         Notifications::backfill($say, $default === null ? null : Tenant::run($default, Notifications::windowHours(...)));
         VirtualizorMigration::apply($say, $default);
-        foreach ([...self::V8_COLUMNS, ...self::V9_COLUMNS] as [$table, $column, $definition]) {
+        foreach ([...self::V8_COLUMNS, ...self::V9_COLUMNS, ...self::V10_COLUMNS] as [$table, $column, $definition]) {
             if (!self::columnExists($table, $column)) {
                 Database::exec("ALTER TABLE {$table} ADD COLUMN {$column} {$definition}");
                 $say("  added column {$table}.{$column}");
@@ -226,7 +236,9 @@ final class Migrator
     }
 
     /**
-     * Reverses the schema to $target: 8 -> 7 drops the guest-aware alert columns and the tenants'
+     * Reverses the schema to $target: 10 -> 9 drops the email sign-in code and address verification
+     * tables and the users columns (counting who loses emailed codes and verified addresses), 9 -> 8
+     * drops the guest address cache timestamp, 8 -> 7 drops the guest-aware alert columns and the tenants'
      * stopped-guest alert setting (notifications keep their rows, without the guest they were about),
      * 7 -> 6 drops the power/console switches, the guest notes and
      * the stats cache (Virtualizor notes exist nowhere else, so they are counted before they go;
@@ -240,8 +252,8 @@ final class Migrator
      */
     public static function down(callable $say, int $target): void
     {
-        if (!in_array($target, [1, 2, 3, 4, 5, 6, 7, 8], true)) {
-            throw new RuntimeException("Only --down 8, --down 7, --down 6, --down 5, --down 4, --down 3, --down 2 or --down 1 is supported (schema version {$target} requested)");
+        if (!in_array($target, [1, 2, 3, 4, 5, 6, 7, 8, 9], true)) {
+            throw new RuntimeException("Only --down 9, --down 8, --down 7, --down 6, --down 5, --down 4, --down 3, --down 2 or --down 1 is supported (schema version {$target} requested)");
         }
         Tenant::system(static function () use ($say, $target): void {
             if ($target <= 4 && self::columnExists('virtualizor_servers', 'provider')) {
@@ -249,6 +261,14 @@ final class Migrator
             }
             if ($target === 1 && Database::tableExists('tenants')) {
                 TenancyMigration::assertReversible($say);
+            }
+            if (self::downV10($say)) {
+                self::stamp(9);
+                $say('✓ Schema is at version 9.');
+            }
+            if ($target === 9) {
+                $say("Check out a release of schema version {$target} now.");
+                return;
             }
             if (self::downV9($say)) {
                 self::stamp(8);
@@ -312,6 +332,39 @@ final class Migrator
             }
             $say("Check out a release of schema version {$target} now.");
         });
+    }
+
+    /**
+     * 10 -> 9: email sign-in codes and address verification. Users who chose emailed codes sign in
+     * with their password alone afterwards (their recovery codes stay), and every address counts as
+     * unverified again on the next upgrade; both are counted before they go. False when nothing to reverse.
+     */
+    private static function downV10(callable $say): bool
+    {
+        $tables = array_values(array_filter(self::V10_TABLES, static fn (string $t): bool => Database::tableExists($t)));
+        $columns = array_values(array_filter(self::V10_COLUMNS, static fn (array $c): bool => self::columnExists($c[0], $c[1])));
+        if (!$tables && !$columns) {
+            return self::storedVersion() > 9;
+        }
+        $say('→ Reversing schema version 10 (email sign-in codes and address verification)...');
+        if (self::columnExists('users', 'email_2fa')) {
+            $on = (int) Tenant::system(static fn () => Database::scalar('SELECT COUNT(*) FROM users WHERE email_2fa = 1'));
+            $say("  {$on} user(s) lose emailed sign-in codes and sign in with their password alone (recovery codes kept)");
+        }
+        if (self::columnExists('users', 'email_verified_at')) {
+            $verified = (int) Tenant::system(static fn () => Database::scalar('SELECT COUNT(*) FROM users WHERE email_verified_at IS NOT NULL'));
+            $say("  {$verified} verified address(es) lose their verification (the addresses themselves stay)");
+        }
+        foreach ($tables as $table) {
+            $rows = (int) Database::scalar("SELECT COUNT(*) FROM `{$table}`");
+            Database::exec("DROP TABLE `{$table}`");
+            $say("  dropped table {$table} ({$rows} row(s))");
+        }
+        foreach ($columns as [$table, $column]) {
+            Database::exec("ALTER TABLE {$table} DROP COLUMN {$column}");
+            $say("  dropped column {$table}.{$column}");
+        }
+        return true;
     }
 
     /** 9 -> 8: the guest address cache timestamp only, so no data is lost with it; false when nothing to reverse. */

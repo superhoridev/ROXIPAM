@@ -34,7 +34,10 @@ final class AuthController
             default => Http::error('Invalid credentials', 401),
         };
         if (Login::afterPassword($r['user'], 'app') === 'pending') {
-            Http::json(['two_factor_required' => true, 'methods' => ['totp', 'recovery_code'], 'expires_in' => Login::PENDING_TTL]);
+            $p = Login::pending();
+            $method = (string) ($p['method'] ?? 'totp');
+            Http::json(['two_factor_required' => true, 'methods' => [$method, 'recovery_code'], 'expires_in' => max(0, (int) ($p['expires'] ?? 0) - time())]
+                + ($method === 'email' ? ['code_sent' => ($p['sent']['status'] ?? '') === 'sent'] : []));
         }
 
         Http::json([
