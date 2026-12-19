@@ -665,7 +665,7 @@ final class VirtualizorController
             $fallback = GuestFeatures::outLink((string) $srv['host'], Client::PORT, Client::manageUrl((string) $srv['host'], (string) $v['vpsid']));
         }
         $host = preg_replace('/[^A-Za-z0-9.:\[\]\-]/', '', (string) ($_SERVER['HTTP_HOST'] ?? '')) ?: 'localhost';
-        header("Content-Security-Policy: default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; connect-src 'self' wss://{$host} ws://{$host}; base-uri 'none'; form-action 'none'; frame-ancestors 'none'");
+        header("Content-Security-Policy: default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; connect-src 'self' wss://{$host} ws://{$host}; manifest-src 'self'; worker-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'");
         header('Cache-Control: no-store');
         $name = $v !== null ? (string) ($v['vps_name'] ?: ($v['hostname'] ?: $v['vpsid'])) : 'VPS';
         echo render('app/console', ['c' => [

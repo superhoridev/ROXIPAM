@@ -225,7 +225,9 @@ Notes specific to this app:
   the JSON API. The `location /assets/` block lets nginx serve those static files
   directly for speed; everything else goes through the front controller. Do not
   add a static alias for `/logo.png` or `/favicon.ico` - those must pass through
-  PHP so the rebranding panel can override them.
+  PHP so the rebranding panel can override them. The same goes for the
+  installable app's files: `/manifest.webmanifest`, `/sw.js`, `/offline`,
+  `/pwa/*.png` and `/apple-touch-icon.png`.
 - The live scan output and traceroute endpoints stream their responses and send
   `X-Accel-Buffering: no`, so nginx does not buffer them. No extra config needed.
 

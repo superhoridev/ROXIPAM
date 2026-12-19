@@ -95,7 +95,7 @@ curl -s -b cookies.txt -H "X-Requested-With: XMLHttpRequest" https://ipam.exampl
 | `404` | Unknown route (`Not found`) or record. |
 | `409` / `422` | Conflict or validation failure on some endpoints (Virtualizor, agent results). |
 | `429` | Rate limited (see below). |
-| `503` | Not ready: `Setup required: create the first admin account at /setup` until the first admin exists, `The database is being upgraded; retry in a few seconds` while a migration runs, or a database setup error. Retry later. `/setup`, `/api/branding`, `/logo.png`, `/favicon.ico` and `/api/agent/*` are exempt from the setup gate. |
+| `503` | Not ready: `Setup required: create the first admin account at /setup` until the first admin exists, `The database is being upgraded; retry in a few seconds` while a migration runs, or a database setup error. Retry later. `/setup`, `/api/branding`, `/logo.png`, `/favicon.ico`, the installable app's files (below) and `/api/agent/*` are exempt from the setup gate. |
 
 ### Rate limits
 
@@ -460,3 +460,4 @@ These return HTML, not JSON. Pages redirect to `/login` when logged out and to `
 | `/ip/detail` | logged in |
 | `/tenants`, `/domains`, `/super-admins`, `/system` | super-admin |
 | `/logo.png`, `/favicon.ico` | public |
+| `/manifest.webmanifest`, `/sw.js`, `/offline`, `/pwa/icon-192.png`, `/pwa/icon-512.png`, `/pwa/maskable-512.png`, `/apple-touch-icon.png`, `/apple-touch-icon-precomposed.png` | public: the installable app (manifest, service worker, offline page and icons) for the requesting domain's branding. See [Installing it as an app](../guides/branding-and-domains.md#installing-it-as-an-app). |

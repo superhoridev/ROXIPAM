@@ -8,6 +8,7 @@ $provider = (string) ($c['provider'] ?? 'Proxmox');
     <meta charset="utf-8">
     <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
     <meta name="referrer" content="no-referrer">
+<?php require __DIR__ . '/pwa-head.php'; ?>
     <title><?= e($c['title']) ?></title>
     <link rel="stylesheet" href="/assets/app.css?v=<?= (int) @filemtime(__DIR__ . '/../../../public/assets/app.css') ?>">
     <link rel="stylesheet" href="/assets/console.css?v=<?= (int) @filemtime(__DIR__ . '/../../../public/assets/console.css') ?>">

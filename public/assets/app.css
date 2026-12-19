@@ -882,3 +882,38 @@ tr.is-suspended { opacity: .72; }
     .pk-table .pk-c-actions { grid-area: actions; align-self: center; }
     .pk-table .pk-c-created::before, .pk-table .pk-c-used::before { content: attr(data-label) " "; color: var(--paper-dimmer); }
 }
+
+/* ===== installed app: the pages use viewport-fit=cover, so in a standalone window on a phone they
+   reach under the status bar, the notch and the home indicator. Every fixed or edge-touching part
+   pads itself by those insets. In a normal browser window the insets are 0 and nothing moves. ===== */
+:root {
+    --safe-t: env(safe-area-inset-top, 0px);
+    --safe-r: env(safe-area-inset-right, 0px);
+    --safe-b: env(safe-area-inset-bottom, 0px);
+    --safe-l: env(safe-area-inset-left, 0px);
+}
+.sidebar { padding-top: var(--safe-t); padding-bottom: var(--safe-b); padding-left: var(--safe-l); }
+.topbar { height: calc(var(--topbar-h) + var(--safe-t)); padding-top: var(--safe-t); padding-right: calc(26px + var(--safe-r)); }
+.content { padding-left: calc(26px + var(--safe-l)); padding-right: calc(26px + var(--safe-r)); padding-bottom: calc(60px + var(--safe-b)); }
+.toast-wrap { right: calc(24px + var(--safe-r)); bottom: calc(24px + var(--safe-b)); }
+.tenant-strip { top: calc(var(--topbar-h) + var(--safe-t)); }
+@media (min-width: 961px) {
+    .help-side, .help-onpage { top: calc(var(--topbar-h) + var(--safe-t) + 20px); max-height: calc(100vh - var(--topbar-h) - var(--safe-t) - 40px); }
+}
+.help-doc h2, .help-doc h3, .help-doc h4 { scroll-margin-top: calc(var(--topbar-h) + var(--safe-t) + 16px); }
+.modal-overlay { padding: calc(60px + var(--safe-t)) calc(20px + var(--safe-r)) calc(60px + var(--safe-b)) calc(20px + var(--safe-l)); }
+@media (max-width: 960px) {
+    .topbar { padding-left: calc(12px + var(--safe-l)); padding-right: calc(12px + var(--safe-r)); }
+    .sidebar { top: calc(var(--topbar-h) + var(--safe-t)); padding-top: 0; width: calc(var(--sidebar-w) + var(--safe-l)); }
+    .sidebar-backdrop { top: calc(var(--topbar-h) + var(--safe-t)); }
+    .tenant-menu { top: calc(var(--topbar-h) + var(--safe-t) + 6px); left: calc(8px + var(--safe-l)); right: calc(8px + var(--safe-r)); }
+    .tenant-strip { padding-left: calc(12px + var(--safe-l)); padding-right: calc(12px + var(--safe-r)); }
+}
+
+/* Shown by pwa.js while the device is offline. */
+.pwa-offline {
+    position: fixed; z-index: 300; left: 50%; bottom: calc(16px + var(--safe-b)); transform: translateX(-50%);
+    width: max-content; max-width: calc(100vw - 24px - var(--safe-l) - var(--safe-r)); padding: 10px 16px;
+    font-family: var(--font-mono); font-size: 12px; line-height: 1.45; color: var(--paper);
+    background: var(--ink); border: 1px solid var(--amber); box-shadow: 0 12px 40px rgba(0,0,0,.55);
+}
