@@ -12,7 +12,7 @@
   let typesLoaded = false;
 
   function titleHtml(t, url) {
-    return url && url.startsWith('/') ? `<a href="${esc(url)}">${esc(t)}</a>` : esc(t);
+    return url && /^\/(?![\/\\])/.test(url) ? `<a href="${esc(url)}">${esc(t)}</a>` : esc(t);
   }
 
   function guestChip(n) {

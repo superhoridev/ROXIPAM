@@ -150,7 +150,7 @@ HTML;
 HTML;
     }
 
-    /** A call to action, a bulletproof button (a padded link in a coloured cell), with the URL in text under it. */
+    /** A call to action, a bulletproof button (a padded link in a coloured cell), with the URL in text under it. Only http(s) URLs. */
     public static function button(MailBrand $brand, string $url, string $label): string
     {
         $surface = $brand->color('color_surface');
@@ -160,6 +160,9 @@ HTML;
         $cyan = $brand->color('color_cyan');
         $body = self::BODY;
         $mono = self::MONO;
+        if (preg_match('~^https?://[^\s/?#]~i', $url) !== 1) {
+            throw new \InvalidArgumentException('A mail button links only to an http(s) URL');
+        }
         $u = self::e($url);
         $l = self::e($label);
         return <<<HTML

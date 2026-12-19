@@ -66,7 +66,7 @@ Actions not listed for a resource are not checked anywhere, so switching them on
 | `proxmox` | Proxmox page, servers, nodes, guests, links, an IP's guest panel | Add/edit/delete servers, sync settings, guest IP overrides, resolve orphans | Sync now, test a server, power actions, console link |
 | `settings` | Settings page (tenant settings) | Change tenant settings | - |
 | `branding` | Branding page, the tenant's domain list | Change branding, logos, colours | - |
-| `users` | Users page | Create, edit, delete users | - |
+| `users` | Users page | Create, edit, delete users (a role other than admin: only non-admin accounts, and never its own role; see below) | - |
 | `apikeys` | API key list | Create and revoke API keys | - |
 | `scanners` | Scanners page, deploy history, multi-node comparison (with `scans` read) | Add, edit, rotate, revoke, remove nodes; re-trust host keys; forget saved credentials | Scans on more than the `local` node, deploy over SSH, view deploy logs |
 | `exposure` | Exposure page, IP badge, dashboard tile | Acknowledge/accept/reopen findings, edit policy, set perspective overrides | - |

@@ -15,6 +15,10 @@ Administration → **Users** (needs `users` read to see, write to change; admins
 
 Passkeys, two-factor codes and password managers are covered in [Account security](account-security.md).
 
+**Granting Users write to another role.** An admin can tick Users write for the operator role (or the viewer or client role) on the Permissions page. Such a user can add, edit and delete accounts, but only non-admin ones: they cannot give anyone the admin role, cannot change, reset or delete an admin's account, and cannot change their own role. Otherwise the grant would be a way to become admin. Only an admin can do those things.
+
+**Setting someone's password signs them out.** When a password changes (on the Security page, by an admin on Users, or with Reset password), every session of that account that was signed in with the old password ends at its next request. The person who changed their own password stays signed in in that browser.
+
 ## Roles
 
 Every user has one role. The four built-in roles:

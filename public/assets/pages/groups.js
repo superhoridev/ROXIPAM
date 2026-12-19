@@ -14,7 +14,7 @@
         card.innerHTML = `
           <div class="flex-between">
             <div class="stat-label"><i class="fa-solid fa-layer-group" style="color:${esc(g.color)}"></i> ${esc(g.name)}</div>
-            <span onclick="event.stopPropagation()"><button class="btn btn-sm btn-danger btn-icon" onclick="delGroup(${g.id},'${esc(g.name)}')"><i class="fa-solid fa-trash"></i></button></span>
+            <span onclick="event.stopPropagation()"><button class="btn btn-sm btn-danger btn-icon" onclick="delGroup(${g.id},${jsArg(g.name)})"><i class="fa-solid fa-trash"></i></button></span>
           </div>
           <div class="stat-value sm" style="color:${esc(g.color)}">${g.member_count}</div>
           <div class="stat-foot">${esc(g.description || 'members')}</div>`;

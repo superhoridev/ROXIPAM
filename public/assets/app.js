@@ -58,6 +58,11 @@ function esc(s) {
   return String(s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 }
 
+/** A value as a JavaScript literal for an inline handler in a double-quoted attribute: onclick="f(${jsArg(v)})". */
+function jsArg(v) {
+  return esc(JSON.stringify(v === undefined ? null : v));
+}
+
 function fmtDate(s) {
   if (!s) return '-';
   const d = new Date(s.includes('T') ? s : s.replace(' ', 'T') + 'Z');

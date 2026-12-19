@@ -203,7 +203,7 @@
     Object.keys(test).forEach(k => { counts[k] = live.filter(test[k]).length; });
     counts.orphaned = orphans.reduce((a, g) => a + g.ips.length, 0);
     document.getElementById('guest-filter').innerHTML = FILTERS.filter(k => counts[k] || ['all', 'running', 'stopped', 'orphaned'].includes(k) || filter === k).map(k =>
-      `<div class="tab ${filter === k ? 'active' : ''}" onclick="pveFilter('${k}')">${labels[k]}<span class="n">${counts[k]}</span></div>`).join('');
+      `<div class="tab ${filter === k ? 'active' : ''}" onclick="pveFilter(${jsArg(k)})">${labels[k]}<span class="n">${counts[k]}</span></div>`).join('');
 
     const box = document.getElementById('guest-list');
     if (filter === 'orphaned') { renderOrphans(box, orphans.filter(g => matches({ ...(g.guest || {}), vpsid: g.vmid, hostname: g.vname, server_name: g.server_name, ipv4: g.ips.map(i => i.ip) }, q))); return; }

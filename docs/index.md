@@ -60,6 +60,7 @@ Exact details, for when you need them.
 - [Tests and checks](developers/testing.md)
 - [Tenant guard: adding routes and tables safely](developers/tenant-guard.md)
 - [Hypervisor security: threat model and checks](developers/hypervisor-security.md)
+- [Browser and identity security: threats, invariants and checks](developers/security.md)
 - [Migrations](developers/migrations.md)
 - [Project structure](developers/project-structure.md)
 - [Contributing](developers/contributing.md)

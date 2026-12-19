@@ -18,9 +18,9 @@
           <td><span class="badge badge-gray">${free}</span></td>
           <td style="text-align:right" onclick="event.stopPropagation()">
             <div class="cell-actions">
-              <button class="btn btn-sm btn-ghost btn-icon" title="Scan" onclick="scanSubnet('${esc(s.cidr)}')"><i class="fa-solid fa-terminal"></i></button>
-              <button class="btn btn-sm btn-ghost btn-icon" title="Edit" onclick='editSubnet(${JSON.stringify(s)})'><i class="fa-solid fa-pen"></i></button>
-              <button class="btn btn-sm btn-danger btn-icon" title="Delete" onclick="delSubnet(${s.id},'${esc(s.name)}')"><i class="fa-solid fa-trash"></i></button>
+              <button class="btn btn-sm btn-ghost btn-icon" title="Scan" onclick="scanSubnet(${jsArg(s.cidr)})"><i class="fa-solid fa-terminal"></i></button>
+              <button class="btn btn-sm btn-ghost btn-icon" title="Edit" onclick="editSubnet(${jsArg(s)})"><i class="fa-solid fa-pen"></i></button>
+              <button class="btn btn-sm btn-danger btn-icon" title="Delete" onclick="delSubnet(${s.id},${jsArg(s.name)})"><i class="fa-solid fa-trash"></i></button>
             </div>
           </td>
         </tr>`;

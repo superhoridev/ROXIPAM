@@ -31,7 +31,7 @@
         <div style="display:flex;gap:6px">
           <input type="color" id="b-${p.key}_pick" style="width:40px;height:38px;padding:3px;background:var(--void-2);border:1px solid var(--line)">
           <input class="input mono" id="b-${p.key}" placeholder="${p.def}" style="min-width:0">
-          <button class="btn btn-ghost btn-icon" title="Reset ${p.label}" onclick="resetColor('${p.key}')" style="flex:0 0 auto"><i class="fa-solid fa-rotate-left"></i></button>
+          <button class="btn btn-ghost btn-icon" title="Reset ${p.label}" onclick="resetColor(${jsArg(p.key)})" style="flex:0 0 auto"><i class="fa-solid fa-rotate-left"></i></button>
         </div>
       </div>`;
   }

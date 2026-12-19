@@ -63,6 +63,7 @@ final class UserController
         if ($role && !in_array($role, self::ROLES, true)) {
             Http::error('Invalid role. Must be: admin, operator, viewer, or client', 400);
         }
+        self::guardDelegated(null, $role ?: 'viewer');
         if (Tenant::system(static fn () => Database::scalar('SELECT 1 FROM users WHERE username = ?', [$username])) !== null) {
             Http::error('Username already exists', 409);
         }
@@ -88,6 +89,7 @@ final class UserController
         self::guardSuperAdmin($user);
         $role = Http::input('role');
         $password = Http::input('password');
+        self::guardDelegated($user, $role ? (string) $role : null);
         $groupId = Http::input('group_id');
         if ($groupId) {
             Scoped::findOr404('ip_groups', $groupId, 'Group', 'id');
@@ -106,7 +108,11 @@ final class UserController
             if (strlen($password) < 6) {
                 Http::error('Password must be at least 6 characters', 400);
             }
-            Database::run('UPDATE users SET password_hash = ? WHERE id = ? AND tenant_id = @tenant', [password_hash($password, PASSWORD_BCRYPT), $id]);
+            $hash = password_hash($password, PASSWORD_BCRYPT);
+            Database::run('UPDATE users SET password_hash = ? WHERE id = ? AND tenant_id = @tenant', [$hash, $id]);
+            if ((int) $id === Auth::id() && !Auth::viaApiKey()) {
+                Auth::passwordChanged($hash);
+            }
         }
         $details = ['role' => $role ?: $user['role'], 'passwordChanged' => (bool) $password];
         $verification = null;
@@ -127,6 +133,7 @@ final class UserController
         Acl::require('users', 'write');
         $user = Scoped::findOr404('users', $id, 'User');
         self::guardSuperAdmin($user);
+        self::guardDelegated($user, null);
         if ((int) $user['id'] === Auth::id()) {
             Http::error('Cannot delete yourself', 400);
         }
@@ -166,6 +173,27 @@ final class UserController
             Audit::log(Auth::id(), Auth::username(), 'auth.email_verification_failed', $username, ['to' => $r['address'], 'category' => $r['error']->category, 'error' => $r['error']->getMessage()]);
         }
         return ['status' => $r['status']];
+    }
+
+    /**
+     * Users write can be granted to a role other than admin (Permissions). Such a user manages the
+     * other non-admin accounts, but cannot make anyone an admin, change, reset or delete an admin's
+     * account, or change their own role: otherwise the grant would be a way to become admin.
+     */
+    private static function guardDelegated(?array $target, ?string $newRole): void
+    {
+        if (Auth::role() === 'admin') {
+            return;
+        }
+        if ($newRole === 'admin') {
+            Http::error('Only an admin can give the admin role', 403);
+        }
+        if ($target !== null && ($target['role'] ?? '') === 'admin') {
+            Http::error("Only an admin can change an admin's account", 403);
+        }
+        if ($target !== null && $newRole !== null && (int) $target['id'] === Auth::id() && $newRole !== ($target['role'] ?? '')) {
+            Http::error('You cannot change your own role', 403);
+        }
     }
 
     /** Only a super-admin may change, reset or delete a super-admin's account. */

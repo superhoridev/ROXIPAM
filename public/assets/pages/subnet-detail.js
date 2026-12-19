@@ -54,8 +54,8 @@
         <td>${tags(ip.tags)}</td>
         <td class="muted mono nowrap" style="font-size:12px">${ip.last_seen ? fmtRel(ip.last_seen) : '-'}</td>
         <td style="text-align:right"><div class="cell-actions">
-          <button class="btn btn-sm btn-ghost btn-icon" title="Edit" onclick='editIp(${JSON.stringify(ip).replace(/'/g, "&#39;")})'><i class="fa-solid fa-pen"></i></button>
-          <button class="btn btn-sm btn-danger btn-icon" title="Delete" onclick="delIp(${ip.id},'${esc(ip.ip)}')"><i class="fa-solid fa-trash"></i></button>
+          <button class="btn btn-sm btn-ghost btn-icon" title="Edit" onclick="editIp(${jsArg(ip)})"><i class="fa-solid fa-pen"></i></button>
+          <button class="btn btn-sm btn-danger btn-icon" title="Delete" onclick="delIp(${ip.id},${jsArg(ip.ip)})"><i class="fa-solid fa-trash"></i></button>
         </div></td>
       </tr>`;
     });

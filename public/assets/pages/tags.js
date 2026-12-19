@@ -8,7 +8,7 @@
       box.innerHTML = '<div style="display:flex;flex-wrap:wrap;gap:12px">' + tags.map(t => `
         <div class="badge" style="color:${esc(t.color)};border-color:${esc(t.color)};font-size:13px;padding:8px 14px">
           <i class="fa-solid fa-tag"></i> ${esc(t.name)} <span class="muted" style="margin-left:4px">${t.usage_count}</span>
-          <i class="fa-solid fa-xmark" style="cursor:pointer;margin-left:6px" onclick="delTag(${t.id},'${esc(t.name)}')"></i>
+          <i class="fa-solid fa-xmark" style="cursor:pointer;margin-left:6px" onclick="delTag(${t.id},${jsArg(t.name)})"></i>
         </div>`).join('') + '</div>';
     } catch (e) { toast(e.message, 'err'); }
   }

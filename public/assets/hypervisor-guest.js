@@ -266,7 +266,7 @@
       : !canExecute ? 'Your role cannot open consoles.'
       : g.removed_at || srv.credential_problem ? `This ${unit} cannot be reached now.` : null;
     if (!reason) {
-      return `<button class="btn btn-sm btn-ghost" data-row-console="${Number(g.id)}" title="Open the console" aria-label="Open console" onclick="GuestPanel.console('${provider}', ${Number(g.id)}, this)"><i class="fa-solid fa-terminal"></i><span class="lbl-m">Console</span></button>`;
+      return `<button class="btn btn-sm btn-ghost" data-row-console="${Number(g.id)}" title="Open the console" aria-label="Open console" onclick="GuestPanel.console(${jsArg(provider)}, ${Number(g.id)}, this)"><i class="fa-solid fa-terminal"></i><span class="lbl-m">Console</span></button>`;
     }
     return `<button class="btn btn-sm btn-ghost" data-row-console="${Number(g.id)}" disabled title="${esc(reason)}" aria-label="Console unavailable: ${esc(reason)}"><i class="fa-solid fa-terminal"></i><span class="lbl-m">Console off</span></button><div class="row-why">${esc(reason)}</div>`;
   }

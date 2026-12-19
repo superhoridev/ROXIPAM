@@ -84,6 +84,9 @@ final class AuthController
 
         $hash = password_hash($new, PASSWORD_BCRYPT);
         Tenant::run($home, static fn () => Database::run('UPDATE users SET password_hash = ? WHERE id = ? AND tenant_id = @tenant', [$hash, Auth::id()]));
+        if (!Auth::viaApiKey()) {
+            Auth::passwordChanged($hash);
+        }
         Audit::log(Auth::id(), Auth::username(), 'auth.password_change', Auth::username());
         Http::json(['ok' => true]);
     }
@@ -99,6 +102,9 @@ final class AuthController
         UserController::guardSuperAdmin($target);
         $hash = password_hash($new, PASSWORD_BCRYPT);
         Database::run('UPDATE users SET password_hash = ? WHERE id = ? AND tenant_id = @tenant', [$hash, $userId]);
+        if ((int) $userId === Auth::id() && !Auth::viaApiKey()) {
+            Auth::passwordChanged($hash);
+        }
         Audit::log(Auth::id(), Auth::username(), 'auth.password_reset', $target['username'], ['admin' => Auth::username()]);
         Http::json(['ok' => true]);
     }

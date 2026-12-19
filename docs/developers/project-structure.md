@@ -148,6 +148,7 @@ roxipam/
 │   ├── check-hypervisor-security.sh  secret scan, hostile-hypervisor checks and the render check
 │   ├── check-sql-injection.sh      SQL injection fuzz of every route
 │   ├── check-pwa.sh                the installable app: manifest, icons, service worker, offline, logout, safe areas
+│   ├── check-browser-security.sh   CSRF, sessions, privileges, redirects, headers and stored/reflected XSS in Chromium
 │   ├── docs/                       demo data, screenshot/GIF capture and the docs link checker
 │   └── brand/                      make-logo.py and sheen.json: regenerate the default logo and favicon
 ├── tests/
@@ -165,6 +166,9 @@ roxipam/
 │   ├── free-guard.php              run by check-free-guard.sh: setting an IP free asks the hypervisor first
 │   ├── pwa.php                     run by check-pwa.sh: manifest, icons, service worker and offline page per host
 │   ├── pwa-render-check.mjs        the installable app in Chromium: worker, caches, offline, logout, update, safe areas
+│   ├── browser-security.php        run by check-browser-security.sh: CSRF, sessions, privileges, redirects, headers, email headers
+│   ├── browser-security-render-check.mjs  hostile stored and reflected values, forged requests, framing, caches, in Chromium
+│   ├── xss-sink-lint.php           inline event handlers interpolate only jsArg() or numbers (no database)
 │   ├── fake-proxmox.php            fake Proxmox VE API (TLS server, fixture cluster, fault injection)
 │   ├── hypervisor-security.php     run by check-hypervisor-security.sh: the integrations against hostile APIs
 │   ├── hypervisor-render-check.mjs Chromium render of hostile hypervisor strings (Playwright)
