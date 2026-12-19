@@ -9,18 +9,18 @@
       subs.forEach(s => {
         const free = s.total_ips - s.used_ips - s.reserved_ips;
         const pct = s.total_ips ? Math.round((s.used_ips + s.reserved_ips) / s.total_ips * 100) : 0;
-        html += `<tr class="clickable" onclick="window.location='/subnets/detail?id=${s.id}'">
+        html += `<tr class="clickable" data-href="/subnets/detail?id=${Number(s.id)}">
           <td style="font-weight:600">${esc(s.name)}</td>
           <td class="ip-cell">${esc(s.cidr)}</td>
           <td style="min-width:160px"><div class="progress"><div class="progress-bar" style="width:${pct}%"></div></div><div class="progress-text">${pct}% of ${s.total_ips}</div></td>
           <td><span class="badge badge-green">${s.used_ips}</span></td>
           <td><span class="badge badge-amber">${s.reserved_ips}</span></td>
           <td><span class="badge badge-gray">${free}</span></td>
-          <td style="text-align:right" onclick="event.stopPropagation()">
+          <td style="text-align:right" data-stop>
             <div class="cell-actions">
-              <button class="btn btn-sm btn-ghost btn-icon" title="Scan" onclick="scanSubnet(${jsArg(s.cidr)})"><i class="fa-solid fa-terminal"></i></button>
-              <button class="btn btn-sm btn-ghost btn-icon" title="Edit" onclick="editSubnet(${jsArg(s)})"><i class="fa-solid fa-pen"></i></button>
-              <button class="btn btn-sm btn-danger btn-icon" title="Delete" onclick="delSubnet(${s.id},${jsArg(s.name)})"><i class="fa-solid fa-trash"></i></button>
+              <button class="btn btn-sm btn-ghost btn-icon" title="Scan" ${act('scanSubnet', s.cidr)}><i class="fa-solid fa-terminal"></i></button>
+              <button class="btn btn-sm btn-ghost btn-icon" title="Edit" ${act('editSubnet', s)}><i class="fa-solid fa-pen"></i></button>
+              <button class="btn btn-sm btn-danger btn-icon" title="Delete" ${act('delSubnet', s.id, s.name)}><i class="fa-solid fa-trash"></i></button>
             </div>
           </td>
         </tr>`;
@@ -39,12 +39,12 @@
 
   window.newSubnet = function () {
     Modal.open('Add Subnet', subnetForm(null),
-      `<button class="btn btn-ghost" onclick="Modal.close()">Cancel</button><button class="btn btn-primary" id="sn-save">Create</button>`);
+      `<button class="btn btn-ghost" data-action="closeModal">Cancel</button><button class="btn btn-primary" id="sn-save">Create</button>`);
     document.getElementById('sn-save').onclick = () => saveSubnet(null);
   };
   window.editSubnet = function (s) {
     Modal.open('Edit Subnet', subnetForm(s),
-      `<button class="btn btn-ghost" onclick="Modal.close()">Cancel</button><button class="btn btn-primary" id="sn-save">Save</button>`);
+      `<button class="btn btn-ghost" data-action="closeModal">Cancel</button><button class="btn btn-primary" id="sn-save">Save</button>`);
     document.getElementById('sn-save').onclick = () => saveSubnet(s.id);
   };
   async function saveSubnet(id) {
@@ -64,4 +64,8 @@
   };
 
   load();
+  onAction('delSubnet', (...a) => window.delSubnet(...a));
+  onAction('editSubnet', (...a) => window.editSubnet(...a));
+  onAction('scanSubnet', (...a) => window.scanSubnet(...a));
+  onAction('newSubnet', () => window.newSubnet());
 })();

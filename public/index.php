@@ -20,10 +20,8 @@ if (!headers_sent()) {
     header('Referrer-Policy: strict-origin-when-cross-origin');
     header('X-XSS-Protection: 0');
     header_remove('X-Powered-By');
-    // Defence in depth; escaping is the XSS defence. Scripts may be inline because the pages still
-    // use inline event handlers (docs/developers/security.md); everything else is this origin only,
-    // apart from the two stylesheet and font hosts. Pages with stricter needs send their own.
-    header("Content-Security-Policy: default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com https://cdnjs.cloudflare.com; font-src 'self' data: https://fonts.gstatic.com https://cdnjs.cloudflare.com; img-src 'self' data: blob:; connect-src 'self'; frame-src 'self'; worker-src 'self'; manifest-src 'self'; object-src 'none'; base-uri 'self'; form-action 'self'; frame-ancestors 'self'");
+    // Defence in depth; escaping is the XSS defence. No inline script runs (Http::CSP).
+    header('Content-Security-Policy: ' . Http::CSP);
     header('Permissions-Policy: camera=(), microphone=(), geolocation=(), payment=(), usb=(), serial=(), bluetooth=()');
     if (str_starts_with((string) env('APP_URL', ''), 'https://')) {
         header('Strict-Transport-Security: max-age=31536000; includeSubDomains');

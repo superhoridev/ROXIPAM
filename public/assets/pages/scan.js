@@ -171,7 +171,7 @@
             <div class="progress-text">${esc(s.progress_text || '')}</div>
           </td>
           <td class="muted mono nowrap" style="font-size:12px">${s.started_at ? fmtDate(s.started_at) : '-'}</td>
-          <td style="text-align:right"><button class="btn btn-sm btn-ghost btn-icon" title="Scan details" onclick="scanDetails(${s.id})"><i class="fa-solid fa-circle-info"></i></button></td>
+          <td style="text-align:right"><button class="btn btn-sm btn-ghost btn-icon" title="Scan details" ${act('scanDetails', s.id)}><i class="fa-solid fa-circle-info"></i></button></td>
         </tr>`;
       });
       html += '</tbody></table></div>';
@@ -208,7 +208,7 @@
     let rows = r.hosts.map(h => {
       const ports = (h.ports || []).map(pt => `<span class="pill-tag" style="color:var(--cyan);border-color:rgba(77,225,255,0.3)">${pt.port}/${esc(pt.proto)}${pt.service ? ' ' + esc(pt.service) : ''}</span>`).join(' ') || '<span class="muted">-</span>';
       return `<tr>
-        <td class="ip-cell clickable" onclick="Modal.close();window.location='/ip/detail?id=${h.id}'">${esc(h.ip)}</td>
+        <td class="ip-cell clickable" data-href="/ip/detail?id=${Number(h.id)}">${esc(h.ip)}</td>
         <td>${esc(h.hostname || '') || '<span class="muted">-</span>'}</td>
         <td>${osBadge(h.os)}</td>
         <td>${ports}</td>
@@ -348,7 +348,7 @@
       if (hasNmap) body += `<div data-panel="raw" style="display:none"><pre class="nmap-output">${esc(nmapOut)}</pre></div>`;
 
       const m = Modal.open('Scan #' + s.id + ' Details', body,
-        `<button class="btn btn-ghost" onclick="Modal.close()">Close</button>`, multi ? { xl: true } : { large: true });
+        `<button class="btn btn-ghost" data-action="closeModal">Close</button>`, multi ? { xl: true } : { large: true });
       const show = (name) => {
         m.querySelectorAll('.tab').forEach(t => t.classList.toggle('active', t.getAttribute('data-tab') === name));
         m.querySelectorAll('[data-panel]').forEach(p => p.style.display = p.getAttribute('data-panel') === name ? '' : 'none');
@@ -363,4 +363,5 @@
   loadScans();
   const deep = new URLSearchParams(window.location.search);
   if (deep.get('id')) window.scanDetails(Number(deep.get('id')), deep.get('tab') || undefined);
+  onAction('scanDetails', (...a) => window.scanDetails(...a));
 })();

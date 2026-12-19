@@ -245,7 +245,7 @@ $step('Security headers on pages, API answers, errors and the PWA files');
 $need = [
     'content-security-policy' => static fn (string $v) => str_contains($v, "default-src 'self'") && str_contains($v, "object-src 'none'")
         && str_contains($v, "frame-ancestors 'self'") && str_contains($v, "base-uri 'self'") && str_contains($v, "form-action 'self'")
-        && !str_contains($v, 'unsafe-eval') && !preg_match('/script-src[^;]*(\*|https?:|data:)/', $v),
+        && !str_contains($v, 'unsafe-eval') && !preg_match('/script-src[^;]*(\*|https?:|data:|\'unsafe-inline\')/', $v),
     'x-frame-options' => static fn (string $v) => $v === 'SAMEORIGIN',
     'x-content-type-options' => static fn (string $v) => $v === 'nosniff',
     'referrer-policy' => static fn (string $v) => in_array($v, ['strict-origin-when-cross-origin', 'same-origin', 'no-referrer'], true),

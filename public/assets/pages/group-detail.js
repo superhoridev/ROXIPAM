@@ -2,6 +2,7 @@
 (function () {
   const id = new URLSearchParams(location.search).get('id');
   if (!id) { document.getElementById('gd-members').innerHTML = '<div class="empty">No group specified</div>'; return; }
+  const canWrite = document.getElementById('gd-members').dataset.write === '1';
   let memberIds = new Set();
   async function load() {
     try {
@@ -14,11 +15,11 @@
       let html = '<div class="table-wrap"><table class="grid"><thead><tr><th>IP</th><th>Hostname</th><th>Status</th><th>Subnet</th><th style="text-align:right">Actions</th></tr></thead><tbody>';
       g.members.forEach(ip => {
         html += `<tr>
-          <td class="ip-cell clickable" onclick="window.location='/ip/detail?id=${ip.id}'">${esc(ip.ip)}</td>
+          <td class="ip-cell clickable" data-href="/ip/detail?id=${Number(ip.id)}">${esc(ip.ip)}</td>
           <td>${esc(ip.hostname || '') || '<span class="muted">-</span>'}</td>
           <td>${statusBadge(ip.status)}</td>
           <td class="muted">${esc(ip.subnet_name || '')} <span class="mono" style="font-size:11px">${esc(ip.subnet_cidr || '')}</span></td>
-          <td style="text-align:right">${window.GROUP_WRITE ? `<button class="btn btn-sm btn-danger btn-icon" title="Remove" onclick="removeMember(${ip.id})"><i class="fa-solid fa-xmark"></i></button>` : ''}</td>
+          <td style="text-align:right">${canWrite ? `<button class="btn btn-sm btn-danger btn-icon" title="Remove" ${act('removeMember', ip.id)}><i class="fa-solid fa-xmark"></i></button>` : ''}</td>
         </tr>`;
       });
       html += '</tbody></table></div>';
@@ -69,7 +70,7 @@
        <div style="display:flex;gap:8px;align-items:center;justify-content:center;margin-top:10px">
          <button class="btn btn-sm btn-ghost" id="gp-prev">Prev</button><span class="muted" id="gp-page"></span><button class="btn btn-sm btn-ghost" id="gp-next">Next</button>
        </div>`,
-      '<button class="btn btn-ghost" onclick="Modal.close()">Cancel</button><button class="btn btn-primary" id="gp-add" disabled>Add 0 selected</button>',
+      '<button class="btn btn-ghost" data-action="closeModal">Cancel</button><button class="btn btn-primary" id="gp-add" disabled>Add 0 selected</button>',
       { wide: true });
     document.getElementById('gp-search').oninput = (e) => { clearTimeout(timer); timer = setTimeout(() => { q = e.target.value.trim(); pg = 1; loadPicker(); }, 250); };
     document.getElementById('gp-prev').onclick = () => { if (pg > 1) { pg--; loadPicker(); } };
@@ -85,4 +86,5 @@
   const addBtn = document.getElementById('gd-add');
   if (addBtn) addBtn.onclick = openPicker;
   load();
+  onAction('removeMember', (...a) => window.removeMember(...a));
 })();

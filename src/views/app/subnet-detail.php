@@ -4,9 +4,9 @@
         <div class="page-sub" id="sd-sub">Loading...</div>
     </div>
     <div class="page-head-actions">
-        <button class="btn btn-ghost" onclick="window.location='/subnets'"><i class="fa-solid fa-arrow-left"></i> Back</button>
+        <button class="btn btn-ghost" data-href="/subnets"><i class="fa-solid fa-arrow-left"></i> Back</button>
         <button class="btn btn-ghost" id="sd-scan"><i class="fa-solid fa-terminal"></i> Scan</button>
-        <button class="btn btn-primary" onclick="newIp()"><i class="fa-solid fa-plus"></i> Add IP</button>
+        <button class="btn btn-primary" data-action="newIp"><i class="fa-solid fa-plus"></i> Add IP</button>
     </div>
 </div>
 <div id="sd-stats" class="stat-grid"></div>

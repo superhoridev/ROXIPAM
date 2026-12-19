@@ -37,7 +37,9 @@ final class PwaController
     public function offline(): void
     {
         header('X-Robots-Tag: noindex');
-        self::send('text/html; charset=utf-8', 'no-cache', render('pwa/offline', ['b' => Pwa::branding()]));
+        $html = render('pwa/offline', ['b' => Pwa::branding()]);
+        header('Content-Security-Policy: ' . Pwa::offlinePolicy($html));
+        self::send('text/html; charset=utf-8', 'no-cache', $html);
     }
 
     private static function send(string $type, string $cache, string $body): void

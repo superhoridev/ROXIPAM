@@ -151,7 +151,7 @@
           <td class="mono" style="color:var(--cyan)">${esc(p.port)}</td>
           <td>${esc(p.service)}</td>
           <td class="muted">${esc(p.product || '-')}</td>
-          <td style="text-align:right"><button class="btn btn-sm btn-danger btn-icon" title="Delete" onclick="delPort(${p.id},${jsArg(p.port)})"><i class="fa-solid fa-trash"></i></button></td>
+          <td style="text-align:right"><button class="btn btn-sm btn-danger btn-icon" title="Delete" ${act('delPort', p.id, p.port)}><i class="fa-solid fa-trash"></i></button></td>
         </tr>`;
       });
       html += '</tbody></table></div>';
@@ -202,4 +202,5 @@
     try { await API.put('/api/settings', body); toast('Settings saved', 'ok'); } catch (e) { toast(e.message, 'err'); }
   };
   load();
+  onAction('delPort', (...a) => window.delPort(...a));
 })();

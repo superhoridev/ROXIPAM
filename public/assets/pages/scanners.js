@@ -42,7 +42,7 @@
   function deployBadge(n) {
     const d = n.last_deploy;
     if (!d) return '';
-    const click = canExecute ? ` style="cursor:pointer" onclick="showDeploy(${Number(d.id)})"` : '';
+    const click = canExecute ? ` style="cursor:pointer" ${act('showDeploy', Number(d.id))}` : '';
     if (d.status === 'pending' || d.status === 'running') {
       return `<div class="mono" style="font-size:11px;margin-top:4px;color:var(--cyan)"${click}><span class="spinner" style="width:10px;height:10px;vertical-align:-1px"></span> deploying ${Number(d.progress)}%</div>`;
     }
@@ -73,7 +73,7 @@
     const editable = canWrite && !n.is_local;
     const color = st.pending ? 'var(--yellow)' : (st.on ? 'var(--green)' : 'var(--paper-dim)');
     return `<div style="margin-top:8px"><label class="switch ${st.pending ? 'pending' : ''}" title="${esc(n.is_local ? 'The main server worker\'s privileges come from its own setup (file capabilities on nmap, set by the installer); see the docs.' : PRIV_WARNING)}">
-      <input type="checkbox" ${st.on ? 'checked' : ''} ${editable ? `onchange="togglePrivileged(${Number(n.id)}, this)"` : 'disabled'}><span class="track"></span><span>Privileged scans</span></label>
+      <input type="checkbox" ${st.on ? 'checked' : ''} ${editable ? `data-privileged="${Number(n.id)}"` : 'disabled'}><span class="track"></span><span>Privileged scans</span></label>
       <div class="mono" style="font-size:11px;margin-top:3px;color:${color}">${esc(st.text)}</div></div>`;
   }
 
@@ -109,17 +109,17 @@
         if (!n.owned) { html += sharedRow(n); return; }
         const allow = n.allowed_subnets.length ? n.allowed_subnets.map(c => `<div class="mono" style="font-size:12px">${esc(c)}</div>`).join('') : '<span class="muted mono" style="font-size:12px">any target</span>';
         let actions = '';
-        const shareBtn = superAdmin ? `<button class="btn btn-sm btn-ghost btn-icon" title="${n.is_shared ? 'Stop sharing with other tenants' : 'Share with every tenant'}" onclick="shareScanner(${Number(n.id)}, ${n.is_shared ? 'false' : 'true'})"><i class="fa-solid ${n.is_shared ? 'fa-link-slash' : 'fa-share-nodes'}"></i></button>` : '';
+        const shareBtn = superAdmin ? `<button class="btn btn-sm btn-ghost btn-icon" title="${n.is_shared ? 'Stop sharing with other tenants' : 'Share with every tenant'}" ${act('shareScanner', Number(n.id), !n.is_shared)}><i class="fa-solid ${n.is_shared ? 'fa-link-slash' : 'fa-share-nodes'}"></i></button>` : '';
         if (showActions && !n.is_local) {
           actions = `<div class="cell-actions">${shareBtn}
-            ${canExecute ? `<button class="btn btn-sm btn-ghost btn-icon" title="Deploy over SSH" onclick="deployScanner(${Number(n.id)})"><i class="fa-solid fa-rocket"></i></button>` : ''}
-            ${canWrite ? `<button class="btn btn-sm btn-ghost btn-icon" title="Edit" onclick="editScanner(${Number(n.id)})"><i class="fa-solid fa-pen"></i></button>
-            <button class="btn btn-sm btn-ghost btn-icon" title="Rotate token" onclick="rotateScanner(${Number(n.id)})"><i class="fa-solid fa-key"></i></button>
-            ${n.has_token ? `<button class="btn btn-sm btn-danger btn-icon" title="Revoke token" onclick="revokeScanner(${Number(n.id)})"><i class="fa-solid fa-ban"></i></button>` : ''}
-            <button class="btn btn-sm btn-danger btn-icon" title="Remove" onclick="deleteScanner(${Number(n.id)})"><i class="fa-solid fa-trash"></i></button>` : ''}
+            ${canExecute ? `<button class="btn btn-sm btn-ghost btn-icon" title="Deploy over SSH" ${act('deployScanner', Number(n.id))}><i class="fa-solid fa-rocket"></i></button>` : ''}
+            ${canWrite ? `<button class="btn btn-sm btn-ghost btn-icon" title="Edit" ${act('editScanner', Number(n.id))}><i class="fa-solid fa-pen"></i></button>
+            <button class="btn btn-sm btn-ghost btn-icon" title="Rotate token" ${act('rotateScanner', Number(n.id))}><i class="fa-solid fa-key"></i></button>
+            ${n.has_token ? `<button class="btn btn-sm btn-danger btn-icon" title="Revoke token" ${act('revokeScanner', Number(n.id))}><i class="fa-solid fa-ban"></i></button>` : ''}
+            <button class="btn btn-sm btn-danger btn-icon" title="Remove" ${act('deleteScanner', Number(n.id))}><i class="fa-solid fa-trash"></i></button>` : ''}
           </div>`;
         } else if (showActions) {
-          actions = `<div class="cell-actions">${shareBtn}${canWrite ? `<button class="btn btn-sm btn-ghost btn-icon" title="Public addresses and fallback" onclick="editScanner(${Number(n.id)})"><i class="fa-solid fa-pen"></i></button>` : (shareBtn ? '' : '<span class="muted mono" style="font-size:11px">built-in</span>')}</div>`;
+          actions = `<div class="cell-actions">${shareBtn}${canWrite ? `<button class="btn btn-sm btn-ghost btn-icon" title="Public addresses and fallback" ${act('editScanner', Number(n.id))}><i class="fa-solid fa-pen"></i></button>` : (shareBtn ? '' : '<span class="muted mono" style="font-size:11px">built-in</span>')}</div>`;
         }
         html += `<tr>
           <td><div style="font-weight:600"><i class="fa-solid ${n.is_local ? 'fa-house-signal' : 'fa-satellite-dish'} muted" style="margin-right:8px"></i>${esc(n.name)}</div>
@@ -182,7 +182,7 @@
       ${copyBlock('tok-env', 'Environment (/etc/roxipam-agent.env)', r.install.env)}
       ${copyBlock('tok-cmd', 'Install (copy-paste on the node)', r.install.commands)}
       ${copyBlock('tok-unit', 'systemd unit (/etc/systemd/system/roxipam-agent.service)', r.install.unit)}`;
-    const m = Modal.open(title, body, '<button class="btn btn-primary" onclick="Modal.close()">Done</button>', { large: true });
+    const m = Modal.open(title, body, '<button class="btn btn-primary" data-action="closeModal">Done</button>', { large: true });
     m.querySelectorAll('[data-copy]').forEach(b => b.onclick = async () => {
       const text = document.getElementById(b.dataset.copy).textContent;
       try { await navigator.clipboard.writeText(text); toast('Copied', 'ok'); } catch (e) { toast('Copy failed; select the text manually', 'warn'); }
@@ -271,7 +271,7 @@
   }
 
   window.newScanner = function () {
-    Modal.open('Add Scanner Node', form(), '<button class="btn btn-ghost" onclick="Modal.close()">Cancel</button>'
+    Modal.open('Add Scanner Node', form(), '<button class="btn btn-ghost" data-action="closeModal">Cancel</button>'
       + '<button class="btn btn-ghost" id="sn-save">Create &amp; show install snippet</button>'
       + (canExecute ? '<button class="btn btn-primary" id="sn-save-deploy"><i class="fa-solid fa-rocket"></i> Create &amp; deploy</button>' : ''));
     wireTransport();
@@ -294,13 +294,13 @@
     const n = byId[id];
     if (!n) return;
     if (n.is_local) {
-      Modal.open('Edit ' + n.name, perspectiveFields(n), '<button class="btn btn-ghost" onclick="Modal.close()">Cancel</button><button class="btn btn-primary" id="sn-save">Save</button>');
+      Modal.open('Edit ' + n.name, perspectiveFields(n), '<button class="btn btn-ghost" data-action="closeModal">Cancel</button><button class="btn btn-primary" id="sn-save">Save</button>');
       document.getElementById('sn-save').onclick = async () => {
         try { await API.put('/api/scanners/' + n.id, { kind: document.getElementById('sn-kind').value, public_addresses: document.getElementById('sn-public').value }); Modal.close(); toast('Saved', 'ok'); load(); } catch (e) { toast(e.message, 'err'); }
       };
       return;
     }
-    Modal.open('Edit ' + n.name, form(n), '<button class="btn btn-ghost" onclick="Modal.close()">Cancel</button><button class="btn btn-primary" id="sn-save">Save</button>');
+    Modal.open('Edit ' + n.name, form(n), '<button class="btn btn-ghost" data-action="closeModal">Cancel</button><button class="btn btn-primary" id="sn-save">Save</button>');
     wireTransport();
     document.getElementById('sn-save').onclick = async () => {
       try { await API.put('/api/scanners/' + n.id, formBody()); Modal.close(); toast('Saved', 'ok'); load(); } catch (e) { toast(e.message, 'err'); }
@@ -359,7 +359,7 @@
   window.deployScanner = function (id) {
     const n = byId[id];
     if (!n) return;
-    const m = Modal.open('Deploy ' + n.name, deployForm(n), '<button class="btn btn-ghost" onclick="Modal.close()">Cancel</button><button class="btn btn-primary" id="dp-go"><i class="fa-solid fa-rocket"></i> Deploy</button>', { large: true });
+    const m = Modal.open('Deploy ' + n.name, deployForm(n), '<button class="btn btn-ghost" data-action="closeModal">Cancel</button><button class="btn btn-primary" id="dp-go"><i class="fa-solid fa-rocket"></i> Deploy</button>', { large: true });
     let method = (n.deploy_defaults || {}).method || 'key';
     const bound = n.saved_credentials_usable ? n.saved_credentials_for : null;
     const show = () => {
@@ -502,7 +502,7 @@
         errBox.style.display = '';
         errBox.innerHTML = `<div style="color:var(--red);font-weight:600;margin-bottom:4px"><i class="fa-solid fa-circle-xmark"></i> ${esc(d.error_code || 'failed')}</div><div>${esc(d.error || '')}</div>`
           + (hint ? `<div class="muted" style="margin-top:6px">${esc(hint)}</div>` : '')
-          + (d.error_code === 'host_key_changed' && canWrite ? `<button class="btn btn-sm btn-ghost" style="margin-top:10px" onclick="retrustHostKey(${Number(d.node_id)}, true)"><i class="fa-solid fa-rotate"></i> Re-trust host key</button>` : '');
+          + (d.error_code === 'host_key_changed' && canWrite ? `<button class="btn btn-sm btn-ghost" style="margin-top:10px" ${act('retrustHostKey', Number(d.node_id), true)}><i class="fa-solid fa-rotate"></i> Re-trust host key</button>` : '');
       } else if (d.status === 'succeeded') {
         errBox.style.display = '';
         errBox.style.borderColor = 'rgba(69,245,176,0.4)';
@@ -576,4 +576,17 @@
 
   document.getElementById('refresh-scanners').onclick = load;
   load();
+  document.addEventListener('change', (e) => {
+    const c = e.target instanceof Element ? e.target.closest('input[data-privileged]') : null;
+    if (c) window.togglePrivileged(Number(c.dataset.privileged), c);
+  });
+  onAction('deleteScanner', (...a) => window.deleteScanner(...a));
+  onAction('deployScanner', (...a) => window.deployScanner(...a));
+  onAction('editScanner', (...a) => window.editScanner(...a));
+  onAction('retrustHostKey', (...a) => window.retrustHostKey(...a));
+  onAction('revokeScanner', (...a) => window.revokeScanner(...a));
+  onAction('rotateScanner', (...a) => window.rotateScanner(...a));
+  onAction('shareScanner', (...a) => window.shareScanner(...a));
+  onAction('showDeploy', (...a) => window.showDeploy(...a));
+  onAction('newScanner', () => window.newScanner());
 })();
