@@ -750,7 +750,7 @@ final class TenantMover
 
         $this->move('users', $S, $D, 'id', $U, ', is_super_admin = 0');
         $this->move('api_keys', $S, $D, 'user_id', $U);
-        foreach (['user_totp', 'user_recovery_codes', 'webauthn_credentials'] as $table) {
+        foreach (['user_totp', 'user_recovery_codes', 'webauthn_credentials', 'email_verifications', 'email_login_codes'] as $table) {
             $this->move($table, $S, $D, 'user_id', $U);
         }
         $this->move('audit_log', $S, $D, 'user_id', $U);

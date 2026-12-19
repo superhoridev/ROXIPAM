@@ -46,6 +46,8 @@ $logoUrl = $payload['logo_url'];
         .login-links { margin-top: 16px; text-align: center; font-size: 12px; color: var(--paper-dim); }
         .login-links a, .login-links button.linkish { color: var(--brand-accent); text-decoration: none; background: none; border: 0; padding: 0; font: inherit; cursor: pointer; }
         .otp-input { font-family: var(--font-mono); font-size: 26px; letter-spacing: .5em; text-align: center; padding-left: .5em; }
+        .login-note.warn { border-color: rgba(255,138,85,0.5); color: #ffc2a6; }
+        .resend { margin: 12px 0 0; }
         .login-who { text-align: center; font-family: var(--font-mono); font-size: 12px; color: var(--paper-dim); margin: -14px 0 20px; }
         .sr-only { position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden; clip: rect(0,0,0,0); white-space: nowrap; border: 0; }
         details.recovery summary { cursor: pointer; color: var(--brand-accent); font-size: 12px; text-align: center; list-style: none; margin-top: 16px; }

@@ -2,7 +2,7 @@
 $me = \App\Support\Auth::username() ?? '';
 ?>
 <div class="page-head">
-    <div><h1 class="page-title">Security</h1><div class="page-sub">Your sign-in: password, authenticator app and passkeys &middot; <span class="mono"><?= e($me) ?></span></div></div>
+    <div><h1 class="page-title">Security</h1><div class="page-sub">Your sign-in: password, email, authenticator app and passkeys &middot; <span class="mono"><?= e($me) ?></span></div></div>
 </div>
 <div class="sec-grid">
     <section class="panel" id="password" aria-labelledby="pw-title">
@@ -21,6 +21,18 @@ $me = \App\Support\Auth::username() ?? '';
     <section class="panel" id="totp" aria-labelledby="totp-title">
         <div class="panel-head"><h2 class="panel-title" id="totp-title"><i class="fa-solid fa-mobile-screen-button"></i> Authenticator app</h2><span id="totp-badge"></span></div>
         <div class="panel-body" id="totp-body"><div class="loading"><span class="spinner"></span> Loading</div></div>
+    </section>
+    <section class="panel sec-wide" id="email" aria-labelledby="em-title">
+        <div class="panel-head"><h2 class="panel-title" id="em-title"><i class="fa-solid fa-envelope"></i> Email</h2><span id="em-badge"></span></div>
+        <div class="panel-body">
+            <div class="em-grid">
+                <form id="em-form" autocomplete="off" novalidate>
+                    <div class="field"><label for="em-address">Email address</label><input class="input mono" type="email" id="em-address" name="email" autocomplete="email" spellcheck="false" autocapitalize="none" maxlength="191"><small id="em-hint">Used for sign-in codes once you confirm it from the link we send.</small></div>
+                    <div class="sec-actions"><button class="btn btn-primary" type="submit" id="em-save"><i class="fa-solid fa-floppy-disk"></i> Save address</button><button class="btn btn-ghost" type="button" id="em-resend" hidden><i class="fa-solid fa-paper-plane"></i> Send the link again</button></div>
+                </form>
+                <div id="em-2fa"><div class="loading"><span class="spinner"></span> Loading</div></div>
+            </div>
+        </div>
     </section>
     <section class="panel sec-wide" id="passkeys" aria-labelledby="pk-title">
         <div class="panel-head"><h2 class="panel-title" id="pk-title"><i class="fa-solid fa-fingerprint"></i> Passkeys</h2><button class="btn btn-sm btn-primary" id="pk-add" type="button" hidden><i class="fa-solid fa-plus"></i> Add a passkey</button></div>

@@ -45,7 +45,8 @@ final class PlatformController
         $like = Sql::contains($q);
         Http::json([
             'users' => Tenant::system(static fn () => Database::all(
-                "SELECT u.id, u.username, u.role, u.is_super_admin, u.last_login_at, u.tenant_id, t.slug AS tenant_slug, t.name AS tenant_name
+                "SELECT u.id, u.username, u.role, u.is_super_admin, u.last_login_at, u.tenant_id, t.slug AS tenant_slug, t.name AS tenant_name,
+                        u.email, (u.email IS NOT NULL AND u.email <> '' AND u.email_verified_at IS NOT NULL) AS email_verified
                  FROM users u JOIN tenants t ON t.id = u.tenant_id {$where}
                  ORDER BY u.is_super_admin DESC, t.is_default DESC, t.name, u.username LIMIT 200",
                 $q === '' ? [] : [$like, $like, $like]

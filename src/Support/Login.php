@@ -11,9 +11,11 @@ namespace App\Support;
  *               usernames (locks, looser) and per username alone (a soft signal that is audited
  *               and slows failures, but never locks, so nobody can lock a user out of another
  *               address), then Auth::attempt();
- *   second step when the user has TOTP on, a correct password only opens a pending sign-in
- *               ($_SESSION['mfa']: user, domain, where to go next) that lasts PENDING_TTL seconds
- *               on the same domain; a TOTP code or a recovery code completes it;
+ *   second step when the user has TOTP on, or else email codes on (EmailTwoFactor::active), a
+ *               correct password only opens a pending sign-in ($_SESSION['mfa']: user, domain,
+ *               method, where to go next) that lasts PENDING_TTL seconds (EmailTwoFactor::TTL for
+ *               email) on the same domain; with email a code is mailed right away, bound to this
+ *               pending sign-in; the method's code or a recovery code completes it;
  *   complete    a new session id and the session user (Auth::login), last_login_at, audit.
  *
  * A passkey completes the sign-in directly: it is both factors.
@@ -75,7 +77,8 @@ final class Login
         Throttle::clear('login-user-ip', Throttle::pair((string) $user['username'], Http::ip()));
         $uid = (int) $user['id'];
         $tid = (int) $user['tenant_id'];
-        if (!TwoFactor::totpEnabled($uid, $tid)) {
+        $method = TwoFactor::totpEnabled($uid, $tid) ? 'totp' : (EmailTwoFactor::active($uid, $tid) ? 'email' : null);
+        if ($method === null) {
             self::complete($user, 'password', $via);
             return 'done';
         }
@@ -90,8 +93,13 @@ final class Login
             'domain' => Branding::currentDomain(),
             'via' => $via,
             'next' => self::safeNext($next),
-            'expires' => time() + self::PENDING_TTL,
+            'method' => $method,
+            'expires' => time() + ($method === 'email' ? EmailTwoFactor::TTL : self::PENDING_TTL),
         ];
+        if ($method === 'email') {
+            $_SESSION['mfa']['binding'] = bin2hex(random_bytes(32));
+            $_SESSION['mfa']['sent'] = EmailTwoFactor::issue($_SESSION['mfa']);
+        }
         return 'pending';
     }
 
@@ -115,8 +123,9 @@ final class Login
     }
 
     /**
-     * Completes the pending sign-in with a TOTP code ($kind 'totp') or a recovery code ('recovery').
-     * Status: 'ok' (with 'next'), 'wrong', 'unreadable' (the TOTP secret cannot be decrypted),
+     * Completes the pending sign-in with a recovery code ($kind 'recovery') or else the code of the
+     * pending method (an authenticator code, or the emailed code when the method is 'email').
+     * Status: 'ok' (with 'next'), 'wrong', 'code_expired' (no valid emailed code: send a new one), 'unreadable' (the TOTP secret cannot be decrypted),
      * 'locked' (with 'retry'), 'expired', 'invalid' or 'suspended'. Failures are throttled per user
      * and per address and audited in the user's tenant.
      *
@@ -137,9 +146,14 @@ final class Login
             return ['status' => 'locked', 'retry' => $retry];
         }
 
-        $result = $kind === 'recovery'
-            ? (TwoFactor::useRecoveryCode($uid, $tid, $code) ? 'ok' : 'wrong')
-            : TwoFactor::verifyTotp($uid, $tid, $code);
+        if ($kind !== 'recovery') {
+            $kind = ($p['method'] ?? 'totp') === 'email' ? 'email' : 'totp';
+        }
+        $result = match ($kind) {
+            'recovery' => TwoFactor::useRecoveryCode($uid, $tid, $code) ? 'ok' : 'wrong',
+            'email' => EmailTwoFactor::active($uid, $tid) ? str_replace('expired', 'code_expired', EmailTwoFactor::verify($p, $code)) : 'wrong',
+            default => TwoFactor::verifyTotp($uid, $tid, $code),
+        };
         if ($result !== 'ok') {
             $pairLocked = Throttle::fail('2fa-user-ip', $pair);
             $ipLocked = Throttle::fail('2fa-ip', $ip);
@@ -177,7 +191,7 @@ final class Login
             return ['status' => $refused];
         }
         Throttle::clear('2fa-user-ip', $pair);
-        self::complete($user, $kind === 'recovery' ? 'password+recovery' : 'password+totp', (string) $p['via']);
+        self::complete($user, 'password+' . $kind, (string) $p['via']);
         if ($kind === 'recovery') {
             $left = TwoFactor::status($uid, $tid)['recovery_left'];
             Tenant::run($tid, static fn () => Audit::log($uid, (string) $user['username'], 'auth.recovery_code_used', (string) $user['username'], ['left' => $left, 'ip' => Http::ip()]));

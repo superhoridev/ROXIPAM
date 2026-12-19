@@ -158,6 +158,10 @@ foreach ($adminNav as $navItem) {
             <button type="button" class="tenant-strip-return" data-tenant-switch="<?= (int) $homeTenant['id'] ?>">Return to <?= e($homeTenant['name']) ?> <i class="fa-solid fa-arrow-right-to-bracket"></i></button>
         </div>
         <?php endif; ?>
+        <?php $emailState = \App\Support\Auth::check() && !\App\Support\Auth::viaApiKey() && \App\Support\Auth::homeTenantId() !== null ? \App\Support\EmailVerification::state((int) \App\Support\Auth::id(), (int) \App\Support\Auth::homeTenantId()) : null; ?>
+        <?php if ($emailState !== null && $emailState['email'] !== null && !$emailState['verified'] && $activeNav !== 'security'): ?>
+        <div class="verify-strip" role="status"><i class="fa-solid fa-envelope"></i><span>Your email address <b><?= e($emailState['email']) ?></b> is not verified yet: open the link we sent to it.</span><a href="/security#email">Send a new link</a></div>
+        <?php endif; ?>
         <div class="content">
             <?= $content ?>
         </div>

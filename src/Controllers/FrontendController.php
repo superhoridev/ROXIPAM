@@ -2,13 +2,18 @@
 
 namespace App\Controllers;
 
+use App\Support\Audit;
 use App\Support\Auth;
 use App\Support\Branding;
 use App\Support\Docs;
 use App\Support\Csrf;
+use App\Support\EmailTwoFactor;
+use App\Support\EmailVerification;
+use App\Support\Http;
 use App\Support\Login;
 use App\Support\Passkeys;
 use App\Support\Scope;
+use App\Support\Tenant;
 use App\Support\Throttle;
 
 final class FrontendController
@@ -76,7 +81,9 @@ final class FrontendController
             exit;
         }
         Login::cancelPending();
-        $this->renderLogin(null, '', isset($_GET['expired']) ? 'The sign-in expired. Enter your password again.' : null);
+        $next = Login::safeNext((string) ($_GET['next'] ?? '/'));
+        $notice = isset($_GET['expired']) ? 'The sign-in expired. Enter your password again.' : (str_starts_with($next, '/verify-email') ? 'Sign in to confirm your email address.' : null);
+        $this->renderLogin(null, '', $notice, 200, $next);
     }
 
     /**
@@ -87,20 +94,21 @@ final class FrontendController
     {
         $username = trim((string) ($_POST['username'] ?? ''));
         $password = (string) ($_POST['password'] ?? '');
+        $next = Login::safeNext((string) ($_POST['next'] ?? '/'));
         if (!Csrf::valid($_POST['csrf'] ?? null)) {
-            $this->renderLogin('The page expired. Sign in again.', $username, null, 400);
+            $this->renderLogin('The page expired. Sign in again.', $username, null, 400, $next);
         }
         if ($username === '' || $password === '') {
-            $this->renderLogin('Username and password required', $username, null, 400);
+            $this->renderLogin('Username and password required', $username, null, 400, $next);
         }
         $r = Login::password($username, $password, 'app');
         match ($r['status']) {
             'ok' => null,
-            'locked' => $this->renderLogin('Too many attempts. Try again in ' . Throttle::minutes((int) $r['retry']) . ' minute(s).', $username, null, 429),
-            'suspended' => $this->renderLogin('This organisation is suspended', $username, null, 403),
-            default => $this->renderLogin('Invalid credentials', $username, null, 401),
+            'locked' => $this->renderLogin('Too many attempts. Try again in ' . Throttle::minutes((int) $r['retry']) . ' minute(s).', $username, null, 429, $next),
+            'suspended' => $this->renderLogin('This organisation is suspended', $username, null, 403, $next),
+            default => $this->renderLogin('Invalid credentials', $username, null, 401, $next),
         };
-        $this->redirect(Login::afterPassword($r['user'], 'app') === 'pending' ? '/login/2fa' : '/');
+        $this->redirect(Login::afterPassword($r['user'], 'app', $next) === 'pending' ? '/login/2fa' : $next);
     }
 
     public function twoFactor(): void
@@ -122,7 +130,8 @@ final class FrontendController
             $this->renderTwoFactor($pending, 'The page expired. Try again.', 400);
         }
         $recovery = trim((string) ($_POST['recovery_code'] ?? ''));
-        $r = Login::secondFactor($recovery !== '' ? $recovery : (string) ($_POST['code'] ?? ''), $recovery !== '' ? 'recovery' : 'totp');
+        $email = ($pending['method'] ?? 'totp') === 'email';
+        $r = Login::secondFactor($recovery !== '' ? $recovery : (string) ($_POST['code'] ?? ''), $recovery !== '' ? 'recovery' : 'code');
         match ($r['status']) {
             'ok' => $this->redirect((string) $r['next']),
             'expired' => $this->redirect('/login?expired=1'),
@@ -130,8 +139,92 @@ final class FrontendController
             'invalid' => $this->renderLogin('Invalid credentials', (string) $pending['username'], null, 401),
             'suspended' => $this->renderLogin('This organisation is suspended', (string) $pending['username'], null, 403),
             'unreadable' => $this->renderTwoFactor($pending, 'Authenticator codes cannot be checked right now. Use a recovery code, or ask an administrator.', 401, true),
-            default => $this->renderTwoFactor($pending, $recovery !== '' ? 'That recovery code is not valid or was already used.' : 'Invalid code. Try the next code from your app.', 401, $recovery !== ''),
+            'code_expired' => $this->renderTwoFactor($pending, 'That code expired, was replaced or was tried too often. Send a new code.', 401),
+            default => $this->renderTwoFactor($pending, $recovery !== '' ? 'That recovery code is not valid or was already used.' : ($email ? 'Invalid code. Use the code in the latest email.' : 'Invalid code. Try the next code from your app.'), 401, $recovery !== ''),
         };
+    }
+
+    /** POST /login/2fa/resend: a new emailed code for the pending sign-in (cooldown and limits apply). */
+    public function twoFactorResend(): void
+    {
+        $pending = Login::pending();
+        if ($pending === null) {
+            $this->redirect('/login?expired=1');
+        }
+        if (!Csrf::valid($_POST['csrf'] ?? null)) {
+            $this->renderTwoFactor($pending, 'The page expired. Try again.', 400);
+        }
+        if (($pending['method'] ?? '') !== 'email') {
+            $this->redirect('/login/2fa');
+        }
+        $_SESSION['mfa']['sent'] = EmailTwoFactor::issue($pending);
+        $this->redirect('/login/2fa');
+    }
+
+    /**
+     * GET /verify-email?token=: the emailed link. Signed out it asks to sign in first (and comes
+     * back); signed in it shows the address and a Confirm button, for the token's own user only.
+     * Every invalid case reads the same.
+     */
+    public function verifyEmail(): void
+    {
+        $token = (string) ($_GET['token'] ?? '');
+        if (!Auth::check()) {
+            $this->redirect('/login?next=' . rawurlencode('/verify-email?token=' . $token), 302);
+        }
+        [$uid, $tid] = [(int) Auth::id(), (int) Auth::homeTenantId()];
+        $check = EmailVerification::check($token, $uid, $tid);
+        $this->renderVerify($check['status'] === 'ok' ? 'confirm' : 'invalid', $token, $check['address'] ?? null, $check['status'] === 'ok' ? 200 : 404);
+    }
+
+    /** POST /verify-email: confirms the link for the signed-in user. */
+    public function verifyEmailSubmit(): void
+    {
+        if (!Auth::check()) {
+            $this->redirect('/login', 302);
+        }
+        $token = (string) ($_POST['token'] ?? '');
+        if (!Csrf::valid($_POST['csrf'] ?? null)) {
+            $this->renderVerify('expired-page', $token, null, 400);
+        }
+        [$uid, $tid, $name] = [(int) Auth::id(), (int) Auth::homeTenantId(), (string) Auth::username()];
+        $ip = Http::ip();
+        $retry = Throttle::lockedFor('email-verify-ip', $ip);
+        if ($retry > 0) {
+            $this->renderVerify('locked', $token, null, 429);
+        }
+        $address = EmailVerification::check($token, $uid, $tid)['address'] ?? null;
+        if (!EmailVerification::confirm($token, $uid, $tid)) {
+            Throttle::fail('email-verify-ip', $ip);
+            Tenant::run($tid, static fn () => Audit::log($uid, $name, 'auth.email_verify_failed', $name, ['ip' => $ip]));
+            $this->renderVerify('invalid', $token, null, 404);
+        }
+        Tenant::run($tid, static fn () => Audit::log($uid, $name, 'auth.email_verified', $name, ['address' => $address, 'ip' => $ip]));
+        $this->renderVerify('done', '', $address, 200);
+    }
+
+    private function renderVerify(string $state, string $token, ?string $address, int $status): never
+    {
+        $branding = Branding::all();
+        $payload = Branding::publicPayload();
+        $payload['title'] = 'Verify your email address - ' . $branding['site_name'];
+        http_response_code($status);
+        header('Cache-Control: no-store');
+        header('Referrer-Policy: same-origin');
+        echo render('app/verify-email', [
+            'branding' => $branding, 'payload' => $payload, 'csrf' => Csrf::token(), 'state' => $state,
+            'token' => $token, 'address' => $address, 'username' => (string) Auth::username(),
+        ]);
+        exit;
+    }
+
+    private static function resendIn(array $pending): int
+    {
+        $ago = Tenant::run((int) $pending['tenant_id'], static fn () => \App\Support\Database::scalar(
+            'SELECT TIMESTAMPDIFF(SECOND, MAX(created_at), UTC_TIMESTAMP()) FROM email_login_codes WHERE user_id = ? AND tenant_id = @tenant',
+            [(int) $pending['user_id']]
+        ));
+        return $ago === null ? 0 : max(0, EmailTwoFactor::RESEND_COOLDOWN - (int) $ago);
     }
 
     /** The old /admin branding panel is gone; its bookmarks land on the sign-in or Branding page. */
@@ -157,7 +250,7 @@ final class FrontendController
         exit;
     }
 
-    private function renderLogin(?string $error, string $username, ?string $notice = null, int $status = 200): never
+    private function renderLogin(?string $error, string $username, ?string $notice = null, int $status = 200, string $next = '/'): never
     {
         $branding = Branding::all();
         $payload = Branding::publicPayload();
@@ -166,7 +259,7 @@ final class FrontendController
         header('Cache-Control: no-store');
         echo render('app/login', [
             'branding' => $branding, 'payload' => $payload, 'csrf' => Csrf::token(), 'error' => $error,
-            'notice' => $notice, 'username' => $username, 'passkeys' => Passkeys::supportedHere(),
+            'notice' => $notice, 'username' => $username, 'passkeys' => Passkeys::supportedHere(), 'next' => $next,
         ]);
         exit;
     }
@@ -182,6 +275,10 @@ final class FrontendController
             'branding' => $branding, 'payload' => $payload, 'csrf' => Csrf::token(), 'error' => $error,
             'username' => (string) $pending['username'], 'recovery' => $recovery,
             'expiresIn' => max(0, (int) $pending['expires'] - time()),
+            'method' => (string) ($pending['method'] ?? 'totp'),
+            'sent' => $_SESSION['mfa']['sent'] ?? null,
+            'maskedTo' => ($pending['method'] ?? '') === 'email' ? EmailTwoFactor::mask((string) (EmailVerification::state((int) $pending['user_id'], (int) $pending['tenant_id'])['email'] ?? '')) : '',
+            'resendIn' => ($pending['method'] ?? '') === 'email' ? self::resendIn($pending) : 0,
         ]);
         exit;
     }

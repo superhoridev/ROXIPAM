@@ -1,5 +1,5 @@
 <?php
-/** @var string $csrf @var ?string $error @var ?string $notice @var string $username @var bool $passkeys */
+/** @var string $csrf @var ?string $error @var ?string $notice @var string $username @var bool $passkeys @var string $next */
 require __DIR__ . '/login-head.php';
 ?>
 <body>
@@ -15,6 +15,7 @@ require __DIR__ . '/login-head.php';
         <div class="login-err<?= !empty($error) ? ' show' : '' ?>" id="login-err" role="alert"><?= e($error ?? '') ?></div>
         <form id="login-form" method="post" action="/login">
             <input type="hidden" name="csrf" value="<?= e($csrf) ?>">
+            <?php if (($next ?? '/') !== '/'): ?><input type="hidden" name="next" value="<?= e($next) ?>"><?php endif; ?>
             <div class="field">
                 <label for="username">Username</label>
                 <input class="input" type="text" id="username" name="username" value="<?= e($username) ?>" autocomplete="username<?= $passkeys ? ' webauthn' : '' ?>" autocapitalize="none" autocorrect="off" spellcheck="false" <?= $username === '' ? 'autofocus' : '' ?> required>

@@ -127,20 +127,25 @@ The **client** role is additionally narrowed to the IPs of its own group (see [P
 
 | Method | Path | Permission | Description | Notable params |
 |---|---|---|---|---|
-| POST | `/api/auth/login` | public | Log in, start a session. Returns `id, username, role, group_id`, or `{"two_factor_required": true, "methods": [...], "expires_in": N}` when the user has an authenticator app: finish with `POST /api/auth/2fa`. | `username`, `password` |
+| POST | `/api/auth/login` | public | Log in, start a session. Returns `id, username, role, group_id`, or `{"two_factor_required": true, "methods": [...], "expires_in": N}` when the user has an authenticator app or email codes (`methods` is `["totp", "recovery_code"]` or `["email", "recovery_code"]`; with email codes `code_sent` says whether the code went out): finish with `POST /api/auth/2fa`. | `username`, `password` |
 | POST | `/api/auth/logout` | public | End the session. | |
 | PUT | `/api/auth/password` | logged in | Change your own password (min 8 characters). | `currentPassword`, `newPassword` |
 | PUT | `/api/auth/reset-password/{userId}` | admin | Set another user's password (min 8). Only a super-admin can change a super-admin. | `newPassword` |
 | GET | `/api/auth/me` | logged in | Who am I: id, username, role, `group_id`, `is_super_admin`, acting tenant, home tenant, and `auth` (`session` or `api_key`). Works with a session or an API key. | |
 
-### Sign-in factors (authenticator app, recovery codes, passkeys)
+### Sign-in factors (authenticator app, email codes, recovery codes, passkeys)
 
 These act on **your own** account (session only; API keys are refused). How they behave for users is in [Account security](../guides/account-security.md).
 
 | Method | Path | Permission | Description |
 |---|---|---|---|
-| POST | `/api/auth/2fa` | pending sign-in | Second step after `/api/auth/login`: a TOTP code or a recovery code. |
-| GET | `/api/auth/2fa` | logged in | Your sign-in factors: TOTP on/off, recovery codes left, passkeys. |
+| POST | `/api/auth/2fa` | pending sign-in | Second step after `/api/auth/login`: a TOTP code, the emailed code, or a recovery code. |
+| POST | `/api/auth/2fa/resend` | pending sign-in | Email a new code (email codes only). 200 sent, 429 with `retry` (seconds) inside the one-minute cooldown or past 5 codes in 15 minutes, 502 when the relay refused it. |
+| GET | `/api/auth/2fa` | logged in | Your sign-in factors: TOTP on/off, recovery codes left, passkeys, and `email` (address, `verified`, `active`, and `refusal`: why email codes cannot be turned on, or null). |
+| PUT | `/api/auth/email` | logged in | Set or change your address (`email`, empty to remove; `password`). A new address is unverified, turns email codes off and is sent a verification link. |
+| POST | `/api/auth/email/verify` | logged in | Send the verification link again. 200 sent, 409 when already verified or no address, 429 in the cooldown (1 a minute, 5 an hour), 502 when the relay refused it. |
+| POST | `/api/auth/email-2fa/enable` | logged in | Turn email codes on (`password`); returns recovery codes. 409 with the reason when the address is unverified, an authenticator app or passkey exists, or mail is not set up. |
+| POST | `/api/auth/email-2fa/disable` | logged in | Turn email codes off (`password`). |
 | POST | `/api/auth/totp/setup` | logged in | Start authenticator setup (secret and QR code). Needs `APP_KEY`. |
 | POST | `/api/auth/totp/enable` | logged in | Confirm setup with a code; returns recovery codes. |
 | POST | `/api/auth/totp/disable` | logged in | Turn the authenticator off. |
@@ -152,9 +157,9 @@ These act on **your own** account (session only; API keys are refused). How they
 | POST | `/api/auth/passkeys` | logged in | Register a passkey. |
 | PUT | `/api/auth/passkeys/{id}` | logged in | Rename a passkey. |
 | DELETE | `/api/auth/passkeys/{id}` | logged in | Remove a passkey. |
-| POST | `/api/users/{id}/reset-2fa` | admin | Clear another user's authenticator, recovery codes and passkeys. |
+| POST | `/api/users/{id}/reset-2fa` | admin | Clear another user's authenticator, recovery codes and passkeys, and turn their email codes off. |
 
-Pages: `GET/POST /login`, `GET/POST /login/2fa`, `GET /security` (your password, authenticator and passkeys), and `GET /.well-known/change-password` (redirects password managers to `/security`).
+Pages: `GET/POST /login`, `GET/POST /login/2fa`, `POST /login/2fa/resend` (email a new code), `GET/POST /verify-email` (the verification link: the GET shows a confirm button, only the signed-in owner's POST verifies), `GET /security` (your password, email, authenticator and passkeys), and `GET /.well-known/change-password` (redirects password managers to `/security`).
 
 ## Subnets and IP addresses
 
@@ -327,9 +332,9 @@ All need a logged-in user who is not a client (clients get 403). See [Notificati
 | GET | `/api/settings/ignored-ranges` | settings:read | The tenant's ignored address ranges: the five built-in classes with their ranges and state, plus the custom CIDRs. | |
 | PUT | `/api/settings/ignored-ranges` | settings:write | Save the ignored address ranges. Anything that is not a CIDR is refused with `422` and the offending line. | `classes` (object of class to on/off), `custom` (text, one CIDR per line, or a list) |
 | DELETE | `/api/settings/ignored-ranges` | settings:write | Reset to the built-in defaults: every class on, no custom range (the tenant override is removed). | |
-| GET | `/api/users` | users:read | Users of the tenant. | |
-| POST | `/api/users` | users:write | Create a user (password min 6). | `username`, `password`, `role` (`admin`, `operator`, `viewer`, `client`; default `viewer`), `group_id` |
-| PUT | `/api/users/{id}` | users:write | Change role, group or password. Only a super-admin can change a super-admin. | `role`, `group_id`, `password` |
+| GET | `/api/users` | users:read | Users of the tenant, with `email`, `email_verified` and `email_2fa`. | |
+| POST | `/api/users` | users:write | Create a user (password min 6). | `username`, `password`, `role` (`admin`, `operator`, `viewer`, `client`; default `viewer`), `group_id`, `email` (starts unverified; a verification link is sent) |
+| PUT | `/api/users/{id}` | users:write | Change role, group, password or address. A changed address is unverified, turns the user's email codes off and is sent a link. Only a super-admin can change a super-admin. | `role`, `group_id`, `password`, `email` |
 | DELETE | `/api/users/{id}` | users:write | Delete a user (not yourself, not the last admin or super-admin). | |
 | GET | `/api/acl` | admin | Resources, actions, roles and the permission matrix. | |
 | POST | `/api/acl/save` | admin | Save a role's permissions (not `admin`). | `role`, `permissions` (`{resource: {read, write, execute}}`) |

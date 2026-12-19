@@ -9,7 +9,7 @@ If you are upgrading an install rather than writing code, see [Upgrading](../ope
 ROXIPAM sets up and maintains its own database. There is no import step and, in normal operation, no manual migration step.
 
 - **The database.** If the database named in `DB_DATABASE` does not exist and the database user may create it, it is created (`utf8mb4`, `utf8mb4_unicode_ci`). If the user may not, or the login is refused, every page shows a setup page with the exact SQL to run as the MySQL root user (`CREATE DATABASE`, `CREATE USER`, `GRANT`), and API routes answer `503` with the same SQL in JSON. The password is never shown.
-- **The schema version.** The code carries a schema version, `App\Support\Migrator::VERSION` (currently **8**). The database stores the version it was last migrated to in the `schema_meta` table (row `name = 'version'`). A missing table counts as version 0.
+- **The schema version.** The code carries a schema version, `App\Support\Migrator::VERSION` (currently **10**). The database stores the version it was last migrated to in the `schema_meta` table (row `name = 'version'`). A missing table counts as version 0.
 - **Who migrates.** When the stored version is missing or lower than the code's, the first web request, or `bin/worker.php` or `bin/ping-monitor.php` starting up, runs the same idempotent steps as `php database/migrate.php` (listed [below](#what-a-migration-run-does)). When the version is current, this costs one small query per request.
 - **Only one at a time.** A MySQL named lock (`GET_LOCK`) makes sure exactly one process migrates. The others wait up to **10 seconds** (web requests) or **5 minutes** (daemons and `migrate.php`). A web request still waiting after that gets a `503` "upgrading" page, or JSON on `/api/*`, with a `Retry-After: 5` header. A daemon that gives up exits with status 1 and is restarted by systemd or Docker. Once a process gets the lock it checks the version again, so the processes that waited do not migrate a second time.
 - **The log.** Every run is written to `storage/logs/schema.log`, one timestamped line per step:
@@ -46,6 +46,8 @@ ROXIPAM sets up and maintains its own database. There is no import step and, in 
 | 6 | Virtualizor servers from the database only: `.env`-slot rows become servers without credentials (slot kept as an `env-slot:<n>` marker in `credentials`), `virtualizor_servers.env_slot` and `uniq_virt_env_slot` dropped, `CHECK (source = 'ui')` | `App\Virtualizor\Migration` | `--down 5` |
 | 7 | Guest features: `virtualizor_servers.power_enabled` and `console_enabled` (default 0, so existing servers get both off), `virtualizor_vps.notes`, `stats_cache` and `stats_at` | `Migrator::V7_COLUMNS` | `--down 6` |
 | 8 | Guest-aware alerting: `ip_addresses.guest_alert` (the last guest condition raised for the address) and `notifications.guest`, `guest_power` (the guest and power state an alert was about). Allocation and power themselves are joined from `virtualizor_vps` at read time, not stored | `Migrator::V8_COLUMNS` | `--down 7` |
+| 9 | The guest address cache read time: `virtualizor_vps.ip_read_at` | `Migrator::V9_COLUMNS` | `--down 8` |
+| 10 | Email sign-in: `users.email_verified_at` and `email_2fa`, tables `email_verifications` (verification links, as SHA-256) and `email_login_codes` (emailed sign-in codes, as salted HMACs) | `Migrator::V10_TABLES`, `Migrator::V10_COLUMNS` | `--down 9` |
 
 Smaller column and index additions listed in `Migrator::COLUMNS` and `Migrator::INDEXES` have no version number of their own: every run applies whichever are missing (see below).
 
@@ -91,6 +93,7 @@ New tenant tables also need everything on the [tenant guard checklist](tenant-gu
 ```bash
 php database/migrate.php                # create the database if allowed, migrate, seed
 php database/migrate.php --schema-only  # migrate without seeding; the version is not stamped
+php database/migrate.php --down 9       # reverse version 10 (email sign-in codes and address verification)
 php database/migrate.php --down 8       # reverse version 9 (the guest address cache)
 php database/migrate.php --down 7       # reverse version 8 (guest-aware alerting)
 php database/migrate.php --down 6       # reverse version 7 (guest features)
@@ -117,6 +120,7 @@ How to use it:
 
 What exists today:
 
+- **`--down 9`** removes version 10 (email sign-in): the `email_verifications` and `email_login_codes` tables and `users.email_verified_at` and `email_2fa`. It prints how many users lose email codes (they then sign in with their password alone; their recovery codes stay) and how many verified addresses lose their verification. The addresses themselves stay in `users.email`.
 - **`--down 8`** removes version 9 (the guest address cache): `virtualizor_vps.ip_read_at` only. The cached address sets themselves stay, so the older release shows the same addresses without their read time.
 - **`--down 7`** removes version 8 (guest-aware alerting): `ip_addresses.guest_alert`, `notifications.guest` and `guest_power`, and every tenant's `guest_stopped_alerts` setting. It prints how many notifications lose their guest first; the notifications themselves stay, and their titles and messages still name the guest. A version 7 release then alerts on stopped guests' addresses again.
 - **`--down 6`** removes version 7 (guest features): the power and console switches and the guests' notes, stats cache and stats time. It prints how many notes and switched-on servers it drops first. Proxmox notes and tags stay on Proxmox (they are the guests' description and tags); Virtualizor notes and tags kept in ROXIPAM are lost, so export them first if they matter. An older release then offers Proxmox power and console without switches again.

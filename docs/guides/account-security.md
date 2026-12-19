@@ -1,4 +1,4 @@
-# Account security: password managers, authenticator apps and passkeys
+# Account security: password managers, authenticator apps, passkeys and email codes
 
 This guide covers how you sign in to ROXIPAM and how to protect your account:
 
@@ -6,6 +6,7 @@ This guide covers how you sign in to ROXIPAM and how to protect your account:
 - [Authenticator app (TOTP)](#authenticator-app-totp): add a 6-digit code after your password.
 - [Recovery codes](#recovery-codes): get back in if you lose your phone.
 - [Passkeys](#passkeys): sign in with your fingerprint, face, device PIN or security key, without a password.
+- [Email address and email codes](#email-address-and-email-codes): confirm your address, and get a 6-digit code by email after your password when you have no authenticator app or passkey.
 - [For administrators](#for-administrators): reset a user's two-factor sign-in, from the Users page or the command line.
 
 Everything is on your **Security** page. To open it, click the shield icon next to your name at the bottom of the sidebar, or go to `/security`.
@@ -67,7 +68,7 @@ Under **Authenticator app**, click **Turn off** and confirm with your current pa
 
 ## Recovery codes
 
-When you turn on the authenticator app, you get **10 recovery codes**. They look like `k7mq-3xtd-p9wf-h2rn`. Each one signs you in **once** in place of an authenticator code.
+When you turn on the authenticator app or email codes, you get **10 recovery codes**. They look like `k7mq-3xtd-p9wf-h2rn`. Each one signs you in **once** in place of an authenticator or email code.
 
 - Store them somewhere safe and separate from your phone, such as your password manager, or printed and kept in a drawer. Use **Copy** or **Download** when they are shown.
 - They are shown **only once**. ROXIPAM only keeps a one-way fingerprint of each code, so nobody can show them to you again, administrators included.
@@ -127,16 +128,66 @@ If a passkey shows **possible clone, delete it**, the security key reported a co
 
 ---
 
+## Email address and email codes
+
+Under **Email** on your Security page you can add your email address. ROXIPAM uses it for one thing today: sign-in codes by email, for accounts that have neither an authenticator app nor a passkey. Mail goes out through the server's mail relay, which a super-admin sets up under **System** (see [Mail](../operations/mail.md)).
+
+### Confirm your address
+
+1. Under **Email**, type your address, click **Save address** and confirm with your current password.
+2. ROXIPAM emails a link to that address. Until you open it, the address shows **Not verified** and a strip at the top of every page reminds you.
+3. Open the link **in a browser where you are signed in as yourself**, then click **Confirm email address**. Signed out, the link takes you to the sign-in page first and comes back.
+
+The rules:
+
+- An address counts as verified only after **you**, signed in, confirm a link that was sent **to that exact address**. Opening the link is not enough on its own (so a mail scanner that follows links verifies nothing); the button press does it.
+- The link works **once**, for **24 hours**, and only for the account and address it was sent for. Another account, someone in another organisation, or a signed-out visitor gets the same "This link does not work" page.
+- Sending a new link (**Send the link again**) makes the earlier one stop working. You can send one a minute, and five an hour.
+- Changing your address makes it unverified again, turns email codes off, and cancels any link or code sent to the old address.
+- When an administrator sets or changes your address on the **Users** page, it starts unverified and you are sent a link: only you can confirm it.
+
+ROXIPAM keeps only a one-way fingerprint of each link, never the link itself.
+
+### Turn on email codes
+
+Under **Email**, once your address is verified, click **Turn on** and confirm with your password. You get 10 new [recovery codes](#recovery-codes): save them.
+
+Email codes can only be on while you have **no authenticator app and no passkey**:
+
+- **Turn on** stays disabled, and the server refuses it, while your address is unverified, while an authenticator app is set up or being set up, while you have a passkey, or while the server cannot send mail. The panel says which.
+- Setting up an authenticator app or adding a passkey **turns email codes off** (your recovery codes stay). The audit log says why.
+
+### Sign in with an emailed code
+
+1. Sign in with your username and password.
+2. ROXIPAM emails a 6-digit code to your verified address and asks for it. The page shows the address masked (`s•••@example.com`).
+3. Type the code from the **latest** email.
+
+- A code works **once**, for **10 minutes**, and only in the browser where you typed your password. Each new code replaces the one before.
+- **Send a new code** is available after a minute. At most five codes are sent per 15 minutes.
+- After 5 wrong tries a code stops working; send a new one. Wrong codes also count towards the same 15-minute lock as authenticator codes (see [Failed sign-ins](#failed-sign-ins)).
+- No mail? Use **Use a recovery code** instead. If the server could not send the code, the page says so.
+
+Nobody can make ROXIPAM send you a code without your password, and a wrong password looks the same whether or not an account uses email codes.
+
+### Turn email codes off
+
+Under **Email**, click **Turn off** and confirm with your password. Your recovery codes are deleted at the same time (unless an authenticator app still uses them).
+
+> **Email codes are weaker than an authenticator app or a passkey**: anyone who can read your mailbox can complete your sign-in. Prefer an authenticator app or a passkey when you can.
+
+---
+
 ## For administrators
 
 ### Reset a user's two-factor sign-in
 
 Use this when someone has lost their phone and their recovery codes, or when a device was lost or stolen.
 
-1. Open **Users**. The **2FA** column shows who has an authenticator app (**TOTP**) and how many passkeys each person has.
+1. Open **Users**. The **2FA** column shows who has an authenticator app (**TOTP**), email codes (**email**) and how many passkeys each person has. The **Email** column shows each address and whether it is verified.
 2. Click the lock icon on the user's row and confirm with **Reset 2FA**.
 
-The reset removes the user's authenticator app, their recovery codes and **all** their passkeys. They can then sign in with their password alone and set everything up again. If they also lost their password, set a new one with the pencil icon (**Edit**) first.
+The reset removes the user's authenticator app, their recovery codes and **all** their passkeys, and turns email codes off (their verified address stays). They can then sign in with their password alone and set everything up again. If they also lost their password, set a new one with the pencil icon (**Edit**) first.
 
 ![The Users page with the 2FA column and the reset button](../assets/account-security/admin-reset-2fa.png)
 
@@ -173,9 +224,10 @@ The address is the connection's own address. If ROXIPAM runs behind another reve
 
 ### What gets logged
 
-The audit log records every sign-in with its method (`password`, `password+totp`, `password+recovery`, `passkey`), along with:
+The audit log records every sign-in with its method (`password`, `password+totp`, `password+email`, `password+recovery`, `passkey`), along with:
 
 - wrong codes (`auth.2fa_failed`), lockouts (`auth.2fa_locked`, `auth.login_locked`) and repeated failures for one account from any address (`auth.login_suspicious`, `auth.2fa_suspicious`, `auth.passkey_suspicious`);
 - recovery codes used (`auth.recovery_code_used`);
 - authenticator apps turned on and off (`auth.totp_enabled`, `auth.totp_disabled`);
+- email: address changes (`auth.email_changed`), links sent or not sent (`auth.email_verification_sent`, `auth.email_verification_failed`), addresses verified (`auth.email_verified`) and links that did not work (`auth.email_verify_failed`), codes sent or not sent (`auth.email_code_sent`, `auth.email_code_failed`), and email codes turned on and off (`auth.email_2fa_enabled`, `auth.email_2fa_disabled`);
 - passkeys added, used, renamed, deleted or refused (`auth.passkey_*`).

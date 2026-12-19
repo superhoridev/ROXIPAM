@@ -24,6 +24,7 @@ ROXIPAM has no unit-test framework. Its tests are end-to-end checks: each one bu
 | `scripts/check-console-relay.sh` | The Proxmox console relay: every refusal, the console itself, a fresh ticket per connection, hostile viewers and a hostile Proxmox, re-checks that end open consoles, no credential anywhere; nginx with the shipped block; the console page rendered in Chromium | same, plus nginx and Playwright from `scripts/docs` | about 25 s |
 | `scripts/check-virtualizor-console.sh` | The Virtualizor console through the relay: every refusal, the console over Virtualizor's noVNC websocket and over the VNC port, fresh VNC details per connection, hostile viewers and a hostile Virtualizor, re-checks, the button and the page, no credential or VNC password anywhere; nginx with the shipped block | same, plus nginx; needs 127.0.0.1:4085 free | about 20 s |
 | `scripts/check-mail.sh` | The SMTP relay, mailer and branded templates: super-admin only, the password sealed and never shown or logged, Test over STARTTLS and implicit TLS, every failure readable within `MAIL_TIMEOUT` and scrubbed, the rate limit, templates with no remote CSS, scripts or tracking, rendered in Chromium at desktop and phone width | same (plus the `openssl` command and PHP `pcntl`), plus Playwright from `scripts/docs` | about 30 s |
+| `scripts/check-email-auth.sh` | Email verification and email sign-in codes: links only the signed-in owner can use, once, for the address they were sent to; codes mailed only after the password, single use, bound to the sign-in, expiring, burned after 5 tries, rate-limited; email codes refused or switched off with an authenticator app or passkey; no account enumeration; driven in Chromium | same as the mail check | about 40 s |
 | Syntax lint (`php -l`, `node --check`, `bash -n`, `shellcheck`) | Nothing is syntactically broken | PHP, Node.js, ShellCheck | a few seconds |
 
 \*Measured on a 4-core cloud VM with the MariaDB images already pulled. The first run also downloads `mariadb:10.6` and `mariadb:11` (a few hundred MB). Times include starting the database container.
@@ -158,6 +159,8 @@ Loads `tests/fixtures/v1-sample.sql`, a synthetic database at schema version 1 (
 |---|---|
 | up (1 -> 7) | Row counts and all original columns unchanged; every row now belongs to the one default tenant; settings split into install-wide keys and per-tenant `tenant_settings`; the fixture's `.env`-era Virtualizor server keeps its id without credentials, `env_slot` is gone, `source` only takes `'ui'`, and the UI-added server's sealed credentials still open |
 | re-run | Nothing changes at all |
+| `--down 9` | Only version 10 (email sign-in) is removed: the two tables and the two `users` columns, saying how many users lose email codes; the address stays; going up again equals the first up |
+| `--down 8`, `--down 7` | Only versions 9 and 8 respectively are removed; going up again equals the first up |
 | `--down 6` | Only version 7 (guest features) is removed: the power and console switches and the notes and stats columns; going up again equals the first up, with both switches off |
 | `--down 5` | Versions 7 and 6 are removed: `env_slot` and the `.env`-era server's slot come back; going up again equals the first up |
 | `--down 4` | Refused, changing nothing, while a Proxmox VE server exists (`--down 5` still works then); once it is removed, versions 6 and 5 (Proxmox VE) are removed, the Virtualizor servers kept; going up again equals the first up |
@@ -398,6 +401,25 @@ Three steps, each mapped to the threat model in [Hypervisor security](hypervisor
 
 It needs a free `127.0.0.1:4085` for the Virtualizor stub. **Time.** About 30 seconds, about 20 without the browser step. **Success** ends with `N render checks, 0 failed.` and `N checks, 0 failed.`
 
+## Email sign-in and verification
+
+```bash
+scripts/check-email-auth.sh
+MARIADB_IMAGE=mariadb:11 scripts/check-email-auth.sh
+EMAIL_AUTH_NO_BROWSER=1 scripts/check-email-auth.sh             # without the Chromium step
+RENDER_SHOTS=/tmp/email-auth-shots scripts/check-email-auth.sh  # keep the screenshots
+```
+
+Runs `tests/email-auth.php` against a throwaway MariaDB at schema 10, the real app (`php -S`, guard enforcing) and `tests/stubs/smtp-sink.php` over STARTTLS with a CA the check creates. It reads the codes and links out of what the sink received, as a user would from their mailbox. It never talks to a real mail server.
+
+**What it proves.** Verification: saving an address needs the password and sends one link to it, stored only as SHA-256 and bound to the user and address; signed out the link goes through the sign-in page and back; another user, another tenant's user, a used, rotated, expired or re-addressed link and malformed tokens all get the same "does not work" page; the GET verifies nothing and only the owner's CSRF-checked POST does, once; resending has a one-minute cooldown; an admin-created user starts unverified and is sent a link; the users list, the platform list, the Security page and the banner show the state. Email codes: refused server-side without a verified address, with an authenticator app (set up or pending) or with a passkey; a flag left on beside a passkey is ignored; turning on gives recovery codes; the code is mailed only after the right password, stored as a salted HMAC, works once, only in its own sign-in, is replaced by the next one, expires, and is burned after 5 wrong tries; wrong codes lock like authenticator codes; resend has a cooldown and stops at five in 15 minutes; a recovery code still works; the JSON flow works; setting up an authenticator app, changing the address, turning it off and an admin reset all switch it off. A wrong password gives the same page for an email-code user, a password-only user and an unknown name, sends nothing, and still does with the relay failing; a relay refusing the code is the same redirect, a page that says so, an audit line and no valid code left behind. Every message went to an address stored on a user.
+
+`tests/email-auth-render-check.mjs` then drives Chromium at 1280 and 375 px: the Security page's Email panel with codes on, and unverified (banner, **Turn on** disabled with its reason), the verification page and its confirm button, and the sign-in with the emailed code read from the sink.
+
+**What it cannot prove.** Delivery through a real provider and inbox placement; see [Mail](#mail).
+
+**Time.** About 40 seconds. **Success** ends with `N render checks, 0 failed.` and `N checks, 0 failed`.
+
 ## Which checks to run
 
 | You changed | Run at least |
@@ -410,6 +432,7 @@ It needs a free `127.0.0.1:4085` for the Virtualizor stub. **Time.** About 30 se
 | `src/Hypervisor/`, `src/Virtualizor/`, `src/Proxmox/`, their controllers or pages | Hypervisor security check, Proxmox VE end to end, guest-aware alerting, Virtualizor snapshot, tenant isolation suite |
 | Notifications, the scanner's persist step, the ping monitor | Guest-aware alerting, tenant isolation suite |
 | `src/Mail/`, the mail settings or a template | Mail check, tenant isolation suite, SQL injection fuzz |
+| Sign-in, `TwoFactor`, `EmailTwoFactor`, `EmailVerification`, the Security or Users page | Email sign-in check, tenant isolation suite, SQL injection fuzz |
 | `src/Support/IgnoredAddresses.php` or the settings page | `php tests/ignored-ranges.php`, Proxmox VE end to end, tenant isolation suite |
 | Only `public/assets/*.js` | `node --check`, then try the page in a browser |
 | Only docs | Nothing, but check your links |
@@ -427,6 +450,7 @@ php tests/tenant-sql-lint.php \
   && scripts/check-guest-alerts.sh \
   && scripts/check-hypervisor-security.sh \
   && scripts/check-mail.sh \
+  && scripts/check-email-auth.sh \
   && scripts/check-sql-injection.sh
 ```
 

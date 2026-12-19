@@ -59,7 +59,65 @@
   async function loadStatus() {
     try { status = await API.get('/api/auth/2fa'); } catch (e) { toast(e.message, 'err'); return; }
     renderTotp();
+    renderEmail();
   }
+
+  /* ---------- email address and emailed sign-in codes ---------- */
+  function renderEmail() {
+    const em = status.email;
+    const addr = g('em-address');
+    if (document.activeElement !== addr) addr.value = em.address || '';
+    g('em-badge').innerHTML = !em.address ? '<span class="badge badge-gray">No address</span>'
+      : em.verified ? '<span class="badge badge-green"><i class="fa-solid fa-circle-check"></i> Verified</span>'
+      : '<span class="badge badge-amber"><i class="fa-solid fa-clock"></i> Unverified</span>';
+    g('em-resend').hidden = !em.address || em.verified;
+    g('em-hint').textContent = !em.address ? 'Add an address to receive sign-in codes. We send a link to confirm it first.'
+      : em.verified ? 'Confirmed. Changing it needs a new confirmation and turns email codes off until then.'
+      : 'Not confirmed yet: open the link we sent while signed in. Until then it receives nothing else.';
+    const box = g('em-2fa');
+    const head = '<h3 class="em-sub"><i class="fa-solid fa-key"></i> Email sign-in codes</h3>';
+    if (em.enabled && em.active) {
+      box.innerHTML = head + `<div class="sec-state"><i class="fa-solid fa-shield-halved" style="color:var(--green)"></i><div>After your password, sign-in emails a 6-digit code to <b>${esc(em.address)}</b>.<br><span class="muted"><b>${em.recovery_left}</b> of 10 recovery codes left.</span></div></div>
+        <div class="sec-actions"><button class="btn btn-ghost" type="button" id="em-rc"><i class="fa-solid fa-rotate"></i> New recovery codes</button><button class="btn btn-danger" type="button" id="em-off"><i class="fa-solid fa-power-off"></i> Turn off</button></div>`;
+      g('em-rc').onclick = async () => {
+        const pw = await askPassword('New recovery codes', 'Your old recovery codes stop working and you get 10 new ones. Confirm with your password.', 'Make new codes', false);
+        if (pw === null) return;
+        try { const r = await API.post('/api/auth/recovery-codes', { password: pw }); showCodes(r.recovery_codes, 'New recovery codes'); loadStatus(); } catch (e) { toast(e.message, 'err'); }
+      };
+      g('em-off').onclick = async () => {
+        const pw = await askPassword('Turn off email codes', 'Sign-in will no longer ask for an emailed code, and your recovery codes are deleted. Confirm with your password.', 'Turn off', true);
+        if (pw === null) return;
+        try { await API.post('/api/auth/email-2fa/disable', { password: pw }); toast('Email sign-in codes turned off', 'ok'); loadStatus(); } catch (e) { toast(e.message, 'err'); }
+      };
+      return;
+    }
+    const why = em.refusal;
+    box.innerHTML = head + `<div class="sec-state"><i class="fa-solid fa-envelope-open-text muted"></i><div>A second step for accounts without an authenticator app or a passkey: after your password, a 6-digit code is emailed to your confirmed address.${why ? `<br><span class="em-why" id="em-why">${esc(why)}.</span>` : ''}</div></div>
+      <button class="btn btn-primary" type="button" id="em-on"${why ? ' disabled aria-describedby="em-why"' : ''}><i class="fa-solid fa-toggle-on"></i> Turn on</button>`;
+    g('em-on').onclick = async () => {
+      const pw = await askPassword('Turn on email codes', `Sign-in will email a code to ${em.address} after your password. You also get recovery codes for when you cannot reach your inbox. Confirm with your password.`, 'Turn on', false);
+      if (pw === null) return;
+      try { const r = await API.post('/api/auth/email-2fa/enable', { password: pw }); toast('Email sign-in codes turned on', 'ok'); await loadStatus(); showCodes(r.recovery_codes, 'Your recovery codes'); } catch (e) { toast(e.message, 'err'); }
+    };
+  }
+
+  g('em-form').addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const email = g('em-address').value.trim();
+    const cur = (status && status.email.address) || '';
+    if (email === cur) { toast('That is already your address', 'warn'); return; }
+    const warn = status && status.email.active ? ' Email sign-in codes turn off until the new address is confirmed and you turn them on again.' : '';
+    const pw = await askPassword(email ? 'Change your email address' : 'Remove your email address', (email ? `We send a link to ${email} to confirm it.` : 'Your account will have no email address.') + warn + ' Confirm with your password.', 'Save', false);
+    if (pw === null) return;
+    try {
+      const r = await API.put('/api/auth/email', { email, password: pw });
+      toast(r.verification ? r.verification.message : 'Saved', r.verification && r.verification.status !== 'sent' ? 'warn' : 'ok');
+      loadStatus();
+    } catch (err) { toast(err.message, 'err'); }
+  });
+  g('em-resend').onclick = async () => {
+    try { const r = await API.post('/api/auth/email/verify', {}); toast(r.message, 'ok'); } catch (e) { toast(e.message, 'err'); }
+  };
 
   function renderTotp() {
     const body = g('totp-body');
@@ -185,7 +243,7 @@
     if (!name) return;
     try {
       await Passkeys.register(name);
-      toast('Passkey added', 'ok');
+      toast(status && status.email.active ? 'Passkey added. Email sign-in codes are now off: they are only for accounts without a passkey.' : 'Passkey added', 'ok');
       loadPasskeys();
       loadStatus();
     } catch (e) {
@@ -198,4 +256,5 @@
   loadStatus();
   loadPasskeys();
   if (location.hash === '#password') setTimeout(() => g('pw-current').focus(), 100);
+  if (location.hash === '#email') setTimeout(() => g('email').scrollIntoView(), 100);
 })();

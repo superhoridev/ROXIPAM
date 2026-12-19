@@ -6,6 +6,7 @@ use App\Support\Audit;
 use App\Support\Acl;
 use App\Support\Auth;
 use App\Support\Database;
+use App\Support\EmailVerification;
 use App\Support\Http;
 use App\Support\Scoped;
 use App\Support\Tenant;
@@ -19,19 +20,23 @@ final class UserController
         Acl::require('users', 'read');
         $rows = Database::all(
             'SELECT u.id, u.username, u.role, u.group_id, u.created_at, u.last_login_at, u.is_super_admin, g.name AS group_name,
-                    (t.enabled_at IS NOT NULL) AS totp, COUNT(w.id) AS passkeys
+                    u.email, u.email_verified_at, u.email_2fa, (t.enabled_at IS NOT NULL) AS totp, COUNT(w.id) AS passkeys
              FROM users u
              LEFT JOIN ip_groups g ON g.id = u.group_id AND g.tenant_id = u.tenant_id
              LEFT JOIN user_totp t ON t.user_id = u.id AND t.tenant_id = u.tenant_id
              LEFT JOIN webauthn_credentials w ON w.user_id = u.id AND w.tenant_id = u.tenant_id
              WHERE u.tenant_id = @tenant
-             GROUP BY u.id, u.username, u.role, u.group_id, u.created_at, u.last_login_at, u.is_super_admin, g.name, t.enabled_at
+             GROUP BY u.id, u.username, u.role, u.group_id, u.created_at, u.last_login_at, u.is_super_admin, g.name, u.email, u.email_verified_at, u.email_2fa, t.enabled_at
              ORDER BY u.id ASC'
         );
         $super = Auth::isSuperAdmin();
         Http::json(array_map(static function (array $u) use ($super): array {
             $u['totp'] = (int) $u['totp'] === 1;
             $u['passkeys'] = (int) $u['passkeys'];
+            $u['email'] = ($u['email'] ?? '') === '' ? null : $u['email'];
+            $u['email_verified'] = $u['email'] !== null && $u['email_verified_at'] !== null;
+            $u['email_2fa'] = (int) $u['email_2fa'] === 1 && $u['email_verified'] && !$u['totp'] && $u['passkeys'] === 0;
+            unset($u['email_verified_at']);
             if ($super) {
                 $u['is_super_admin'] = (int) $u['is_super_admin'] === 1;
             } else {
@@ -64,14 +69,16 @@ final class UserController
         if ($groupId) {
             Scoped::findOr404('ip_groups', $groupId, 'Group', 'id');
         }
+        $email = self::emailInput();
 
         $hash = password_hash($password, PASSWORD_BCRYPT);
         $res = Database::run(
-            'INSERT INTO users (tenant_id, username, password_hash, role, group_id) VALUES (@tenant, ?, ?, ?, ?)',
-            [$username, $hash, $role ?: 'viewer', $groupId ?: null]
+            'INSERT INTO users (tenant_id, username, password_hash, role, group_id, email) VALUES (@tenant, ?, ?, ?, ?, ?)',
+            [$username, $hash, $role ?: 'viewer', $groupId ?: null, $email ?: null]
         );
-        Audit::log(Auth::id(), Auth::username(), 'user.create', $username, ['role' => $role ?: 'viewer']);
-        Http::json(['id' => $res->lastInsertRowid, 'username' => $username, 'role' => $role ?: 'viewer'], 201);
+        Audit::log(Auth::id(), Auth::username(), 'user.create', $username, ['role' => $role ?: 'viewer'] + ($email ? ['email' => $email] : []));
+        $verification = $email ? self::sendVerification((int) $res->lastInsertRowid, (string) $username) : null;
+        Http::json(['id' => $res->lastInsertRowid, 'username' => $username, 'role' => $role ?: 'viewer', 'email' => $email ?: null, 'email_verified' => false, 'verification' => $verification], 201);
     }
 
     public function update(string $id): void
@@ -101,8 +108,18 @@ final class UserController
             }
             Database::run('UPDATE users SET password_hash = ? WHERE id = ? AND tenant_id = @tenant', [password_hash($password, PASSWORD_BCRYPT), $id]);
         }
-        Audit::log(Auth::id(), Auth::username(), 'user.update', $user['username'], ['role' => $role ?: $user['role'], 'passwordChanged' => (bool) $password]);
-        Http::json(['ok' => true]);
+        $details = ['role' => $role ?: $user['role'], 'passwordChanged' => (bool) $password];
+        $verification = null;
+        if (array_key_exists('email', Http::body())) {
+            $email = self::emailInput();
+            $r = EmailVerification::setAddress((int) $user['id'], Tenant::id(), $email ?: null);
+            if ($r['changed']) {
+                $details += ['email' => ['from' => $user['email'], 'to' => $email ?: null], 'email_2fa_off' => $r['email_2fa_off']];
+                $verification = $email ? self::sendVerification((int) $user['id'], (string) $user['username']) : null;
+            }
+        }
+        Audit::log(Auth::id(), Auth::username(), 'user.update', $user['username'], $details);
+        Http::json(['ok' => true, 'verification' => $verification]);
     }
 
     public function destroy(string $id): void
@@ -123,6 +140,32 @@ final class UserController
         Database::run('DELETE FROM users WHERE id = ? AND tenant_id = @tenant', [$id]);
         Audit::log(Auth::id(), Auth::username(), 'user.delete', $user['username']);
         Http::json(['ok' => true]);
+    }
+
+    /** The optional `email` of a create or update: '' for none, else a valid address, or a 400. */
+    private static function emailInput(): string
+    {
+        $raw = Http::input('email', '');
+        $email = is_string($raw) ? trim($raw) : null;
+        if ($email === null || ($email !== '' && !EmailVerification::validAddress($email))) {
+            Http::error('Enter a valid email address (at most 191 characters), or leave it empty', 400);
+        }
+        return $email;
+    }
+
+    /**
+     * Mails a verification link to the address an admin just set. The address stays unverified
+     * until its owner, signed in, opens the link. @return array{status: string}
+     */
+    private static function sendVerification(int $userId, string $username): array
+    {
+        $r = EmailVerification::send($userId, Tenant::id());
+        if ($r['status'] === 'sent') {
+            Audit::log(Auth::id(), Auth::username(), 'auth.email_verification_sent', $username, ['to' => $r['address']]);
+        } elseif ($r['status'] === 'failed') {
+            Audit::log(Auth::id(), Auth::username(), 'auth.email_verification_failed', $username, ['to' => $r['address'], 'category' => $r['error']->category, 'error' => $r['error']->getMessage()]);
+        }
+        return ['status' => $r['status']];
     }
 
     /** Only a super-admin may change, reset or delete a super-admin's account. */
