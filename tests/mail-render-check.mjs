@@ -6,9 +6,13 @@
 //    visible piece of text at a contrast of at least 4.5:1 against what is behind it;
 //  - the same with every CSS background removed but the bgcolor attributes kept (what a client that
 //    strips background styles shows): still 4.5:1, so no text disappears on a white ground;
-//  - the preview page with its Desktop and Phone switch;
+//  - the preview page with its Desktop and Phone switch, and a link clicked inside a preview frame
+//    opening in a new tab while the frame stays on its preview (no frame-src violation);
 //  - System > Mail: the settings load without the password, and Send test shows the refused sign-in
-//    in words, scrubbed.
+//    in words, scrubbed;
+//  - Settings > Mail for a tenant admin: the tenant's own relay loads without the password and its
+//    Test goes through; for a role with Settings read only, the form is read-only and has no Test;
+//  - no Content Security Policy violation and no page error on any of these pages.
 //
 //   NODE_PATH=scripts/docs/node_modules node tests/mail-render-check.mjs <render-state.json> [shots-dir]
 
@@ -23,6 +27,7 @@ const state = JSON.parse(readFileSync(stateFile, 'utf8'));
 const shots = process.argv[3] || null;
 if (shots) mkdirSync(shots, { recursive: true });
 const [cookieName, ...rest] = state.cookie.split('=');
+const cookieFor = (c) => { const [n, ...v] = c.split('='); return [{ name: n, value: v.join('='), url: state.base }]; };
 let checks = 0;
 const failures = [];
 const ok = (cond, msg) => { checks++; if (!cond) { failures.push(msg); console.log(`  FAIL ${msg}`); } };
@@ -69,6 +74,9 @@ try {
     const page = await context.newPage();
     const errors = [];
     page.on('pageerror', e => errors.push(e.message));
+    const csp = [];
+    const watchCsp = (p) => p.on('console', m => { if (/Content Security Policy|violates the following|Refused to (load|execute|frame|apply|connect)/i.test(m.text())) csp.push(m.text()); });
+    watchCsp(page);
 
     for (const name of state.templates) {
       const res = await api.request.get(`${state.base}/mail/preview/${name}`);
@@ -103,6 +111,22 @@ try {
       const w = await page.locator('iframe.mail-frame').first().evaluate(f => Math.round(f.getBoundingClientRect().width));
       ok(w === 375, `${label}: the Phone switch narrows the frames to 375 px (${w})`);
       if (shots) await page.screenshot({ path: `${shots}/${label}-preview-page-phone-width.png` });
+
+      await page.goto(`${state.base}/mail/preview`, { waitUntil: 'networkidle' });
+      const frameEl = page.locator('iframe.mail-frame').first();
+      const before = await frameEl.evaluate(f => f.contentWindow.location.href);
+      const link = page.frameLocator('iframe.mail-frame').first().locator('a').first();
+      ok(await link.getAttribute('target') === '_blank' && /noopener/.test(await link.getAttribute('rel') || ''), `${label}: preview links carry target=_blank rel=noopener`);
+      const popupWait = context.waitForEvent('page', { timeout: 10000 }).catch(() => null);
+      await link.click();
+      const popup = await popupWait;
+      ok(popup !== null, `${label}: clicking a link in a preview frame opens a new tab`);
+      if (popup) { watchCsp(popup); await popup.waitForLoadState('domcontentloaded').catch(() => {}); await popup.close(); }
+      await page.waitForTimeout(500);
+      const after = await frameEl.evaluate(f => f.contentWindow.location.href);
+      ok(after === before && /\/mail\/preview\//.test(after), `${label}: the frame stays on its preview (${before} -> ${after})`);
+      const blank = await page.frameLocator('iframe.mail-frame').first().locator('table[width="600"]').count();
+      ok(blank === 1, `${label}: the frame still shows the email after the click`);
     }
 
     const sys = await page.goto(`${state.base}/system`, { waitUntil: 'networkidle' });
@@ -125,7 +149,48 @@ try {
       ok(!state.secrets.some(s => t.includes(s)), `${label}: and carries no form of the password`);
       if (shots) await page.locator('#mail').screenshot({ path: `${shots}/${label}-system-mail-test-refused.png` });
     }
+
+    const set = await page.goto(`${state.base}/settings`, { waitUntil: 'networkidle' });
+    ok(set && set.status() === 200, `${label}: Settings answers 200 for the super-admin`);
+    await context.clearCookies();
+    await context.addCookies(cookieFor(state.tadmin));
+    await page.goto('about:blank');
+    const ts = await page.goto(`${state.base}/settings#mail`, { waitUntil: 'networkidle' });
+    ok(ts && ts.status() === 200, `${label}: Settings answers 200 for the tenant admin`);
+    await page.locator('#mail-state .badge').waitFor();
+    ok((await page.locator('#mail-title').innerText()).trim().toLowerCase() === 'mail', `${label}: the tenant panel is titled Mail`);
+    ok(/own smtp in use/i.test(await page.locator('#mail-state').innerText()), `${label}: the tenant's own relay is shown as in use`);
+    ok((await page.inputValue('#mail-host')) === 'localhost' && (await page.inputValue('#mail-password')) === '', `${label}: the tenant relay loads, password empty`);
+    ok((await page.getAttribute('#mail-password', 'placeholder')).includes('stored'), `${label}: and says a password is stored`);
+    ok(await page.locator('#mail-remove').isVisible(), `${label}: Remove (back to the Main SMTP) is offered`);
+    const tbody = await page.content();
+    ok(!state.secrets.some(s => tbody.includes(s)), `${label}: the Settings page holds no form of any password`);
+    const over = await page.evaluate(() => [...document.querySelectorAll('#mail, #mail *')]
+      .filter(e => e.getBoundingClientRect().right > window.innerWidth + 1).map(e => `${e.tagName.toLowerCase()}${e.id ? '#' + e.id : ''} ${Math.round(e.getBoundingClientRect().right)}`));
+    ok(over.length === 0, `${label}: the Mail panel fits the width: ${over.join(' | ')}`);
+    const pageScroll = await page.evaluate(() => { const before = document.documentElement.scrollWidth; document.getElementById('mail').style.display = 'none'; const without = document.documentElement.scrollWidth; document.getElementById('mail').style.display = ''; return { before, without, inner: window.innerWidth }; });
+    ok(pageScroll.before <= pageScroll.inner || pageScroll.without > pageScroll.inner, `${label}: the Mail panel adds no horizontal scrolling to Settings (${JSON.stringify(pageScroll)})`);
+    if (pageScroll.without > pageScroll.inner) console.log(`  note: ${label} Settings scrolls sideways without the Mail panel too (${pageScroll.without} > ${pageScroll.inner}); not from this panel`);
+    await page.locator('#mail').scrollIntoViewIfNeeded();
+    if (shots) await page.locator('#mail').screenshot({ path: `${shots}/${label}-settings-mail.png` });
+    if (label === 'desktop') {
+      await page.fill('#mail-test-to', 'rcpt@example.com');
+      await page.click('#mail-test');
+      await page.locator('#mail-test-result.ok, #mail-test-result.err').first().waitFor({ timeout: 15000 });
+      const t = await page.locator('#mail-test-result').innerText();
+      ok(/^Sent to rcpt@example.com/.test(t), `${label}: the tenant Test goes through its own relay: ${t}`);
+      if (shots) await page.locator('#mail').screenshot({ path: `${shots}/${label}-settings-mail-test-sent.png` });
+    }
+    await context.clearCookies();
+    await context.addCookies(cookieFor(state.operator));
+    await page.goto('about:blank');
+    await page.goto(`${state.base}/settings#mail`, { waitUntil: 'networkidle' });
+    await page.locator('#mail-state .badge').waitFor();
+    ok(await page.locator('#mail-host').isDisabled() && await page.locator('#mail-save').count() === 0 && await page.locator('#mail-test-form').count() === 0, `${label}: with Settings read only the form is read-only and has no Test`);
+    if (shots && label === 'desktop') await page.locator('#mail').screenshot({ path: `${shots}/${label}-settings-mail-read-only.png` });
+
     ok(errors.length === 0, `${label}: no page errors: ${errors.join(' | ')}`);
+    ok(csp.length === 0, `${label}: no Content Security Policy violations: ${csp.slice(0, 3).join(' | ')}`);
     await context.close();
   }
 } finally {

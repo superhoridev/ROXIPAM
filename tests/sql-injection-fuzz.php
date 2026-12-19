@@ -562,6 +562,10 @@ $cases = [
     'GET /api/settings/ignored-ranges' => ['GET', '/api/settings/ignored-ranges', null, 'admin', []],
     'PUT /api/settings/ignored-ranges' => ['PUT', '/api/settings/ignored-ranges', ['classes' => ['private_ipv4' => true], 'custom' => '192.0.2.0/24'], 'admin', ['slots' => ['classes', 'custom']]],
     'DELETE /api/settings/ignored-ranges' => ['DELETE', '/api/settings/ignored-ranges', null, 'admin', []],
+    'GET /api/settings/mail' => ['GET', '/api/settings/mail', null, 'admin', []],
+    'PUT /api/settings/mail' => ['PUT', '/api/settings/mail', ['host' => 'smtp.example.com', 'port' => 587, 'encryption' => 'starttls', 'from_address' => 'ipam@example.com', 'from_name' => 'ROXIPAM'], 'admin', ['slots' => ['host', 'port', 'encryption', 'verify_tls', 'username', 'password', 'clear_password', 'from_address', 'from_name']]],
+    'DELETE /api/settings/mail' => ['DELETE', '/api/settings/mail', null, 'admin', []],
+    'POST /api/settings/mail/test' => ['POST', '/api/settings/mail/test', ['to' => 'rcpt@example.com'], 'admin', ['slots' => ['to'], 'expect' => [409], 'before' => static fn () => $q("DELETE FROM tenant_settings WHERE `key` LIKE 'tenant\\_smtp\\_%'")]],
 
     'GET /api/groups' => ['GET', '/api/groups', null, 'admin', []],
     'POST /api/groups' => ['POST', '/api/groups', ['name' => 'grp-new'], 'admin', []],

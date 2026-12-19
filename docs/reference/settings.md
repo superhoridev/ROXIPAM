@@ -138,7 +138,7 @@ Deleting the row (``DELETE FROM settings WHERE `key` = 'virtualizor_verify_tls'`
 
 ### Mail relay
 
-The SMTP relay every organisation sends through, edited on **System > Mail** or with `PUT /api/system/mail` (super-admins only; see [Mail](../operations/mail.md)). These keys are not seeded and are not accepted by `PUT /api/system/settings`. Running `migrate.php` never moves them into a tenant.
+The Main SMTP: the relay every organisation without [its own](#organisation-mail-relay) sends through, edited on **System > Mail** or with `PUT /api/system/mail` (super-admins only; see [Mail](../operations/mail.md)). These keys are not seeded and are not accepted by `PUT /api/system/settings`. Running `migrate.php` never moves them into a tenant.
 
 | Key | Default | Allowed | What it does |
 |---|---|---|---|
@@ -150,5 +150,14 @@ The SMTP relay every organisation sends through, edited on **System > Mail** or 
 | `smtp_password` | empty | sealed | The password, sealed under `DEPLOY_SECRET_KEY` with the username and bound to the host (`v1:` prefix). Never returned; set it through the page or the API, never with SQL. |
 | `smtp_from_address` | empty | an email address | The sender. Required once a host is set. |
 | `smtp_from_name` | empty | up to 100 characters | The sender's display name. |
+
+### Organisation mail relay
+
+An organisation's own SMTP relay, in its `tenant_settings`, edited on **Settings > Mail** or with `PUT /api/settings/mail` (Settings write in that organisation; see [Mail](../operations/mail.md#an-organisations-own-smtp)). Not seeded, not returned by `GET /api/settings` and not accepted by `PUT /api/settings`. When `tenant_smtp_host` and `tenant_smtp_from_address` are set, all of the organisation's mail goes through this relay; otherwise through the Main SMTP.
+
+| Key | Default | Values | Meaning |
+|---|---|---|---|
+| `tenant_smtp_host`, `tenant_smtp_port`, `tenant_smtp_encryption`, `tenant_smtp_verify_tls`, `tenant_smtp_username`, `tenant_smtp_from_address`, `tenant_smtp_from_name` | as the `smtp_*` keys above | as above | The organisation's relay. |
+| `tenant_smtp_password` | empty | sealed | As `smtp_password`, but sealed for this organisation (its id is part of the sealing), so it does not open in another organisation or as the Main SMTP. `bin/tenant.php copy-settings` refuses these keys. |
 
 The System Settings page itself labels `scan_timeout` as "not read yet". The ping interval is a tenant setting: see [Ping monitor](#ping-monitor).

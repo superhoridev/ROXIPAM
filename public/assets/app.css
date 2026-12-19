@@ -645,6 +645,7 @@ tr.is-suspended { opacity: .72; }
 
 /* system settings: mail */
 .mail-panel { margin-top: 20px; }
+.mail-fieldset { border: 0; padding: 0; margin: 0; min-width: 0; }
 .mail-lead { font-size: 14px; max-width: 76ch; margin-bottom: 16px; }
 .mail-lead a { color: var(--cyan); }
 .mail-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 4px 18px; }
@@ -652,7 +653,7 @@ tr.is-suspended { opacity: .72; }
 .mail-check { grid-column: 1 / -1; display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 10px; font-size: 14px; color: var(--paper); margin: 4px 0 8px; cursor: pointer; }
 .mail-check input { accent-color: var(--magenta); }
 .mail-check small { flex-basis: 100%; color: var(--paper-dim); font-size: 12px; padding-left: 24px; }
-.mail-actions { display: flex; gap: 10px; margin-top: 6px; }
+.mail-actions { display: flex; flex-wrap: wrap; gap: 10px; margin-top: 6px; }
 .mail-test { display: grid; grid-template-columns: minmax(0, 360px) auto; justify-content: start; gap: 0 12px; align-items: end; margin-top: 22px; padding-top: 18px; border-top: 1px solid var(--line-2); }
 .mail-test .field { margin-bottom: 0; }
 .mail-result, .mail-warn { margin-top: 14px; padding: 10px 14px; font-size: 14px; border-left: 3px solid var(--line); background: var(--void-2); max-width: 90ch; overflow-wrap: anywhere; }

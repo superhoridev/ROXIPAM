@@ -48,6 +48,8 @@ use App\Support\Tenants;
 const PASSWORD = 'mail-check-pass-1';
 const RELAY_USER = 'relay-user@example.com';
 const RELAY_PASS = 'Rel@y-Pa55-kq7Zx2';
+const TENANT_USER = 'tenant-relay@a.example.com';
+const TENANT_PASS = 'T3nant-Rel@y-Qw8';
 
 $failures = [];
 $checks = 0;
@@ -135,6 +137,8 @@ $addUser = static fn (int $t, string $name, string $role) => (int) Tenant::run($
     'INSERT INTO users (tenant_id, username, password_hash, role) VALUES (@tenant, ?, ?, ?)', [$name, $hash, $role]
 )->lastInsertRowid);
 $addUser($tA, 'mail-viewer', 'viewer');
+$addUser($tA, 'mail-operator', 'operator');
+Tenant::run($tA, static fn () => Database::run("INSERT INTO role_permissions (tenant_id, role, resource, action, allowed) VALUES (@tenant, 'operator', 'settings', 'read', 1)"));
 $addUser($tA, 'mail-tadmin', 'admin');
 $addUser($tB, 'mail-badmin', 'admin');
 Tenant::system(static function () use ($tA, $tB): void {
@@ -215,7 +219,7 @@ $code = Templates::render('two-factor-code', $brand, ['code' => '012345', 'usern
 $ok(str_contains($code->subject, '012345') && str_contains($code->text, '012345') && str_contains($code->html, '012345'), 'the code is in the subject, the text and the HTML');
 
 // ---------------------------------------------------------------------------------------------
-$step('Certificates and four SMTP sinks (STARTTLS, implicit TLS, untrusted STARTTLS, plain)');
+$step('Certificates and five SMTP sinks (STARTTLS, implicit TLS, untrusted STARTTLS, plain, a tenant\'s own STARTTLS relay)');
 $ssl = static function (string $args) use ($tmp): void {
     exec('cd ' . escapeshellarg($tmp) . ' && openssl ' . $args . ' 2>/dev/null');
 };
@@ -226,18 +230,18 @@ $ssl('x509 -req -in srv.csr -CA ca.pem -CAkey ca.key -CAcreateserial -out srv.pe
 $ssl('req -x509 -newkey rsa:2048 -nodes -keyout self.key -out self.pem -days 2 -subj "/CN=localhost" -addext "subjectAltName=DNS:localhost"');
 $ok(is_file("{$tmp}/srv.pem") && is_file("{$tmp}/self.pem"), 'test certificates created') || exit(1);
 $sinks = [];
-foreach (['starttls' => ['starttls', 'srv'], 'tls' => ['tls', 'srv'], 'untrusted' => ['starttls', 'self'], 'plain' => ['plain', 'srv']] as $label => [$mode, $cert]) {
+foreach (['starttls' => ['starttls', 'srv'], 'tls' => ['tls', 'srv'], 'untrusted' => ['starttls', 'self'], 'plain' => ['plain', 'srv'], 'tenant' => ['starttls', 'srv']] as $label => [$mode, $cert]) {
     $port = $freePort();
     $dir = "{$tmp}/sink-{$label}";
     $procs[] = proc_open([PHP_BINARY, 'tests/stubs/smtp-sink.php', "--listen=127.0.0.1:{$port}", "--dir={$dir}", "--mode={$mode}", "--cert={$tmp}/{$cert}.pem", "--key={$tmp}/{$cert}.key",
-        '--user=' . ($label === 'plain' ? '' : RELAY_USER), '--pass=' . ($label === 'plain' ? '' : RELAY_PASS)],
+        '--user=' . match ($label) { 'plain' => '', 'tenant' => TENANT_USER, default => RELAY_USER }, '--pass=' . match ($label) { 'plain' => '', 'tenant' => TENANT_PASS, default => RELAY_PASS }],
         [0 => ['file', '/dev/null', 'r'], 1 => ['file', "{$tmp}/sink.out", 'a'], 2 => ['file', "{$tmp}/sink.out", 'a']], $pp, $root);
     for ($i = 0; $i < 50 && !@fsockopen('127.0.0.1', $port); $i++) {
         usleep(100_000);
     }
     $sinks[$label] = ['port' => $port, 'dir' => $dir];
 }
-$ok(count(array_filter($sinks, static fn ($s) => (bool) @fsockopen('127.0.0.1', $s['port']))) === 4, 'four sinks listen') || exit(1);
+$ok(count(array_filter($sinks, static fn ($s) => (bool) @fsockopen('127.0.0.1', $s['port']))) === 5, 'five sinks listen') || exit(1);
 $behave = static fn (string $label, string $b) => file_put_contents($sinks[$label]['dir'] . '/behaviour', $b);
 $stored = static fn (string $label) => count(glob($sinks[$label]['dir'] . '/msg-*.eml') ?: []);
 $lastMsg = static function (string $label) use ($sinks): array {
@@ -297,6 +301,7 @@ $login = static function (string $user, array $extra = []) use ($http, $ok): str
 $super = $login('mail-admin');
 $tadmin = $login('mail-tadmin');
 $viewer = $login('mail-viewer');
+$operator = $login('mail-operator');
 $badmin = $login('mail-badmin', ['Host: b.example.net']);
 
 // ---------------------------------------------------------------------------------------------
@@ -484,6 +489,158 @@ foreach (['', 'not-an-address', "a@example.com\r\nBcc: b@example.com", str_repea
 }
 
 // ---------------------------------------------------------------------------------------------
+$step("Per-tenant SMTP: who may read and change a tenant's relay");
+$tq = static fn (int $t) => (int) $q("SELECT COUNT(*) FROM tenant_settings WHERE tenant_id = ? AND `key` LIKE 'tenant\\_smtp\\_%'", [$t])->fetchColumn();
+$mainSealed = (string) $q("SELECT value FROM settings WHERE `key` = 'smtp_password'")->fetchColumn();
+$tGood = ['host' => 'localhost', 'port' => $sinks['tenant']['port'], 'encryption' => 'starttls', 'verify_tls' => true, 'username' => TENANT_USER, 'password' => TENANT_PASS, 'from_address' => 'noc@a.example.com', 'from_name' => 'Alpha NOC'];
+$r = $http('GET', '/api/settings/mail');
+$ok($r['status'] === 401, "signed out: 401 ({$r['status']})");
+foreach ([['GET', '/api/settings/mail', null], ['PUT', '/api/settings/mail', $tGood], ['DELETE', '/api/settings/mail', null], ['POST', '/api/settings/mail/test', ['to' => 'x@example.com']]] as [$m, $path, $b]) {
+    $r = $http($m, $path, $b, $viewer);
+    $ok($r['status'] === 403, "a viewer (no Settings access): {$m} {$path} is 403 ({$r['status']})");
+}
+$r = $http('GET', '/api/settings/mail', null, $operator);
+$ok($r['status'] === 200 && $r['json']['scope'] === 'tenant' && $r['json']['in_use'] === 'main' && $r['json']['main_configured'] === true, 'Settings read (an operator granted it) reads the relay state: ' . $r['body']);
+foreach ([['PUT', '/api/settings/mail', $tGood], ['DELETE', '/api/settings/mail', null], ['POST', '/api/settings/mail/test', ['to' => 'x@example.com']]] as [$m, $path, $b]) {
+    $r = $http($m, $path, $b, $operator);
+    $ok($r['status'] === 403, "Settings read without write: {$m} {$path} is 403 ({$r['status']})");
+}
+$r = $http('PUT', '/api/settings/mail', $tGood, $tadmin, [], false);
+$ok($r['status'] === 403, 'without X-Requested-With: 403');
+$r = $http('PUT', '/api/settings/mail', $tGood, $tadmin, ['Origin: https://evil.example.org']);
+$ok($r['status'] === 403, "from another origin: 403 ({$r['status']})");
+$ok($tq($tA) === 0 && $tq($tB) === 0, 'nothing was stored by the refused requests');
+foreach (['scheme in host' => ['host' => 'smtp://localhost'], 'port 0' => ['port' => 0], 'bad from address' => ['from_address' => 'nope'], 'header injection in from name' => ['from_name' => "A\r\nBcc: victim@example.com"], 'credentials with no encryption' => ['encryption' => 'none'], 'line break in password' => ['password' => "pw\r\nQUIT"]] as $label => $change) {
+    $r = $http('PUT', '/api/settings/mail', array_merge($tGood, $change), $tadmin);
+    $ok($r['status'] === 400 && ($r['json']['error'] ?? '') !== '', "tenant relay, {$label}: 400 with a reason ({$r['status']})");
+}
+$ok($tq($tA) === 0, 'none of them stored anything');
+
+$step("Per-tenant SMTP: the tenant admin saves; the password is sealed to the tenant and never comes back");
+$r = $http('PUT', '/api/settings/mail', $tGood, $tadmin);
+$ok($r['status'] === 200 && $r['json']['configured'] === true && $r['json']['in_use'] === 'tenant' && $r['json']['has_password'] === true && !str_contains($r['body'], TENANT_PASS), "tenant A's admin saves its own relay: " . $r['body']);
+$tSealed = (string) $q("SELECT value FROM tenant_settings WHERE tenant_id = ? AND `key` = 'tenant_smtp_password'", [$tA])->fetchColumn();
+$ok(str_starts_with($tSealed, 'v1:') && !str_contains($tSealed, TENANT_PASS) && !str_contains($tSealed, base64_encode(TENANT_PASS)), 'stored sealed in tenant A (v1:), not in clear or base64');
+$ok($tq($tA) === 8 && $tq($tB) === 0 && (string) $q("SELECT value FROM settings WHERE `key` = 'smtp_password'")->fetchColumn() === $mainSealed && (string) $q("SELECT value FROM settings WHERE `key` = 'smtp_host'")->fetchColumn() === 'localhost', "eight tenant_smtp_ keys in tenant A only; the Main SMTP is untouched");
+$aud = $q("SELECT tenant_id, details FROM audit_log WHERE action = 'settings_mail.update' ORDER BY id DESC LIMIT 1")->fetch();
+$ok((int) $aud['tenant_id'] === $tA && str_contains((string) $aud['details'], '"password":"(changed)"') && !str_contains((string) $aud['details'], TENANT_PASS), "audited in tenant A as (changed): " . $aud['details']);
+$r = $http('GET', '/api/settings/mail', null, $tadmin);
+$ok($r['status'] === 200 && $r['json']['host'] === 'localhost' && $r['json']['username'] === TENANT_USER && !array_key_exists('password', $r['json']) && !str_contains($r['body'], TENANT_PASS) && $r['json']['password_problem'] === null, 'GET shows has_password only');
+$r = $http('PUT', '/api/settings/mail', ['from_name' => 'Alpha NOC 2'], $tadmin);
+$ok($r['status'] === 200 && (string) $q("SELECT value FROM tenant_settings WHERE tenant_id = ? AND `key` = 'tenant_smtp_password'", [$tA])->fetchColumn() === $tSealed, 'a save without a password keeps the sealed one');
+$r = $http('PUT', '/api/settings/mail', ['host' => '127.0.0.1'], $tadmin);
+$ok($r['status'] === 400 && str_contains($r['json']['error'], 'password again'), 'changing the host without the password: 400 asking for it');
+$r = $http('GET', '/api/settings/mail', null, $badmin, ['Host: b.example.net']);
+$ok($r['status'] === 200 && $r['json']['host'] === '' && $r['json']['configured'] === false && $r['json']['in_use'] === 'main' && !str_contains($r['body'], TENANT_USER), "tenant B's admin sees only B's (empty) relay, never A's: " . $r['body']);
+$r = $http('GET', '/api/settings/mail', null, $badmin, ['Host: ipam.example.com']);
+$ok($r['status'] >= 400 && !str_contains($r['body'], TENANT_USER), "tenant B's admin on tenant A's host does not read A's relay ({$r['status']})");
+$r = $http('PUT', '/api/settings/mail', ['host' => 'evil.example.com', 'from_address' => 'x@example.com', 'encryption' => 'starttls', 'username' => '', 'clear_password' => true], $badmin, ['Host: ipam.example.com']);
+$ok((string) $q("SELECT value FROM tenant_settings WHERE tenant_id = ? AND `key` = 'tenant_smtp_host'", [$tA])->fetchColumn() === 'localhost' && (string) $q("SELECT value FROM tenant_settings WHERE tenant_id = ? AND `key` = 'tenant_smtp_password'", [$tA])->fetchColumn() === $tSealed, "tenant B's admin cannot change A's relay ({$r['status']})");
+$q("DELETE FROM tenant_settings WHERE tenant_id = ? AND `key` LIKE 'tenant\\_smtp\\_%'", [$tB]);
+$badmin = $login('mail-badmin', ['Host: b.example.net']);
+foreach ([['GET', '/api/system/mail', null], ['PUT', '/api/system/mail', ['host' => 'evil.example.com', 'from_address' => 'x@example.com']], ['POST', '/api/system/mail/test', ['to' => 'x@example.com']]] as [$m, $path, $b]) {
+    $r = $http($m, $path, $b, $tadmin);
+    $ok($r['status'] === 403 && !str_contains($r['body'], RELAY_USER), "and the tenant admin still cannot touch the Main SMTP: {$m} {$path} is 403");
+}
+
+$step("Per-tenant SMTP: a super-admin acting in tenant B edits B's relay");
+$superB = $login('mail-admin');
+$r = $http('POST', '/api/tenants/switch', ['tenant_id' => $tB], $superB);
+$ok($r['status'] === 200, "the super-admin switches to tenant B ({$r['status']})");
+$r = $http('PUT', '/api/settings/mail', ['host' => 'localhost', 'port' => $sinks['plain']['port'], 'encryption' => 'none', 'username' => '', 'clear_password' => true, 'from_address' => 'noc@b.example.net'], $superB);
+$ok($r['status'] === 200 && $r['json']['in_use'] === 'tenant' && $tq($tB) === 8 && (string) $q("SELECT value FROM tenant_settings WHERE tenant_id = ? AND `key` = 'tenant_smtp_host'", [$tA])->fetchColumn() === 'localhost' && (string) $q("SELECT value FROM tenant_settings WHERE tenant_id = ? AND `key` = 'tenant_smtp_port'", [$tA])->fetchColumn() === (string) $sinks['tenant']['port'], "stored in tenant B, tenant A unchanged: " . $r['body']);
+$aud = $q("SELECT tenant_id, details FROM audit_log WHERE action = 'settings_mail.update' ORDER BY id DESC LIMIT 1")->fetch();
+$ok((int) $aud['tenant_id'] === $tB && str_contains((string) $aud['details'], '"super_admin":true'), "audited in tenant B, marked as the super-admin's: " . $aud['details']);
+$r = $http('DELETE', '/api/settings/mail', null, $superB);
+$ok($r['status'] === 200 && $r['json']['in_use'] === 'main' && $r['json']['configured'] === false && $tq($tB) === 0 && $tq($tA) === 8, "removing B's relay sends B back to the Main SMTP and leaves A's: " . $r['body']);
+$ok((int) $q("SELECT COUNT(*) FROM audit_log WHERE action = 'settings_mail.remove' AND tenant_id = ?", [$tB])->fetchColumn() === 1, 'the removal is audited in tenant B');
+
+$step("Per-tenant SMTP: sealing binds the password to the tenant");
+$copy = static function (int $from, int $to) use ($q): void {
+    foreach ($q("SELECT `key`, value FROM tenant_settings WHERE tenant_id = ? AND `key` LIKE 'tenant\\_smtp\\_%'", [$from])->fetchAll(PDO::FETCH_KEY_PAIR) as $k => $v) {
+        $q('INSERT INTO tenant_settings (tenant_id, `key`, value) VALUES (?, ?, ?) ON DUPLICATE KEY UPDATE value = VALUES(value)', [$to, $k, $v]);
+    }
+};
+$copy($tA, $tB);
+$r = $http('GET', '/api/settings/mail', null, $badmin, ['Host: b.example.net']);
+$ok(is_string($r['json']['password_problem'] ?? null) && !str_contains($r['body'], TENANT_PASS), "tenant A's sealed relay spliced into tenant B does not open there: " . ($r['json']['password_problem'] ?? $r['body']));
+$resetLimit();
+$before = [$stored('tenant'), $stored('starttls')];
+$r = $http('POST', '/api/settings/mail/test', ['to' => 'rcpt@example.com'], $badmin, ['Host: b.example.net']);
+$ok($r['status'] === 409 && ($r['json']['category'] ?? '') === 'config' && [$stored('tenant'), $stored('starttls')] === $before, "and B's Test says to enter it again, sending nothing anywhere: " . $r['body']);
+$q("DELETE FROM tenant_settings WHERE tenant_id = ? AND `key` LIKE 'tenant\\_smtp\\_%'", [$tB]);
+$q("UPDATE tenant_settings SET value = ? WHERE tenant_id = ? AND `key` = 'tenant_smtp_password'", [$mainSealed, $tA]);
+$q("UPDATE tenant_settings SET value = ? WHERE tenant_id = ? AND `key` = 'tenant_smtp_username'", [RELAY_USER, $tA]);
+$r = $http('GET', '/api/settings/mail', null, $tadmin);
+$ok(is_string($r['json']['password_problem'] ?? null), 'the Main SMTP\'s sealed password spliced into a tenant (same host and username) does not open there');
+$q("UPDATE settings SET value = ? WHERE `key` = 'smtp_password'", [$tSealed]);
+$q("UPDATE settings SET value = ? WHERE `key` = 'smtp_username'", [TENANT_USER]);
+$r = $http('GET', '/api/system/mail', null, $super);
+$ok(is_string($r['json']['password_problem'] ?? null), "and a tenant's sealed password spliced into the Main SMTP does not open there either");
+$q("UPDATE settings SET value = ? WHERE `key` = 'smtp_password'", [$mainSealed]);
+$q("UPDATE settings SET value = ? WHERE `key` = 'smtp_username'", [RELAY_USER]);
+$q("UPDATE tenant_settings SET value = ? WHERE tenant_id = ? AND `key` = 'tenant_smtp_password'", [$tSealed, $tA]);
+$q("UPDATE tenant_settings SET value = ? WHERE tenant_id = ? AND `key` = 'tenant_smtp_username'", [TENANT_USER, $tA]);
+$r = $http('GET', '/api/settings/mail', null, $tadmin);
+$r2 = $http('GET', '/api/system/mail', null, $super);
+$ok($r['json']['password_problem'] === null && $r2['json']['password_problem'] === null, 'each opens again in its own place');
+$slug = static fn (int $t) => (string) $q('SELECT slug FROM tenants WHERE id = ?', [$t])->fetchColumn();
+[$code, $out] = $sh('bin/tenant.php copy-settings --from ' . escapeshellarg($slug($tA)) . ' --to ' . escapeshellarg($slug($tB)) . ' tenant_smtp_password');
+$ok($code !== 0 && $tq($tB) === 0 && str_contains($out, 'sealed to that tenant'), "bin/tenant.php copy-settings refuses a tenant's SMTP: " . trim(substr($out, 0, 200)));
+
+$step("Per-tenant SMTP: routing; Test goes through the tenant's own relay");
+$resetLimit();
+$before = [$stored('tenant'), $stored('starttls')];
+$r = $http('POST', '/api/settings/mail/test', ['to' => 'rcpt@example.com'], $tadmin);
+[$eml, $meta] = $lastMsg('tenant');
+$ok($r['status'] === 200 && $stored('tenant') === $before[0] + 1 && $stored('starttls') === $before[1], "tenant A's Test reaches its own relay only: " . $r['body']);
+$ok(($meta['tls'] ?? false) === true && ($meta['auth'] ?? '') === TENANT_USER && ($meta['from'] ?? '') === 'noc@a.example.com' && str_contains($eml, 'From: Alpha NOC 2 <noc@a.example.com>'), "over TLS, signed in with the tenant's credentials, from the tenant's sender: " . json_encode($meta));
+$ok(!preg_match('/\btarget=/i', $eml), 'sent mail keeps its links as they are (no target attribute)');
+$aud = $q("SELECT tenant_id, details FROM audit_log WHERE action = 'settings_mail.test' ORDER BY id DESC LIMIT 1")->fetch();
+$ok((int) $aud['tenant_id'] === $tA && str_contains((string) $aud['details'], '"result":"sent"'), 'audited in tenant A: ' . $aud['details']);
+$resetLimit();
+$r = $http('POST', '/api/settings/mail/test', ['to' => 'rcpt@example.com'], $badmin, ['Host: b.example.net']);
+$ok($r['status'] === 409 && ($r['json']['category'] ?? '') === 'not_configured' && str_contains((string) $r['json']['error'], 'Settings > Mail'), "tenant B without its own relay: its Test is 409 not_configured (it never tests the Main SMTP): " . $r['body']);
+$route = static function (?int $tenant, string $template) use ($sh, $tmp): array {
+    $code = 'require "bootstrap.php"; $t = ' . var_export($tenant, true) . '; try { App\Mail\Mailer::sendTemplate(' . var_export($template, true) . ', "route@example.com", App\Mail\MailBrand::forTenant($t ?? 1), App\Mail\Templates::ALL[' . var_export($template, true) . ']::sample(), $t); echo "sent"; } catch (App\Mail\MailError $e) { echo $e->category; }';
+    return $sh('-d openssl.cafile=' . escapeshellarg("{$tmp}/ca.pem") . ' -r ' . escapeshellarg($code));
+};
+foreach (['verify-email', 'two-factor-code', 'smtp-test'] as $tpl) {
+    $before = [$stored('tenant'), $stored('starttls')];
+    [, $out] = $route($tA, $tpl);
+    $ok(trim($out) === 'sent' && $stored('tenant') === $before[0] + 1 && $stored('starttls') === $before[1], "{$tpl} for tenant A goes through tenant A's relay: " . trim($out));
+    [, $out] = $route($tB, $tpl);
+    $ok(trim($out) === 'sent' && $stored('tenant') === $before[0] + 1 && $stored('starttls') === $before[1] + 1, "{$tpl} for tenant B (none of its own) falls back to the Main SMTP: " . trim($out));
+}
+$before = [$stored('tenant'), $stored('starttls')];
+[, $out] = $route(null, 'smtp-test');
+$ok(trim($out) === 'sent' && $stored('tenant') === $before[0] && $stored('starttls') === $before[1] + 1, 'install-wide mail (no tenant) goes through the Main SMTP');
+$behave('tenant', 'auth-echo');
+$resetLimit();
+$before = [$stored('tenant'), $stored('starttls')];
+$r = $http('POST', '/api/settings/mail/test', ['to' => 'rcpt@example.com'], $tadmin);
+[, $out] = $route($tA, 'verify-email');
+$ok($r['status'] === 502 && ($r['json']['category'] ?? '') === 'auth' && trim($out) === 'auth' && [$stored('tenant'), $stored('starttls')] === $before, "a tenant relay that refuses the sign-in: 502 auth, and tenant mail is not sent through the Main SMTP instead: " . $r['body']);
+$behave('tenant', 'ok');
+$auditT = implode("\n", $q("SELECT details FROM audit_log WHERE action LIKE 'settings\\_mail.%'")->fetchAll(PDO::FETCH_COLUMN));
+$appLog = (string) @file_get_contents("{$tmp}/app.log");
+foreach ([TENANT_PASS, base64_encode(TENANT_PASS), base64_encode("\0" . TENANT_USER . "\0" . TENANT_PASS)] as $s) {
+    $ok(!str_contains($auditT, $s) && !str_contains($appLog, $s), 'neither the tenant audit nor the app log holds ' . substr($s, 0, 6) . '…');
+}
+$ok(str_contains($auditT, '"category":"auth"') && str_contains($auditT, '[redacted]'), "the tenant relay's refused sign-in is audited, scrubbed");
+$resetLimit();
+$codes = [];
+for ($i = 0; $i < 6; $i++) {
+    $codes[] = $http('POST', '/api/settings/mail/test', ['to' => 'rcpt@example.com'], $tadmin)['status'];
+}
+$ok($codes === [200, 200, 200, 200, 200, 429], "the tenant Test has the same limit, five per 15 minutes: " . implode(',', $codes));
+$resetLimit();
+foreach (['', 'not-an-address', "a@example.com\r\nBcc: b@example.com"] as $to) {
+    $r = $http('POST', '/api/settings/mail/test', ['to' => $to], $tadmin);
+    $ok($r['status'] === 400, 'tenant test to ' . json_encode($to) . ' is 400');
+}
+
+// ---------------------------------------------------------------------------------------------
 $step('Preview');
 $r = $http('GET', '/mail/preview/two-factor-code', null, null, [], false);
 $ok($r['status'] === 302 && ($r['headers']['location'] ?? '') === '/login', 'signed out: to /login');
@@ -491,11 +648,15 @@ $r = $http('GET', '/mail/preview/two-factor-code', null, $viewer, [], false);
 $ok($r['status'] === 403, "a viewer (no Branding access): 403 ({$r['status']})");
 $r = $http('GET', '/mail/preview', null, $viewer, [], false);
 $ok($r['status'] === 302, 'the preview page sends a viewer home');
-foreach (array_keys(Templates::ALL) as $name) {
+foreach (Templates::ALL as $name => $class) {
     $r = $http('GET', "/mail/preview/{$name}", null, $tadmin, [], false);
     $csp = $r['headers']['content-security-policy'] ?? '';
     $ok($r['status'] === 200 && str_starts_with($r['headers']['content-type'] ?? '', 'text/html') && str_contains($csp, "default-src 'none'") && str_contains($csp, 'sandbox') && !str_contains($csp, 'allow-scripts'), "{$name}: the tenant admin sees it under a CSP that runs nothing");
     $ok(str_contains($r['body'], 'Alpha &lt;img') && str_contains($r['body'], $base . '/logo.png'), "{$name}: with the tenant's name and the logo on this host");
+    preg_match_all('/<a\b[^>]*>/i', $r['body'], $anchors);
+    $ok($anchors[0] !== [] && count(array_filter($anchors[0], static fn ($a) => substr_count($a, 'target=') === 1 && str_contains($a, 'target="_blank"') && preg_match('/rel="[^"]*\bnoopener\b/', $a) === 1)) === count($anchors[0]), "{$name}: every link in the preview opens in a new tab (target=_blank, rel=noopener), once: " . implode(' ', array_slice($anchors[0], 0, 2)));
+    $sent = Templates::render($name, $brand, $class::sample(), 'rcpt@example.com')->html;
+    $ok(!str_contains($sent, 'target=') && !str_contains($sent, 'noopener'), "{$name}: the HTML that is sent has no target or rel added");
     $t = $http('GET', "/mail/preview/{$name}?format=text", null, $tadmin, [], false);
     $ok($t['status'] === 200 && str_starts_with($t['headers']['content-type'] ?? '', 'text/plain') && !str_contains($t['body'], '<td'), "{$name}: the plain-text part");
 }
@@ -523,7 +684,7 @@ if ($renderState !== null) {
     Tenant::run($tA, static fn () => Settings::delete('branding_color_magenta'));
     $resetLimit();
     $behave('starttls', 'auth-echo');
-    file_put_contents($renderState, json_encode(['base' => $base, 'cookie' => $super, 'templates' => array_keys(Templates::ALL), 'secrets' => [RELAY_PASS, base64_encode(RELAY_PASS)]]));
+    file_put_contents($renderState, json_encode(['base' => $base, 'cookie' => $super, 'tadmin' => $tadmin, 'operator' => $operator, 'templates' => array_keys(Templates::ALL), 'secrets' => [RELAY_PASS, base64_encode(RELAY_PASS), TENANT_PASS, base64_encode(TENANT_PASS)]]));
     for ($i = 0; $i < 360 && is_file($renderState) && filesize($renderState) > 0; $i++) {
         usleep(500_000);
         clearstatcache();

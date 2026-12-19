@@ -132,7 +132,7 @@ If a passkey shows **possible clone, delete it**, the security key reported a co
 
 ## Email address and email codes
 
-Under **Email** on your Security page you can add your email address. ROXIPAM uses it for one thing today: sign-in codes by email, for accounts that have neither an authenticator app nor a passkey. Mail goes out through the server's mail relay, which a super-admin sets up under **System** (see [Mail](../operations/mail.md)).
+Under **Email** on your Security page you can add your email address. ROXIPAM uses it for one thing today: sign-in codes by email, for accounts that have neither an authenticator app nor a passkey. Mail goes out through your organisation's own SMTP relay when its admins have set one up under **Settings > Mail**, and otherwise through the server's Main SMTP, which a super-admin sets up under **System** (see [Mail](../operations/mail.md)).
 
 ### Confirm your address
 

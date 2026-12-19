@@ -48,6 +48,8 @@ use App\Support\Totp;
 const PASSWORD = 'email-auth-pass-1';
 const RELAY_USER = 'relay@example.com';
 const RELAY_PASS = 'Relay-Pass-9xQ';
+const TENANT_RELAY_USER = 'noc-relay@a.example.com';
+const TENANT_RELAY_PASS = 'Tenant-Relay-Pass-4kW';
 
 $failures = [];
 $checks = 0;
@@ -639,6 +641,98 @@ foreach (glob("{$sink}/msg-*.json") ?: [] as $f) {
 }
 $stored = ['host-probe-0@example.com', 'host-probe-1@example.com', 'host-probe-2@example.com', 'alice@example.com', 'alice2@example.com', 'bob@example.net', 'carol@example.com', 'carol-old@example.com', 'dave@example.com'];
 $ok(array_diff(array_unique($recipients), $stored) === [], 'every message went to an address stored on a user: ' . implode(' ', array_unique($recipients)));
+
+$step("Per-tenant SMTP: a tenant's own relay carries all its mail, the owner's too; no relay of its own falls back to the Main SMTP");
+$tSinkPort = $freePort();
+$tSink = "{$tmp}/sink-tenant";
+$procs[] = proc_open([PHP_BINARY, 'tests/stubs/smtp-sink.php', "--listen=127.0.0.1:{$tSinkPort}", "--dir={$tSink}", '--mode=starttls', "--cert={$tmp}/srv.pem", "--key={$tmp}/srv.key", '--user=' . TENANT_RELAY_USER, '--pass=' . TENANT_RELAY_PASS],
+    [0 => ['file', '/dev/null', 'r'], 1 => ['file', "{$tmp}/sink.out", 'a'], 2 => ['file', "{$tmp}/sink.out", 'a']], $pts, $root);
+for ($i = 0; $i < 50 && !@fsockopen('127.0.0.1', $tSinkPort); $i++) {
+    usleep(100_000);
+}
+$tMails = static fn () => count(glob("{$tSink}/msg-*.eml") ?: []);
+$tMeta = static function () use ($tSink): array {
+    $n = count(glob("{$tSink}/msg-*.eml") ?: []);
+    return $n === 0 ? [] : (json_decode((string) file_get_contents("{$tSink}/msg-{$n}.json"), true) ?: []);
+};
+$tText = static function () use ($tSink): string {
+    $n = count(glob("{$tSink}/msg-*.eml") ?: []);
+    return $n === 0 ? '' : quoted_printable_decode(str_replace("\r\n", "\n", (string) file_get_contents("{$tSink}/msg-{$n}.eml")));
+};
+SmtpConfig::save(['host' => 'localhost', 'port' => $tSinkPort, 'encryption' => 'starttls', 'verify_tls' => true, 'username' => TENANT_RELAY_USER, 'password' => TENANT_RELAY_PASS, 'from_address' => 'noc@a.example.com', 'from_name' => 'Tenant A NOC'], $tA);
+$ok(SmtpConfig::relayFor($tA) === $tA && SmtpConfig::relayFor($tB) === SmtpConfig::MAIN && SmtpConfig::relayFor(null) === SmtpConfig::MAIN, "relayFor: tenant A its own relay, tenant B and install-wide mail the Main SMTP");
+$owner = (int) $q("SELECT MIN(id) FROM users WHERE tenant_id = ? AND role = 'admin'", [$tA])->fetchColumn();
+$ok($owner === (int) $q("SELECT id FROM users WHERE username = 'ea-admin'")->fetchColumn(), "ea-admin is tenant A's owner (its first admin)");
+$resetThrottle();
+$o = $client();
+$o->login('ea-admin');
+[$mainBefore, $tBefore] = [$mails(), $tMails()];
+$r = $o->req('PUT', '/api/auth/email', ['email' => 'owner@example.com', 'password' => PASSWORD]);
+$meta = $tMeta();
+[, $otok] = $linkIn($tText());
+$ok($r['status'] === 200 && ($r['json']['verification']['status'] ?? '') === 'sent' && $tMails() === $tBefore + 1 && $mails() === $mainBefore, "the owner's verification link goes through tenant A's SMTP, not the Main SMTP: " . $r['body']);
+$ok(($meta['rcpt'] ?? []) === ['owner@example.com'] && ($meta['auth'] ?? '') === TENANT_RELAY_USER && ($meta['from'] ?? '') === 'noc@a.example.com' && ($meta['tls'] ?? false) === true, "signed in to the tenant relay with its own credentials, from its own sender, over TLS: " . json_encode($meta));
+$o->req('POST', '/verify-email', ['csrf' => $o->csrf('/verify-email?token=' . $otok), 'token' => (string) $otok], false);
+$ok($user($owner)['email_verified_at'] !== null, 'the link from the tenant relay verifies the owner');
+$r = $o->req('POST', '/api/auth/email-2fa/enable', ['password' => PASSWORD]);
+$ok($r['status'] === 200, 'the owner turns email codes on: ' . $r['status']);
+$resetThrottle();
+[$mainBefore, $tBefore] = [$mails(), $tMails()];
+$s9 = $client();
+$r = $s9->login('ea-admin');
+$ocode = $codeIn($tText());
+$ok($r['location'] === '/login/2fa' && $tMails() === $tBefore + 1 && $mails() === $mainBefore && $ocode !== null && ($tMeta()['rcpt'] ?? []) === ['owner@example.com'], "the owner's sign-in code goes through tenant A's SMTP");
+$r = $s9->code((string) $ocode);
+$ok($r['status'] === 303 && $signedIn($s9), 'and that code signs the owner in');
+$o->req('POST', '/api/auth/email-2fa/disable', ['password' => PASSWORD]);
+
+$olga = $addUser($tA, 'olga');
+$q('UPDATE users SET email = ?, email_verified_at = UTC_TIMESTAMP(), email_2fa = 1 WHERE id = ?', ['olga@example.com', $olga]);
+$resetThrottle();
+[$mainBefore, $tBefore] = [$mails(), $tMails()];
+$s10 = $client();
+$s10->login('olga');
+$ok($tMails() === $tBefore + 1 && $mails() === $mainBefore && ($tMeta()['rcpt'] ?? []) === ['olga@example.com'], "another tenant A user's sign-in code goes through tenant A's SMTP too");
+
+$resetThrottle();
+[$mainBefore, $tBefore] = [$mails(), $tMails()];
+$r = $b->req('PUT', '/api/auth/email', ['email' => 'bob2@example.net', 'password' => PASSWORD]);
+[$to] = $lastMail();
+$ok($r['status'] === 200 && ($r['json']['verification']['status'] ?? '') === 'sent' && $mails() === $mainBefore + 1 && $tMails() === $tBefore && $to === 'bob2@example.net', "tenant B (no SMTP of its own, its owner bob included) falls back to the Main SMTP: " . $r['body']);
+
+$step("Per-tenant SMTP: a broken or spliced tenant relay fails; it never falls back silently");
+$aRows = $q("SELECT `key`, value FROM tenant_settings WHERE tenant_id = ? AND `key` LIKE 'tenant\\_smtp\\_%'", [$tA])->fetchAll(PDO::FETCH_KEY_PAIR);
+foreach ($aRows as $k => $v) {
+    $q('INSERT INTO tenant_settings (tenant_id, `key`, value) VALUES (?, ?, ?) ON DUPLICATE KEY UPDATE value = VALUES(value)', [$tB, $k, $v]);
+}
+$ok(SmtpConfig::relayFor($tB) === $tB && SmtpConfig::password(SmtpConfig::load($tB)) === null && SmtpConfig::password(SmtpConfig::load($tA)) === TENANT_RELAY_PASS, "tenant A's sealed password copied into tenant B does not open there (bound to the tenant), and still opens in A");
+$r = $b->req('GET', '/api/settings/mail');
+$ok($r['status'] === 200 && is_string($r['json']['password_problem'] ?? null) && !str_contains($r['body'], TENANT_RELAY_PASS), "tenant B's Mail settings say the stored password does not open: " . ($r['json']['password_problem'] ?? $r['body']));
+$resetThrottle();
+$coolLinks();
+[$mainBefore, $tBefore] = [$mails(), $tMails()];
+$r = $b->req('POST', '/api/auth/email/verify', []);
+$ok($r['status'] === 502 && ($r['json']['status'] ?? '') === 'failed' && $mails() === $mainBefore && $tMails() === $tBefore, "bob's link then fails with the reason and goes nowhere, not through the Main SMTP: " . $r['body']);
+$q("DELETE FROM tenant_settings WHERE tenant_id = ? AND `key` LIKE 'tenant\\_smtp\\_%'", [$tB]);
+$q("UPDATE tenant_settings SET value = ? WHERE tenant_id = ? AND `key` = 'tenant_smtp_port'", [(string) $freePort(), $tA]);
+$resetThrottle();
+$coolCodes();
+[$mainBefore, $tBefore] = [$mails(), $tMails()];
+$s11 = $client();
+$r = $s11->login('olga');
+$ok($r['location'] === '/login/2fa' && $mails() === $mainBefore && $tMails() === $tBefore, "tenant A's relay down: olga's code is not sent through the Main SMTP instead");
+$fail = (string) $q("SELECT details FROM audit_log WHERE user_id = ? AND action = 'auth.email_code_failed' ORDER BY id DESC LIMIT 1", [$olga])->fetchColumn();
+$ok(str_contains($fail, '"category":"connect"') && !str_contains($fail, TENANT_RELAY_PASS), 'the failure is audited in the tenant, scrubbed: ' . $fail);
+$r = $admin->req('DELETE', '/api/settings/mail');
+$ok($r['status'] === 200 && ($r['json']['in_use'] ?? '') === 'main' && $q("SELECT COUNT(*) FROM tenant_settings WHERE `key` LIKE 'tenant\\_smtp\\_%'")->fetchColumn() == 0, "removing tenant A's SMTP: " . $r['body']);
+$resetThrottle();
+$coolCodes();
+[$mainBefore, $tBefore] = [$mails(), $tMails()];
+$s12 = $client();
+$s12->login('olga');
+$ok($mails() === $mainBefore + 1 && $tMails() === $tBefore && $lastMail()[0] === 'olga@example.com', "with it removed, tenant A's mail falls back to the Main SMTP");
+$q('UPDATE users SET email_2fa = 0 WHERE id = ?', [$olga]);
+$resetThrottle();
 
 // ---------------------------------------------------------------------------------------------
 $renderState = null;

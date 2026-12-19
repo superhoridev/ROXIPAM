@@ -1,14 +1,19 @@
 # Mail
 
-ROXIPAM sends a small number of emails: a test message when a super-admin checks the relay, and sign-in codes and email address checks. Everything goes through **one SMTP relay for the whole server**, configured by a super-admin. Each organisation's mail carries that organisation's own name, logo and colours.
+ROXIPAM sends a small number of emails: a test message when someone checks a relay, and sign-in codes and email address checks. There are two kinds of SMTP relay:
 
-Nothing is sent until a relay is set up. Mail is never queued: each message is sent while the request that needs it waits, and gives up after `MAIL_TIMEOUT` seconds (15 by default).
+- the **Main SMTP**, one for the whole server, set up by a super-admin under **System > Main SMTP**;
+- an organisation's **own SMTP**, optional, set up by that organisation's admins under **Settings > Mail**.
+
+Every email an organisation sends goes through **its own SMTP when it has one**, and through the Main SMTP when it has none. There are no exceptions by account: the organisation's owner, its admins and every other user get their verification links and sign-in codes through the same relay. Each organisation's mail carries its own name, logo and colours whichever relay sends it.
+
+Nothing is sent until a relay is set up: an organisation without its own SMTP sends nothing while the Main SMTP is not set up either. Mail is never queued: each message is sent while the request that needs it waits, and gives up after `MAIL_TIMEOUT` seconds (15 by default).
 
 ## What is sent
 
 | Email | When | To | Template |
 |---|---|---|---|
-| Mail test | A super-admin presses **Send test** under **System > Mail** | The address typed next to the button | `smtp-test` |
+| Mail test | A super-admin presses **Send test** under **System > Main SMTP** (always the Main SMTP), or an organisation admin under **Settings > Mail** (always that organisation's own SMTP) | The address typed next to the button | `smtp-test` |
 | Sign-in code | A user who chose email as their second factor signs in | The user's own verified address | `two-factor-code` |
 | Verify your email address | An address is set or changed | The new address | `verify-email` |
 
@@ -22,11 +27,11 @@ The colours, site name and logo come from the organisation's **Branding**, as se
 
 **To see them:** Branding > **Email preview** (or `/mail/preview`) renders each template with sample data for your organisation, at desktop and phone width, with a link to its plain-text part. Anyone who can read Branding can open it; it only ever shows your own organisation's branding (`?domain=` accepts your own domains only). Nothing is sent from it.
 
-## Setting up the relay
+## Setting up the Main SMTP
 
 You need a super-admin account, and `DEPLOY_SECRET_KEY` in `.env` if the relay needs a password (the password is encrypted with it, like hypervisor credentials).
 
-1. Open **System** (`/system`) and scroll to **Mail**.
+1. Open **System** (`/system`) and scroll to **Main SMTP**.
 2. Fill in:
 
    | Field | What to enter |
@@ -46,6 +51,22 @@ Changing the host or the username needs the password typed again: the stored pas
 
 The same settings are in the API: `GET`/`PUT /api/system/mail` and `POST /api/system/mail/test` (see the [API reference](../reference/api.md#tenants-and-platform-super-admin)), and they are stored as `smtp_*` keys in the install-wide `settings` table (see [Settings](../reference/settings.md#mail-relay)).
 
+## An organisation's own SMTP
+
+An organisation that wants its mail to come from its own provider (its own domain, its own SPF and DKIM) sets up its own relay. It then carries **all** of that organisation's mail, the owner's sign-in codes and verification links included.
+
+Who can: anyone whose role has **Settings: write** in that organisation (the admin role always; see [Permissions](../reference/permissions.md)), and a super-admin while acting in that organisation. **Settings: read** shows the form read-only, without the password and without **Send test**. Nobody in an organisation can see or change the Main SMTP or another organisation's relay.
+
+1. Open **Settings** (`/settings`) and scroll to **Mail**. The badge says which relay the organisation's mail uses now: **Own SMTP in use**, **Using the Main SMTP**, or **Not set up** (neither is).
+2. Fill in the same fields as for the Main SMTP (see the table above) and **Save mail settings**.
+3. **Send test** sends one message through **this organisation's SMTP only**: it never falls back to the Main SMTP, so a test while none is set up answers **Not set up**.
+
+**Remove, use the Main SMTP** deletes the organisation's relay and its stored password; its mail goes through the Main SMTP again.
+
+The organisation's relay counts as set up once it has a host and a from address. From then on, a problem with it (a wrong password, a relay that is down, a password that does not open) makes that organisation's mail fail with the reason, as with the Main SMTP; ROXIPAM does **not** silently send through the Main SMTP instead. Users can still sign in with a [recovery code](../guides/account-security.md#recovery-codes) while it is broken; remove the organisation's relay to go back to the Main SMTP.
+
+The API is `GET`/`PUT`/`DELETE /api/settings/mail` and `POST /api/settings/mail/test` (see the [API reference](../reference/api.md#settings)), with the same validation, answers and rate limit as the Main SMTP. The settings are stored as `tenant_smtp_*` keys in that organisation's `tenant_settings` (see [Settings](../reference/settings.md#organisation-mail-relay)).
+
 ## When it fails
 
 **Send test** answers with what went wrong and where, never with a server error page. The words come from the relay, with the username and password (and their base64 forms, which some servers echo back) replaced by `[redacted]`.
@@ -53,7 +74,7 @@ The same settings are in the API: `GET`/`PUT /api/system/mail` and `POST /api/sy
 | Shown as | Means | Usually |
 |---|---|---|
 | Not set up | No host or from address is saved. | Fill in the form. |
-| Settings | The stored password cannot be decrypted. | `DEPLOY_SECRET_KEY` was changed or removed: enter the password again. |
+| Settings | The stored password cannot be decrypted. | `DEPLOY_SECRET_KEY` was changed or removed, or the value was copied from another organisation or from the Main SMTP: enter the password again. |
 | Connection | Could not reach the host and port, or it refused the greeting. | Wrong host or port, a firewall (many cloud providers block outbound 25 and sometimes 465/587), or DNS. |
 | TLS | The encrypted connection failed. | The wrong encryption for the port (TLS on 587, STARTTLS on 465), or a certificate that is expired, self-signed or for another name than the host you typed. |
 | Timeout | No answer within `MAIL_TIMEOUT` seconds. | A firewall silently dropping the connection, or a very slow relay. |
@@ -62,15 +83,11 @@ The same settings are in the API: `GET`/`PUT /api/system/mail` and `POST /api/sy
 | Recipient refused | The relay refused the address. | A typo, or a relay that only delivers to its own domain. |
 | Message refused | The relay refused the message after receiving it. | Spam filtering on the relay. |
 
-Each test is recorded in the platform audit log (`system_mail.test`, with the address, the relay, and either `sent` or the category and the scrubbed reason), and each change of the settings as `system_mail.update` (the password only as `(changed)` or `(removed)`). At most five tests per super-admin are sent in 15 minutes; the sixth answers 429 and sends nothing.
+Each test of the Main SMTP is recorded in the platform audit log (`system_mail.test`, with the address, the relay, and either `sent` or the category and the scrubbed reason), and each change of its settings as `system_mail.update` (the password only as `(changed)` or `(removed)`). An organisation's own relay is audited in that organisation's audit log the same way: `settings_mail.test`, `settings_mail.update`, and `settings_mail.remove` when it is removed (a super-admin's changes are marked `super_admin`). At most five tests per user are sent in 15 minutes, counting both kinds; the sixth answers 429 and sends nothing.
 
 ## Security notes
 
-- The password is sealed with XChaCha20-Poly1305 under `DEPLOY_SECRET_KEY` together with the username, bound to the host, and never returned by any endpoint, page, audit entry or log line.
+- The password is sealed with XChaCha20-Poly1305 under `DEPLOY_SECRET_KEY` together with the username, bound to the host and to its owner (the Main SMTP, or one organisation by id), and never returned by any endpoint, page, audit entry or log line. A sealed value copied into another organisation, or between an organisation and the Main SMTP, does not open; `bin/tenant.php copy-settings` refuses the `tenant_smtp_*` keys.
 - TLS certificates are checked against the system CA store and the host name unless you turn verification off.
-- Mail is only sent to addresses typed by a super-admin (the test) or stored on a user account; there is no endpoint that sends to an arbitrary address for anyone else.
+- Mail is only sent to addresses typed by someone who can change that relay (the test) or stored on a user account; there is no endpoint that sends to an arbitrary address for anyone else.
 - PHPMailer's debug transcript is never enabled.
-
-## Per-organisation relays
-
-There is one relay for the whole server today. If organisations ever need their own relays, the same settings would gain a per-tenant layer in `tenant_settings` that, when present, wins over the install-wide one, with the same sealing bound to the tenant; the mailer already receives the tenant with every message.
