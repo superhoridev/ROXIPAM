@@ -61,7 +61,8 @@ window.addEventListener('pageshow', (e) => {
     const errBox = document.getElementById('login-err');
     block.hidden = false;
     const showErr = (msg) => { errBox.textContent = msg; errBox.classList.add('show'); };
-    const done = (res) => { window.location.assign(res.next || '/'); };
+    const nextField = document.querySelector('#login-form input[name="next"], form input[name="next"]');
+    const done = (res) => { window.location.assign(res.next && res.next !== '/' ? res.next : (nextField ? nextField.value : '/')); };
     const fail = (e) => {
         if (!e || e.name === 'AbortError') return;
         if (e.status) { showErr(e.message); return; }

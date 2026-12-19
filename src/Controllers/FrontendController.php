@@ -158,6 +158,9 @@ final class FrontendController
             $this->redirect('/login/2fa');
         }
         $_SESSION['mfa']['sent'] = EmailTwoFactor::issue($pending);
+        if ($_SESSION['mfa']['sent']['status'] === 'sent') {
+            $_SESSION['mfa']['expires'] = time() + EmailTwoFactor::TTL;
+        }
         $this->redirect('/login/2fa');
     }
 

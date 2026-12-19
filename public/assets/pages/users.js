@@ -22,7 +22,7 @@
           <td class="muted mono nowrap" style="font-size:12px">${fmtDate(u.created_at)}</td>
           ${window.APP.isSuperAdmin ? `<td><label class="switch" title="Super-admins act as admin in every tenant"><input type="checkbox" data-super="${u.id}" data-name="${esc(u.username)}" ${u.is_super_admin ? 'checked' : ''}><span class="track"></span><span>${u.is_super_admin ? 'yes' : 'no'}</span></label></td>` : ''}
           <td style="text-align:right"><div class="cell-actions">
-            <button class="btn btn-sm btn-ghost btn-icon" title="Edit" onclick='editUser(${JSON.stringify(u)})'><i class="fa-solid fa-pen"></i></button>
+            <button class="btn btn-sm btn-ghost btn-icon" title="Edit" data-edit="${u.id}"><i class="fa-solid fa-pen"></i></button>
             ${window.APP.isAdmin && (u.totp || u.passkeys || u.email_2fa) ? `<button class="btn btn-sm btn-ghost btn-icon" title="Reset 2FA" aria-label="Reset 2FA for ${esc(u.username)}" data-reset2fa="${u.id}" data-name="${esc(u.username)}"><i class="fa-solid fa-user-lock"></i></button>` : ''}
             <button class="btn btn-sm btn-danger btn-icon" title="Delete" onclick="delUser(${u.id},'${esc(u.username)}')"><i class="fa-solid fa-trash"></i></button>
           </div></td>
@@ -31,6 +31,8 @@
       html += '</tbody></table></div>';
       box.innerHTML = html;
       box.querySelectorAll('[data-super]').forEach(c => { c.onchange = () => toggleSuper(c); });
+      const byId = new Map(users.map(u => [String(u.id), u]));
+      box.querySelectorAll('[data-edit]').forEach(b => { b.onclick = () => editUser(byId.get(b.dataset.edit)); });
       box.querySelectorAll('[data-reset2fa]').forEach(b => { b.onclick = () => reset2fa(b.dataset.reset2fa, b.dataset.name); });
     } catch (e) { toast(e.message, 'err'); }
   }

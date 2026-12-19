@@ -86,6 +86,24 @@ try {
     }
     await carol.close();
 
+    const adm = await browser.newContext(opts);
+    await adm.addCookies([cookieOf(state.admin)]);
+    page = await adm.newPage();
+    page.on('pageerror', e => errors.push(e.message));
+    let dialogs = 0;
+    page.on('dialog', d => { dialogs++; d.dismiss(); });
+    await page.goto(`${state.base}/users`, { waitUntil: 'networkidle' });
+    await page.locator('[data-edit]').first().waitFor({ timeout: 10000 });
+    const row = page.locator('tr', { hasText: 'dave' });
+    await row.hover();
+    await row.locator('[data-edit]').click();
+    await page.locator('#u-email').waitFor();
+    ok((await page.inputValue('#u-email')).startsWith("o'x\"><img"), `${label}: a hostile address is shown as text in the edit form`);
+    ok(!(await page.evaluate(() => window.__xss)) && dialogs === 0, `${label}: and runs nothing on the Users page`);
+    ok(await noScroll(page), `${label}: Users has no horizontal scrolling`);
+    if (shots) await page.screenshot({ path: `${shots}/${label}-users-email.png` });
+    await adm.close();
+
     const anon = await browser.newContext(opts);
     page = await anon.newPage();
     page.on('pageerror', e => errors.push(e.message));

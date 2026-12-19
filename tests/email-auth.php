@@ -14,7 +14,7 @@ declare(strict_types=1);
  *   has a cooldown and an hourly cap; an admin-created user starts unverified and is sent a link;
  *   the users list, the platform list, the Security page and the app's banner show the state;
  *   email 2FA: turning it on is refused (server side) without a verified address, with an
- *   authenticator app being set up or on, or with a passkey, and gives recovery codes; at sign-in the
+ *   authenticator app on (an abandoned setup does not count), or with a passkey, and gives recovery codes; at sign-in the
  *   code is mailed, 6 digits, stored as a salted HMAC, single use, bound to that sign-in, superseded
  *   by the next one, expired after 10 minutes, burned after 5 wrong tries; wrong codes lock like
  *   authenticator codes; resend has a cooldown and a cap; a recovery code still signs in; TOTP or a
@@ -40,6 +40,7 @@ require $root . '/bootstrap.php';
 use App\Mail\SmtpConfig;
 use App\Support\AppKey;
 use App\Support\Database;
+use App\Support\EmailTwoFactor;
 use App\Support\Tenant;
 use App\Support\Tenants;
 use App\Support\Totp;
@@ -315,7 +316,7 @@ $ok($r['status'] === 200 && str_contains($r['body'], 'Confirm email address') &&
 
 $step('Verification: resend rotates, cooldown, replay, expiry, address binding');
 $r = $a->req('POST', '/api/auth/email/verify', []);
-$ok($r['status'] === 429 && ($r['json']['status'] ?? '') === 'cooldown', 'resending at once is refused with the wait: ' . $r['body']);
+$ok($r['status'] === 429 && ($r['json']['status'] ?? '') === 'cooldown' && ($r['json']['error'] ?? '') === ($r['json']['message'] ?? null), 'resending at once is refused with the wait, in the error the page shows: ' . $r['body']);
 $coolLinks();
 $before = $mails();
 $r = $a->req('POST', '/api/auth/email/verify', []);
@@ -438,6 +439,8 @@ $r = $s3->req('POST', '/login/2fa/resend', ['csrf' => $s3->csrf('/login/2fa')], 
 [, , $text] = $lastMail();
 $code3 = $codeIn($text);
 $ok($mails() === $before + 1 && $code3 !== null, 'after the cooldown resend mails a new code');
+$page = $s3->req('GET', '/login/2fa', null, false);
+$ok(preg_match('/data-ttl="(\d+)"/', $page['body'], $tm) === 1 && (int) $tm[1] >= EmailTwoFactor::TTL - 5, 'and the sign-in is renewed to last as long as the new code: ' . ($tm[1] ?? '?'));
 $r = $s2->code((string) $code2);
 $ok($r['status'] === 401 && !$signedIn($s2), 'the new code superseded the earlier one');
 $resetThrottle();
@@ -537,8 +540,18 @@ $step('Email 2FA: TOTP and passkeys take over; server-side refusals');
 $q("UPDATE users SET email_2fa = 0 WHERE id = ?", [$alice]);
 $q('INSERT INTO user_totp (tenant_id, user_id, secret_enc) VALUES (?, ?, ?)', [$tA, $alice, AppKey::seal(Totp::generateSecret(), 'totp:' . $alice)]);
 $r = $a->req('POST', '/api/auth/email-2fa/enable', ['password' => PASSWORD]);
-$ok($r['status'] === 409 && str_contains($r['json']['error'], 'authenticator'), 'refused while an authenticator app is being set up: ' . $r['body']);
+$ok($r['status'] === 200 && (int) $user($alice)['email_2fa'] === 1, 'an authenticator setup started and abandoned does not block email codes: ' . $r['body']);
+$coolCodes();
+$before = $mails();
+$x = $client();
+$r = $x->login('alice');
+$ok($r['location'] === '/login/2fa' && $mails() === $before + 1, 'and sign-in mails the code (the unfinished setup is no second factor)');
+$q("UPDATE users SET email_2fa = 0 WHERE id = ?", [$alice]);
+$q('UPDATE user_totp SET enabled_at = UTC_TIMESTAMP() WHERE user_id = ?', [$alice]);
+$r = $a->req('POST', '/api/auth/email-2fa/enable', ['password' => PASSWORD]);
+$ok($r['status'] === 409 && str_contains($r['json']['error'], 'authenticator'), 'refused while an authenticator app is on: ' . $r['body']);
 $q('DELETE FROM user_totp WHERE user_id = ?', [$alice]);
+$resetThrottle();
 $q("INSERT INTO webauthn_credentials (tenant_id, user_id, credential_id, user_handle, rp_id, name, public_key, sign_count, created_at) VALUES (?, ?, 'cred-a', 'h', '127.0.0.1', 'key', 'pk', 0, UTC_TIMESTAMP())", [$tA, $alice]);
 $r = $a->req('POST', '/api/auth/email-2fa/enable', ['password' => PASSWORD]);
 $ok($r['status'] === 409 && str_contains($r['json']['error'], 'passkey'), 'refused while a passkey exists: ' . $r['body']);
@@ -617,7 +630,8 @@ if ($renderState !== null) {
     $c->req('POST', '/api/auth/email/verify', []);
     [, , $text] = $lastMail();
     [, $tok] = $linkIn($text);
-    file_put_contents($renderState, json_encode(['base' => $base, 'cookie' => $a->cookie, 'carol' => $c->cookie, 'token' => $tok, 'email' => (string) $user($alice)['email'], 'user' => 'alice', 'password' => PASSWORD, 'sink' => $sink]));
+    $q('UPDATE users SET email = ? WHERE id = ?', ["o'x\"><img src=x onerror=window.__xss=1>'onmouseover='window.__xss=1'@example.com", $dave]);
+    file_put_contents($renderState, json_encode(['base' => $base, 'admin' => $admin->cookie, 'cookie' => $a->cookie, 'carol' => $c->cookie, 'token' => $tok, 'email' => (string) $user($alice)['email'], 'user' => 'alice', 'password' => PASSWORD, 'sink' => $sink]));
     for ($i = 0; $i < 360 && is_file($renderState) && filesize($renderState) > 0; $i++) {
         usleep(500_000);
         clearstatcache();

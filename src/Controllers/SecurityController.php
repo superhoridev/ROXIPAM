@@ -104,7 +104,7 @@ final class SecurityController
             'failed' => 502,
             default => 409,
         };
-        Http::json(['ok' => $code === 200] + $sent, $code);
+        Http::json(['ok' => $code === 200] + $sent + ($code !== 200 ? ['error' => $sent['message']] : []), $code);
     }
 
     /** @return array{status: string, retry?: int, message: string} */
@@ -373,6 +373,9 @@ final class SecurityController
         }
         $r = EmailTwoFactor::issue($p);
         $_SESSION['mfa']['sent'] = $r;
+        if ($r['status'] === 'sent') {
+            $_SESSION['mfa']['expires'] = time() + EmailTwoFactor::TTL;
+        }
         match ($r['status']) {
             'sent' => Http::json(['ok' => true, 'expires_in' => EmailTwoFactor::TTL]),
             'cooldown', 'limited' => Http::json(['error' => 'Wait before asking for another code', 'retry' => (int) $r['retry']], 429),

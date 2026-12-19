@@ -154,7 +154,7 @@ Under **Email**, once your address is verified, click **Turn on** and confirm wi
 
 Email codes can only be on while you have **no authenticator app and no passkey**:
 
-- **Turn on** stays disabled, and the server refuses it, while your address is unverified, while an authenticator app is set up or being set up, while you have a passkey, or while the server cannot send mail. The panel says which.
+- **Turn on** stays disabled, and the server refuses it, while your address is unverified, while an authenticator app is on, while you have a passkey, or while the server cannot send mail. The panel says which.
 - Setting up an authenticator app or adding a passkey **turns email codes off** (your recovery codes stay). The audit log says why.
 
 ### Sign in with an emailed code

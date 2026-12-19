@@ -14,7 +14,7 @@ use App\Mail\SmtpConfig;
  * passkey. The rule, enforced here and not only in the page:
  *
  *  - it can be turned on only with a verified address, a configured mail relay, no TOTP secret
- *    (enrolled or being set up) and no passkey;
+ *    (an abandoned setup does not count) and no passkey;
  *  - setting up TOTP or adding a passkey turns it off (those are stronger), and so does changing the
  *    address; an admin's 2FA reset turns it off too;
  *  - at sign-in it is used only while the address is verified and no authenticator app is on and no
@@ -41,7 +41,7 @@ final class EmailTwoFactor
     {
         $v = EmailVerification::state($userId, $tenantId);
         $f = TwoFactor::status($userId, $tenantId);
-        $blocked = ($f['totp'] || $f['totp_pending']) ? 'totp' : ($f['passkeys'] > 0 ? 'passkey' : null);
+        $blocked = $f['totp'] ? 'totp' : ($f['passkeys'] > 0 ? 'passkey' : null);
         return [
             'address' => $v['email'],
             'verified' => $v['verified'],
@@ -64,7 +64,7 @@ final class EmailTwoFactor
     {
         $s = self::status($userId, $tenantId);
         return match (true) {
-            $s['blocked_by'] === 'totp' => 'Email codes are off while an authenticator app is set up (or being set up); the app is the stronger second step',
+            $s['blocked_by'] === 'totp' => 'Email codes are off while an authenticator app is set up; the app is the stronger second step',
             $s['blocked_by'] === 'passkey' => 'Email codes are off while you have a passkey; remove your passkeys first, or set up an authenticator app instead',
             $s['address'] === null => 'Add an email address first',
             !$s['verified'] => 'Verify your email address first: open the link we sent to it',
