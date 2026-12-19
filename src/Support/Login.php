@@ -211,7 +211,7 @@ final class Login
     /** A same-site path to go to after sign-in; anything else becomes '/'. */
     public static function safeNext(string $next): string
     {
-        return (str_starts_with($next, '/') && !str_starts_with($next, '//') && !str_contains($next, '\\')) ? $next : '/';
+        return (str_starts_with($next, '/') && !str_starts_with($next, '//') && !str_contains($next, '\\') && preg_match('/[\x00-\x20\x7f]/', $next) !== 1 && strlen($next) <= 2048) ? $next : '/';
     }
 
     /** Audits in the named user's tenant when the user exists, else as a platform event. */

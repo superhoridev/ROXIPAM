@@ -124,6 +124,7 @@ $addUser = static fn (int $t, string $name, string $role = 'viewer') => (int) Te
 )->lastInsertRowid);
 $alice = $addUser($tA, 'alice');
 $carol = $addUser($tA, 'carol');
+$addUser($tA, 'frank-next');
 $bob = $addUser($tB, 'bob', 'admin');
 $user = static fn (int $id) => $q('SELECT * FROM users WHERE id = ?', [$id])->fetch();
 
@@ -291,6 +292,17 @@ $r2 = $a->req('GET', '/', null, false);
 $ok(str_contains($r2['body'], 'verify-strip') && str_contains($r2['body'], 'alice@example.com'), 'the app shows a banner while the address is unverified');
 $r = $a->req('GET', '/api/auth/2fa');
 $ok($r['json']['email']['address'] === 'alice@example.com' && $r['json']['email']['verified'] === false && str_contains((string) $r['json']['email']['refusal'], 'Verify'), 'GET /api/auth/2fa reports the state and why email codes cannot be turned on');
+
+$step('The return path after sign-in stays on this site');
+foreach (["/\t/evil.example", "/\n/evil.example", "/ /evil.example", '//evil.example', '/\\evil.example', 'https://evil.example/', "/\x7f/evil.example"] as $evil) {
+    $x = $client();
+    $r = $x->login('frank-next', PASSWORD, $evil);
+    $ok($r['status'] === 303 && $r['location'] === '/', 'next=' . json_encode($evil) . ' signs in to / (' . $r['location'] . ')');
+}
+$x = $client();
+$r = $x->login('frank-next', PASSWORD, '/verify-email?token=abc');
+$ok($r['status'] === 303 && $r['location'] === '/verify-email?token=abc', 'a same-site next is kept: ' . $r['location']);
+$resetThrottle();
 
 $step('Verification: who can use the link');
 $anon = $client();
