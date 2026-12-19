@@ -52,8 +52,7 @@ Restart commands on a bare-metal install are usually `sudo systemctl restart php
 | Name | Default | What it does | Read by | Restart needed |
 |---|---|---|---|---|
 | `NMAP_PATH` | `/usr/bin/nmap` | Path to `nmap`. | worker, agent | worker / agent |
-| `NMAP_SUDO` | `false` | `true` runs nmap as `sudo -n <NMAP_PATH> ...` (sudo mode for privileged scans). Leave `false` when nmap has file capabilities instead. See [Scan types](scan-types.md#what-needs-privileged-nmap). | worker, agent | worker / agent |
-| `SUDO_PATH` | `/usr/bin/sudo` | Path to `sudo`, used by `NMAP_SUDO` and by domain auto-provisioning. | worker, agent, web | as above |
+| `SUDO_PATH` | `/usr/bin/sudo` | Path to `sudo`, used by domain auto-provisioning. (`NMAP_SUDO` is gone: nmap never runs through sudo, and the setting is ignored with a log line. Remove it.) | web | next request |
 | `PING_PATH` | `/bin/ping` | Path to `ping`, used for the scanner's ICMP check and by the ping monitor. | worker, agent, ping monitor | each |
 | `MTR_PATH` | `/usr/bin/mtr` | Path to `mtr`, used by the traceroute network tool. | web | next request |
 | `NMAP_SERVICES` | empty | Optional path to nmap's `nmap-services` file. Only used to work out which ports a "Top 100"/"Top 1000" custom scan covered (for exposure "closed from outside" logic). If empty, ROXIPAM looks next to `NMAP_PATH`, then in `/usr/share/nmap/` and `/usr/local/share/nmap/`. | worker, web | each |
@@ -112,8 +111,8 @@ One-click nginx + Let's Encrypt for tenant domains. See [Branding and domains](.
 | Name | Default | What it does | Read by | Restart needed |
 |---|---|---|---|---|
 | `PROVISION_ENABLED` | `false` | Master switch. Only the value `true` enables it. | web | next request |
-| `PROVISION_WEBROOT` | `/var/www/ipam/public` | The app's document root, written into generated nginx server blocks. | web | next request |
-| `PROVISION_FPM` | `unix:/run/php/php8.3-fpm.sock` | `fastcgi_pass` target in generated configs (a socket or `127.0.0.1:9000`). | web | next request |
+| `PROVISION_WEBROOT` | `/var/www/ipam/public` | The app's document root, written into generated nginx server blocks. The helper requires a root-owned directory holding `index.php`. | web | next request |
+| `PROVISION_FPM` | `unix:/run/php/php8.3-fpm.sock` | `fastcgi_pass` target in generated configs: `unix:/run/...sock` (or `/var/run/...`) or `127.0.0.1:<port>`. | web | next request |
 | `PROVISION_LE_EMAIL` | empty | Email certbot registers with. Empty registers without an email. | web | next request |
 | `PROVISION_HELPER` | `<install dir>/bin/provision-domain.sh` | Absolute path of the root helper. Must match the sudoers rule exactly. | web | next request |
 | `PROVISION_LISTEN_ADDR` | auto-detect | IPv4 address generated server blocks `listen` on. Empty: detected from your existing nginx sites (`/etc/nginx/sites-enabled`, `/etc/nginx/conf.d`). | web | next request |
@@ -132,8 +131,6 @@ These live on the scanner node, not on the main server. The deploy (or the manua
 | `AGENT_AUTO_UPDATE` | `true` | `false` stops the node from updating itself to the server's agent version. | agent |
 | `AGENT_ENV_FILE` | unset | Path of an extra env file to read (set as a real environment variable). | agent |
 | `NMAP_PATH` | `/usr/bin/nmap` | Same as on the server. A privileged deploy sets it to the agent's own raw-socket copy of nmap. | agent |
-| `NMAP_SUDO` | `false` | Same as on the server. A privileged deploy removes it. | agent |
-| `SUDO_PATH` | `/usr/bin/sudo` | Same as on the server. | agent |
 | `PING_PATH` | `/bin/ping` | Same as on the server. | agent |
 | `NMAP_SERVICES` | empty | Same as on the server. | agent |
 

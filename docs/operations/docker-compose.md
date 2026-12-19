@@ -69,9 +69,9 @@ The schema is migrated automatically on start. Back up first (below).
 docker compose exec db sh -c 'mariadb-dump --single-transaction -uroot -p"$MARIADB_ROOT_PASSWORD" roxy_ipam' > roxipam-$(date +%F).sql
 ```
 
-Also keep `.env` and the `public/uploads/` folder (logos). See [Backups and restore](backups.md).
+Also keep `.env` and the `storage/branding/` folder (logos; older versions kept them in `public/uploads/`). See [Backups and restore](backups.md).
 
 ## Notes
 
-- `storage/` and `public/uploads/` are bind-mounted from the project folder, so logs and logos survive rebuilds.
+- `storage/` (logs, and the uploaded logos in `storage/branding/`) and `public/uploads/` (where older versions kept logos; the app moves them into `storage/` on its next request) are bind-mounted from the project folder, so logs and logos survive rebuilds.
 - Scanner nodes work against a Docker install as long as they can reach its URL, and SSH key or password deploys run from the `app` container. One-click domain provisioning, Tailscale SSH deploys and the tailnet listener need nginx, certbot or `tailscaled` on the same system and are meant for the bare-metal install.

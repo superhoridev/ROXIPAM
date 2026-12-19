@@ -241,6 +241,8 @@ final class TenantController
             $result = Tenant::system(static fn () => (new TenantMover(static function (string $line) use (&$log): void {
                 $log[] = $line;
             }, $actor))->apply($plan, $dryRun));
+        } catch (\PDOException $e) {
+            throw $e;
         } catch (RuntimeException $e) {
             $lines = array_values(array_filter(array_map('trim', explode("\n", $e->getMessage()))));
             $head = array_shift($lines) ?? 'The operation was refused';

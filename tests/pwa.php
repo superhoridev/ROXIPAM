@@ -204,7 +204,7 @@ $brand = static function (int $t, array $values): void {
 };
 $brand($tA, ['site_name' => 'Alpha Net', 'tagline' => 'Ops', 'login_subtitle' => 'Alpha network manager'] + COLORS['alpha']);
 $betaLogo = "t{$tB}_pwa-check-logo.png";
-$uploads[] = $root . '/public/uploads/branding/' . $betaLogo;
+$uploads[] = $root . '/' . \App\Support\Branding::UPLOAD_DIR . '/' . $betaLogo;
 file_put_contents(end($uploads), $fixturePng(64, 48, 8, BETA_LOGO_RGB));
 $brand($tB, ['site_name' => 'Beta Grid Operations Centre', 'tagline' => 'NOC', 'logo_file' => $betaLogo] + COLORS['beta']);
 Tenant::run($tA, static fn () => Settings::set('branding_d_' . HOSTS['alpha2'] . '_site_name', 'Alpha Two'));
@@ -213,7 +213,7 @@ if ($gd) {
     $im = imagecreatetruecolor(40, 40);
     imagefill($im, 0, 0, imagecolorallocate($im, ...ALPHA2_LOGO_RGB));
     $alpha2Logo = "t{$tA}_" . HOSTS['alpha2'] . '-pwa-check-logo.jpg';
-    $uploads[] = $root . '/public/uploads/branding/' . $alpha2Logo;
+    $uploads[] = $root . '/' . \App\Support\Branding::UPLOAD_DIR . '/' . $alpha2Logo;
     imagejpeg($im, end($uploads), 95);
     Tenant::run($tA, static fn () => Settings::set('branding_d_' . HOSTS['alpha2'] . '_logo_file', $alpha2Logo));
 }

@@ -18,7 +18,7 @@ roxipam/
 │   │   ├── brand/                  default logo.png, logo.gif and favicon.ico; mark-512.png, the source of the app icons
 │   │   ├── pages/                  one script per page (dashboard.js, subnets.js, scan.js, exposure.js, help.js, ...)
 │   │   └── vendor/mermaid/         pinned Mermaid build for diagrams in /help
-│   └── uploads/branding/           logos and favicons uploaded on the Branding page (not in git)
+│   └── uploads/branding/           where older versions kept uploaded logos; never served, emptied into storage/ on boot
 ├── src/                            PHP code, namespace App\
 │   ├── routes.php                  the route table: every URL, mapped to Controller@method
 │   ├── Controllers/                one class per area of the API and UI
@@ -48,7 +48,8 @@ roxipam/
 │   │   ├── Tenants.php             creating and seeding tenants
 │   │   ├── Settings.php            per-tenant settings (tenant_settings)
 │   │   ├── SystemSettings.php      install-wide settings (settings)
-│   │   ├── Branding.php            names, colours, logos, per-domain branding
+│   │   ├── Branding.php            names, colours, logos, per-domain branding, moving legacy uploads out of public/
+│   │   ├── SvgGuard.php            refuses SVG uploads with script, links, entities or CSS imports
 │   │   ├── Pwa.php                 the installable app: manifest, icons (cached in storage/cache/pwa), service worker, head tags
 │   │   ├── Png.php                 PNG decode, scale and encode without GD, for the app icons
 │   │   ├── Notifications.php       notifications and their grouping
@@ -149,6 +150,7 @@ roxipam/
 │   ├── check-sql-injection.sh      SQL injection fuzz of every route
 │   ├── check-pwa.sh                the installable app: manifest, icons, service worker, offline, logout, safe areas
 │   ├── check-browser-security.sh   CSRF, sessions, privileges, redirects, headers and stored/reflected XSS in Chromium
+│   ├── check-server-security.sh    the ROX-103 server-side checks: provisioning helper, uploads, agent input, temp files
 │   ├── docs/                       demo data, screenshot/GIF capture and the docs link checker
 │   └── brand/                      make-logo.py and sheen.json: regenerate the default logo and favicon
 ├── tests/
@@ -169,6 +171,9 @@ roxipam/
 │   ├── browser-security.php        run by check-browser-security.sh: CSRF, sessions, privileges, redirects, headers, email headers
 │   ├── browser-security-render-check.mjs  hostile stored and reflected values, forged requests, framing, caches, in Chromium
 │   ├── xss-sink-lint.php           inline event handlers interpolate only jsArg() or numbers (no database)
+│   ├── provision-helper-check.sh   run by check-server-security.sh in a container: the root helper attacked as www-data
+│   ├── server-security.php         run by check-server-security.sh: uploads, agent input, nmap temp files, install command, errors
+│   ├── server-security-render-check.mjs  branding image URLs opened as pages in Chromium
 │   ├── fake-proxmox.php            fake Proxmox VE API (TLS server, fixture cluster, fault injection)
 │   ├── hypervisor-security.php     run by check-hypervisor-security.sh: the integrations against hostile APIs
 │   ├── hypervisor-render-check.mjs Chromium render of hostile hypervisor strings (Playwright)
@@ -184,15 +189,18 @@ roxipam/
 │   └── stubs/
 │       ├── nmap                    fake nmap (PHP script)
 │       ├── ping                    fake ping (PHP script)
+│       ├── agent-panel.php         hostile panel for the scanner agent (php -S router)
 │       ├── virtualizor-api.php     fake Virtualizor Admin API (TLS server or php -S router), with act=vnc and its noVNC websocket proxy
 │       ├── pve-console.php         stub Proxmox console (vncproxy, vncwebsocket, RFB)
 │       └── vnc-server.php          stub VNC server (RFB 3.8, VNC Authentication) for the Virtualizor console
 ├── storage/                        writable by the app (contents not in git)
-│   ├── cache/                      rate-limit counters, tenant guard markers, staged nginx configs, app icons (pwa/)
+│   ├── cache/                      rate-limit counters, tenant guard markers, app icons (pwa/)
+│   ├── branding/                   logos and favicons uploaded on the Branding page, served only by /logo.png and /favicon.ico
+│   ├── branding-quarantine/        legacy uploads that were not plain images (created only when needed, never served)
 │   └── logs/                       schema.log, tenant-guard.log
 ├── vendor/                         Composer packages (not in git; run composer install)
 ├── install.sh                      one-command installer and upgrader
-├── bootstrap.php                   Composer autoload, .env loading, error settings, storage directories
+├── bootstrap.php                   Composer autoload, .env loading, error settings, storage directories, legacy upload move
 ├── composer.json / composer.lock   PHP dependencies: bramus/router, vlucas/phpdotenv, phpseclib, league/commonmark
 ├── .env.example                    every setting, with defaults; copy to .env
 ├── Dockerfile                      PHP 8.3 + Apache image with nmap, mtr and ping

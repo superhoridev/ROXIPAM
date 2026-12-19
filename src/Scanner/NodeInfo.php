@@ -4,7 +4,7 @@ namespace App\Scanner;
 
 final class NodeInfo
 {
-    public const VERSION = '1.3.1';
+    public const VERSION = '1.3.2';
 
     private const CACHE_TTL = 600;
     private const NETWORK_TTL = 120;
@@ -16,7 +16,7 @@ final class NodeInfo
 
     /**
      * Cached for ten minutes, and recomputed at once when NMAP_PATH, its inode or ctime (which a
-     * setcap, chmod or reinstall changes) or NMAP_SUDO change, so calling it on every heartbeat is
+     * setcap, chmod or reinstall changes) change, so calling it on every heartbeat is
      * cheap and still notices a broken privileged setup on the next one.
      */
     public static function capabilities(): array
@@ -24,7 +24,7 @@ final class NodeInfo
         $nmap = (string) env('NMAP_PATH', '/usr/bin/nmap');
         clearstatcache(true, $nmap);
         $st = @stat($nmap);
-        $key = implode('|', [$nmap, $st ? $st['ino'] . ':' . $st['ctime'] . ':' . $st['size'] : 'missing', (string) env('NMAP_SUDO', '')]);
+        $key = implode('|', [$nmap, $st ? $st['ino'] . ':' . $st['ctime'] . ':' . $st['size'] : 'missing']);
         if (self::$cache !== null && self::$cache['key'] === $key && self::$cache['until'] > time()) {
             return self::$cache['value'];
         }
@@ -56,19 +56,14 @@ final class NodeInfo
     }
 
     /**
-     * How nmap gets raw sockets here: 'root', 'sudo' (NMAP_SUDO), 'caps' (NMAP_PATH can open raw
-     * sockets on its own, e.g. file capabilities), or null. 'caps' comes from a real SYN probe of
+     * How nmap gets raw sockets here: 'root', 'caps' (NMAP_PATH can open raw sockets on its own,
+     * e.g. file capabilities), or null. nmap never runs through sudo. 'caps' comes from a real SYN probe of
      * 127.0.0.1, not from reading the file's capabilities.
      */
     private static function detectPrivilege(string $nmap): ?string
     {
         if (function_exists('posix_geteuid') && posix_geteuid() === 0) {
             return 'root';
-        }
-        if (filter_var(env('NMAP_SUDO', false), FILTER_VALIDATE_BOOLEAN)) {
-            $sudo = (string) env('SUDO_PATH', '/usr/bin/sudo');
-            exec(escapeshellarg($sudo) . ' -n ' . escapeshellarg($nmap) . ' --version >/dev/null 2>&1', $_, $code);
-            return $code === 0 ? 'sudo' : null;
         }
         if (!is_file($nmap) || !is_executable($nmap)) {
             return null;

@@ -28,9 +28,20 @@ final class ServerUrl
         if ($url === '' || strlen($url) > 255 || !is_array($parts)
             || !in_array(strtolower($parts['scheme'] ?? ''), ['http', 'https'], true)
             || ($parts['host'] ?? '') === '' || isset($parts['user']) || isset($parts['pass'])
-            || isset($parts['query']) || isset($parts['fragment']) || preg_match('/\s/', $url)) {
-            Http::error('Server URL must be an http:// or https:// URL with a host and no credentials, query or fragment', 400);
+            || isset($parts['query']) || isset($parts['fragment']) || !self::plain($url)) {
+            Http::error('Server URL must be an http:// or https:// URL with a host and no credentials, query, fragment or shell characters', 400);
         }
         return $url;
+    }
+
+    /**
+     * Only the characters a host, port and plain path need. The URL lands in generated shell
+     * commands and env files; those quote it, and this keeps $, `, quotes, ;, |, &, (), {} and
+     * whitespace out of it as a second line of defence.
+     */
+    public static function plain(string $url): bool
+    {
+        return (bool) preg_match('#^https?://[A-Za-z0-9.\-]+(:[0-9]{1,5})?(/[A-Za-z0-9._~%/-]*)?$#D', $url)
+            || (bool) preg_match('#^https?://\[[0-9A-Fa-f:.]+\](:[0-9]{1,5})?(/[A-Za-z0-9._~%/-]*)?$#D', $url);
     }
 }

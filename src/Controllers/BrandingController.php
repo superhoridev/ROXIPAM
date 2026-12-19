@@ -9,6 +9,7 @@ use App\Support\Branding;
 use App\Support\Database;
 use App\Support\Http;
 use App\Support\Provisioner;
+use App\Support\SvgGuard;
 use App\Support\Tenant;
 
 final class BrandingController
@@ -72,6 +73,11 @@ final class BrandingController
         if ($fields['site_name'] === '') {
             Http::error('Site name cannot be empty', 400);
         }
+        foreach (Branding::TEXT_LIMITS as $key => $max) {
+            if (mb_strlen($fields[$key]) > $max) {
+                Http::error(ucfirst(str_replace('_', ' ', $key)) . " can be at most {$max} characters", 400);
+            }
+        }
         foreach (Branding::COLOR_KEYS as $c) {
             if (isset($fields[$c]) && $fields[$c] !== '' && !preg_match('/^#[0-9a-fA-F]{6}$/', $fields[$c])) {
                 Http::error(ucfirst(str_replace('_', ' ', str_replace('color_', '', $c))) . ' must be a hex color like #ff2bd6', 400);
@@ -86,6 +92,8 @@ final class BrandingController
             if ($favicon = $this->handleUpload('favicon', $prefix . 'favicon')) {
                 Branding::save(['favicon_file' => $favicon], $domain);
             }
+        } catch (\PDOException $e) {
+            throw $e;
         } catch (\RuntimeException $e) {
             Http::error($e->getMessage(), 400);
         }
@@ -438,8 +446,15 @@ final class BrandingController
             throw new \RuntimeException(ucfirst($field) . ': unsupported type (' . $mime . '). Use PNG, JPG, SVG, WEBP or ICO.');
         }
         $ext = self::ALLOWED_IMAGE[$mime];
+        if ($ext === 'svg' && ($why = SvgGuard::problem((string) file_get_contents($file['tmp_name']))) !== null) {
+            throw new \RuntimeException(ucfirst($field) . ": this SVG was refused because {$why}. Use a plain SVG (shapes, text, gradients) or a PNG.");
+        }
         $filename = $basename . '.' . $ext;
-        $dest = base_path(Branding::UPLOAD_DIR . '/' . $filename);
+        $dir = base_path(Branding::UPLOAD_DIR);
+        if (!is_dir($dir) && !@mkdir($dir, 0770, true) && !is_dir($dir)) {
+            throw new \RuntimeException('Could not save ' . $field);
+        }
+        $dest = $dir . '/' . $filename;
 
         foreach (glob(base_path(Branding::UPLOAD_DIR . '/' . $basename . '.*')) ?: [] as $old) {
             @unlink($old);

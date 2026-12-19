@@ -16,10 +16,10 @@
         <div class="panel">
             <div class="panel-head"><div class="panel-title"><i class="fa-solid fa-signature"></i> Identity</div></div>
             <div class="panel-body">
-                <div class="field"><label>Site Name <span class="req">*</span></label><input class="input" id="b-site_name"><small>Shown in the browser tab, login, and sidebar.</small></div>
-                <div class="field"><label>Tagline</label><input class="input" id="b-tagline"><small>Appears under the name in the sidebar.</small></div>
-                <div class="field"><label>Login Subtitle</label><input class="input" id="b-login_subtitle"></div>
-                <div class="field"><label>Footer Text</label><input class="input" id="b-footer_text" placeholder="(c) Your Company"></div>
+                <div class="field"><label>Site Name <span class="req">*</span></label><input class="input" id="b-site_name" maxlength="100"><small>Shown in the browser tab, login, and sidebar.</small></div>
+                <div class="field"><label>Tagline</label><input class="input" id="b-tagline" maxlength="150"><small>Appears under the name in the sidebar.</small></div>
+                <div class="field"><label>Login Subtitle</label><input class="input" id="b-login_subtitle" maxlength="200"></div>
+                <div class="field"><label>Footer Text</label><input class="input" id="b-footer_text" maxlength="500" placeholder="(c) Your Company"></div>
             </div>
         </div>
         <div class="panel">

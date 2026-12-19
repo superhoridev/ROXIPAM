@@ -72,7 +72,7 @@
     const st = privState(n);
     const editable = canWrite && !n.is_local;
     const color = st.pending ? 'var(--yellow)' : (st.on ? 'var(--green)' : 'var(--paper-dim)');
-    return `<div style="margin-top:8px"><label class="switch ${st.pending ? 'pending' : ''}" title="${esc(n.is_local ? 'The main server worker\'s privileges come from its own setup (NMAP_SUDO / sudoers); see README.' : PRIV_WARNING)}">
+    return `<div style="margin-top:8px"><label class="switch ${st.pending ? 'pending' : ''}" title="${esc(n.is_local ? 'The main server worker\'s privileges come from its own setup (file capabilities on nmap, set by the installer); see the docs.' : PRIV_WARNING)}">
       <input type="checkbox" ${st.on ? 'checked' : ''} ${editable ? `onchange="togglePrivileged(${Number(n.id)}, this)"` : 'disabled'}><span class="track"></span><span>Privileged scans</span></label>
       <div class="mono" style="font-size:11px;margin-top:3px;color:${color}">${esc(st.text)}</div></div>`;
   }

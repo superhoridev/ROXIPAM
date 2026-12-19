@@ -361,11 +361,9 @@ final class AgentController
             'src/Scanner/Scanner.php', 'src/Scanner/ScanProfile.php', 'src/Scanner/UdpScanner.php',
             'src/Scanner/RipeAtlas.php', 'src/Scanner/NodeInfo.php',
         ];
-        $base = (string) tempnam(sys_get_temp_dir(), 'agent');
-        @unlink($base);
-        $tmp = $base . '.tar';
+        $dir = Scanner::privateTempDir('roxipam-bundle-');
         try {
-            $tar = new \PharData($tmp);
+            $tar = new \PharData($dir . '/agent.tar');
             foreach ($files as $f) {
                 $tar->addFile(base_path($f), $f);
             }
@@ -373,9 +371,8 @@ final class AgentController
             $gzPath = $gz->getPath();
             unset($tar, $gz);
             $body = (string) file_get_contents($gzPath);
-            @unlink($gzPath);
         } finally {
-            @unlink($tmp);
+            Scanner::removeTree($dir);
         }
         Http::send($body, 'application/gzip', [
             'Content-Disposition' => 'attachment; filename="roxipam-agent.tar.gz"',

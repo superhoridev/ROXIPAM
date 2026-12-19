@@ -3,7 +3,9 @@
 declare(strict_types=1);
 
 use App\Scanner\NodeInfo;
+use App\Scanner\ScanProfile;
 use App\Scanner\Scanner;
+use App\Support\IpUtils;
 
 $root = dirname(__DIR__);
 require $root . '/src/Support/helpers.php';
@@ -486,12 +488,24 @@ $post = static function (string $path, array $body) use (&$client, &$running, $s
 $runAssignment = static function (array $a) use ($post, &$running): void {
     $id = (int) $a['id'];
     $jobId = (int) $a['job_id'];
-    $ips = array_values(array_filter((array) ($a['ips'] ?? []), 'is_string'));
-    agent_log("Assignment #{$id} (scan #{$jobId}): {$a['target']}, " . count($ips) . " IPs, type {$a['scan_type']}");
-    $context = ['customPorts' => (array) ($a['context']['customPorts'] ?? []), 'atlas' => false];
+    // The server's answer is untrusted input: only plain IPv4 addresses, a known scan type and a
+    // re-normalised custom profile ever reach nmap's command line.
+    $rawIps = (array) ($a['ips'] ?? []);
+    $ips = array_values(array_filter($rawIps, static fn ($ip): bool => is_string($ip) && IpUtils::isValidIPv4($ip)));
+    $scanType = is_string($a['scan_type'] ?? null) ? $a['scan_type'] : '';
+    $target = is_scalar($a['target'] ?? null) ? preg_replace('/[^0-9A-Za-z.:\/_ -]/', '?', substr((string) $a['target'], 0, 100)) : '?';
+    agent_log("Assignment #{$id} (scan #{$jobId}): {$target}, " . count($ips) . ' IPs, type ' . preg_replace('/[^a-z]/', '?', substr($scanType, 0, 20)));
+    if (count($ips) !== count($rawIps)) {
+        agent_log("Assignment #{$id}: ignored " . (count($rawIps) - count($ips)) . ' entries that are not IPv4 addresses');
+    }
+    $context = ['customPorts' => array_values(array_filter((array) ($a['context']['customPorts'] ?? []), 'is_array')), 'atlas' => false];
     $alive = true;
     try {
-        Scanner::observeTargets($jobId, $ips, (string) $a['scan_type'], is_array($a['scan_params'] ?? null) ? $a['scan_params'] : null, $context, max(1, (int) ($a['chunk_size'] ?? 16)),
+        if (!in_array($scanType, Scanner::SCAN_TYPES, true)) {
+            throw new InvalidArgumentException('Unknown scan type from the server');
+        }
+        $params = $scanType === 'custom' && is_array($a['scan_params'] ?? null) ? ScanProfile::normalize($a['scan_params']) : null;
+        Scanner::observeTargets($jobId, $ips, $scanType, $params, $context, max(1, min(256, (int) ($a['chunk_size'] ?? 16))),
             static function (array $chunk, array $observations, int $done, int $total) use ($post, $id, &$alive, &$running): bool {
                 $alive = $post('/api/agent/results', [
                     'assignment_id' => $id,

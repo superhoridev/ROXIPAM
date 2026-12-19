@@ -4,6 +4,8 @@
 
 /storage/cache/*
 /storage/logs/*
+/storage/branding/*
+/storage/branding-quarantine/
 !/storage/**/.gitkeep
 
 /public/uploads/branding/*

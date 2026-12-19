@@ -47,6 +47,7 @@ final class SubnetController
         if (!$name || !$cidr) {
             Http::error('Name and CIDR required', 400);
         }
+        self::checkName($name);
         if (!str_starts_with($cidr, 'custom:') && !IpUtils::isValidCidr($cidr)) {
             Http::error('Invalid CIDR notation', 400);
         }
@@ -73,8 +74,18 @@ final class SubnetController
 
             Audit::log(Auth::id(), Auth::username(), 'subnet.create', $name, ['cidr' => $cidr, 'vlan_id' => $vlanId]);
             Http::json(Scoped::find('subnets', $newId), 201);
+        } catch (\PDOException $e) {
+            throw $e;
         } catch (\Throwable $e) {
-            Http::error($e->getMessage(), 500);
+            error_log('[Subnets] Creating subnet failed: ' . $e->getMessage());
+            Http::error('The subnet could not be created', 500);
+        }
+    }
+
+    private static function checkName(mixed $name): void
+    {
+        if (!is_string($name) || mb_strlen($name) > 191) {
+            Http::error('Name must be text of at most 191 characters', 400);
         }
     }
 
@@ -85,6 +96,9 @@ final class SubnetController
         $name = Http::input('name');
         $description = Http::input('description');
         $vlanId = Http::input('vlan_id') === null ? $subnet['vlan_id'] : self::vlan(Http::input('vlan_id'));
+        if ($name !== null && $name !== '') {
+            self::checkName($name);
+        }
 
         Database::run(
             'UPDATE subnets SET name = ?, description = ?, vlan_id = ? WHERE id = ? AND tenant_id = @tenant',

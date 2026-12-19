@@ -81,7 +81,7 @@ quit any time before that.
 | Asks | domain, email, admin username and password | everything |
 | Database | MariaDB on this server, random password | local or an existing MySQL/MariaDB server |
 | HTTPS | on when the domain's DNS points here | your choice |
-| Privileged scans | `caps` | `caps`, `sudo` or off |
+| Privileged scans | `caps` | `caps` or off |
 | Extras | off | domain provisioning, Tailscale agent listener |
 | Code | official repository, `main` | git repo/branch, a release tarball, or a local checkout |
 
@@ -150,7 +150,7 @@ stored anywhere, and it never goes into the install log.
 | HTTPS | Ask Let's Encrypt for a certificate. Port 80 must be reachable from the internet. If it fails, the install finishes on HTTP and a later re-run retries. | Yes, if you have a domain |
 | Organisation name | ROXIPAM can host several organisations (tenants). This names the first. See [tenants](../guides/tenants.md). | `Default`; rename later |
 | Database | MariaDB on this server, or an existing MySQL 8+/MariaDB 10.5+ server. An external database and user must exist; the installer creates the tables. | This server |
-| Privileged scans | SYN scans and OS detection need raw sockets. `caps` gives nmap file capabilities. `sudo` lets the worker run nmap (and only nmap) as root. `off` allows preset scans only. | `caps` |
+| Privileged scans | SYN scans and OS detection need raw sockets. `caps` gives nmap file capabilities. `off` allows preset scans only. (There is no sudo mode: a sudoers rule for nmap would be root for the web server user.) | `caps` |
 | Optional parts | **Domain provisioning**: add domains from the panel, and ROXIPAM sets up nginx and certificates for them through a small root helper. **Tailnet listener**: if Tailscale is installed, scanner nodes on your tailnet reach ROXIPAM through an agent-only listener on the Tailscale IP. See [scanner nodes](../guides/scanner-nodes.md). | both off |
 | Install directory | Where the code lives. | `/var/www/ipam` |
 | PHP version | The distro's PHP (8.1 on Ubuntu 22.04, 8.2 on Debian 12, 8.3 on Ubuntu 24.04), or a newer one you already installed. | leave empty |

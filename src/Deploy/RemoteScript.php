@@ -191,13 +191,13 @@ fi
 
 step 70 "Writing /etc/roxipam-agent.env"
 { if [ -f "$ENVF" ]; then grep -vE '^(AGENT_URL|AGENT_TOKEN)=' "$ENVF" | grep -vxF "NMAP_PATH=$NMAP_COPY" || true; fi; } > "$TMP/env"
+if grep -qE '^NMAP_SUDO=' "$TMP/env"; then
+  grep -vE '^NMAP_SUDO=' "$TMP/env" > "$TMP/env.2" || true; mv "$TMP/env.2" "$TMP/env"
+  echo "Removed NMAP_SUDO from $ENVF: the agent never runs nmap through sudo (privileged scans use $NMAP_COPY)"
+fi
+RULES=$(grep -lsE 'roxipam-agent.*nmap' /etc/sudoers /etc/sudoers.d/* 2>/dev/null | tr '\n' ' ' || true)
+[ -z "$RULES" ] || echo "Note: a sudoers rule letting roxipam-agent run nmap as root is still in $RULES; it is unused and root-equivalent (NSE scripts run as root), so remove it"
 if [ "$PRIVILEGED" = 1 ]; then
-  if grep -qE '^NMAP_SUDO=' "$TMP/env"; then
-    grep -vE '^NMAP_SUDO=' "$TMP/env" > "$TMP/env.2" || true; mv "$TMP/env.2" "$TMP/env"
-    echo "Removed NMAP_SUDO from $ENVF: privileged scans use $NMAP_COPY instead of sudo"
-    RULES=$(grep -lsE 'roxipam-agent.*nmap' /etc/sudoers /etc/sudoers.d/* 2>/dev/null | tr '\n' ' ' || true)
-    [ -z "$RULES" ] || echo "Note: a sudoers rule letting roxipam-agent run nmap as root is still in $RULES; it is no longer needed and is root-equivalent, so remove it"
-  fi
   if grep -qE '^NMAP_PATH=' "$TMP/env"; then
     echo "Replaced $(grep -E '^NMAP_PATH=' "$TMP/env" | tail -n 1) in $ENVF (the copy was made from it)"
     grep -vE '^NMAP_PATH=' "$TMP/env" > "$TMP/env.2" || true; mv "$TMP/env.2" "$TMP/env"

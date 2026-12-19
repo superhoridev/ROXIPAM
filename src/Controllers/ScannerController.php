@@ -215,12 +215,20 @@ final class ScannerController
         $poll = 10;
         $env = "AGENT_URL={$url}\nAGENT_TOKEN={$token}\nAGENT_POLL_SECONDS={$poll}\n";
         $unit = (string) @file_get_contents(base_path('deploy/roxipam-agent.service'));
-        $rel = '/opt/roxipam-agent/releases/' . NodeInfo::VERSION . '-manual';
+        // Every value spliced into the copy-paste commands is shell-quoted: an admin runs them as
+        // root, and the URL is admin-entered (or APP_URL). The env file is a quoted heredoc, so
+        // nothing in it is expanded; a URL with a line break could end it early, so none is allowed.
+        if (preg_match('/[\r\n]/', $url . $token)) {
+            Http::error('The server URL contains a line break', 400);
+        }
+        $rel = escapeshellarg('/opt/roxipam-agent/releases/' . preg_replace('/[^0-9A-Za-z.+-]/', '', NodeInfo::VERSION) . '-manual');
+        $auth = escapeshellarg('Authorization: Bearer ' . $token);
+        $bundle = escapeshellarg($url . '/api/agent/bundle');
         $commands = implode("\n", [
             'sudo apt-get install -y php-cli php-xml nmap iputils-ping curl',
             'sudo useradd --system --home-dir /opt/roxipam-agent --shell /usr/sbin/nologin roxipam-agent 2>/dev/null || true',
             "sudo mkdir -p {$rel}",
-            "curl -fsSL -H 'Authorization: Bearer {$token}' {$url}/api/agent/bundle | sudo tar -xz -C {$rel}",
+            "curl -fsSL -H {$auth} {$bundle} | sudo tar -xz -C {$rel}",
             "sudo ln -sfn {$rel} /opt/roxipam-agent/current",
             'sudo chown -R roxipam-agent:roxipam-agent /opt/roxipam-agent',
             "sudo tee /etc/roxipam-agent.env >/dev/null <<'ENV'",
