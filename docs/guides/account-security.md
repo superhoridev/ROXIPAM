@@ -28,6 +28,8 @@ The sign-in page is a plain HTML form, so 1Password, Bitwarden, KeePassXC, and t
 
 > **Each domain is a separate site.** If your organisation uses its own domain (for example `ipam.example.com`), your password manager saves the password for that domain. Sign in on your organisation's domain. On another organisation's domain, your account gets "Invalid credentials".
 
+Changing your password on the Security page signs out every other browser and device where you were signed in; the one you used stays signed in. A sign-in lasts at most 24 hours (the `SESSION_LIFETIME` setting), however much you use it, after which you sign in again.
+
 When an administrator creates an account for you, or sets a new password for you, password managers won't fill in the administrator's own password, and they suggest a new one instead. Change the password you were given on your Security page.
 
 ---

@@ -12,6 +12,11 @@ namespace App\Support;
  * acts in their own tenant, and only on a host that resolves to it. An X-Api-Key request acts as the
  * key's user in the key's tenant and is refused on another tenant's domain; a super-admin's key acts
  * in the tenant an X-Tenant header names, else the mapped host's tenant, else its own.
+ *
+ * A session ends on the server, whatever its cookie says, SESSION_LIFETIME seconds after its sign-in
+ * and as soon as its user's password changes (by them, an admin or the CLI): the session keeps the
+ * sign-in time and a fingerprint of the password hash it signed in with, both checked on every
+ * request. Session ids are only ever minted by PHP (strict mode), never taken from a cookie.
  */
 final class Auth
 {
@@ -27,6 +32,9 @@ final class Auth
             return;
         }
         $lifetime = (int) env('SESSION_LIFETIME', 86400);
+        ini_set('session.use_strict_mode', '1');
+        ini_set('session.use_only_cookies', '1');
+        ini_set('session.use_trans_sid', '0');
         session_name((string) env('SESSION_COOKIE', 'roxy_ipam_sid'));
         session_set_cookie_params([
             'lifetime' => $lifetime,
@@ -51,10 +59,36 @@ final class Auth
         $_SESSION['username'] = $user['username'];
         $_SESSION['role']     = $user['role'];
         $_SESSION['group_id'] = $user['group_id'] !== null ? (int) $user['group_id'] : null;
+        $_SESSION['auth_at'] = time();
+        $_SESSION['auth_fp'] = self::fingerprint((string) ($user['password_hash'] ?? ''));
         unset($_SESSION['acting_tenant_id']);
         self::$sessionUser = self::identity($user);
         $acting = self::$sessionUser['is_super_admin'] ? (Tenant::hostId() ?? self::$sessionUser['tenant_id']) : self::$sessionUser['tenant_id'];
         Tenant::set($acting);
+    }
+
+    /**
+     * The signed-in user just changed their own password to $newHash: this session gets a new id and
+     * carries on under the new password, while every other session of theirs ends at its next request.
+     */
+    public static function passwordChanged(string $newHash): void
+    {
+        if (session_status() === PHP_SESSION_ACTIVE && !headers_sent()) {
+            session_regenerate_id(true);
+        }
+        $_SESSION['auth_fp'] = self::fingerprint($newHash);
+    }
+
+    /** What a session remembers of the password it signed in with: enough to notice a change, nothing to attack. */
+    private static function fingerprint(string $passwordHash): string
+    {
+        return hash_hmac('sha256', $passwordHash, 'roxipam-session-credential');
+    }
+
+    /** Server-side session lifetime in seconds (SESSION_LIFETIME, default 24 h). */
+    public static function sessionLifetime(): int
+    {
+        return max(60, (int) env('SESSION_LIFETIME', 86400));
     }
 
     public static function logout(): void
@@ -129,10 +163,19 @@ final class Auth
             return;
         }
         $row = Tenant::system(static fn () => Database::get(
-            'SELECT id, tenant_id, username, role, group_id, is_super_admin FROM users WHERE id = ?',
+            'SELECT id, tenant_id, username, role, group_id, is_super_admin, password_hash FROM users WHERE id = ?',
             [(int) $_SESSION['userId']]
         ));
         if ($row === null) {
+            $_SESSION = [];
+            return;
+        }
+        $fingerprint = self::fingerprint((string) $row['password_hash']);
+        // Sessions signed in before these checks existed start counting now.
+        $_SESSION['auth_at'] ??= time();
+        $_SESSION['auth_fp'] ??= $fingerprint;
+        if (!is_string($_SESSION['auth_fp']) || !hash_equals($_SESSION['auth_fp'], $fingerprint)
+            || (int) $_SESSION['auth_at'] + self::sessionLifetime() <= time()) {
             $_SESSION = [];
             return;
         }

@@ -195,7 +195,7 @@
     };
     const labels = { all: 'All', running: 'Running', stopped: 'Stopped', suspended: 'Suspended', unknown: 'Unknown', orphaned: 'Orphaned' };
     document.getElementById('vps-filter').innerHTML = Object.keys(labels).filter(k => k !== 'unknown' || counts.unknown || filter === 'unknown').map(k =>
-      `<div class="tab ${filter === k ? 'active' : ''}" onclick="virtFilter('${k}')">${labels[k]}<span class="n">${counts[k]}</span></div>`).join('');
+      `<div class="tab ${filter === k ? 'active' : ''}" onclick="virtFilter(${jsArg(k)})">${labels[k]}<span class="n">${counts[k]}</span></div>`).join('');
 
     const box = document.getElementById('vps-list');
     if (filter === 'orphaned') { renderOrphans(box, orphans.filter(g => matches({ ...(g.vps || {}), vpsid: g.vmid, hostname: g.vname, server_name: g.server_name, ipv4: g.ips.map(i => i.ip) }, q))); return; }

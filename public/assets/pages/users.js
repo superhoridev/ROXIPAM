@@ -24,7 +24,7 @@
           <td style="text-align:right"><div class="cell-actions">
             <button class="btn btn-sm btn-ghost btn-icon" title="Edit" data-edit="${u.id}"><i class="fa-solid fa-pen"></i></button>
             ${window.APP.isAdmin && (u.totp || u.passkeys || u.email_2fa) ? `<button class="btn btn-sm btn-ghost btn-icon" title="Reset 2FA" aria-label="Reset 2FA for ${esc(u.username)}" data-reset2fa="${u.id}" data-name="${esc(u.username)}"><i class="fa-solid fa-user-lock"></i></button>` : ''}
-            <button class="btn btn-sm btn-danger btn-icon" title="Delete" onclick="delUser(${u.id},'${esc(u.username)}')"><i class="fa-solid fa-trash"></i></button>
+            <button class="btn btn-sm btn-danger btn-icon" title="Delete" onclick="delUser(${u.id},${jsArg(u.username)})"><i class="fa-solid fa-trash"></i></button>
           </div></td>
         </tr>`;
       });

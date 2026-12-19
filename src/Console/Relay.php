@@ -273,7 +273,32 @@ final class Relay
         }
         Acl::clearCache();
         Auth::enterRequestTenant((string) $_SERVER['REQUEST_URI']);
+        if (Auth::check() && (!isset($data['auth_at']) || !isset($data['auth_fp'])) && isset($_SESSION['auth_at'], $_SESSION['auth_fp'])) {
+            $this->keepBaseline((int) $_SESSION['auth_at'], (string) $_SESSION['auth_fp']);
+        }
         return Auth::check() && !Auth::viaApiKey();
+    }
+
+    /**
+     * A session signed in before sessions recorded their sign-in time and password fingerprint gets
+     * them at its first check (Auth::enterRequestTenant). The web app saves them with the session;
+     * the relay has already closed it, so it writes them back here, once, or a console-only session
+     * would start counting afresh at every re-check and outlive a password change.
+     */
+    private function keepBaseline(int $at, string $fingerprint): void
+    {
+        $mine = $_SESSION;
+        session_id((string) $this->sid);
+        if (@session_start(['use_cookies' => 0, 'use_only_cookies' => 0, 'use_strict_mode' => 0, 'cache_limiter' => '', 'gc_probability' => 0])) {
+            if (!empty($_SESSION['userId']) && (int) $_SESSION['userId'] === (int) ($mine['userId'] ?? 0)) {
+                $_SESSION['auth_at'] ??= $at;
+                $_SESSION['auth_fp'] ??= $fingerprint;
+                session_write_close();
+            } else {
+                session_abort();
+            }
+        }
+        $_SESSION = $mine;
     }
 
     /** The same checks again, for a session that is open; null while they hold, else why not. */

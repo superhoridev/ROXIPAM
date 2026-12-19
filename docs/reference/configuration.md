@@ -32,7 +32,7 @@ Restart commands on a bare-metal install are usually `sudo systemctl restart php
 | Name | Default | What it does | Read by | Restart needed |
 |---|---|---|---|---|
 | `APP_KEY` | empty; `database/migrate.php` and the installer generate it when missing | 32 random bytes, base64 (a `base64:` prefix is accepted). Encrypts users' authenticator-app (TOTP) secrets at rest. Back it up with the database and never change it: without it TOTP codes stop working (recovery codes and passkeys still do). Without a key, setting up an authenticator app answers 503. See [Account security](../guides/account-security.md). | web, CLI | next request |
-| `SESSION_LIFETIME` | `86400` (24 h) | Lifetime of the login cookie in seconds. It only sets the cookie's expiry; how long PHP keeps session files on the server is PHP's own `session.gc_maxlifetime`. | web | next request |
+| `SESSION_LIFETIME` | `86400` (24 h) | How long a sign-in lasts, in seconds (at least 60). The login cookie expires after it, and the server also ends the session that long after its sign-in, however active it was. How long PHP keeps an idle session's file is PHP's own `session.gc_maxlifetime`. | web | next request |
 | `SESSION_COOKIE` | `roxy_ipam_sid` | Name of the session cookie. Changing it logs everyone out. | web | next request |
 | `SETUP_TOKEN` | empty | When set, the first-run page `/setup` asks for this value before it creates the first admin. Useful when the server is reachable from the internet before you have logged in. Has no effect once an admin exists. See [First login](../getting-started/first-login.md). | web | next request |
 

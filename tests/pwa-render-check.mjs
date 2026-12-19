@@ -25,11 +25,12 @@ let checks = 0;
 const failures = [];
 const ok = (cond, msg) => { checks++; if (!cond) { failures.push(msg); console.log(`  FAIL ${msg}`); } return cond; };
 const step = (s) => console.log(`== ${s}`);
+const STUBBED_SRI = /^Failed to find a valid digest in the 'integrity' attribute for resource 'https:\/\/cdnjs\.cloudflare\.com\//;
 const shot = async (page, name) => { if (shots) await page.screenshot({ path: `${shots}/${name}.png` }); };
 
 const errors = [];
 const watch = (page, label) => {
-  page.on('console', (m) => { if (m.type() === 'error' && !page.__quiet) errors.push(`${label}: ${m.text()}`); });
+  page.on('console', (m) => { if (m.type() === 'error' && !page.__quiet && !STUBBED_SRI.test(m.text())) errors.push(`${label}: ${m.text()}`); });
   page.on('pageerror', (e) => errors.push(`${label}: ${e}`));
   return page;
 };
@@ -75,7 +76,8 @@ const browser = await chromium.launch({ args: ['--host-resolver-rules=MAP *.loca
 try {
   const context = await browser.newContext({ viewport: { width: 1280, height: 800 } });
   // The pages load fonts and icons from Google Fonts and cdnjs; answer those empty so the check
-  // needs no internet and their absence logs nothing.
+  // needs no internet and their absence logs nothing (but the integrity mismatch of the empty Font
+  // Awesome stylesheet, which is the stub's doing; see STUBBED_SRI).
   await context.route((url) => !url.hostname.endsWith('.localhost'), (route) => route.fulfill({
     status: 200, body: '', contentType: route.request().resourceType() === 'stylesheet' ? 'text/css' : 'text/plain',
   }));

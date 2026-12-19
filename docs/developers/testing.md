@@ -26,6 +26,8 @@ ROXIPAM has no unit-test framework. Its tests are end-to-end checks: each one bu
 | `scripts/check-virtualizor-console.sh` | The Virtualizor console through the relay: every refusal, the console over Virtualizor's noVNC websocket and over the VNC port, fresh VNC details per connection, hostile viewers and a hostile Virtualizor, re-checks, the button and the page, no credential or VNC password anywhere; nginx with the shipped block | same, plus nginx; needs 127.0.0.1:4085 free | about 20 s |
 | `scripts/check-mail.sh` | The SMTP relay, mailer and branded templates: super-admin only, the password sealed and never shown or logged, Test over STARTTLS and implicit TLS, every failure readable within `MAIL_TIMEOUT` and scrubbed, the rate limit, templates with no remote CSS, scripts or tracking, rendered in Chromium at desktop and phone width | same (plus the `openssl` command and PHP `pcntl`), plus Playwright from `scripts/docs` | about 30 s |
 | `scripts/check-email-auth.sh` | Email verification and email sign-in codes: links only the signed-in owner can use, once, for the address they were sent to; codes mailed only after the password, single use, bound to the sign-in, expiring, burned after 5 tries, rate-limited; email codes refused or switched off with an authenticator app or passkey; no account enumeration; driven in Chromium | same as the mail check | about 40 s |
+| `php tests/xss-sink-lint.php` | No inline event handler in the page scripts puts a value anywhere but through `jsArg()` or as a number | PHP | under 1 s |
+| `scripts/check-browser-security.sh` | CSRF on every state-changing route, session flags, ids, rotation, lifetime and invalidation, delegated privileges, API keys, redirects, security headers, the sign-in lock and email header injection; then stored and reflected payloads in every free-text column on every page, forged cross-site requests, framing, the service worker's caches and the emails, in Chromium (see [Browser and identity security](security.md)) | same as the mail check, plus Playwright from `scripts/docs` | 4-6 min |
 | Syntax lint (`php -l`, `node --check`, `bash -n`, `shellcheck`) | Nothing is syntactically broken | PHP, Node.js, ShellCheck | a few seconds |
 
 \*Measured on a 4-core cloud VM with the MariaDB images already pulled. The first run also downloads `mariadb:10.6` and `mariadb:11` (a few hundred MB). Times include starting the database container.
@@ -438,6 +440,24 @@ Runs `tests/email-auth.php` against a throwaway MariaDB at schema 10, the real a
 
 **Time.** About 40 seconds. **Success** ends with `N render checks, 0 failed.` and `N checks, 0 failed`.
 
+## Browser and identity security
+
+```bash
+php tests/xss-sink-lint.php
+scripts/check-browser-security.sh
+MARIADB_IMAGE=mariadb:11 scripts/check-browser-security.sh
+BROWSER_SECURITY_NO_BROWSER=1 scripts/check-browser-security.sh             # without the Chromium step
+RENDER_SHOTS=/tmp/browser-security-shots scripts/check-browser-security.sh  # keep the screenshots
+```
+
+The lint reads `public/assets/` only: every inline event handler built in a template literal must pass values through `jsArg()` or be a number. The script builds the documentation demo install (`scripts/docs/seed-demo.php`) in a throwaway MariaDB, runs `tests/browser-security.php` against the real app (`php -S`, guard enforcing, sessions in a directory the check reads) and `tests/stubs/smtp-sink.php`, then fills every free-text column with payloads and runs `tests/browser-security-render-check.mjs`.
+
+**What it proves.** See [Browser and identity security](security.md#the-checks) for the full list: headers, the CSRF matrix over every state-changing route, session flags, ids, rotation, lifetime and invalidation, delegated Users write, viewer and client sweeps, API keys, redirects, the sign-in lock, email header injection, and in Chromium the stored and reflected payloads on every page, forged cross-site requests, framing, the service worker's caches and the emails' HTML.
+
+**What it cannot prove.** Other browser engines, a PWA installed on a real phone, and real email clients.
+
+**Time.** 4 to 6 minutes, most of it in Chromium. **Success** ends with `OK: N render checks` and `OK: N checks`. **Failure** prints `FAIL` lines naming the page, the column (`table.column`) whose payload ran or became markup, and the handler or route.
+
 ## Which checks to run
 
 | You changed | Run at least |
@@ -450,9 +470,10 @@ Runs `tests/email-auth.php` against a throwaway MariaDB at schema 10, the real a
 | `src/Hypervisor/`, `src/Virtualizor/`, `src/Proxmox/`, their controllers or pages | Hypervisor security check, Proxmox VE end to end, guest-aware alerting, Virtualizor snapshot, tenant isolation suite |
 | Notifications, the scanner's persist step, the ping monitor | Guest-aware alerting, tenant isolation suite |
 | `src/Mail/`, the mail settings or a template | Mail check, tenant isolation suite, SQL injection fuzz |
-| Sign-in, `TwoFactor`, `EmailTwoFactor`, `EmailVerification`, the Security or Users page | Email sign-in check, tenant isolation suite, SQL injection fuzz |
+| Sign-in, sessions, `Csrf`, `TwoFactor`, `EmailTwoFactor`, `EmailVerification`, the Security or Users page | Email sign-in check, browser security check, tenant isolation suite, SQL injection fuzz |
+| A page, a template, a route, `public/index.php` headers | Browser security check, `php tests/xss-sink-lint.php` |
 | `src/Support/IgnoredAddresses.php` or the settings page | `php tests/ignored-ranges.php`, Proxmox VE end to end, tenant isolation suite |
-| Only `public/assets/*.js` | `node --check`, then try the page in a browser |
+| Only `public/assets/*.js` | `node --check`, `php tests/xss-sink-lint.php`, then the browser security check |
 | Only docs | Nothing, but check your links |
 
 When in doubt, run all of them: together they take about three minutes.
@@ -469,6 +490,8 @@ php tests/tenant-sql-lint.php \
   && scripts/check-hypervisor-security.sh \
   && scripts/check-mail.sh \
   && scripts/check-email-auth.sh \
+  && php tests/xss-sink-lint.php \
+  && scripts/check-browser-security.sh \
   && scripts/check-sql-injection.sh
 ```
 
