@@ -364,6 +364,24 @@ $section('3. CIDR size cap (MAX_SUBNET_HOSTS) before anything is allocated', sta
     $r = $s->req('POST', '/api/scans', ['target' => '10.0.0.0/8', 'scan_type' => 'quick']);
     $ok($r['status'] === 400 && str_contains((string) ($r['json']['error'] ?? ''), 'MAX_SUBNET_HOSTS') && (int) $q("SELECT COUNT(*) FROM scan_jobs WHERE target = '10.0.0.0/8'")->fetchColumn() === 0, "a scan of a /8 is refused before a job exists ({$r['status']})");
 
+    // A subnet above the limit that already exists (made before the cap, or after MAX_SUBNET_HOSTS
+    // was lowered) is skipped by the scheduler; the subnets after it are still scheduled.
+    $remote = (int) Tenant::run($tA, static fn () => Database::run(
+        "INSERT INTO scanner_nodes (tenant_id, name, is_local, token_hash, enabled, last_heartbeat_at) VALUES (@tenant, 'remote-sweep', 0, ?, 1, UTC_TIMESTAMP())",
+        [str_repeat('a', 64)]
+    )->lastInsertRowid);
+    $q("INSERT INTO subnets (tenant_id, name, cidr, auto_scan_nodes) VALUES (?, 'legacy huge', '10.30.0.0/15', ?)", [$tA, json_encode([$remote])]);
+    $q("INSERT INTO subnets (tenant_id, name, cidr) VALUES (?, 'after the huge one', '198.51.100.0/24')", [$tA]);
+    foreach (['auto_scan_enabled' => 'true', 'auto_scan_interval' => '1h'] as $k => $v) {
+        $q('INSERT INTO tenant_settings (tenant_id, `key`, value) VALUES (?, ?, ?) ON DUPLICATE KEY UPDATE value = VALUES(value)', [$tA, $k, $v]);
+    }
+    [$code, $out] = $php(['bin/worker.php', '--once'], ['NMAP_PATH' => '/bin/false', 'PING_PATH' => '/bin/false'] + $appEnv + $dbEnv);
+    $jobs = static fn (string $t) => (int) $q('SELECT COUNT(*) FROM scan_jobs WHERE target = ?', [$t])->fetchColumn();
+    $ok($jobs('10.30.0.0/15') === 0 && $jobs('198.51.100.0/24') === 1 && str_contains($out, 'MAX_SUBNET_HOSTS'), 'the scheduler skips an existing subnet above the limit, says why, and still schedules the next one (exit ' . $code . '): ' . substr(trim($out), -400));
+    $q("UPDATE tenant_settings SET value = 'false' WHERE tenant_id = ? AND `key` = 'auto_scan_enabled'", [$tA]);
+    $q("DELETE FROM subnets WHERE cidr IN ('10.30.0.0/15', '198.51.100.0/24')");
+    $q('DELETE FROM scanner_nodes WHERE id = ?', [$remote]);
+
     $probe = <<<'PHP'
         require 'bootstrap.php';
         use App\Support\IpUtils;
