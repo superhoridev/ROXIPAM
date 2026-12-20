@@ -926,3 +926,23 @@ tr.is-suspended { opacity: .72; }
     font-family: var(--font-mono); font-size: 12px; line-height: 1.45; color: var(--paper);
     background: var(--ink); border: 1px solid var(--amber); box-shadow: 0 12px 40px rgba(0,0,0,.55);
 }
+
+/* Scan details (ZOR-1101): services on the dashboard, per-port details on the IP page. */
+.svc-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 14px 28px; }
+.svc-row { min-width: 0; }
+.os-badge { max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.port-extra td { padding-top: 0 !important; background: rgba(255,255,255,0.015); }
+.port-extra .kv { grid-template-columns: 120px minmax(0, 1fr); font-size: 12px; gap: 6px 14px; padding: 4px 0 8px; }
+.port-extra .kv dd { overflow-wrap: anywhere; white-space: pre-wrap; }
+.port-extra pre { margin: 4px 0 0; padding: 8px 10px; background: var(--void-2); border: 1px solid var(--line-2); border-radius: 6px; font-size: 11px; line-height: 1.45; white-space: pre-wrap; overflow-wrap: anywhere; max-height: 220px; overflow: auto; color: var(--paper-dim); }
+.port-product { min-width: 110px; overflow-wrap: anywhere; }
+.port-details { min-width: 170px; max-width: 340px; font-size: 12px; }
+.port-sum { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; line-clamp: 2; overflow: hidden; overflow-wrap: anywhere; }
+.port-sum + .port-sum { margin-top: 3px; }
+.port-toggle { background: none; border: 1px solid var(--line-2); color: var(--paper-dim); border-radius: 4px; cursor: pointer; font-size: 11px; padding: 2px 7px; }
+.port-toggle:hover { color: var(--cyan); border-color: rgba(77,225,255,0.35); }
+.port-chips { display: flex; flex-wrap: wrap; gap: 4px; }
+.port-chip { font-family: var(--font-mono); font-size: 10.5px; padding: 1px 6px; border-radius: 4px; border: 1px solid var(--line-2); color: var(--paper-dim); white-space: nowrap; }
+.port-chip.udp { border-color: rgba(255,138,85,0.35); color: var(--amber); }
+.tag-ssl { font-family: var(--font-mono); font-size: 10px; color: var(--green); border: 1px solid rgba(69,245,176,0.35); border-radius: 3px; padding: 0 4px; margin-left: 4px; }
+@media (max-width: 900px) { .svc-grid { grid-template-columns: 1fr; } }

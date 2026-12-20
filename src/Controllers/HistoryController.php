@@ -196,7 +196,7 @@ final class HistoryController
             );
         }
 
-        $rows = ['IP,Hostname,Status,OS,Last Seen,Latency,Open Ports,Notes'];
+        $rows = ['IP,Hostname,Status,OS,Last Seen,Latency,Open Ports,Notes,' . self::DETAIL_HEADER];
         foreach ($ips as $ip) {
             $ports = '';
             $decoded = json_decode($ip['open_ports'] ?? '[]', true);
@@ -209,6 +209,7 @@ final class HistoryController
                 $ip['status'], $ip['os'], $ip['last_seen'] ?? '', $ip['latency'] ?? '',
                 '"' . $ports . '"',
                 '"' . str_replace('"', '""', $ip['notes'] ?? '') . '"',
+                ...self::detailCells($ip),
             ]);
         }
         Http::send(implode("\n", $rows), 'text/csv', ['Content-Disposition' => "attachment; filename=\"{$subnet['name']}-export.csv\""]);
@@ -231,7 +232,7 @@ final class HistoryController
         }
 
         if (Http::query('format', 'json') === 'csv') {
-            $rows = ['Subnet,CIDR,IP,Hostname,Status,OS,Last Seen,Notes'];
+            $rows = ['Subnet,CIDR,IP,Hostname,Status,OS,Last Seen,Notes,' . self::DETAIL_HEADER];
             foreach ($allData as $s) {
                 foreach ($s['ips'] as $ip) {
                     $rows[] = implode(',', [
@@ -239,6 +240,7 @@ final class HistoryController
                         '"' . ($ip['hostname'] ?? '') . '"',
                         $ip['status'], $ip['os'], $ip['last_seen'] ?? '',
                         '"' . str_replace('"', '""', $ip['notes'] ?? '') . '"',
+                        ...self::detailCells($ip),
                     ]);
                 }
             }
@@ -246,6 +248,57 @@ final class HistoryController
         }
 
         Http::send(json_encode($allData, JSON_UNESCAPED_SLASHES), 'application/json', ['Content-Disposition' => 'attachment; filename="ipam-full-export.json"']);
+    }
+
+    /** The scan-detail columns appended to both CSV exports (after the columns older exports had). */
+    private const DETAIL_HEADER = 'OS Source,OS Match,MAC,Services,Service Details';
+
+    /**
+     * The scan-detail cells of one address. Every value comes from scanned hosts, so each cell is
+     * quoted, and one that a spreadsheet would read as a formula gets a leading apostrophe.
+     */
+    private static function detailCells(array $ip): array
+    {
+        $cell = static function (string $v): string {
+            $v = str_replace(["\r", "\n"], ' ', $v);
+            if ($v !== '' && in_array($v[0], ['=', '+', '-', '@', "\t"], true)) {
+                $v = "'" . $v;
+            }
+            return '"' . str_replace('"', '""', $v) . '"';
+        };
+        $ports = json_decode((string) ($ip['open_ports'] ?? '[]'), true);
+        $ports = is_array($ports) ? $ports : [];
+        $host = json_decode((string) ($ip['host_details'] ?? ''), true);
+        $host = is_array($host) ? $host : [];
+        $match = $host['os_matches'][0] ?? null;
+        $services = [];
+        $details = [];
+        foreach ($ports as $p) {
+            if (!is_array($p)) {
+                continue;
+            }
+            $key = ($p['port'] ?? '') . '/' . ($p['proto'] ?? 'tcp');
+            $services[] = trim($key . ' ' . ($p['service'] ?? '') . ' ' . trim(($p['product'] ?? '') . ' ' . ($p['version'] ?? '')));
+            $bits = [];
+            foreach (['title' => 'title', 'server' => 'server', 'tls_subject' => 'tls', 'tls_not_after' => 'expires', 'banner' => 'banner'] as $k => $label) {
+                if (is_string($p['info'][$k] ?? null) && $p['info'][$k] !== '') {
+                    $bits[] = $label . '=' . mb_substr($p['info'][$k], 0, 120);
+                }
+            }
+            if (!empty($p['cpe']) && is_array($p['cpe'])) {
+                $bits[] = 'cpe=' . implode(' ', $p['cpe']);
+            }
+            if ($bits) {
+                $details[] = $key . ' ' . implode('; ', $bits);
+            }
+        }
+        return [
+            $cell((string) ($ip['os_source'] ?? '')),
+            $cell(is_array($match) ? ($match['name'] ?? '') . ' (' . (int) ($match['accuracy'] ?? 0) . '%)' : ''),
+            $cell(trim(($host['mac'] ?? '') . ' ' . ($host['mac_vendor'] ?? ''))),
+            $cell(implode(' | ', $services)),
+            $cell(mb_substr(implode(' | ', $details), 0, 4000)),
+        ];
     }
 
     public function scanDiff(): void

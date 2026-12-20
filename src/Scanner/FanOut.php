@@ -276,6 +276,13 @@ final class FanOut
         self::refreshJob((int) $a['job_id']);
     }
 
+    /** Host details as stored: the known shape only, or NULL when there are none. */
+    public static function hostJson(mixed $host): ?string
+    {
+        $host = ServiceDetails::normalizeHost(is_array($host) ? $host : json_decode((string) json_encode($host), true));
+        return $host === [] ? null : json_encode($host, JSON_UNESCAPED_SLASHES | JSON_INVALID_UTF8_SUBSTITUTE);
+    }
+
     public static function storeObservations(array $a, array $observations): void
     {
         if ($observations === []) {
@@ -284,15 +291,16 @@ final class FanOut
         Database::transaction(function () use ($a, $observations) {
             foreach ($observations as $o) {
                 Database::run(
-                    'INSERT INTO scan_observations (tenant_id, job_id, assignment_id, node_id, ip, status, hostname, ports, latency, os, reason, confidence, observed_at)
-                     VALUES (@tenant, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, UTC_TIMESTAMP())
+                    'INSERT INTO scan_observations (tenant_id, job_id, assignment_id, node_id, ip, status, hostname, ports, latency, os, reason, confidence, host_details, observed_at)
+                     VALUES (@tenant, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, UTC_TIMESTAMP())
                      ON DUPLICATE KEY UPDATE status = VALUES(status), hostname = VALUES(hostname), ports = VALUES(ports), latency = VALUES(latency),
-                        os = VALUES(os), reason = VALUES(reason), confidence = VALUES(confidence), observed_at = VALUES(observed_at)',
+                        os = VALUES(os), reason = VALUES(reason), confidence = VALUES(confidence), host_details = VALUES(host_details), observed_at = VALUES(observed_at)',
                     [
                         $a['job_id'], $a['id'], $a['node_id'], $o['ip'], $o['status'], substr((string) ($o['hostname'] ?? ''), 0, 255),
-                        json_encode(array_values($o['ports'] ?? []), JSON_UNESCAPED_SLASHES), $o['latency'] ?? null,
+                        json_encode(ServiceDetails::fitPorts(array_values($o['ports'] ?? [])), JSON_UNESCAPED_SLASHES | JSON_INVALID_UTF8_SUBSTITUTE), $o['latency'] ?? null,
                         substr((string) ($o['os'] ?? 'unknown'), 0, 64), substr((string) ($o['reason'] ?? ''), 0, 191),
                         json_encode($o['confidence'] ?? new \stdClass(), JSON_UNESCAPED_SLASHES),
+                        self::hostJson($o['host'] ?? null),
                     ]
                 );
             }
@@ -428,6 +436,7 @@ final class FanOut
                 'os' => $r['os'],
                 'reason' => $r['reason'],
                 'confidence' => json_decode((string) $r['confidence'], true) ?: [],
+                'host' => json_decode((string) ($r['host_details'] ?? ''), true) ?: [],
                 'observed_at' => $r['observed_at'],
             ];
         }
@@ -475,7 +484,7 @@ final class FanOut
         $resetIps = [];
         $disagreements = 0;
         foreach ($byIp as $ip => $byNode) {
-            $rec = Database::get('SELECT id, ip, status, os FROM ip_addresses WHERE tenant_id = @tenant AND ip = ?', [$ip]);
+            $rec = Database::get('SELECT id, ip, status, os, os_source, open_ports FROM ip_addresses WHERE tenant_id = @tenant AND ip = ?', [$ip]);
             if ($rec) {
                 $preScan[$rec['ip']] = $rec;
             }

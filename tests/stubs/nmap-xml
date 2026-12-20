@@ -1,0 +1,46 @@
+#!/usr/bin/env php
+<?php
+/*
+ * Stub nmap that answers with a fixed nmap XML file, for tests/scan-depth.php: never touches the
+ * network. Point NMAP_PATH at this file.
+ *
+ *   STUB_NMAP_XML=/path/file.xml   the XML written to the -oX file (required). Every
+ *                                  "<!--BULK:a.b.c.d:N-->" in it becomes a host a.b.c.d with N
+ *                                  open TCP ports, each with a 2 KB script output (size limits).
+ *   STUB_NMAP_LOG=/path/file       one JSON line per call: {"args": [...]}
+ *   STUB_NMAP_FAIL_NSE=1           with --script: exit 1, no XML, nmap's NSE start-up error
+ *   STUB_NMAP_NO_RAW=1             with --privileged: exit 1, no XML, nmap's raw socket error
+ */
+
+$args = array_slice($argv, 1);
+if (($log = getenv('STUB_NMAP_LOG')) !== false && $log !== '') {
+    file_put_contents($log, json_encode(['args' => $args]) . "\n", FILE_APPEND);
+}
+if (getenv('STUB_NMAP_FAIL_NSE') === '1' && in_array('--script', $args, true)) {
+    fwrite(STDERR, "NSE: failed to initialize the script engine:\n/usr/share/nmap/nse_main.lua:829: 'missing-script' did not match a category, filename, or directory\n");
+    exit(1);
+}
+if (getenv('STUB_NMAP_NO_RAW') === '1' && in_array('--privileged', $args, true)) {
+    fwrite(STDERR, "Couldn't open a raw socket. Error: Operation not permitted (1)\n");
+    exit(1);
+}
+$xml = (string) @file_get_contents((string) getenv('STUB_NMAP_XML'));
+$xml = (string) preg_replace_callback('/<!--BULK:([0-9.]+):(\d+)-->/', static function (array $m): string {
+    $ports = '';
+    for ($i = 0; $i < (int) $m[2]; $i++) {
+        $out = htmlspecialchars(str_repeat('bulk output line ' . $i . ' <b>x</b> ', 80), ENT_QUOTES | ENT_XML1);
+        $ports .= '<port protocol="tcp" portid="' . (10000 + $i) . '"><state state="open" reason="syn-ack"/><service name="http" product="bulk" version="' . $i . '" method="probed" conf="10"><cpe>cpe:/a:example:bulk:' . $i . '</cpe></service>'
+            . '<script id="http-title" output="' . $out . '"/><script id="http-headers" output="' . $out . '"/></port>';
+    }
+    return '<host><status state="up" reason="syn-ack"/><address addr="' . $m[1] . '" addrtype="ipv4"/><ports>' . $ports . '</ports></host>';
+}, $xml);
+for ($i = 0; $i < count($args); $i++) {
+    if ($args[$i] === '-oX' && ($args[$i + 1] ?? '') === '-') {
+        echo $xml;
+    } elseif ($args[$i] === '-oX' && isset($args[$i + 1])) {
+        file_put_contents($args[$i + 1], $xml);
+    } elseif ($args[$i] === '-oN' && isset($args[$i + 1])) {
+        file_put_contents($args[$i + 1], "# stub nmap-xml\n");
+    }
+}
+exit(0);

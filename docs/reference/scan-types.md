@@ -6,18 +6,20 @@ A ROXIPAM scan is more than one nmap run. For every batch of IPs it runs **nmap*
 
 ## Presets: Quick, Standard, Deep
 
-All three presets use a plain TCP connect scan (`-sT`), so they never need root or special capabilities.
+All three presets use a plain TCP connect scan (`-sT`), so they never need root or special capabilities. Deep adds OS detection and a UDP scan only on a node that can run privileged nmap (see below).
 
 | | Quick | Standard | Deep |
 |---|---|---|---|
-| Technique | `-sT` (TCP connect) | `-sT` | `-sT` |
+| Technique | `-sT` (TCP connect) | `-sT` | `-sT`, plus `-sU -O --osscan-guess` on a privileged node |
 | Host discovery | `-Pn` (skip; treat every IP as up) | `-Pn` | `-Pn` |
 | Timing | `-T4 --max-retries 2` | `-T4 --max-retries 2` | `-T4 --max-retries 2` |
-| Service detection | `-sV --version-intensity 2` | `-sV --version-intensity 2` | `-sV --version-intensity 3` |
-| Host timeout | `--host-timeout 5m` | `--host-timeout 5m` | `--host-timeout 5m` |
-| Ports | the 30 base ports below | the 30 base ports below | the 30 base ports plus 9 more |
+| Service detection | `-sV --version-intensity 2` | `-sV --version-intensity 5` | `-sV --version-intensity 9` (every probe) |
+| Service metadata scripts | none | the fixed allowlist below | the allowlist, plus the UDP scripts on a privileged node |
+| Host timeout | `--host-timeout 5m` | `--host-timeout 5m` | `--host-timeout 10m` |
+| TCP ports | the 30 base ports below | the 30 base ports below | nmap's top 1000 TCP ports plus every base and earlier Deep port (1011 ports) |
+| UDP ports | none (the UDP probe below still runs) | none (UDP probe) | on a privileged node: 53, 67-69, 123, 135, 137-139, 161-162, 445, 500, 514, 520, 631, 1434, 1900, 4500, 5060, 5353, 49152 |
 
-**Quick and Standard currently run the identical nmap command.** The Scan page hints ("common ports only" for Quick, "common + service ports" for Standard) describe an intended difference that the code does not make.
+Quick is the fast liveness check and runs exactly what it always ran. Standard identifies services more thoroughly and collects their metadata; Deep trades time for coverage (a /24 Deep scan takes several minutes per 16-IP chunk, at most 25 minutes per chunk).
 
 Base ports (30):
 
@@ -27,17 +29,57 @@ Base ports (30):
 | Service / infrastructure | 135, 139, 445, 3389, 4085, 8006, 8080, 9090 |
 | Game servers | 25565, 19132, 27015, 7777, 30120, 28015, 2456, 2457 |
 
-Deep adds: 587, 636, 1433, 1521, 5900, 6379, 8443, 8888, 10000.
+Deep scans nmap's top 1000 TCP ports (the list is fixed in `ServiceDetails::TOP_1000_TCP`, identical to `nmap --top-ports 1000` of nmap 7.9x, so every node scans the same ports) together with the base ports and 587, 636, 1433, 1521, 5900, 6379, 8443, 8888, 10000.
 
 The full command for a Standard scan of a chunk looks like:
 
 ```text
-nmap -oX <tmp.xml> -oN <tmp.txt> -T4 --max-retries 2 --host-timeout 5m -Pn -sT -sV --version-intensity 2 \
+nmap -oX <tmp.xml> -oN <tmp.txt> -T4 --max-retries 2 --host-timeout 5m -Pn -sT -sV --version-intensity 5 \
+  --script http-title,http-server-header,...,dns-nsid --script-timeout 30s \
   -p 21,22,25,53,80,110,143,443,465,993,995,3306,5432,27017,135,139,445,3389,4085,8006,8080,9090,25565,19132,27015,7777,30120,28015,2456,2457 \
   192.0.2.1 192.0.2.2 ...
 ```
 
-**Stealth retry.** If nmap fails without output and its error mentions "too many", "refused", "blocked", "connection" or "timeout", a preset scan retries that chunk once, slower: `-T2 --max-rate 10 --max-retries 1` (Deep drops to version intensity 1).
+### Service metadata scripts (NSE)
+
+Standard and Deep run a fixed allowlist of nmap scripts that only read what a service already tells any client. Every one is in nmap's `safe` or `version` category and in none of `intrusive`, `brute`, `auth`, `vuln`, `exploit`, `dos`, `fuzzer` or `malware`; none logs in, guesses passwords or sends exploit payloads.
+
+| Scripts | What they read |
+|---|---|
+| `http-title`, `http-server-header`, `http-generator`, `http-headers` | page title and redirect, `Server` header, generator meta tag, response headers |
+| `ssl-cert`, `tls-alpn` | certificate subject, issuer, alternative names, validity, key, signature, fingerprint; ALPN protocols |
+| `ssh-hostkey` | SSH host key fingerprints |
+| `smb-os-discovery`, `rdp-ntlm-info` | Windows version, computer, domain and DNS names the service announces |
+| `vnc-info`, `mysql-info`, `redis-info`, `memcached-info`, `mongodb-info` | server version and capabilities from the greeting |
+| `smtp-commands`, `pop3-capabilities`, `imap-capabilities`, `ftp-syst` | mail and FTP capabilities, FTP system type |
+| `rpcinfo`, `dns-nsid` | RPC programs, DNS server id and version |
+| Deep on a privileged node: `ntp-info`, `upnp-info`, `nbstat`, `snmp-info` | NTP, UPnP, NetBIOS and SNMP engine details over UDP |
+
+The list lives in code (`src/Scanner/ServiceDetails.php`). No request, scan profile, agent assignment or setting can add a script, script argument or nmap option: the only control is the per-tenant switch **Settings > Scanning > Collect service metadata** (`scan_nse_metadata`, default on), which turns the scripts off. Each script gets `--script-timeout 30s`. Scripts the node's nmap does not ship are left out of the command; if nmap's script engine still fails to start, the chunk runs again without scripts and the scan's nmap output says so. Quick and Custom scans never run scripts.
+
+### Deep on a privileged node
+
+When the node can run privileged nmap (the main server's worker with file capabilities or in Docker, or a remote node with **Privileged scans**), Deep adds `-sU` with the UDP ports above, OS fingerprinting (`-O --osscan-guess`, which also yields uptime and network distance) and the UDP scripts. On a node without raw sockets Deep stays a TCP connect scan; if nmap refuses raw sockets at run time, the chunk runs again without `-sU`/`-O` and the nmap output says so.
+
+### What a scan stores per port and per host
+
+Every open port keeps its service, product, version and extra info as before, and can now also carry (all optional, see [API](api.md#open-ports)):
+
+- `cpe` (up to 6 CPE names), `tunnel` (`ssl`), `ostype`, `devicetype`, `conf` (nmap's confidence 0-10), `detect` (`probed` or `table`: whether nmap identified the service or only guessed it from the port number);
+- `info`: parsed facts (HTTP title, server header, TLS subject/issuer/expiry/key/fingerprint, SSH host keys, SMB/NTLM names, database versions, `banner`: the first line(s) the service sends);
+- `scripts`: the raw output of each script, at most 1024 characters each.
+
+Every open TCP port nmap found also gets its banner read on a short connection that sends nothing (at most 64 ports per host). Per host, the OS matches with accuracy and CPEs, MAC address and vendor, uptime and last boot, network distance and host-script facts are kept as the IP's `host_details`. All of it is cleaned before it is stored (control, zero-width and bidi characters removed, lengths bounded; the ports of one IP stay within 56 KB by dropping raw script output first) and escaped wherever it is shown.
+
+**Change history.** When a rescan of an in-use IP finds ports opened, closed or with a different product or version, the IP's history gets one line such as `Scan #42: Ports opened 5432/tcp postgresql PostgreSQL DB 16.1; closed 3306/tcp mysql MariaDB; changed 22/tcp OpenSSH 9.6p1 → OpenSSH 9.7p1`.
+
+### OS detection
+
+The OS of an IP is one of a fixed set of keys (`windows`, `macos`, `ios`, `android`, `chromeos`, `linux`, `debian`, `ubuntu`, `mint`, `kali`, `raspbian`, `proxmox`, `rhel`, `centos`, `fedora`, `rocky`, `almalinux`, `oracle`, `suse`, `arch`, `alpine`, `gentoo`, `nixos`, `openwrt`, `routeros`, `synology`, `unraid`, `qnap`, `freebsd`, `truenas`, `pfsense`, `opnsense`, `openbsd`, `netbsd`, `solaris`, `esxi`, `cisco`, `junos`, `fortios`, and the legacy `virtualizor`; `src/Scanner/OsCatalog.php`). A scan reads it from product, version, extra info, CPEs and banners of the open ports, then nmap's OS matches (85% or more), then the port pattern. A more specific reading of the same family wins: an OpenSSH banner saying `Ubuntu` makes a host `ubuntu` even when nmap's OS match says `Linux`.
+
+Where the OS came from is kept as the IP's `os_source`: `scan`, `virtualizor`, `proxmox` or `manual`. A scan replaces an OS a hypervisor sync or a person set, except that a generic reading (`linux`) never replaces a more specific one of its family (`ubuntu`). A Virtualizor or Proxmox sync fills an unknown OS and keeps the value it set itself current, but never replaces one a scan detected or a person entered; it may only make a scan's generic reading more specific (`linux` to `debian`). See [IP addresses](../guides/ip-addresses.md#operating-system).
+
+**Stealth retry.** If nmap fails without output and its error mentions "too many", "refused", "blocked", "connection" or "timeout", a preset scan retries that chunk once, slower: `-T2 --max-rate 10 --max-retries 1` (Standard and Deep drop to version intensity 1).
 
 **Defaults.** The Scan page preselects Standard. The API's default when `scan_type` is omitted is `quick`. Automatic (scheduled) scans use the tenant's `default_scan_type` setting (default `standard`), see [Settings](settings.md).
 
@@ -100,7 +142,7 @@ Some nmap options need raw network sockets, which normally means root. ROXIPAM t
 
 `-sS`, `-sA`, `-sF`, `-sN`, `-sX`, `-sU`, `-O`, `-PE`, `-PP`, `-PM`, `-PS`, `-PA`, `-PO`
 
-In the Custom builder that means: any technique except TCP connect, OS detection, or host discovery other than "Skip discovery". The presets never need it.
+In the Custom builder that means: any technique except TCP connect, OS detection, or host discovery other than "Skip discovery". Quick and Standard never need it; Deep uses it only on a node that reported it can.
 
 For a privileged scan ROXIPAM adds nmap's `--privileged` flag, which tells nmap to use raw sockets even when not running as root. That works when nmap actually can open raw sockets:
 
@@ -144,7 +186,7 @@ An IP nmap did not report but which answers here with a banner or ping is added 
 
 ### UDP probe
 
-A single UDP socket sends game-server queries and listens 1.5 s for replies: 27015 (Source engine), 19132 (Minecraft Bedrock), 30120 (FiveM), 7777 (ARK / SA:MP). A reply adds that UDP port. Needs the PHP `sockets` extension; without it the probe is skipped.
+A single UDP socket sends protocol queries and listens 1.5 s for replies: 27015 and 27016 (Source engine), 19132 (Minecraft Bedrock), 30120 (FiveM), 7777 (ARK / SA:MP), 53 (DNS `version.bind`), 123 (NTP), 137 (NetBIOS name status), 1900 (UPnP SSDP), 5353 (mDNS) and 443 (QUIC version negotiation). Only a reply that looks like that protocol adds the UDP port, with what it says (DNS version, NTP stratum, NetBIOS name, SSDP server) in its `info`. Every scan type runs it; it needs the PHP `sockets` extension, and without it the probe is skipped.
 
 ### Confidence score
 

@@ -22,6 +22,7 @@ ROXIPAM has no unit-test framework. Its tests are end-to-end checks: each one bu
 | `scripts/check-free-guard.sh` | Setting an address free asks its hypervisor first: running refuses, stopped keeps it as offline, gone frees, unknown never frees; bulk is all or nothing; no route around it | same (uses port 4085 for the Virtualizor stub) | about 15 s |
 | `scripts/check-pwa.sh` | The installable app: per-host manifest and icons, the service worker never caches `/api/` or a page, offline fallback, logout clears the caches, updates take over, two hosts never share a cache, safe areas | same, plus Playwright from `scripts/docs` | about 25 s |
 | `scripts/check-hypervisor-security.sh` | Hostile hypervisors cannot steer requests, leak credentials, inject markup, exhaust the worker or act past roles and rate limits; no credential-shaped strings in the tree | same, plus Playwright from `scripts/docs` | about 30 s |
+| `scripts/check-scan-depth.sh` | Deeper scans, OS provenance and the OS catalog: every OS key detected, hypervisor syncs never replace a scan-detected or manual OS (fake Proxmox and the Virtualizor stub), nmap scripts only from the fixed allowlist (and only safe or version scripts), Deep's top 1000 ports and privileged extras, fallbacks, a hostile nmap XML and a hostile agent cleaned and bounded, change history, exports, dashboard and the tenant switch, a real nmap scan of local services; the pages and every OS badge rendered in Chromium against Font Awesome 6.7.2 Free | same, plus nmap (the real-nmap part is skipped without it) and Playwright from `scripts/docs`; needs 127.0.0.1:4085, 2121, 2222 and 8080 free | about 2.5 min |
 | `scripts/check-console-relay.sh` | The Proxmox console relay: every refusal, the console itself, a fresh ticket per connection, hostile viewers and a hostile Proxmox, re-checks that end open consoles, no credential anywhere; nginx with the shipped block; the console page rendered in Chromium | same, plus nginx and Playwright from `scripts/docs` | about 25 s |
 | `scripts/check-virtualizor-console.sh` | The Virtualizor console through the relay: every refusal, the console over Virtualizor's noVNC websocket and over the VNC port, fresh VNC details per connection, hostile viewers and a hostile Virtualizor, re-checks, the button and the page, no credential or VNC password anywhere; nginx with the shipped block | same, plus nginx; needs 127.0.0.1:4085 free | about 20 s |
 | `scripts/check-mail.sh` | The Main SMTP and each organisation's own SMTP, the mailer and branded templates: the Main SMTP super-admin only, an organisation's relay its Settings write only and sealed to it, each tenant's mail through its own relay else the Main SMTP, the password sealed and never shown or logged, Test over STARTTLS and implicit TLS, every failure readable within `MAIL_TIMEOUT` and scrubbed, the rate limit, templates with no remote CSS, scripts or tracking, rendered in Chromium at desktop and phone width | same (plus the `openssl` command and PHP `pcntl`), plus Playwright from `scripts/docs` | about 30 s |
@@ -441,6 +442,28 @@ Three steps, each mapped to the threat model in [Hypervisor security](hypervisor
 
 It needs a free `127.0.0.1:4085` for the Virtualizor stub. **Time.** About 30 seconds, about 20 without the browser step. **Success** ends with `N render checks, 0 failed.` and `N checks, 0 failed.`
 
+## Scan depth check
+
+```bash
+scripts/check-scan-depth.sh
+SCAN_DEPTH_NO_BROWSER=1 scripts/check-scan-depth.sh   # without the Chromium render step
+SCAN_DEPTH_SCREENSHOTS=/tmp/shots scripts/check-scan-depth.sh   # also save page screenshots
+```
+
+`tests/scan-depth.php` runs against a throwaway MariaDB and the real app, in seven parts:
+
+1. **The OS catalog** (`src/Scanner/OsCatalog.php`): samples for every key from nmap OS matches, CPEs, service banners, Virtualizor templates and Proxmox OS types; derivatives refine their families (`ubuntu` refines `debian` and `linux`, never the reverse); the page catalog in `public/assets/app.js` lists exactly the PHP keys and labels.
+2. **OS rules** as tables: what a hypervisor sync may do to each OS and source (fill, keep its own value current, refine a scan's generic reading, never replace a scan-detected or manual one) and what a scan does.
+3. **The nmap command line**, with a stub nmap (`tests/stubs/nmap-xml`) that logs its arguments: Quick and Custom never get scripts, Standard and Deep get exactly the allowlist minus scripts the node's nmap lacks, Deep covers nmap's top 1000 TCP ports and adds `-sU -O` only on a privileged node, a context value other than `true` turns nothing on, a script engine failure and missing raw sockets fall back and say so. With nmap installed, every allowlisted script's categories are read from its `.nse` file: `safe` or `version`, never `intrusive`, `brute`, `auth`, `vuln`, `exploit`, `dos`, `fuzzer` or `malware`.
+4. **A hostile nmap XML** (`tests/fixtures/nmap/hostile.xml`): markup, quotes, bidi and control characters in every field, a `javascript:` CPE, a bogus script id, and a 400-port host with 2 KB script outputs, which must fit the 56 KB budget.
+5. **The app**: a two-node Standard scan (the local node through `bin/worker.php`, an agent through the agent API sending junk keys, bad CPEs, 20 KB values and a bogus MAC), the stored details and provenance, a rescan's opened/closed/changed history line (`tests/fixtures/nmap/hostile-rescan.xml`), the CSV and JSON exports (a formula in an OS match gets a leading apostrophe), the dashboard's services, the `scan_nse_metadata` switch reaching the local context and agent assignments, and a manual OS edit.
+6. **Hypervisor syncs**: tests/fake-proxmox.php and the Virtualizor stub, each against scan-detected, generic, own and manual values.
+7. **Real nmap** (skipped without nmap): a Standard and a Deep scan of a local web page with a hostile title and SSH and FTP banner servers on 127.0.0.1:8080, 2222 and 2121.
+
+Then `tests/scan-depth-render-check.mjs` opens the IP detail page (every port row expanded), the subnet page, the dashboard and history in Chromium and asserts no injected markup exists or runs and the hostile values show as text. It renders the badge of every OS key and checks that the icon class is defined in Font Awesome 6.7.2's `fontawesome.min.css` or `brands.min.css` on cdnjs, that its glyph comes from the Free Solid or Brands font, and that the badge has a title and an `aria-label`.
+
+It needs a free `127.0.0.1:4085` for the Virtualizor stub and free 2121, 2222 and 8080 for the real nmap part. **Time.** About 2.5 minutes (most of it the real Deep scan), about 1.5 minutes without nmap. **Success** ends with `PASS: render check, N checks` and `PASS: scan depth, OS provenance and the OS catalog, N checks`.
+
 ## Email sign-in and verification
 
 ```bash
@@ -494,6 +517,7 @@ The lint reads `public/assets/` and `src/views/`. Neither may contain an event h
 | A page, a template, a route, `public/index.php` headers | Browser security check, `php tests/xss-sink-lint.php` |
 | `src/Support/IgnoredAddresses.php` or the settings page | `php tests/ignored-ranges.php`, Proxmox VE end to end, tenant isolation suite |
 | `bin/provision-domain.sh`, `deploy/ipam-provision.sudoers`, `Provisioner`, `Scanner`, `ScanProfile`, `bin/agent.php`, `RemoteScript`, `ServerUrl`, branding uploads, `Audit` | Server-side security check, plus `shellcheck` for shell files |
+| `Scanner`, `ServiceDetails`, `UdpScanner`, `OsCatalog`, `Consensus`, `FanOut`, the agent API, OS handling in the Virtualizor or Proxmox sync, the IP, subnet or dashboard pages | Scan depth check, server-side security check, tenant isolation suite |
 | Only `public/assets/*.js` | `node --check`, `php tests/xss-sink-lint.php`, then the browser security check |
 | Only docs | Nothing, but check your links |
 
@@ -509,6 +533,7 @@ php tests/tenant-sql-lint.php \
   && scripts/check-proxmox.sh \
   && scripts/check-guest-alerts.sh \
   && scripts/check-hypervisor-security.sh \
+  && scripts/check-scan-depth.sh \
   && scripts/check-mail.sh \
   && scripts/check-email-auth.sh \
   && php tests/xss-sink-lint.php \

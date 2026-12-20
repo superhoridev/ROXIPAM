@@ -22,6 +22,11 @@
     </div>
 </div>
 
+<div class="panel">
+    <div class="panel-head"><div class="panel-title"><i class="fa-solid fa-plug"></i> Services Found</div><div class="muted mono" id="svc-summary" style="font-size:12px"></div></div>
+    <div class="panel-body" id="svc-dist"><div class="loading"><span class="spinner"></span></div></div>
+</div>
+
 <div class="panel" id="all-ips-panel">
     <div class="panel-head" style="flex-wrap:wrap;gap:10px">
         <div class="panel-title"><i class="fa-solid fa-network-wired"></i> All IP Addresses</div>
@@ -33,19 +38,11 @@
                 <option value="reserved">Reserved</option>
                 <option value="free">Free</option>
             </select>
-            <select class="select" id="aip-os" style="width:130px;padding-top:6px;padding-bottom:6px;line-height:1.4">
+            <select class="select" id="aip-os" style="width:170px;padding-top:6px;padding-bottom:6px;line-height:1.4">
                 <option value="">All OS</option>
-                <option value="windows">Windows</option>
-                <option value="linux">Linux</option>
-                <option value="ubuntu">Ubuntu</option>
-                <option value="debian">Debian</option>
-                <option value="centos">CentOS</option>
-                <option value="almalinux">AlmaLinux</option>
-                <option value="rocky">Rocky</option>
-                <option value="fedora">Fedora</option>
-                <option value="alpine">Alpine</option>
-                <option value="proxmox">Proxmox</option>
-                <option value="freebsd">FreeBSD</option>
+                <?php foreach (\App\Scanner\OsCatalog::KEYS as $osKey => [$osLabel]): ?>
+                <option value="<?= e($osKey) ?>"><?= e($osLabel) ?></option>
+                <?php endforeach; ?>
             </select>
         </div>
     </div>

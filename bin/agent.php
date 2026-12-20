@@ -408,7 +408,7 @@ final class AgentRuntime
 }
 
 if (in_array('--self-test', $argv ?? [], true)) {
-    foreach ([NodeInfo::class, Scanner::class, App\Scanner\ScanProfile::class, App\Scanner\UdpScanner::class, App\Scanner\RipeAtlas::class, App\Support\IpUtils::class] as $class) {
+    foreach ([NodeInfo::class, Scanner::class, App\Scanner\ScanProfile::class, App\Scanner\UdpScanner::class, App\Scanner\RipeAtlas::class, App\Scanner\ServiceDetails::class, App\Scanner\OsCatalog::class, App\Support\IpUtils::class] as $class) {
         if (!class_exists($class)) {
             fwrite(STDERR, "missing class {$class}\n");
             exit(1);
@@ -498,7 +498,14 @@ $runAssignment = static function (array $a) use ($post, &$running): void {
     if (count($ips) !== count($rawIps)) {
         agent_log("Assignment #{$id}: ignored " . (count($rawIps) - count($ips)) . ' entries that are not IPv4 addresses');
     }
-    $context = ['customPorts' => array_values(array_filter((array) ($a['context']['customPorts'] ?? []), 'is_array')), 'atlas' => false];
+    // The server may only switch the fixed service-metadata script list off; which scripts run, and
+    // whether OS detection and the UDP scan are used, is decided here (ServiceDetails, NodeInfo).
+    $context = [
+        'customPorts' => array_values(array_filter((array) ($a['context']['customPorts'] ?? []), 'is_array')),
+        'atlas' => false,
+        'nse' => ($a['context']['nse'] ?? true) !== false,
+        'privileged' => (bool) (NodeInfo::capabilities()['privileged'] ?? false),
+    ];
     $alive = true;
     try {
         if (!in_array($scanType, Scanner::SCAN_TYPES, true)) {

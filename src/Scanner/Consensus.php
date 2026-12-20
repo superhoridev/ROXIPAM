@@ -64,17 +64,36 @@ final class Consensus
                 if (!empty($p['wrapped'])) {
                     continue;
                 }
+                if (!isset($p['detect']) && in_array($p['method'] ?? null, ['probed', 'table'], true)) {
+                    $p['detect'] = $p['method'];
+                }
                 unset($p['method']);
+                $banner = ServiceDetails::banner((string) ($p['banner'] ?? ''));
+                unset($p['banner']);
+                if ($banner !== '' && empty($p['info']['banner'])) {
+                    $p['info'] = ['banner' => $banner] + (is_array($p['info'] ?? null) ? $p['info'] : []);
+                }
                 $key = ($p['proto'] ?? 'tcp') . '/' . (int) ($p['port'] ?? 0);
                 if (!isset($merged[$key])) {
-                    unset($p['banner']);
                     $p['seen_by'] = 0;
                     $p['nodes'] = $total;
                     $merged[$key] = $p;
-                } elseif (($merged[$key]['product'] ?? '') === '' && ($p['product'] ?? '') !== '') {
-                    $seen = $merged[$key]['seen_by'];
-                    unset($p['banner']);
-                    $merged[$key] = $p + ['seen_by' => $seen, 'nodes' => $total];
+                } else {
+                    $prev = $merged[$key];
+                    if (($prev['product'] ?? '') === '' && ($p['product'] ?? '') !== '') {
+                        $merged[$key] = $p + ['seen_by' => $prev['seen_by'], 'nodes' => $total];
+                    }
+                    foreach (['info', 'scripts'] as $k) {
+                        $both = (is_array($merged[$key][$k] ?? null) ? $merged[$key][$k] : []) + (is_array($prev[$k] ?? null) ? $prev[$k] : []) + (is_array($p[$k] ?? null) ? $p[$k] : []);
+                        if ($both !== []) {
+                            $merged[$key][$k] = $both;
+                        }
+                    }
+                    foreach (['cpe', 'tunnel', 'conf', 'detect', 'ostype', 'devicetype'] as $k) {
+                        if (!isset($merged[$key][$k]) && isset($p[$k])) {
+                            $merged[$key][$k] = $p[$k];
+                        }
+                    }
                 }
                 $merged[$key]['seen_by']++;
             }
@@ -143,12 +162,16 @@ final class Consensus
         }
         $rep ??= reset($byNode);
 
-        $os = $rep['os'] ?? 'unknown';
+        $os = OsCatalog::best((string) ($rep['os'] ?? 'unknown'));
         $hostname = (string) ($rep['hostname'] ?? '');
+        $details = is_array($rep['host'] ?? null) ? $rep['host'] : [];
         $latency = null;
         foreach ($byNode as $obs) {
-            if ($os === 'unknown' && ($obs['os'] ?? 'unknown') !== 'unknown' && (($obs['status'] === 'up') === $wantUp)) {
-                $os = $obs['os'];
+            if (($obs['status'] === 'up') === $wantUp) {
+                $os = OsCatalog::best($os, (string) ($obs['os'] ?? 'unknown'));
+                if ($details === [] && !empty($obs['host']) && is_array($obs['host'])) {
+                    $details = $obs['host'];
+                }
             }
             if ($hostname === '' && !empty($obs['hostname'])) {
                 $hostname = (string) $obs['hostname'];
@@ -167,6 +190,7 @@ final class Consensus
             'status' => $decision['status'],
             'os' => $wantUp ? $os : 'unknown',
             'ports' => self::mergePorts($byNode),
+            'details' => $wantUp ? $details : [],
             'latency' => $latency,
             'scan_reason' => substr("consensus {$decision['rule']}: up on {$decision['up']}/{$decision['total']} nodes", 0, 191),
             '_score' => (int) ($rep['confidence']['score'] ?? 0),

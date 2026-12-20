@@ -7,6 +7,7 @@ namespace App\Virtualizor;
 use App\Hypervisor\Backoff;
 use App\Hypervisor\Orphans;
 use App\Hypervisor\Transport;
+use App\Scanner\OsCatalog;
 use App\Support\Audit;
 use App\Support\Database;
 use App\Support\IpUtils;
@@ -241,7 +242,7 @@ final class Sync
         foreach (array_chunk(array_keys($claims), 500) as $chunk) {
             $ph = implode(',', array_fill(0, count($chunk), '?'));
             foreach (Database::all(
-                "SELECT id, ip, subnet_id, status, os, hostname, vmid, vname, vserver, virtualizor_link, virt_server_id, virt_orphaned_at
+                "SELECT id, ip, subnet_id, status, os, os_source, hostname, vmid, vname, vserver, virtualizor_link, virt_server_id, virt_orphaned_at
                  FROM ip_addresses WHERE tenant_id = @tenant AND ip IN ({$ph})",
                 $chunk
             ) as $r) {
@@ -258,7 +259,7 @@ final class Sync
             $vname = (string) $vps['label'];
             $vserver = (string) $srv['name'];
             $link = Client::manageUrl((string) $srv['host'], $vmid);
-            $os = Parser::detectOs((string) ($vps['os_distro'] ?? $vps['os_name'] ?? ''));
+            $os = Parser::detectOs(trim((string) ($vps['os_distro'] ?? '') . ' ' . (string) ($vps['os_name'] ?? '')));
             $vpsHostname = (string) ($vps['hostname'] ?? '');
             $ip = (string) $ip;
 
@@ -279,8 +280,8 @@ final class Sync
                     continue;
                 }
                 $newId = Database::run(
-                    "INSERT INTO ip_addresses (tenant_id, subnet_id, ip, status, hostname, os, scan_reason, virtualizor_link, vmid, vname, vserver, virt_server_id)
-                     VALUES (@tenant, ?, ?, 'in_use', ?, ?, 'virtualizor-sync', ?, ?, ?, ?, ?)",
+                    "INSERT INTO ip_addresses (tenant_id, subnet_id, ip, status, hostname, os, os_source, scan_reason, virtualizor_link, vmid, vname, vserver, virt_server_id)
+                     VALUES (@tenant, ?, ?, 'in_use', ?, ?, 'virtualizor', 'virtualizor-sync', ?, ?, ?, ?, ?)",
                     [$subnetId, $ip, $vpsHostname, $os, $link, $vmid, $vname, $vserver, $sid]
                 )->lastInsertRowid;
                 Audit::logIpChange($newId, null, 'in_use', null, $os, self::ACTOR, 'Virtualizor: added, linked to ' . self::describe($vmid, $vname, $vserver));
@@ -297,16 +298,17 @@ final class Sync
                 $wasLinked = ($row['vmid'] ?? '') !== '' && $row['vmid'] !== null;
                 $moved = $wasLinked && ((string) $row['vmid'] !== $vmid || (int) ($row['virt_server_id'] ?? 0) !== $sid);
                 $wasOrphan = $row['virt_orphaned_at'] !== null;
-                $changed = $row['os'] !== $os || $row['virtualizor_link'] !== $link
+                [$rowOs, $rowOsSource] = OsCatalog::fromHypervisor((string) $row['os'], $row['os_source'] ?? null, $os, 'virtualizor') ?? [(string) $row['os'], $row['os_source'] ?? null];
+                $changed = $row['os'] !== $rowOs || ($row['os_source'] ?? null) !== $rowOsSource || $row['virtualizor_link'] !== $link
                     || (string) $row['vmid'] !== $vmid || $row['vname'] !== $vname || $row['vserver'] !== $vserver
                     || (int) ($row['virt_server_id'] ?? 0) !== $sid || $wasOrphan || (string) ($row['hostname'] ?? '') !== $hostname;
                 if (!$changed) {
                     continue;
                 }
                 Database::run(
-                    'UPDATE ip_addresses SET os = ?, virtualizor_link = ?, vmid = ?, vname = ?, vserver = ?,
+                    'UPDATE ip_addresses SET os = ?, os_source = ?, virtualizor_link = ?, vmid = ?, vname = ?, vserver = ?,
                         virt_server_id = ?, virt_orphaned_at = NULL, hostname = ? WHERE id = ? AND tenant_id = @tenant',
-                    [$os, $link, $vmid, $vname, $vserver, $sid, $hostname, $row['id']]
+                    [$rowOs, $rowOsSource, $link, $vmid, $vname, $vserver, $sid, $hostname, $row['id']]
                 );
                 $target = self::describe($vmid, $vname, $vserver);
                 if ($moved) {
@@ -320,10 +322,10 @@ final class Sync
                     $stats[$sid]['relinked']++;
                 } else {
                     $stats[$sid]['updated']++;
-                    $detail = null;
+                    $detail = $row['os'] !== $rowOs ? 'Virtualizor: OS reported by ' . $target : null;
                 }
                 if ($detail !== null) {
-                    Audit::logIpChange((int) $row['id'], $row['status'], $row['status'], $row['os'], $os, self::ACTOR, $detail);
+                    Audit::logIpChange((int) $row['id'], $row['status'], $row['status'], $row['os'], $rowOs, self::ACTOR, $detail);
                 }
             }
         }

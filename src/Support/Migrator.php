@@ -15,7 +15,7 @@ use RuntimeException;
  */
 final class Migrator
 {
-    public const VERSION = 10;
+    public const VERSION = 11;
 
     /** Tables added by schema version 4 (sign-in factors), dropped by --down 3. */
     public const V4_TABLES = ['webauthn_credentials', 'user_recovery_codes', 'user_totp', 'auth_throttle'];
@@ -77,6 +77,19 @@ final class Migrator
     public const V10_COLUMNS = [
         ['users', 'email_verified_at', 'DATETIME NULL'],
         ['users', 'email_2fa', 'TINYINT(1) NOT NULL DEFAULT 0'],
+    ];
+
+    /**
+     * Columns added by schema version 11 (scan depth and OS provenance), dropped by --down 10: who
+     * set an address's OS (scan, manual, virtualizor or proxmox; NULL before version 11), so a
+     * hypervisor sync never replaces an OS a scan detected, and the host-level facts of the last scan
+     * (OS matches with accuracy, MAC and vendor, uptime, host scripts) on the address and on each
+     * node's observation. They are host-level, so they have no place in the open_ports port list.
+     */
+    public const V11_COLUMNS = [
+        ['ip_addresses', 'os_source', 'VARCHAR(16) NULL'],
+        ['ip_addresses', 'host_details', 'TEXT NULL'],
+        ['scan_observations', 'host_details', 'TEXT NULL'],
     ];
 
     private const COLUMNS = [
@@ -200,6 +213,16 @@ final class Migrator
                 $say("  added column {$table}.{$column}");
             }
         }
+        $backfillOsSource = !self::columnExists('ip_addresses', 'os_source');
+        foreach (self::V11_COLUMNS as [$table, $column, $definition]) {
+            if (!self::columnExists($table, $column)) {
+                Database::exec("ALTER TABLE {$table} ADD COLUMN {$column} {$definition}");
+                $say("  added column {$table}.{$column}");
+            }
+        }
+        if ($backfillOsSource) {
+            self::backfillOsSource($say);
+        }
 
         if (!$seed) {
             $say('✓ Schema ready (seeding skipped).');
@@ -236,7 +259,7 @@ final class Migrator
     }
 
     /**
-     * Reverses the schema to $target: 10 -> 9 drops the email sign-in code and address verification
+     * Reverses the schema to $target: 11 -> 10 drops the OS provenance and scan host detail columns, 10 -> 9 drops the email sign-in code and address verification
      * tables and the users columns (counting who loses emailed codes and verified addresses), 9 -> 8
      * drops the guest address cache timestamp, 8 -> 7 drops the guest-aware alert columns and the tenants'
      * stopped-guest alert setting (notifications keep their rows, without the guest they were about),
@@ -252,8 +275,8 @@ final class Migrator
      */
     public static function down(callable $say, int $target): void
     {
-        if (!in_array($target, [1, 2, 3, 4, 5, 6, 7, 8, 9], true)) {
-            throw new RuntimeException("Only --down 9, --down 8, --down 7, --down 6, --down 5, --down 4, --down 3, --down 2 or --down 1 is supported (schema version {$target} requested)");
+        if (!in_array($target, [1, 2, 3, 4, 5, 6, 7, 8, 9, 10], true)) {
+            throw new RuntimeException("Only --down 10, --down 9, --down 8, --down 7, --down 6, --down 5, --down 4, --down 3, --down 2 or --down 1 is supported (schema version {$target} requested)");
         }
         Tenant::system(static function () use ($say, $target): void {
             if ($target <= 4 && self::columnExists('virtualizor_servers', 'provider')) {
@@ -261,6 +284,14 @@ final class Migrator
             }
             if ($target === 1 && Database::tableExists('tenants')) {
                 TenancyMigration::assertReversible($say);
+            }
+            if (self::downV11($say)) {
+                self::stamp(10);
+                $say('✓ Schema is at version 10.');
+            }
+            if ($target === 10) {
+                $say("Check out a release of schema version {$target} now.");
+                return;
             }
             if (self::downV10($say)) {
                 self::stamp(9);
@@ -332,6 +363,62 @@ final class Migrator
             }
             $say("Check out a release of schema version {$target} now.");
         });
+    }
+
+    /**
+     * Who set each existing OS, as far as it can be told: an address that is not linked to a
+     * hypervisor guest and has been scanned got its OS from a scan; a linked one that no scan ever
+     * saw got it from its hypervisor. Linked addresses that were also scanned stay NULL (either
+     * could have written last); a hypervisor sync may still update those until the next scan
+     * that recognises an OS claims them.
+     */
+    private static function backfillOsSource(callable $say): void
+    {
+        $scan = Tenant::system(static fn () => Database::run(
+            "UPDATE ip_addresses SET os_source = 'scan'
+             WHERE os_source IS NULL AND os <> 'unknown' AND last_seen IS NOT NULL AND (vmid IS NULL OR vmid = '')"
+        )->changes);
+        $hyper = 0;
+        if (self::columnExists('ip_addresses', 'virt_server_id') && self::columnExists('virtualizor_servers', 'provider')) {
+            $hyper = Tenant::system(static fn () => Database::run(
+                "UPDATE ip_addresses ia JOIN virtualizor_servers vs ON vs.id = ia.virt_server_id AND vs.tenant_id = ia.tenant_id
+                 SET ia.os_source = vs.provider
+                 WHERE ia.tenant_id = vs.tenant_id AND ia.os_source IS NULL AND ia.os <> 'unknown' AND ia.last_seen IS NULL
+                   AND ia.vmid IS NOT NULL AND ia.vmid <> ''"
+            )->changes);
+        }
+        $say("  OS provenance: {$scan} address(es) marked as scan-detected, {$hyper} as set by their hypervisor");
+    }
+
+    /**
+     * 11 -> 10: OS provenance and scan host details. Hypervisor syncs may overwrite scan-detected
+     * OS values again; the per-port details inside open_ports stay (older code ignores them).
+     * False when nothing to reverse.
+     */
+    private static function downV11(callable $say): bool
+    {
+        $columns = array_values(array_filter(self::V11_COLUMNS, static fn (array $c): bool => self::columnExists($c[0], $c[1])));
+        if (!$columns) {
+            return self::storedVersion() > 10;
+        }
+        $say('→ Reversing schema version 11 (scan host details and OS provenance)...');
+        if (self::columnExists('ip_addresses', 'os_source')) {
+            $scan = (int) Tenant::system(static fn () => Database::scalar("SELECT COUNT(*) FROM ip_addresses WHERE os_source = 'scan'"));
+            $say("  {$scan} scan-detected OS value(s) lose their protection from hypervisor syncs (the values stay)");
+        }
+        if (self::columnExists('ip_addresses', 'host_details')) {
+            $hosts = (int) Tenant::system(static fn () => Database::scalar('SELECT COUNT(*) FROM ip_addresses WHERE host_details IS NOT NULL'));
+            $say("  {$hosts} address(es) lose their scan host details (OS matches, MAC, uptime); open ports stay");
+        }
+        $settings = Tenant::system(static fn () => Database::run("DELETE FROM tenant_settings WHERE `key` = 'scan_nse_metadata'")->changes);
+        if ($settings) {
+            $say("  deleted {$settings} service-metadata scan setting(s)");
+        }
+        foreach (array_reverse($columns) as [$table, $column]) {
+            Database::exec("ALTER TABLE {$table} DROP COLUMN {$column}");
+            $say("  dropped column {$table}.{$column}");
+        }
+        return true;
     }
 
     /**

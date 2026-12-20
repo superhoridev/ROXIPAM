@@ -20,7 +20,8 @@
           <dt>VM ID</dt><dd id="ipd-vmid">${ip.vmid ? ((window.APP && window.APP.isAdmin) ? `<a href="#" ${act('vpsSSO', ip.id)} class="mono" title="Open in Virtualizor (managevps)">${esc(ip.vmid)} <i class="fa-solid fa-up-right-from-square" style="font-size:10px"></i></a>` : `<span class="mono">${esc(ip.vmid)}</span>`) : '<span class="muted">-</span>'}</dd>
           <dt>vName</dt><dd>${ip.vname ? `<span style="color:var(--magenta)">${esc(ip.vname)}</span>` : '<span class="muted">-</span>'}</dd>
           <dt>Hostname</dt><dd>${esc(ip.hostname || '-')}</dd>
-          <dt>OS</dt><dd>${osBadge(ip.os)}</dd>
+          <dt>OS</dt><dd>${osBadge(ip.os)}${osSourceNote(ip.os_source)}</dd>
+          ${hostDetailRows(hostDetails(ip))}
           <dt>Latency</dt><dd>${ip.latency != null ? ip.latency + ' ms' : '-'}</dd>
           <dt>Last Seen</dt><dd>${ip.last_seen ? fmtDate(ip.last_seen) : '-'}</dd>
           <dt>Scan Reason</dt><dd>${esc(ip.scan_reason || '-')}</dd>
@@ -37,13 +38,103 @@
       loadPve();
     } catch (e) { toast(e.message, 'err'); }
   }
+  function hostDetails(x) {
+    if (!x || !x.host_details) return {};
+    try { const d = JSON.parse(x.host_details); return d && typeof d === 'object' ? d : {}; } catch (e) { return {}; }
+  }
+  function osSourceNote(src) {
+    const label = { scan: 'detected by a scan', manual: 'set by hand', virtualizor: 'reported by Virtualizor', proxmox: 'reported by Proxmox' }[src];
+    return label ? ` <span class="cell-meta" style="display:inline">${esc(label)}</span>` : '';
+  }
+  function fmtDuration(sec) {
+    sec = Number(sec) || 0;
+    const d = Math.floor(sec / 86400), h = Math.floor(sec % 86400 / 3600), m = Math.floor(sec % 3600 / 60);
+    return d ? `${d}d ${h}h` : (h ? `${h}h ${m}m` : `${m}m`);
+  }
+  const INFO_LABELS = {
+    banner: 'Banner', title: 'HTTP title', redirect: 'Redirects to', server: 'Server header', generator: 'Generator',
+    tls_subject: 'TLS subject', tls_issuer: 'TLS issuer', tls_san: 'TLS names', tls_not_before: 'Valid from', tls_not_after: 'Valid until',
+    tls_key: 'TLS key', tls_sig: 'Signature', tls_fingerprint: 'Fingerprint', alpn: 'ALPN', ssh_hostkeys: 'SSH host keys',
+    smb_os: 'SMB OS', smb_computer: 'Computer name', smb_domain: 'Domain', smb_fqdn: 'FQDN', ntlm_computer: 'NTLM computer',
+    ntlm_domain: 'NTLM domain', windows_version: 'Windows version', netbios_name: 'NetBIOS name', mysql_info: 'MySQL version',
+    redis_info: 'Redis version', mongodb_info: 'MongoDB version', vnc_info: 'VNC protocol', ntp_info: 'NTP version', ntp: 'NTP',
+    dns_version: 'DNS version', upnp_server: 'UPnP server', quic_versions: 'QUIC versions', ftp_system: 'FTP system',
+  };
+  function infoValue(k, v) {
+    if (k === 'tls_not_after') {
+      const t = Date.parse(v);
+      if (!isNaN(t)) {
+        const days = Math.round((t - Date.now()) / 86400000);
+        const badge = days < 0 ? '<span class="badge badge-red">expired</span>' : (days <= 30 ? `<span class="badge badge-amber">${days} days left</span>` : '');
+        return `${esc(v)} ${badge}`;
+      }
+    }
+    return esc(v);
+  }
+  function infoRows(info) {
+    return Object.keys(info || {}).map(k => `<dt>${esc(INFO_LABELS[k] || k)}</dt><dd>${infoValue(k, info[k])}</dd>`).join('');
+  }
+  function hostDetailRows(h) {
+    let out = '';
+    const m = (h.os_matches || [])[0];
+    if (m) {
+      const more = (h.os_matches || []).slice(1).map(x => `${x.name} (${Number(x.accuracy)}%)`).join('\n');
+      out += `<dt>OS Match</dt><dd><span title="${esc(more ? 'Other matches:\n' + more : 'nmap OS detection')}">${esc(m.name)}</span> <span class="badge ${m.accuracy >= 90 ? 'badge-green' : (m.accuracy >= 80 ? 'badge-amber' : 'badge-gray')}">${Number(m.accuracy)}%</span>${(m.cpe || []).length ? `<div class="cell-meta">${m.cpe.map(esc).join(' ')}</div>` : ''}</dd>`;
+    }
+    if (h.mac) out += `<dt>MAC</dt><dd>${esc(h.mac)}${h.mac_vendor ? ` <span class="muted">${esc(h.mac_vendor)}</span>` : ''}</dd>`;
+    if (h.uptime) out += `<dt>Uptime</dt><dd>${fmtDuration(h.uptime)}${h.last_boot ? ` <span class="cell-meta" style="display:inline">since ${esc(h.last_boot)}</span>` : ''}</dd>`;
+    if (h.distance != null) out += `<dt>Distance</dt><dd>${Number(h.distance)} hop${h.distance === 1 ? '' : 's'}</dd>`;
+    out += infoRows(h.info);
+    return out;
+  }
+  function portSummary(p) {
+    const i = p.info || {};
+    const bits = [];
+    if (i.title) bits.push(`<span class="port-sum" title="HTTP title: ${esc(i.title)}"><i class="fa-solid fa-heading muted"></i> ${esc(i.title)}</span>`);
+    if (i.tls_subject) bits.push(`<span class="port-sum" title="TLS certificate subject: ${esc(i.tls_subject)}"><i class="fa-solid fa-lock muted"></i> ${esc(i.tls_subject)}</span>`);
+    if (!bits.length && i.server) bits.push(`<span class="port-sum" title="Server header: ${esc(i.server)}">${esc(i.server)}</span>`);
+    if (!bits.length && i.banner) bits.push(`<span class="port-sum mono" title="Banner: ${esc(i.banner)}">${esc(i.banner.split('\n')[0])}</span>`);
+    return bits.join('');
+  }
+  function portExtra(p) {
+    const rows = [];
+    if (p.extrainfo) rows.push(['Extra info', esc(p.extrainfo)]);
+    if ((p.cpe || []).length) rows.push(['CPE', p.cpe.map(esc).join('<br>')]);
+    if (p.detect) rows.push(['Identified by', p.detect === 'probed' ? 'service probe' + (p.conf != null ? ` (confidence ${Number(p.conf)}/10)` : '') : 'port number only' + (p.conf != null ? ` (confidence ${Number(p.conf)}/10)` : '')]);
+    if (p.tunnel) rows.push(['Tunnel', esc(p.tunnel)]);
+    if (p.ostype || p.devicetype) rows.push(['Reports', esc([p.ostype, p.devicetype].filter(Boolean).join(', '))]);
+    if (p.seen_by != null && p.nodes) rows.push(['Seen by', `${Number(p.seen_by)} of ${Number(p.nodes)} nodes`]);
+    let html = '<dl class="kv">' + rows.map(([k, v]) => `<dt>${esc(k)}</dt><dd>${v}</dd>`).join('') + infoRows(p.info) + '</dl>';
+    const scripts = Object.keys(p.scripts || {});
+    if (scripts.length) html += scripts.map(id => `<div class="cell-meta">${esc(id)}</div><pre>${esc(p.scripts[id])}</pre>`).join('');
+    return html;
+  }
+  function hasExtra(p) {
+    return !!(p.extrainfo || (p.cpe || []).length || p.detect || p.tunnel || p.ostype || p.devicetype || Object.keys(p.info || {}).length || Object.keys(p.scripts || {}).length);
+  }
   function renderPorts() {
     let arr = []; try { arr = JSON.parse(ip.open_ports || '[]'); } catch (e) {}
+    if (!Array.isArray(arr)) arr = [];
     const box = document.getElementById('ipd-ports');
     if (!arr.length) { box.innerHTML = '<div class="empty" style="padding:20px"><i class="fa-solid fa-plug-circle-xmark"></i>No open ports detected</div>'; return; }
-    box.innerHTML = '<table class="grid"><thead><tr><th>Port</th><th>Service</th><th>Product</th></tr></thead><tbody>' +
-      arr.map(p => `<tr><td class="mono" style="color:var(--cyan)">${p.port}/${esc(p.proto || 'tcp')}</td><td>${esc(p.service || '-')}</td><td class="muted">${esc(p.product || '')} ${esc(p.version || '')}</td></tr>`).join('') +
+    arr.sort((a, b) => (a.proto === b.proto ? 0 : (a.proto === 'udp' ? 1 : -1)) || (Number(a.port) - Number(b.port)));
+    const udp = arr.filter(p => p.proto === 'udp').length;
+    box.innerHTML = `<div class="cell-meta" style="margin:0 0 8px">${arr.length - udp} TCP, ${udp} UDP</div><table class="grid"><thead><tr><th>Port</th><th>Service</th><th>Product</th><th>Details</th><th></th></tr></thead><tbody>` +
+      arr.map((p, i) => `<tr>
+        <td class="mono nowrap" style="color:${p.proto === 'udp' ? 'var(--amber)' : 'var(--cyan)'}">${Number(p.port)}/${esc(p.proto || 'tcp')}</td>
+        <td>${esc(p.service || '-')}${p.tunnel === 'ssl' ? '<span class="tag-ssl" title="TLS">tls</span>' : ''}</td>
+        <td class="port-product">${esc(p.product || '')} <span class="muted">${esc(p.version || '')}</span></td>
+        <td class="port-details">${portSummary(p)}</td>
+        <td class="nowrap">${hasExtra(p) ? `<button type="button" class="port-toggle" data-port-row="${i}" aria-expanded="false" title="More about this port">more</button>` : ''}</td>
+      </tr>${hasExtra(p) ? `<tr class="port-extra" data-port-extra="${i}" hidden><td colspan="5">${portExtra(p)}</td></tr>` : ''}`).join('') +
       '</tbody></table>';
+    box.querySelectorAll('[data-port-row]').forEach(b => b.addEventListener('click', () => {
+      const row = box.querySelector(`[data-port-extra="${b.dataset.portRow}"]`);
+      if (!row) return;
+      row.hidden = !row.hidden;
+      b.setAttribute('aria-expanded', String(!row.hidden));
+      b.textContent = row.hidden ? 'more' : 'less';
+    }));
   }
   async function loadExposure() {
     const box = document.getElementById('ipd-exposure');

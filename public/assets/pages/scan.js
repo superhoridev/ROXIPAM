@@ -19,8 +19,8 @@
   };
   const HINTS = {
     quick: 'Quick: common ports only, fast sweep.',
-    standard: 'Standard: common + service ports with version detection.',
-    deep: 'Deep: extended port range, intensive fingerprinting.',
+    standard: 'Standard: common + service ports, deeper version detection and read-only service metadata (HTTP titles, TLS certificates, SSH keys, SMB names).',
+    deep: 'Deep: nmap\'s top 1000 TCP ports plus the service set, the most thorough version detection, service metadata, and on privileged nodes OS detection and a UDP scan.',
     custom: 'Custom: full control over technique, ports, timing, and flags.',
   };
   const PORT_PRESETS = {
@@ -206,7 +206,7 @@
     </div>`;
     if (!r.hosts || !r.hosts.length) return head + '<div class="empty" style="padding:20px"><i class="fa-solid fa-ghost"></i>No live hosts found</div>';
     let rows = r.hosts.map(h => {
-      const ports = (h.ports || []).map(pt => `<span class="pill-tag" style="color:var(--cyan);border-color:rgba(77,225,255,0.3)">${pt.port}/${esc(pt.proto)}${pt.service ? ' ' + esc(pt.service) : ''}</span>`).join(' ') || '<span class="muted">-</span>';
+      const ports = (h.ports || []).map(pt => `<span class="pill-tag" style="color:${pt.proto === 'udp' ? 'var(--amber)' : 'var(--cyan)'};border-color:rgba(77,225,255,0.3)" title="${esc([pt.product, pt.detail].filter(Boolean).join(' - '))}">${Number(pt.port)}/${esc(pt.proto)}${pt.service ? ' ' + esc(pt.service) : ''}</span>`).join(' ') || '<span class="muted">-</span>';
       return `<tr>
         <td class="ip-cell clickable" data-href="/ip/detail?id=${Number(h.id)}">${esc(h.ip)}</td>
         <td>${esc(h.hostname || '') || '<span class="muted">-</span>'}</td>

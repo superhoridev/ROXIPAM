@@ -48,6 +48,7 @@ ROXIPAM sets up and maintains its own database. There is no import step and, in 
 | 8 | Guest-aware alerting: `ip_addresses.guest_alert` (the last guest condition raised for the address) and `notifications.guest`, `guest_power` (the guest and power state an alert was about). Allocation and power themselves are joined from `virtualizor_vps` at read time, not stored | `Migrator::V8_COLUMNS` | `--down 7` |
 | 9 | The guest address cache read time: `virtualizor_vps.ip_read_at` | `Migrator::V9_COLUMNS` | `--down 8` |
 | 10 | Email sign-in: `users.email_verified_at` and `email_2fa`, tables `email_verifications` (verification links, as SHA-256) and `email_login_codes` (emailed sign-in codes, as salted HMACs) | `Migrator::V10_TABLES`, `Migrator::V10_COLUMNS` | `--down 9` |
+| 11 | Scan depth and OS provenance: `ip_addresses.os_source` (who set the OS: `scan`, `virtualizor`, `proxmox`, `manual`, NULL when unknown), `ip_addresses.host_details` and `scan_observations.host_details` (per-host scan facts: OS matches, MAC, uptime, distance, host scripts). Existing rows are backfilled: scanned addresses not linked to a guest become `scan`, linked addresses never scanned get their server's provider; the rest stay NULL (the next scan or sync claims them) | `Migrator::V11_COLUMNS` | `--down 10` |
 
 Smaller column and index additions listed in `Migrator::COLUMNS` and `Migrator::INDEXES` have no version number of their own: every run applies whichever are missing (see below).
 
@@ -120,6 +121,7 @@ How to use it:
 
 What exists today:
 
+- **`--down 10`** removes version 11 (scan depth and OS provenance): `ip_addresses.os_source` and `host_details`, `scan_observations.host_details`, and every tenant's `scan_nse_metadata` setting. It prints how many scan-detected OS values lose their protection (the values stay; a version 10 sync may overwrite them again) and how many addresses lose their host details. The richer per-port data inside `open_ports` stays: older releases read the keys they know and ignore the rest.
 - **`--down 9`** removes version 10 (email sign-in): the `email_verifications` and `email_login_codes` tables and `users.email_verified_at` and `email_2fa`. It prints how many users lose email codes (they then sign in with their password alone; their recovery codes stay) and how many verified addresses lose their verification. The addresses themselves stay in `users.email`.
 - **`--down 8`** removes version 9 (the guest address cache): `virtualizor_vps.ip_read_at` only. The cached address sets themselves stay, so the older release shows the same addresses without their read time.
 - **`--down 7`** removes version 8 (guest-aware alerting): `ip_addresses.guest_alert`, `notifications.guest` and `guest_power`, and every tenant's `guest_stopped_alerts` setting. It prints how many notifications lose their guest first; the notifications themselves stay, and their titles and messages still name the guest. A version 7 release then alerts on stopped guests' addresses again.
