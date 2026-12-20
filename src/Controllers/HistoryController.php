@@ -3,6 +3,7 @@
 namespace App\Controllers;
 
 use App\Support\Acl;
+use App\Support\Csv;
 use App\Support\Database;
 use App\Support\Http;
 use App\Support\Scope;
@@ -164,18 +165,14 @@ final class HistoryController
             Http::send(json_encode($history, JSON_UNESCAPED_SLASHES), 'application/json', ['Content-Disposition' => 'attachment; filename="history-export.json"']);
         }
 
-        $rows = ['Time,IP,Hostname,Subnet,Old Status,New Status,Old OS,New OS,Changed By,Details'];
-        foreach ($history as $h) {
-            $rows[] = implode(',', [
-                $h['created_at'], $h['ip'],
-                '"' . str_replace('"', '""', $h['hostname'] ?? '') . '"',
-                '"' . $h['subnet_name'] . '"',
+        Csv::send('history-export.csv', ['Time', 'IP', 'Hostname', 'Subnet', 'Old Status', 'New Status', 'Old OS', 'New OS', 'Changed By', 'Details'], array_map(
+            static fn (array $h): array => [
+                $h['created_at'], $h['ip'], $h['hostname'] ?? '', $h['subnet_name'],
                 $h['old_status'] ?? '', $h['new_status'], $h['old_os'] ?? '', $h['new_os'] ?? '',
-                $h['changed_by'],
-                '"' . str_replace('"', '""', $h['details'] ?? '') . '"',
-            ]);
-        }
-        Http::send(implode("\n", $rows), 'text/csv', ['Content-Disposition' => 'attachment; filename="history-export.csv"']);
+                $h['changed_by'], $h['details'] ?? '',
+            ],
+            $history
+        ));
     }
 
     public function exportSubnet(string $id): void
@@ -192,27 +189,23 @@ final class HistoryController
             Http::send(
                 json_encode(['subnet' => $subnet, 'ips' => $ips], JSON_UNESCAPED_SLASHES),
                 'application/json',
-                ['Content-Disposition' => "attachment; filename=\"{$subnet['name']}-export.json\""]
+                ['Content-Disposition' => 'attachment; filename="' . Csv::filename($subnet['name'] . '-export.json') . '"']
             );
         }
 
-        $rows = ['IP,Hostname,Status,OS,Last Seen,Latency,Open Ports,Notes,' . self::DETAIL_HEADER];
+        $rows = [];
         foreach ($ips as $ip) {
             $ports = '';
             $decoded = json_decode($ip['open_ports'] ?? '[]', true);
             if (is_array($decoded)) {
                 $ports = implode(';', array_map(fn ($p) => ($p['port'] ?? '') . '/' . ($p['proto'] ?? ''), $decoded));
             }
-            $rows[] = implode(',', [
-                $ip['ip'],
-                '"' . str_replace('"', '""', $ip['hostname'] ?? '') . '"',
-                $ip['status'], $ip['os'], $ip['last_seen'] ?? '', $ip['latency'] ?? '',
-                '"' . $ports . '"',
-                '"' . str_replace('"', '""', $ip['notes'] ?? '') . '"',
-                ...self::detailCells($ip),
-            ]);
+            $rows[] = [
+                $ip['ip'], $ip['hostname'] ?? '', $ip['status'], $ip['os'], $ip['last_seen'] ?? '', $ip['latency'] ?? '',
+                $ports, $ip['notes'] ?? '', ...self::detailCells($ip),
+            ];
         }
-        Http::send(implode("\n", $rows), 'text/csv', ['Content-Disposition' => "attachment; filename=\"{$subnet['name']}-export.csv\""]);
+        Csv::send($subnet['name'] . '-export.csv', ['IP', 'Hostname', 'Status', 'OS', 'Last Seen', 'Latency', 'Open Ports', 'Notes', ...self::DETAIL_HEADER], $rows);
     }
 
     public function exportAll(): void
@@ -232,40 +225,27 @@ final class HistoryController
         }
 
         if (Http::query('format', 'json') === 'csv') {
-            $rows = ['Subnet,CIDR,IP,Hostname,Status,OS,Last Seen,Notes,' . self::DETAIL_HEADER];
-            foreach ($allData as $s) {
-                foreach ($s['ips'] as $ip) {
-                    $rows[] = implode(',', [
-                        $s['name'], $s['cidr'], $ip['ip'],
-                        '"' . ($ip['hostname'] ?? '') . '"',
-                        $ip['status'], $ip['os'], $ip['last_seen'] ?? '',
-                        '"' . str_replace('"', '""', $ip['notes'] ?? '') . '"',
-                        ...self::detailCells($ip),
-                    ]);
+            $rows = [];
+            foreach ($allData as $sub) {
+                foreach ($sub['ips'] as $ip) {
+                    $rows[] = [
+                        $sub['name'], $sub['cidr'], $ip['ip'], $ip['hostname'] ?? '', $ip['status'], $ip['os'], $ip['last_seen'] ?? '',
+                        $ip['notes'] ?? '', ...self::detailCells($ip),
+                    ];
                 }
             }
-            Http::send(implode("\n", $rows), 'text/csv', ['Content-Disposition' => 'attachment; filename="ipam-full-export.csv"']);
+            Csv::send('ipam-full-export.csv', ['Subnet', 'CIDR', 'IP', 'Hostname', 'Status', 'OS', 'Last Seen', 'Notes', ...self::DETAIL_HEADER], $rows);
         }
 
         Http::send(json_encode($allData, JSON_UNESCAPED_SLASHES), 'application/json', ['Content-Disposition' => 'attachment; filename="ipam-full-export.json"']);
     }
 
     /** The scan-detail columns appended to both CSV exports (after the columns older exports had). */
-    private const DETAIL_HEADER = 'OS Source,OS Match,MAC,Services,Service Details';
+    private const DETAIL_HEADER = ['OS Source', 'OS Match', 'MAC', 'Services', 'Service Details'];
 
-    /**
-     * The scan-detail cells of one address. Every value comes from scanned hosts, so each cell is
-     * quoted, and one that a spreadsheet would read as a formula gets a leading apostrophe.
-     */
+    /** The scan-detail values of one address (quoted and neutralised by Csv like every cell). */
     private static function detailCells(array $ip): array
     {
-        $cell = static function (string $v): string {
-            $v = str_replace(["\r", "\n"], ' ', $v);
-            if ($v !== '' && in_array($v[0], ['=', '+', '-', '@', "\t"], true)) {
-                $v = "'" . $v;
-            }
-            return '"' . str_replace('"', '""', $v) . '"';
-        };
         $ports = json_decode((string) ($ip['open_ports'] ?? '[]'), true);
         $ports = is_array($ports) ? $ports : [];
         $host = json_decode((string) ($ip['host_details'] ?? ''), true);
@@ -293,11 +273,11 @@ final class HistoryController
             }
         }
         return [
-            $cell((string) ($ip['os_source'] ?? '')),
-            $cell(is_array($match) ? ($match['name'] ?? '') . ' (' . (int) ($match['accuracy'] ?? 0) . '%)' : ''),
-            $cell(trim(($host['mac'] ?? '') . ' ' . ($host['mac_vendor'] ?? ''))),
-            $cell(implode(' | ', $services)),
-            $cell(mb_substr(implode(' | ', $details), 0, 4000)),
+            (string) ($ip['os_source'] ?? ''),
+            is_array($match) ? ($match['name'] ?? '') . ' (' . (int) ($match['accuracy'] ?? 0) . '%)' : '',
+            trim(($host['mac'] ?? '') . ' ' . ($host['mac_vendor'] ?? '')),
+            implode(' | ', $services),
+            mb_substr(implode(' | ', $details), 0, 4000),
         ];
     }
 

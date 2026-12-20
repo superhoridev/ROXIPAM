@@ -56,8 +56,8 @@ const Passkeys = (function () {
       const cred = await navigator.credentials.get({ publicKey });
       return finishGet(cred);
     },
-    async register(name) {
-      const opts = await post('/api/auth/passkeys/options');
+    async register(name, password) {
+      const opts = await post('/api/auth/passkeys/options', { password });
       const pk = opts.publicKey;
       pk.challenge = b64uToBuf(pk.challenge);
       pk.user.id = b64uToBuf(pk.user.id);

@@ -6,7 +6,7 @@ ROXIPAM keeps its install-wide configuration in a file called `.env` in the inst
 
 A few things to know before you edit `.env`:
 
-- **Real environment variables win.** The app loads `.env` with "immutable" rules: if a variable is already set in the process environment (Docker `environment:`, a systemd `Environment=` line, a PHP-FPM pool `env[...]`), the value in `.env` is ignored.
+- **Real environment variables win.** Every setting is read from the process environment first (Docker `environment:`, a systemd `Environment=` line, a PHP-FPM pool `env[...]`, a `fastcgi_param`, a shell `export`), and from `.env` only when the process has no value for it (or an empty one). This holds the same way under PHP-FPM, Apache, the CLI and `php -S`, so an exported hardening value (`TENANT_GUARD=enforce`, `HYPERVISOR_ALLOW_LOOPBACK=false`, `APP_DEBUG=false`) cannot be undone by a line in `.env`.
 - **Empty means default.** A setting that is missing or set to an empty string uses the default shown below. `true`/`false` (any case) are read as booleans.
 - **Who reads it** matters for restarts:
   - **web**: the PHP app behind nginx/Apache (PHP-FPM). On a bare-metal install `.env` is re-read on every request, so a change applies to the next page load. In Docker, `.env` is passed in as container environment at creation time, so run `docker compose up -d` (which recreates changed containers) after editing it.
@@ -59,6 +59,7 @@ Restart commands on a bare-metal install are usually `sudo systemctl restart php
 | `SCAN_CHUNK_SIZE` | `16` | How many IPs go into one nmap run. Also sent to scanner nodes with each assignment (the node uses the server's value, not its own). | worker, web | worker restart; web next request |
 | `WORKER_POLL_SECONDS` | `5` (minimum 2) | How often the worker checks the scan queue. | worker | worker |
 | `STUCK_SCAN_TIMEOUT_MIN` | `30` (minimum 1) | A single-node scan still pending or running after this many minutes is marked failed. For multi-node scans it applies per node: an assignment that is not claimed, or sends no progress, for this long is timed out. | worker | worker |
+| `MAX_SUBNET_HOSTS` | `65536` (a `/16` fits, a `/15` does not) | The most addresses one subnet, scan target or multi-node scan may expand to. A larger CIDR is refused before anything is stored or allocated: creating the subnet or starting the scan answers 400 with the size and this setting's name, and a worker never expands one. Raise it only with the PHP `memory_limit` and database room for one row per address (about 100 bytes of PHP memory per address while a scan runs). | web, worker | web: next request; worker: restart |
 | `AGENT_ONLINE_SECONDS` | `90` (minimum 30) | A scanner node shows as online on the Scanners page if it sent a heartbeat within this many seconds. (Automatic scans use a separate fixed 10-minute window.) | web | next request |
 
 ## Scanner node deploys over SSH
@@ -80,6 +81,8 @@ The relay itself is set in the app (**System > Mail**, see [Mail](../operations/
 | Name | Default | What it does | Read by | Restart needed |
 |---|---|---|---|---|
 | `MAIL_TIMEOUT` | `15` (clamped 1 to 60) | Seconds one message may take from connecting to the relay to its last answer, TLS and sign-in included. The request that sends it waits at most this long. | web | next request |
+| `TENANT_SMTP_ALLOWED_NETWORKS` | empty (public mail servers only) | Comma-separated CIDRs where an organisation's own SMTP relay may be although they are loopback or private (RFC 1918, CGNAT/Tailscale, ULA), for example `10.20.0.25/32` for an internal relay all organisations share. Link-local and cloud metadata addresses are refused whatever this says. Leave it empty unless every organisation admin may use that relay: anything listed here can be reached by them. The Main SMTP is not limited. See [Mail](../operations/mail.md#where-an-organisations-relay-may-be). | web | next request |
+| `TENANT_SMTP_ALLOWED_PORTS` | `25,465,587,2525` | Ports an organisation's own SMTP relay may use; `*` allows any. | web | next request |
 
 ## Proxmox VE
 

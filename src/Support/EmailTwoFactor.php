@@ -142,12 +142,13 @@ final class EmailTwoFactor
         if ($last !== null && (int) $last < self::RESEND_COOLDOWN) {
             return ['status' => 'cooldown', 'retry' => self::RESEND_COOLDOWN - (int) $last];
         }
-        $retry = Throttle::blocked([['email-code-user', (string) $uid], ['email-code-ip', $ip]]);
+        $net = Throttle::address($ip);
+        $retry = Throttle::blocked([['email-code-user', (string) $uid], ['email-code-ip', $net]]);
         if ($retry > 0) {
             return ['status' => 'limited', 'retry' => $retry];
         }
         Throttle::fail('email-code-user', (string) $uid);
-        Throttle::fail('email-code-ip', $ip);
+        Throttle::fail('email-code-ip', $net);
         $code = str_pad((string) random_int(0, 999999), 6, '0', STR_PAD_LEFT);
         $salt = bin2hex(random_bytes(16));
         Tenant::run($tid, static function () use ($uid, $p, $code, $salt): void {

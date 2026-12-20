@@ -229,6 +229,12 @@ final class SmtpConfig
         if ($host !== '' && !self::validHost($host)) {
             throw new \InvalidArgumentException('host must be a host name or an IP address, without a scheme or port');
         }
+        if ($host !== '' && $scope !== self::MAIN) {
+            $problem = SmtpEgress::hostProblem($host, $port);
+            if ($problem !== null) {
+                throw new \InvalidArgumentException($problem);
+            }
+        }
         if ($fromAddress !== '' && filter_var($fromAddress, FILTER_VALIDATE_EMAIL) === false) {
             throw new \InvalidArgumentException('from_address is not a valid email address');
         }

@@ -36,10 +36,30 @@ final class Throttle
         'email-code-ip'   => [20, 900, true],
         'email-verify-user' => [5, 3600, true],
         'email-verify-ip' => [20, 900, true],
+        'email-verify-tenant' => [30, 3600, true],
+        'email-verify-address' => [3, 3600, true],
+        'smtp-tenant-fail' => [10, 900, true],
     ];
 
     /** Delay before answering a failure once a soft bucket has reached its limit. */
     public const SOFT_DELAY_MS = 1000;
+
+    /**
+     * The client a per-address bucket counts: an IPv4 address as it is, an IPv6 address as its /64
+     * (the smallest network one subscriber normally gets, so rotating addresses inside it changes
+     * nothing), an IPv4-mapped IPv6 address as its IPv4 address. Anything else as it is.
+     */
+    public static function address(string $ip): string
+    {
+        $bin = @inet_pton(trim($ip, '[]'));
+        if ($bin === false || strlen($bin) !== 16) {
+            return $ip;
+        }
+        if (str_starts_with($bin, str_repeat("\0", 10) . "\xff\xff")) {
+            return (string) inet_ntop(substr($bin, 12));
+        }
+        return inet_ntop(substr($bin, 0, 8) . str_repeat("\0", 8)) . '/64';
+    }
 
     /** The value of a per-user-and-address bucket. */
     public static function pair(string $user, string $ip): string

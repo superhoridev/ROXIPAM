@@ -47,7 +47,7 @@ final class Login
     /** Seconds the password step stays locked for $username at this client address, 0 when open. */
     public static function passwordLockedFor(string $username): int
     {
-        $ip = Http::ip();
+        $ip = Throttle::address(Http::ip());
         return Throttle::blocked([['login-user-ip', Throttle::pair($username, $ip)], ['login-ip', $ip]]);
     }
 
@@ -55,8 +55,9 @@ final class Login
     public static function recordPasswordFailure(string $username): void
     {
         $ip = Http::ip();
-        $pairLocked = Throttle::fail('login-user-ip', Throttle::pair($username, $ip));
-        $ipLocked = Throttle::fail('login-ip', $ip);
+        $net = Throttle::address($ip);
+        $pairLocked = Throttle::fail('login-user-ip', Throttle::pair($username, $net));
+        $ipLocked = Throttle::fail('login-ip', $net);
         $signal = Throttle::fail('login-user', $username);
         if ($pairLocked || $ipLocked) {
             self::auditByUsername($username, 'auth.login_locked', ['ip' => $ip, 'by' => $pairLocked ? 'username+address' : 'address']);
@@ -74,7 +75,7 @@ final class Login
      */
     public static function afterPassword(array $user, string $via, string $next = '/'): string
     {
-        Throttle::clear('login-user-ip', Throttle::pair((string) $user['username'], Http::ip()));
+        Throttle::clear('login-user-ip', Throttle::pair((string) $user['username'], Throttle::address(Http::ip())));
         $uid = (int) $user['id'];
         $tid = (int) $user['tenant_id'];
         $method = TwoFactor::totpEnabled($uid, $tid) ? 'totp' : (EmailTwoFactor::active($uid, $tid) ? 'email' : null);
@@ -140,8 +141,9 @@ final class Login
         $uid = (int) $p['user_id'];
         $tid = (int) $p['tenant_id'];
         $ip = Http::ip();
-        $pair = Throttle::pair((string) $uid, $ip);
-        $retry = Throttle::blocked([['2fa-user-ip', $pair], ['2fa-ip', $ip], ['2fa-user-ceiling', (string) $uid]]);
+        $net = Throttle::address($ip);
+        $pair = Throttle::pair((string) $uid, $net);
+        $retry = Throttle::blocked([['2fa-user-ip', $pair], ['2fa-ip', $net], ['2fa-user-ceiling', (string) $uid]]);
         if ($retry > 0) {
             return ['status' => 'locked', 'retry' => $retry];
         }
@@ -156,7 +158,7 @@ final class Login
         };
         if ($result !== 'ok') {
             $pairLocked = Throttle::fail('2fa-user-ip', $pair);
-            $ipLocked = Throttle::fail('2fa-ip', $ip);
+            $ipLocked = Throttle::fail('2fa-ip', $net);
             $ceilingLocked = Throttle::fail('2fa-user-ceiling', (string) $uid);
             $signal = Throttle::fail('2fa-user', (string) $uid);
             $by = $pairLocked ? 'user+address' : ($ipLocked ? 'address' : ($ceilingLocked ? 'user' : null));

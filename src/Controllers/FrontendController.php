@@ -192,13 +192,13 @@ final class FrontendController
         }
         [$uid, $tid, $name] = [(int) Auth::id(), (int) Auth::homeTenantId(), (string) Auth::username()];
         $ip = Http::ip();
-        $retry = Throttle::lockedFor('email-verify-ip', $ip);
+        $retry = Throttle::lockedFor('email-verify-ip', Throttle::address($ip));
         if ($retry > 0) {
             $this->renderVerify('locked', $token, null, 429);
         }
         $address = EmailVerification::check($token, $uid, $tid)['address'] ?? null;
         if (!EmailVerification::confirm($token, $uid, $tid)) {
-            Throttle::fail('email-verify-ip', $ip);
+            Throttle::fail('email-verify-ip', Throttle::address($ip));
             Tenant::run($tid, static fn () => Audit::log($uid, $name, 'auth.email_verify_failed', $name, ['ip' => $ip]));
             $this->renderVerify('invalid', $token, null, 404);
         }

@@ -29,29 +29,65 @@ final class IpUtils
         ]);
     }
 
-    public static function expandCidr(string $cidr): array
+    /** Default for MAX_SUBNET_HOSTS: a /16 (65,534 hosts) fits, a /15 does not. */
+    public const DEFAULT_MAX_HOSTS = 65536;
+
+    /** The most addresses one subnet, scan target or fan-out may expand to (MAX_SUBNET_HOSTS, at least 1). */
+    public static function maxHosts(): int
+    {
+        $max = filter_var(env('MAX_SUBNET_HOSTS', self::DEFAULT_MAX_HOSTS), FILTER_VALIDATE_INT);
+        return $max === false || $max < 1 ? self::DEFAULT_MAX_HOSTS : $max;
+    }
+
+    /** Why $cidr is too large to expand (a message for the user), or null when it fits MAX_SUBNET_HOSTS. */
+    public static function sizeProblem(string $cidr): ?string
+    {
+        if (str_starts_with($cidr, 'custom:') || !self::isValidCidr($cidr)) {
+            return null;
+        }
+        $count = self::getHostCount($cidr);
+        $max = self::maxHosts();
+        if ($count <= $max) {
+            return null;
+        }
+        return sprintf('%s has %s addresses, more than the %s this server allows (MAX_SUBNET_HOSTS); split it into smaller ranges', $cidr, number_format($count), number_format($max));
+    }
+
+    /**
+     * The usable addresses of $cidr, one at a time (network and broadcast left out below a /31).
+     * Nothing is allocated up front, and a range above MAX_SUBNET_HOSTS is refused before the first one.
+     *
+     * @return \Generator<int, string>
+     * @throws \LengthException when $cidr has more addresses than MAX_SUBNET_HOSTS
+     */
+    public static function hosts(string $cidr): \Generator
     {
         if (str_starts_with($cidr, 'custom:')) {
-            return [];
+            return;
         }
-
+        $problem = self::sizeProblem($cidr);
+        if ($problem !== null) {
+            throw new \LengthException($problem);
+        }
         $parsed = self::parseCidr($cidr);
         $prefix = $parsed['prefix'];
         $network = $parsed['network'];
         $totalIps = 2 ** (32 - $prefix);
-        $ips = [];
-
-        if ($prefix >= 31) {
-            for ($i = 0; $i < $totalIps; $i++) {
-                $ips[] = self::numToIp(($network + $i) & self::U32);
-            }
-        } else {
-            for ($i = 1; $i < $totalIps - 1; $i++) {
-                $ips[] = self::numToIp(($network + $i) & self::U32);
-            }
+        [$first, $last] = $prefix >= 31 ? [0, $totalIps - 1] : [1, $totalIps - 2];
+        for ($i = $first; $i <= $last; $i++) {
+            yield self::numToIp(($network + $i) & self::U32);
         }
+    }
 
-        return $ips;
+    /**
+     * Every usable address of $cidr as a list (see hosts()).
+     *
+     * @return list<string>
+     * @throws \LengthException when $cidr has more addresses than MAX_SUBNET_HOSTS
+     */
+    public static function expandCidr(string $cidr): array
+    {
+        return iterator_to_array(self::hosts($cidr), false);
     }
 
     public static function getHostCount(string $cidr): int

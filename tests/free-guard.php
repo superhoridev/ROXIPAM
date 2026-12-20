@@ -451,7 +451,7 @@ $step('No path around the guard');
 $before = $snap($ids['192.0.2.10']);
 $r = $http('POST', '/api/ips/import', ['subnet_id' => $sA, 'ips' => [['ip' => '192.0.2.10', 'status' => 'free']]]);
 $ok($r['status'] === 200 && $snap($ids['192.0.2.10']) === $before, 'import never overwrites an existing (linked) row');
-$r = $http('POST', '/api/apikeys', ['name' => 'fg-key']);
+$r = $http('POST', '/api/apikeys', ['name' => 'fg-key', 'password' => PASSWORD]);
 $key = (string) ($r['json']['key'] ?? '');
 $ok($key !== '', 'an API key is created');
 $r = $http('PUT', "/api/ips/{$ids['192.0.2.10']}", ['status' => 'free'], ['X-Api-Key: ' . $key]);

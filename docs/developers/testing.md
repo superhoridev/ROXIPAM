@@ -30,6 +30,7 @@ ROXIPAM has no unit-test framework. Its tests are end-to-end checks: each one bu
 | `php tests/xss-sink-lint.php` | No event handler attribute, `javascript:` URL or inline `<script>` in the page scripts or views, and every `data-action` has a handler | PHP | under 1 s |
 | `scripts/check-browser-security.sh` | CSRF on every state-changing route, session flags, ids, rotation, lifetime and invalidation, delegated privileges, API keys, redirects, security headers, the sign-in lock and email header injection; then stored and reflected payloads in every free-text column on every page, forged cross-site requests, framing, the service worker's caches and the emails, in Chromium (see [Browser and identity security](security.md)) | same as the mail check, plus Playwright from `scripts/docs` | 4-6 min |
 | `scripts/check-server-security.sh` | The server-side findings of ROX-103: the provisioning helper and its sudoers rule attacked as www-data (in a container with real nginx and sudo), hostile SVG uploads and the upload location, the scanner agent fed by a hostile panel, nmap temp files, the generated install command, no sudo for nmap, error answers and audit rows; then the branding image URLs in Chromium (see [Server-side security](security.md#server-side-security)) | Docker, PHP with `curl`, `composer install`, nmap (the real-nmap part is skipped without it), plus Playwright from `scripts/docs` | about 3 min (the first run builds a small Ubuntu image) |
+| `scripts/check-security-sweep.sh` | The fixes of the ZOR-1104 security sweep, each against the attack that found it: an organisation's SMTP relay cannot reach loopback, private or metadata addresses or non-mail ports and gives one answer for every unreachable port, then pauses; a session or API key alone cannot add a passkey (Chromium, virtual authenticator: a planted passkey does not survive a password change), an authenticator app or an API key; a CIDR above `MAX_SUBNET_HOSTS` is refused before anything is stored or allocated; every CSV export cell is quoted and neutralised; IPv6 sign-in throttles count a /64; verification mail is capped per organisation and address; an unknown username takes as long as a known one; the process environment beats `.env` under `php -S`, the CLI and PHP-FPM; the link check refuses backslashes and control characters | same, plus Playwright from `scripts/docs`; PHP-FPM and `cgi-fcgi` (libfcgi-bin) for the FPM part (skipped with a note without them) | about 35 s |
 | Syntax lint (`php -l`, `node --check`, `bash -n`, `shellcheck`) | Nothing is syntactically broken | PHP, Node.js, ShellCheck | a few seconds |
 
 \*Measured on a 4-core cloud VM with the MariaDB images already pulled. The first run also downloads `mariadb:10.6` and `mariadb:11` (a few hundred MB). Times include starting the database container.
@@ -417,6 +418,18 @@ Two halves. First `tests/provision-helper-check.sh` runs as root in a throwaway 
 
 **Failure** prints `FAIL <what>` lines and a count. Without nmap on the machine the real-nmap part is skipped with a note; `SERVER_SECURITY_NO_BROWSER=1` skips Chromium, and says so. The PHP half creates and removes files under `storage/branding/`, `storage/branding-quarantine/` and `public/uploads/branding/` in the checkout, so do not run it from a live install.
 
+## Security sweep check
+
+```bash
+scripts/check-security-sweep.sh
+MARIADB_IMAGE=mariadb:11 scripts/check-security-sweep.sh
+SWEEP_NO_BROWSER=1 scripts/check-security-sweep.sh   # without the Chromium passkey part
+```
+
+Runs `tests/security-sweep.php` against a throwaway MariaDB, two copies of the real app on `php -S` (the default policy, and one with `TENANT_SMTP_ALLOWED_NETWORKS=127.0.0.0/8` to see what a reachable local port answers), two fake SMTP servers and small listeners that stay silent or answer like SSH. `tests/security-sweep-passkey.mjs` plays the ROX-117 passkey attack in Chromium with a virtual authenticator. Every section fails on the code before the fixes (74330f3). What each section proves is listed at the top of the test and in [Security](security.md#security-sweep-zor-1104).
+
+**Time.** About 35 seconds, a third of it the `/16` subnet. **Success** ends with `PASS: N checks: SMTP egress and probe limits, ...`. **Failure** prints `FAIL <what>` lines and a count.
+
 ## Ignored address ranges
 
 ```bash
@@ -518,6 +531,7 @@ The lint reads `public/assets/` and `src/views/`. Neither may contain an event h
 | `src/Support/IgnoredAddresses.php` or the settings page | `php tests/ignored-ranges.php`, Proxmox VE end to end, tenant isolation suite |
 | `bin/provision-domain.sh`, `deploy/ipam-provision.sudoers`, `Provisioner`, `Scanner`, `ScanProfile`, `bin/agent.php`, `RemoteScript`, `ServerUrl`, branding uploads, `Audit` | Server-side security check, plus `shellcheck` for shell files |
 | `Scanner`, `ServiceDetails`, `UdpScanner`, `OsCatalog`, `Consensus`, `FanOut`, the agent API, OS handling in the Virtualizor or Proxmox sync, the IP, subnet or dashboard pages | Scan depth check, server-side security check, tenant isolation suite |
+| `Throttle`, `Login`, `Auth`, `Reauth`, `SecurityController`, `ApiKeyController`, `Csv` or an export, `IpUtils`, `SmtpEgress`, `SmtpTransport`, `helpers.php`, `bootstrap.php` | Security sweep check, plus the checks above for the same files |
 | Only `public/assets/*.js` | `node --check`, `php tests/xss-sink-lint.php`, then the browser security check |
 | Only docs | Nothing, but check your links |
 
@@ -539,6 +553,7 @@ php tests/tenant-sql-lint.php \
   && php tests/xss-sink-lint.php \
   && scripts/check-browser-security.sh \
   && scripts/check-server-security.sh \
+  && scripts/check-security-sweep.sh \
   && scripts/check-sql-injection.sh
 ```
 

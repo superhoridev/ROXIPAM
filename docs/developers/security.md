@@ -20,7 +20,7 @@ This is a record of a review, not a guarantee. The checks show that the attacks 
 
 **No script in markup.** Pages never put JavaScript in markup: no `onclick=` or other event handler attribute, no `javascript:` URL, no inline `<script>` block. A control names its action instead. In page scripts, `act('delTag', t.id, t.name)` (in `app.js`) writes `data-action="delTag" data-args="[...]"`, the arguments as JSON escaped for the attribute, and one delegated listener calls the handler the page registered with `onAction('delTag', fn)`, with those arguments and the element as `this`. `data-href="/path"` makes an element a link (same-site paths only), and a click inside a `data-stop` area goes no further than its own controls. Only registered actions run, so an injected `data-action` can do nothing a real button could not. Values are never placed in JavaScript source, so `esc()` is enough for every attribute. Page scripts live in `public/assets/` (`pages/<page>.js`, `login.js`, `login-2fa.js`). The Users page's own `data-edit` listeners are the same idea. `tests/xss-sink-lint.php` enforces all of this, and the CSP blocks anything that slips through.
 
-**Links built from data.** Only same-site paths (`/` followed by neither `/` nor `\`) become links in alert titles, and only `http(s)` URLs become buttons in email (`Layout::button` refuses anything else).
+**Links built from data.** Only same-site paths become links in alert titles and `data-href` targets (`isLocalPath()` in `app.js`: one leading `/`, then no `/` or `\`, no backslash, control character or space anywhere, because browsers drop tabs and newlines and read `\` as `/`, and the URL must still resolve to this origin), and only `http(s)` URLs become buttons in email (`Layout::button` refuses anything else).
 
 **CSRF.** `Csrf::guard()` runs before routing for every request other than GET, HEAD and OPTIONS. It refuses a browser request whose `Origin` is not this host (or a `CORS_ORIGINS` entry), including `Origin: null`, and, without an `Origin`, a `Sec-Fetch-Site` of `cross-site` or `same-site`. An `/api/` request that carries the session cookie must also send `X-Requested-With: XMLHttpRequest`, which another site cannot add without a CORS preflight that the app never grants. The server-rendered forms (`/login`, `/login/2fa`, `/login/2fa/resend`, `/verify-email`, `/setup`) also check the per-session token. The cookie is `SameSite=Lax`. GET routes change nothing apart from caches, the traceroute tool (which needs the XHR header) and audit entries.
 
@@ -44,7 +44,11 @@ This is a record of a review, not a guarantee. The checks show that the attacks 
 
 **Email.** Links take their host from the request only when it is a domain mapped to the recipient's organisation, or `APP_URL`'s host for the default organisation; otherwise from the organisation's primary domain, else `APP_URL` (`MailBrand::forTenant`). Header values such as the subject and the From name pass through PHPMailer, which strips line breaks. Every value in the HTML goes through `Layout::e()`, and the only links are `http(s)` URLs that the app builds.
 
-**Rate limits.** Password, second-step code, passkey, emailed-code, verification-link and mail-test attempts are throttled and locked per account and address (`Throttle::LIMITS`; see [Account security](../guides/account-security.md#failed-sign-ins)). API keys are 192 random bits, so they are not rate-limited.
+**Rate limits.** Password, second-step code, passkey, emailed-code, verification-link and mail-test attempts are throttled and locked per account and address (`Throttle::LIMITS`; see [Account security](../guides/account-security.md#failed-sign-ins)). An IPv6 client counts by its /64 (`Throttle::address()`). An unknown username is checked against a dummy bcrypt hash, so it takes as long to refuse as a known one (also one in another tenant). API keys are 192 random bits, so they are not rate-limited.
+
+**New credentials need the password.** Adding a passkey, setting up an authenticator app and creating an API key ask for the current password (`Reauth`), throttled and audited like a sign-in, as turning factors off and making recovery codes already did. The two-step ones (passkey options then registration, TOTP setup then the first code) carry a one-use grant bound to the session, the user and the purpose for 5 minutes. A stolen session or key alone therefore cannot add a credential that outlives a password change.
+
+**Exports.** Every CSV goes through `App\Support\Csv`: every cell quoted, quotes doubled, line breaks folded, and a text cell starting with `=`, `+`, `-`, `@`, tab or carriage return prefixed with `'` (plain numbers stay numbers). Download names are reduced to letters, digits, `.`, `-` and `_`.
 
 ## The checks
 
@@ -82,6 +86,24 @@ The render check runs headless desktop Chromium. It does not show how Safari/Web
 
 - The CSP allows inline styles (`style-src 'unsafe-inline'`, see above).
 - The Google Fonts stylesheet has no integrity hash.
+
+## Security sweep (ZOR-1104)
+
+The 2026-12 sweep (ROX-116 server side, ROX-117 web side) found no critical or high issues; its medium and low findings are fixed and each has a section in `scripts/check-security-sweep.sh` that fails on the code before the fix:
+
+| Finding | Rule now |
+|---|---|
+| An organisation's SMTP host and port reached loopback and internal ports; error text told closed from open; every new user's verification mail was a free probe; a local MTA would relay any From | `SmtpEgress`: public mail servers on ports 25, 465, 587 and 2525 only (`TENANT_SMTP_ALLOWED_NETWORKS` / `_PORTS` to widen), checked when saved and, resolved and pinned, when sending; one answer for every unreachable port (details in the PHP log); 10 failures in 15 minutes pause the relay |
+| Passkey, TOTP and API key creation with a session alone | `Reauth` (above) |
+| A huge CIDR exhausted PHP memory and left an empty subnet row | `IpUtils::sizeProblem()` against `MAX_SUBNET_HOSTS` before any insert or allocation (subnets, scans, fan-out, workers); addresses are generated one at a time inside one transaction |
+| Formula injection in every CSV export, an unescaped hostname in the full export | `Csv` (above) |
+| IPv6 address rotation inside one /64 escaped the sign-in lock | `Throttle::address()` |
+| A tenant admin could make the Main SMTP mail any address | Verification mail: 30 an hour per organisation, 3 per address, audited (`auth.email_verification_limited`) |
+| Username enumeration by timing | Dummy `password_verify()` |
+| `.env` beat the process environment under `php -S` (APP_DEBUG, TENANT_GUARD, HYPERVISOR_ALLOW_LOOPBACK) | `env()` asks `getenv()` first in every SAPI; `bootstrap.php` reads `APP_DEBUG` through it |
+| `/\t/host` passed the link check | `isLocalPath()` (above) |
+
+Left as is: KaTeX 0.16.47 inside the bundled Mermaid has a low advisory (GHSA-238p-pmpm-9mq7) that needs an existing prototype-pollution primitive; Help renders only repository Markdown with `securityLevel: 'strict'`, so no path reaches it. Take a Mermaid release that bundles KaTeX 0.18.2 or later when one ships.
 
 ## Server-side security
 

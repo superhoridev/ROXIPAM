@@ -74,7 +74,9 @@ final class EmailVerification
      * Mails a new verification link to the user's stored, unverified address, replacing earlier
      * links. Returns ['status' => 'sent'] or a status of 'none' (no address), 'verified',
      * 'not_configured' (neither the tenant's SMTP nor the Main SMTP is set up), 'cooldown' or 'limited' (with 'retry' seconds) or 'failed'
-     * (with the MailError). Rate limits: one per RESEND_COOLDOWN, five per user per hour.
+     * (with the MailError). Rate limits: one per RESEND_COOLDOWN, five per user, 30 per tenant and
+     * three per recipient address (install-wide) per hour, so an admin creating accounts cannot turn
+     * the server into a mailer for arbitrary addresses.
      *
      * @return array{status: string, retry?: int, error?: MailError, address?: string}
      */
@@ -97,11 +99,14 @@ final class EmailVerification
         if ($last !== null && (int) $last < self::RESEND_COOLDOWN) {
             return ['status' => 'cooldown', 'retry' => self::RESEND_COOLDOWN - (int) $last];
         }
-        $retry = Throttle::lockedFor('email-verify-user', (string) $userId);
+        $buckets = [['email-verify-user', (string) $userId], ['email-verify-tenant', (string) $tenantId], ['email-verify-address', strtolower($address)]];
+        $retry = Throttle::blocked($buckets);
         if ($retry > 0) {
-            return ['status' => 'limited', 'retry' => $retry];
+            return ['status' => 'limited', 'retry' => $retry, 'address' => $address];
         }
-        Throttle::fail('email-verify-user', (string) $userId);
+        foreach ($buckets as [$kind, $value]) {
+            Throttle::fail($kind, $value);
+        }
         $token = rtrim(strtr(base64_encode(random_bytes(32)), '+/', '-_'), '=');
         Tenant::run($tenantId, static function () use ($userId, $address, $token): void {
             Database::run('DELETE FROM email_verifications WHERE user_id = ? AND tenant_id = @tenant', [$userId]);

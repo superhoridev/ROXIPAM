@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace App\Mail;
 
+use App\Support\Throttle;
 use PHPMailer\PHPMailer\Exception as PHPMailerException;
 use PHPMailer\PHPMailer\PHPMailer;
 
@@ -46,12 +47,46 @@ final class SmtpTransport implements Transport
         return $t === false ? self::TIMEOUT : max(1, min(60, $t));
     }
 
+    /** The tenant whose own relay this is, null for the Main SMTP. */
+    private function tenant(): ?int
+    {
+        $scope = (int) ($this->cfg['scope'] ?? SmtpConfig::MAIN);
+        return $scope === SmtpConfig::MAIN ? null : $scope;
+    }
+
     public function send(Message $message): void
     {
         $secrets = [$this->cfg['username'], $this->password];
         if (filter_var($message->to, FILTER_VALIDATE_EMAIL) === false) {
             throw new MailError('recipient', 'The recipient address is not valid');
         }
+        $tenant = $this->tenant();
+        $connectTo = $this->cfg['host'];
+        if ($tenant !== null) {
+            $retry = Throttle::lockedFor('smtp-tenant-fail', (string) $tenant);
+            if ($retry > 0) {
+                throw new MailError('connect', "This organisation's SMTP is paused for " . Throttle::minutes($retry) . ' minute(s) after repeated failures to reach it; check the host, port and encryption under Settings > Mail');
+            }
+            $egress = SmtpEgress::check($this->cfg['host'], $this->cfg['port']);
+            if (!$egress['ok']) {
+                Throttle::fail('smtp-tenant-fail', (string) $tenant);
+                throw new MailError('config', $egress['error']);
+            }
+            $connectTo = $egress['address'];
+        }
+        try {
+            $this->deliver($message, $connectTo, $secrets);
+        } catch (MailError $e) {
+            if ($tenant !== null && in_array($e->category, ['connect', 'timeout'], true)) {
+                Throttle::fail('smtp-tenant-fail', (string) $tenant);
+            }
+            throw $e;
+        }
+    }
+
+    /** @param list<string> $secrets */
+    private function deliver(Message $message, string $connectTo, array $secrets): void
+    {
         $smtp = new DeadlineSmtp(microtime(true) + $this->timeout);
         $mail = new PHPMailer(true);
         $mail->setSMTPInstance($smtp);
@@ -59,7 +94,7 @@ final class SmtpTransport implements Transport
         $mail->SMTPDebug = 0;
         $mail->Debugoutput = static function (): void {
         };
-        $mail->Host = str_contains($this->cfg['host'], ':') ? '[' . $this->cfg['host'] . ']' : $this->cfg['host'];
+        $mail->Host = str_contains($connectTo, ':') ? '[' . $connectTo . ']' : $connectTo;
         $mail->Port = $this->cfg['port'];
         $mail->Timeout = $this->timeout;
         $mail->SMTPKeepAlive = false;
@@ -75,7 +110,7 @@ final class SmtpTransport implements Transport
         };
         $mail->SMTPOptions = ['ssl' => $this->cfg['verify_tls']
             ? ['verify_peer' => true, 'verify_peer_name' => true, 'allow_self_signed' => false, 'peer_name' => $this->cfg['host'], 'SNI_enabled' => true]
-            : ['verify_peer' => false, 'verify_peer_name' => false, 'allow_self_signed' => true]];
+            : ['verify_peer' => false, 'verify_peer_name' => false, 'allow_self_signed' => true, 'peer_name' => $this->cfg['host'], 'SNI_enabled' => true]];
         if ($this->cfg['username'] !== '') {
             $mail->SMTPAuth = true;
             $mail->Username = $this->cfg['username'];
@@ -112,6 +147,10 @@ final class SmtpTransport implements Transport
         $detail = trim((string) preg_replace(['/\b[a-z_]+\(\): /', '/^SSL operation failed with code \d+\. OpenSSL Error messages: /'], '', $detail));
         $said = $detail !== '' ? ': ' . $detail : '';
         $codeText = $code !== '' && $code !== '0' && ctype_digit($code) && strlen($code) === 3 ? " ({$code})" : '';
+        if ($this->tenant() !== null && ($smtp->expired() || in_array($stage, ['connect', 'hello'], true))) {
+            error_log("roxipam: tenant {$this->tenant()} SMTP {$where} failed while " . self::doing($stage) . ($detail !== '' ? ": {$detail}" : ''));
+            return new MailError('connect', "Could not reach {$where} as an SMTP server within " . $this->timeout . ' seconds: no connection, no answer or no SMTP greeting. Check the host, port and encryption');
+        }
         if ($smtp->expired() || preg_match('/timed? ?out/i', $detail)) {
             return new MailError('timeout', "No answer from {$where} within " . $this->timeout . ' seconds (while ' . self::doing($stage) . ')');
         }

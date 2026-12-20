@@ -596,10 +596,10 @@ $ok($r['status'] === 200 && Tenant::run($tA, static fn () => Database::scalar('S
 $r = $http('GET', "/api/export/subnet/{$subnetA}?format=csv");
 $lines = explode("\n", $r['body']);
 $ok($r['status'] === 200 && str_ends_with($lines[0], ',OS Source,OS Match,MAC,Services,Service Details') && str_starts_with($lines[0], 'IP,Hostname,Status,OS,Last Seen,Latency,Open Ports,Notes,'), 'subnet CSV: the old columns first, then the scan detail columns: ' . $lines[0]);
-$line10 = (string) (preg_grep('/^192\.0\.2\.10,/', $lines) ? array_values(preg_grep('/^192\.0\.2\.10,/', $lines))[0] : '');
+$line10 = (string) (preg_grep('/^"?192\.0\.2\.10"?,/', $lines) ? array_values(preg_grep('/^"?192\.0\.2\.10"?,/', $lines))[0] : '');
 $ok(str_contains($line10, '"scan"') && str_contains($line10, '02:00:5E:10:00:01') && str_contains($line10, '22/tcp ssh OpenSSH 9.7p1') && str_contains($line10, 'tls=commonName=<svg'), 'subnet CSV: .10 has its OS source, MAC, services and TLS subject');
 $r = $http('GET', '/api/export/all?format=csv');
-$all11 = array_values(preg_grep('/,192\.0\.2\.11,/', explode("\n", $r['body'])))[0] ?? '';
+$all11 = array_values(preg_grep('/,"?192\.0\.2\.11"?,/', explode("\n", $r['body'])))[0] ?? '';
 $ok(str_contains($all11, '"\'=HYPERLINK(""http://example.com"",""Microsoft Windows Server 2019"") (97%)"'), 'full CSV: an OS match that starts with "=" gets a leading apostrophe: ' . substr($all11, 0, 300));
 $r = $http('GET', "/api/export/subnet/{$subnetA}?format=json");
 $j10 = array_values(array_filter($r['json']['ips'] ?? [], static fn ($i) => $i['ip'] === '192.0.2.10'))[0] ?? [];

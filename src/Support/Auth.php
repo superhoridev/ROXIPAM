@@ -20,6 +20,12 @@ namespace App\Support;
  */
 final class Auth
 {
+    /**
+     * A bcrypt hash (cost 10, like every stored password) of a value nobody signs in with: an unknown
+     * username is checked against it, so it takes as long to refuse as a known one.
+     */
+    private const DUMMY_HASH = '$2y$10$GPkp5m8LseBZXoQaZw3HduIGl2uLhIKPwTxxzsr3W6GP3yvOkMy0G';
+
     /** @var array{id: int, tenant_id: int, username: string, role: string, group_id: ?int, is_super_admin: bool}|null the X-Api-Key identity of this request */
     private static ?array $apiUser = null;
 
@@ -119,7 +125,12 @@ final class Auth
     public static function attempt(string $username, string $password, string $via): array
     {
         $user = Tenant::system(static fn () => Database::get('SELECT * FROM users WHERE username = ?', [$username]));
-        if (!$user || !password_verify($password, (string) $user['password_hash'])) {
+        $hash = (string) ($user['password_hash'] ?? '');
+        if (password_get_info($hash)['algo'] === null) {
+            $hash = self::DUMMY_HASH;
+            $user = null;
+        }
+        if (!password_verify($password, $hash) || !$user) {
             Audit::log(null, $username, 'auth.login_failed', $username, 'Invalid credentials');
             return [null, 'invalid'];
         }

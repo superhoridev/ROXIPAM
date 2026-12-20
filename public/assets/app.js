@@ -72,6 +72,13 @@ function esc(s) {
  * path on this site; a click inside a data-stop area goes no further than its own controls.
  */
 const ACTIONS = Object.create(null);
+/* A path on this origin: one leading slash, no backslash, control character or space anywhere
+   (browsers drop tabs and newlines and read a backslash as a slash, so "/\t/host" would be
+   "//host"), and it still resolves to this origin. */
+function isLocalPath(href) {
+  if (typeof href !== 'string' || !/^\/(?![\/\\])/.test(href) || /[\\\x00-\x20\x7f]/.test(href)) return false;
+  try { return new URL(href, location.origin).origin === location.origin; } catch (e) { return false; }
+}
 function onAction(name, fn) { ACTIONS[name] = fn; }
 function act(name, ...args) {
   return `data-action="${esc(name)}"` + (args.length ? ` data-args="${esc(JSON.stringify(args))}"` : '');
@@ -81,7 +88,7 @@ document.addEventListener('click', (e) => {
   if (!t || t.hasAttribute('data-stop') || t.disabled) return;
   if (t.hasAttribute('data-href')) {
     const href = t.getAttribute('data-href');
-    if (/^\/(?![\/\\])/.test(href)) window.location = href;
+    if (isLocalPath(href)) window.location = href;
     return;
   }
   const fn = ACTIONS[t.dataset.action];
