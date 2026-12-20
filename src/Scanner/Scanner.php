@@ -788,6 +788,8 @@ final class Scanner
     }
 
     /** The server takes at most this many ports per observation (AgentController::MAX_PORTS). */
+    private const MAX_OBSERVED_PORTS = 512;
+
     /**
      * The port lists of the built-in scan types this code scans. Observations carry it, so exposure
      * analysis credits an observation from an older agent (none) only with what that agent scanned:
@@ -830,7 +832,7 @@ final class Scanner
                     $ports[] = ['port' => $num, 'proto' => 'tcp', 'service' => 'tcpwrapped', 'product' => '', 'version' => '', 'extrainfo' => '', 'method' => 'probed', 'wrapped' => true];
                 }
             }
-            $fitted = ServiceDetails::fitPorts($ports);
+            $fitted = ServiceDetails::fitPorts(array_slice($ports, 0, self::MAX_OBSERVED_PORTS));
             $out[] = [
                 'ip' => $ip,
                 'status' => ($h['status'] ?? 'free') === 'in_use' ? 'up' : 'down',

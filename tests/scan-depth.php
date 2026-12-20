@@ -582,10 +582,13 @@ for ($i = 1; $i <= 2500; $i++) {
     $many[] = ['port' => 20000 + $i, 'proto' => 'tcp', 'service' => 'unknown-service-' . $i, 'product' => 'P', 'version' => '1'];
 }
 $obsMany = Scanner::toObservations(['192.0.2.41'], ['hosts' => [['ip' => '192.0.2.41', 'status' => 'in_use', 'ports' => $many, 'scan_reason' => 'syn-ack', 'latency' => 1]], 'layer2' => [], 'atlas' => []]);
-$ok(($obsMany[0]['confidence']['ports_complete'] ?? null) === false && count($obsMany[0]['ports']) < 2500 && count($obsMany[0]['ports']) > 500, 'a host with 2500 open ports: the observation keeps ' . count($obsMany[0]['ports'] ?? []) . ' within the budget and says it is incomplete');
+$ok(($obsMany[0]['confidence']['ports_complete'] ?? null) === false && count($obsMany[0]['ports']) <= 512 && count($obsMany[0]['ports']) > 400, 'a host with 2500 open ports: the observation keeps ' . count($obsMany[0]['ports'] ?? []) . ' within the budget and says it is incomplete');
 $few = array_slice($many, 0, 600);
 $obsFew = Scanner::toObservations(['192.0.2.41'], ['hosts' => [['ip' => '192.0.2.41', 'status' => 'in_use', 'ports' => $few, 'scan_reason' => 'syn-ack', 'latency' => 1]], 'layer2' => [], 'atlas' => []]);
-$ok(count($obsFew[0]['ports']) === 600 && ($obsFew[0]['confidence']['ports_complete'] ?? null) === true, 'a host with 600 open ports keeps all 600 (details trimmed, never ports)');
+$ok(count($obsFew[0]['ports']) === 512 && ($obsFew[0]['confidence']['ports_complete'] ?? null) === false, 'a host with 600 open ports: the observation keeps the 512 the server accepts and says it is incomplete');
+$few = array_slice($many, 0, 500);
+$obsFew = Scanner::toObservations(['192.0.2.41'], ['hosts' => [['ip' => '192.0.2.41', 'status' => 'in_use', 'ports' => $few, 'scan_reason' => 'syn-ack', 'latency' => 1]], 'layer2' => [], 'atlas' => []]);
+$ok(count($obsFew[0]['ports']) === 500 && ($obsFew[0]['confidence']['ports_complete'] ?? null) === true, 'a host with 500 open ports keeps all 500 (details trimmed, never ports)');
 
 $step('5. Exports, dashboard, settings and manual edits');
 $r = $http('PUT', '/api/ips/' . $row11['id'], ['os' => '=HYPERLINK("http://example.com","x")']);

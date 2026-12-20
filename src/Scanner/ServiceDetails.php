@@ -466,10 +466,16 @@ final class ServiceDetails
                 return $ports;
             }
         }
-        while ($ports !== [] && $size($ports) > self::PORTS_BUDGET) {
-            array_pop($ports);
+        $kept = [];
+        $total = 2;
+        foreach ($ports as $p) {
+            $total += $size($p) + 1;
+            if ($total > self::PORTS_BUDGET) {
+                break;
+            }
+            $kept[] = $p;
         }
-        return $ports;
+        return $kept;
     }
 
     private static function fitHost(array $h): array
