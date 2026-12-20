@@ -1,0 +1,39 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- The second scan of tests/scan-depth.php (hostile.xml with 22/tcp upgraded, 3306 closed, 5432 opened): every string a scanned host controls carries
+     markup, quotes, control and bidi characters or is oversized. Addresses are TEST-NET-1. -->
+<nmaprun scanner="nmap" args="stub" version="7.94SVN" xmloutputversion="1.05">
+<host starttime="1" endtime="2"><status state="up" reason="syn-ack" reason_ttl="0"/>
+<address addr="192.0.2.10" addrtype="ipv4"/>
+<address addr="02:00:5e:10:00:01" addrtype="mac" vendor="Evil &lt;img src=x onerror=window.__xss=11&gt; Corp"/>
+<hostnames><hostname name="web&lt;svg onload=window.__xss=12&gt;.example.com" type="PTR"/></hostnames>
+<ports>
+<port protocol="tcp" portid="22"><state state="open" reason="syn-ack"/><service name="ssh" product="OpenSSH" version="9.7p1 Ubuntu 3ubuntu13.9" extrainfo="Ubuntu Linux; protocol 2.0" ostype="Linux" method="probed" conf="10"><cpe>cpe:/a:openbsd:openssh:9.6p1</cpe><cpe>cpe:/o:linux:linux_kernel</cpe></service>
+<script id="ssh-hostkey" output="&#xa;  256 SHA256:AAAAexamplekeyfingerprint (ECDSA)&#xa;  256 SHA256:BBBBexamplekeyfingerprint (ED25519)"/></port>
+<port protocol="tcp" portid="443"><state state="open" reason="syn-ack"/><service name="http" product="nginx" version="1.24.0" tunnel="ssl" method="probed" conf="10"><cpe>cpe:/a:igor_sysoev:nginx:1.24.0</cpe><cpe>javascript:alert(1)</cpe></service>
+<script id="http-title" output="&lt;script&gt;window.__xss=13&lt;/script&gt;&quot;&apos;&gt;&lt;img src=x onerror=window.__xss=14&gt;&#x202e;evil"/>
+<script id="ssl-cert" output="Subject: commonName=&lt;svg onload=window.__xss=15&gt;.example.com&#xa;Subject Alternative Name: DNS:www.example.com, DNS:&quot;&gt;&lt;img src=x onerror=window.__xss=16&gt;&#xa;Issuer: commonName=Example CA/organizationName=Example&#xa;Public Key type: rsa&#xa;Public Key bits: 2048&#xa;Signature Algorithm: sha256WithRSAEncryption&#xa;Not valid before: 2020-01-01T00:00:00&#xa;Not valid after:  2021-01-01T00:00:00&#xa;SHA-1: 0000 1111 2222 3333 4444 5555 6666 7777 8888 9999"/>
+<script id="http-headers" output="Server: nginx&#xa;X-Long: LONGVALUE"/>
+<script id="&lt;x onclick=1&gt;" output="script id that is not an id"/></port>
+<port protocol="tcp" portid="5432"><state state="open" reason="syn-ack"/><service name="postgresql" product="PostgreSQL DB" version="16.1" method="probed" conf="10"/></port>
+<port protocol="tcp" portid="8443"><state state="open" reason="syn-ack"/><service name="tcpwrapped" method="probed" conf="8"/></port>
+<port protocol="udp" portid="123"><state state="open" reason="udp-response"/><service name="ntp" product="NTP" version="v4" method="probed" conf="10"/><script id="ntp-info" output="&#xa;  receive time stamp: 2026-12-20T14:00:00&#xa;  version: ntpd 4.2.8p15&lt;script&gt;"/></port>
+<port protocol="udp" portid="161"><state state="open|filtered" reason="no-response"/><service name="snmp" method="table" conf="3"/></port>
+</ports>
+<os><osmatch name="Linux 5.0 - 5.14 &lt;img src=x onerror=window.__xss=19&gt;" accuracy="95" line="1"><osclass type="general purpose" vendor="Linux" osfamily="Linux" osgen="5.X" accuracy="95"><cpe>cpe:/o:linux:linux_kernel:5</cpe></osclass></osmatch>
+<osmatch name="Linux 4.15 - 5.8" accuracy="92" line="2"><osclass type="general purpose" vendor="Linux" osfamily="Linux" osgen="4.X" accuracy="92"><cpe>cpe:/o:linux:linux_kernel:4</cpe></osclass></osmatch></os>
+<uptime seconds="123456" lastboot="Fri Dec 18 23:42:24 2026"/>
+<distance value="2"/>
+<hostscript><script id="smb-os-discovery" output="&#xa;  OS: Windows 6.1 &lt;img src=x onerror=window.__xss=20&gt;&#xa;  Computer name: dc01&#xa;  Domain name: corp.example.com&#xa;  FQDN: dc01.corp.example.com"/></hostscript>
+<times srtt="1500" rttvar="500" to="100000"/>
+</host>
+<host starttime="1" endtime="2"><status state="up" reason="syn-ack"/>
+<address addr="192.0.2.11" addrtype="ipv4"/>
+<ports>
+<port protocol="tcp" portid="3389"><state state="open" reason="syn-ack"/><service name="ms-wbt-server" product="Microsoft Terminal Services" ostype="Windows" method="probed" conf="10"><cpe>cpe:/o:microsoft:windows</cpe></service>
+<script id="rdp-ntlm-info" output="&#xa;  Target_Name: CORP&#xa;  NetBIOS_Computer_Name: WS01&#xa;  DNS_Computer_Name: ws01.corp.example.com&#xa;  Product_Version: 10.0.17763"/></port>
+</ports>
+<os><osmatch name="=HYPERLINK(&quot;http://example.com&quot;,&quot;Microsoft Windows Server 2019&quot;)" accuracy="97" line="3"><osclass type="general purpose" vendor="Microsoft" osfamily="Windows" osgen="2019" accuracy="97"><cpe>cpe:/o:microsoft:windows_server_2019</cpe></osclass></osmatch></os>
+</host>
+
+<runstats><finished time="2" elapsed="1"/><hosts up="3" down="0" total="3"/></runstats>
+</nmaprun>

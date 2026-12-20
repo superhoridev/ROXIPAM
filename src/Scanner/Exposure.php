@@ -94,6 +94,7 @@ final class Exposure
             'rules' => ExposurePolicy::rules(),
             'names' => ExposurePolicy::customPortNames(),
             'version_detection' => $job['scan_type'] !== 'custom' || !empty($params['service_detection']),
+            'legacy_coverage' => $job['scan_type'] === 'deep' ? ScanProfile::parseRanges(Scanner::plannedPorts('deep-legacy')) : null,
             'counts' => ['opened' => 0, 'resolved' => 0, 'notified' => 0, 'internal_only' => 0, 'indeterminate' => 0, 'ips' => 0],
         ];
 
@@ -184,15 +185,16 @@ final class Exposure
             $prev = $states[$port] ?? null;
             $prevExt = $prev !== null && (int) $prev['ext_open'] === 1;
             $coveredBefore = $prev !== null || ScanProfile::rangesContain($prevCovered, $port);
+            $sawExt = array_filter($observedExt, static fn (array $obs): bool => self::checked($obs, $port, $ctx));
             $unrefuted = [];
             foreach (json_decode((string) ($prev['ext_nodes'] ?? ''), true) ?: [] as $nodeId) {
-                if (!isset($observedExt[$nodeId]) && isset($ctx['live_ext'][$nodeId])) {
+                if (!isset($sawExt[$nodeId]) && isset($ctx['live_ext'][$nodeId])) {
                     $unrefuted[] = (int) $nodeId;
                 }
             }
             $extNodes = array_values(array_unique(array_merge(array_keys($extOpen), $unrefuted)));
             sort($extNodes);
-            if ($extOpen === [] && ($unrefuted !== [] || $observedExt === [])) {
+            if ($extOpen === [] && ($unrefuted !== [] || $sawExt === [])) {
                 Database::run("UPDATE exposure_ports SET ext_nodes = ? WHERE tenant_id = @tenant AND ip = ? AND proto = 'tcp' AND port = ?", [$extNodes === [] ? null : json_encode($extNodes), $ip, $port]);
                 $ctx['counts']['indeterminate']++;
                 continue;
@@ -229,7 +231,7 @@ final class Exposure
                 if ($intOpen !== []) {
                     self::upsert($ip, $port, 'internal_only', 'info', $intOpen, $rows['internal_only'] ?? null, $evidence, $match, $ctx);
                     $ctx['counts']['internal_only']++;
-                } elseif (isset($rows['internal_only']) && array_intersect_key($byNode, $ctx['int']) !== []) {
+                } elseif (isset($rows['internal_only']) && array_filter(array_intersect_key($byNode, $ctx['int']), static fn (array $obs): bool => self::checked($obs, $port, $ctx)) !== []) {
                     self::resolve($rows['internal_only'], $now, $jobId, $evidence, $ctx);
                 }
             }
@@ -241,15 +243,45 @@ final class Exposure
             );
         }
 
-        if ($observedExt === []) {
+        $added = [];
+        foreach ($observedExt as $obs) {
+            if (($obs['confidence']['ports_complete'] ?? true) !== false) {
+                $added = array_merge($added, self::legacy($obs, $ctx) ? $ctx['legacy_coverage'] : ($coverage ?? []));
+            }
+        }
+        if ($added === []) {
             return;
         }
-        $covered = ScanProfile::mergeRanges(array_merge($prevCovered, $coverage ?? []));
+        $covered = ScanProfile::mergeRanges(array_merge($prevCovered, $added));
         Database::run(
             'INSERT INTO exposure_hosts (tenant_id, ip, covered, last_external_at, last_job_id) VALUES (@tenant, ?, ?, ?, ?)
              ON DUPLICATE KEY UPDATE covered = VALUES(covered), last_external_at = VALUES(last_external_at), last_job_id = VALUES(last_job_id)',
             [$ip, ScanProfile::rangesToString($covered), $now, $jobId]
         );
+    }
+
+    /**
+     * Whether this observation checked the port: nmap port-scanned the host and either listed the
+     * port open, or its list is complete and its scan covered the port. An observation whose ports
+     * were cut to fit (ports_complete false) proves nothing about the ports it left out, and one from
+     * an agent older than Scanner::COVERAGE_VERSION covered only the Deep ports of its time.
+     */
+    private static function checked(array $obs, int $port, array $ctx): bool
+    {
+        foreach ($obs['ports'] ?? [] as $p) {
+            if (($p['proto'] ?? 'tcp') === 'tcp' && (int) ($p['port'] ?? 0) === $port) {
+                return true;
+            }
+        }
+        if (($obs['confidence']['ports_complete'] ?? true) === false) {
+            return false;
+        }
+        return !self::legacy($obs, $ctx) || ScanProfile::rangesContain($ctx['legacy_coverage'], $port);
+    }
+
+    private static function legacy(array $obs, array $ctx): bool
+    {
+        return $ctx['legacy_coverage'] !== null && (int) ($obs['confidence']['coverage_v'] ?? 0) < Scanner::COVERAGE_VERSION;
     }
 
     /**

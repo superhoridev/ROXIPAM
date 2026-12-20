@@ -6,6 +6,8 @@ use App\Deploy\ServerUrl;
 use App\Scanner\FanOut;
 use App\Scanner\NodeInfo;
 use App\Scanner\Scanner;
+use App\Scanner\ServiceDetails;
+use App\Support\Settings;
 use App\Support\Audit;
 use App\Support\Database;
 use App\Support\Http;
@@ -193,6 +195,7 @@ final class AgentController
             'chunk_size' => max(1, (int) env('SCAN_CHUNK_SIZE', 16)),
             'context' => [
                 'customPorts' => Database::all('SELECT port, service, product FROM custom_ports WHERE tenant_id = @tenant'),
+                'nse' => Settings::bool(Scanner::NSE_SETTING, true),
             ],
         ]]);
     }
@@ -316,7 +319,7 @@ final class AgentController
                         $err = "port.{$f} must be a string";
                         return null;
                     }
-                    $cp[$f] = mb_substr((string) $p[$f], 0, 255);
+                    $cp[$f] = $f === 'banner' ? mb_substr((string) $p[$f], 0, 255) : ServiceDetails::clean($p[$f], 255);
                 } elseif ($f !== 'banner') {
                     $cp[$f] = '';
                 }
@@ -327,7 +330,7 @@ final class AgentController
             if (!empty($p['wrapped']) && $proto === 'tcp') {
                 $cp['wrapped'] = true;
             }
-            $cleanPorts[] = $cp;
+            $cleanPorts[] = $cp + ServiceDetails::normalizePort($p);
         }
         $os = (string) ($o['os'] ?? 'unknown');
         if (!preg_match('/^[a-z0-9_.\- ]{1,64}$/i', $os)) {
@@ -341,15 +344,20 @@ final class AgentController
                 }
             }
         }
+        $fitted = ServiceDetails::fitPorts($cleanPorts);
+        if (count($fitted) < count($cleanPorts)) {
+            $confidence['ports_complete'] = false;
+        }
         return [
             'ip' => $ip,
             'status' => $status,
             'hostname' => mb_substr((string) (is_scalar($o['hostname'] ?? '') ? ($o['hostname'] ?? '') : ''), 0, 255),
-            'ports' => $cleanPorts,
+            'ports' => $fitted,
             'latency' => $latency,
             'os' => strtolower($os),
             'reason' => mb_substr((string) (is_scalar($o['reason'] ?? '') ? ($o['reason'] ?? '') : ''), 0, 191),
             'confidence' => $confidence,
+            'host' => ServiceDetails::normalizeHost($o['host'] ?? []),
         ];
     }
 
@@ -359,7 +367,7 @@ final class AgentController
         $files = [
             'bin/agent.php', 'deploy/roxipam-agent.service', 'src/Support/helpers.php', 'src/Support/IpUtils.php',
             'src/Scanner/Scanner.php', 'src/Scanner/ScanProfile.php', 'src/Scanner/UdpScanner.php',
-            'src/Scanner/RipeAtlas.php', 'src/Scanner/NodeInfo.php',
+            'src/Scanner/RipeAtlas.php', 'src/Scanner/NodeInfo.php', 'src/Scanner/ServiceDetails.php', 'src/Scanner/OsCatalog.php',
         ];
         $dir = Scanner::privateTempDir('roxipam-bundle-');
         try {

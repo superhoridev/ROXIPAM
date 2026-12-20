@@ -41,6 +41,7 @@ use App\Mail\SmtpConfig;
 use App\Support\AppKey;
 use App\Support\Database;
 use App\Support\EmailTwoFactor;
+use App\Support\Migrator;
 use App\Support\Tenant;
 use App\Support\Tenants;
 use App\Support\Totp;
@@ -113,7 +114,7 @@ $freePort = static function (): int {
 // ---------------------------------------------------------------------------------------------
 $step('Install at schema 10: admin (super-admin, tenant A), tenant B, users');
 [$code, $out] = $sh('database/migrate.php');
-$ok($code === 0 && str_contains($out, 'schema version 10'), "migrate.php exited {$code} at schema 10: " . trim(substr($out, -200))) || exit(1);
+$ok($code === 0 && str_contains($out, 'schema version ' . Migrator::VERSION), "migrate.php exited {$code} at schema " . Migrator::VERSION . ': ' . trim(substr($out, -200))) || exit(1);
 [$code, $out] = $sh('bin/create-admin.php ea-admin', PASSWORD . "\n");
 $ok($code === 0, "create-admin exited {$code}: " . trim($out)) || exit(1);
 $tA = (int) $q('SELECT id FROM tenants ORDER BY id LIMIT 1')->fetchColumn();

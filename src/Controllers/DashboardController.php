@@ -72,6 +72,7 @@ final class DashboardController
         $reservedIps = 0;
         $subnetUsage = [];
         $osDistribution = ['windows' => 0, 'linux' => 0, 'ubuntu' => 0, 'debian' => 0, 'centos' => 0, 'almalinux' => 0, 'rocky' => 0, 'fedora' => 0, 'alpine' => 0, 'freebsd' => 0, 'proxmox' => 0, 'other' => 0, 'unknown' => 0];
+        $osDistribution += array_fill_keys(array_keys(\App\Scanner\OsCatalog::KEYS), 0);
 
         foreach ($subnets as $s) {
             $total = IpUtils::getHostCount($s['cidr']);
@@ -107,10 +108,59 @@ final class DashboardController
             'free_ips' => $totalIps - $usedIps - $reservedIps,
             'subnet_usage' => $subnetUsage,
             'os_distribution' => $osDistribution,
+            'services' => self::services(),
             'subnet_count' => count($subnets),
             'next_scan_at' => $nextScanAt,
             'exposure' => \App\Support\Acl::can('exposure', 'read') ? \App\Controllers\ExposureController::counts() : null,
         ]);
+    }
+
+    /**
+     * What runs on the tenant's in-use addresses: per service name, how many hosts and open ports
+     * have it and its most common products, plus totals. Names and products come from scanned
+     * hosts; the page prints them through esc().
+     */
+    private static function services(): array
+    {
+        $byService = [];
+        $hosts = 0;
+        $ports = 0;
+        $udp = 0;
+        foreach (Database::all("SELECT open_ports FROM ip_addresses WHERE tenant_id = @tenant AND status = 'in_use' AND open_ports IS NOT NULL AND open_ports <> '[]'") as $row) {
+            $list = json_decode((string) $row['open_ports'], true);
+            if (!is_array($list) || $list === []) {
+                continue;
+            }
+            $hosts++;
+            $seen = [];
+            foreach ($list as $p) {
+                if (!is_array($p)) {
+                    continue;
+                }
+                $ports++;
+                if (($p['proto'] ?? 'tcp') === 'udp') {
+                    $udp++;
+                }
+                $name = mb_substr(trim((string) ($p['service'] ?? '')) ?: 'unknown', 0, 64);
+                $byService[$name] ??= ['service' => $name, 'hosts' => 0, 'ports' => 0, 'products' => []];
+                $byService[$name]['ports']++;
+                if (!isset($seen[$name])) {
+                    $byService[$name]['hosts']++;
+                    $seen[$name] = true;
+                }
+                $product = mb_substr(trim((string) ($p['product'] ?? '')), 0, 80);
+                if ($product !== '') {
+                    $byService[$name]['products'][$product] = ($byService[$name]['products'][$product] ?? 0) + 1;
+                }
+            }
+        }
+        usort($byService, static fn (array $a, array $b): int => [$b['hosts'], $b['ports'], $a['service']] <=> [$a['hosts'], $a['ports'], $b['service']]);
+        $top = array_map(static function (array $s): array {
+            arsort($s['products']);
+            $s['products'] = array_map(static fn ($name, $count) => ['name' => (string) $name, 'count' => $count], array_keys(array_slice($s['products'], 0, 3, true)), array_slice($s['products'], 0, 3, true));
+            return $s;
+        }, array_slice($byService, 0, 12));
+        return ['hosts' => $hosts, 'open_ports' => $ports, 'udp_ports' => $udp, 'distinct' => count($byService), 'top' => $top];
     }
 
     public function activity(): void

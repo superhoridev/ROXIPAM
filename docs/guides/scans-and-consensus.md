@@ -16,9 +16,9 @@ Scans never run inside the web page. The page puts a job in a queue; the **scan 
 
 | Type | Good for | What it does |
 |---|---|---|
-| **Quick** | A regular "what is alive" pass | A TCP connect scan of about 30 common, service and game-server ports, with light version detection. |
-| **Standard** | Everyday use (the default) | Today exactly the same nmap run as Quick (the two presets have not diverged yet). |
-| **Deep** | A more thorough check | The same plus 9 more ports (mail, LDAP, MSSQL, Oracle, VNC, Redis, 8443, 8888, Webmin) and stronger version detection. Slower. |
+| **Quick** | A regular "what is alive" pass | A TCP connect scan of about 30 common, service and game-server ports, with light version detection. Unchanged and the fastest. |
+| **Standard** | Everyday use (the default) | The same 30 ports with thorough version detection and nmap's safe service metadata scripts: HTTP titles and server headers, TLS certificates, SSH host keys, Windows/SMB names, database and mail server details. Every open port's banner is read too. |
+| **Deep** | The most complete picture | nmap's top 1000 TCP ports (1011 with ROXIPAM's own list), every version probe, the metadata scripts and, on a node with privileged nmap, OS fingerprinting (OS match, uptime, distance) and a UDP scan of 20 common UDP services. Several minutes per batch. |
 | **Custom** | Anything specific | Every nmap option as a form field, with a live preview of the command. |
 
 The exact ports and nmap flags of each preset, and every Custom field, are in the [Scan types reference](../reference/scan-types.md).
@@ -32,12 +32,14 @@ Custom scans are checked on the server against a strict list of allowed values (
 **Recent Scans → Info** opens the details:
 
 - **Overview:** hosts up, open ports, OS breakdown, duration.
-- **Results:** each live host with ports, services, banners and latency.
+- **Results:** each live host with ports, services, banners and latency, and each port's most telling detail (page title, TLS certificate, banner).
 - **Parameters:** exactly what ran.
 - **Nmap Output:** nmap's raw output, when kept.
 - For scans on more than one node, also **Nodes** (per-node progress and errors) and **Comparison** (see below).
 
 ![Scan details](../assets/scan-details.png)
+
+Everything a scan learns about a port (CPE names, TLS certificate, SSH host keys, script output) and about the host (OS matches, MAC address, uptime) is kept on the IP and shown on its page; see [IP addresses](ip-addresses.md#the-ip-page). A rescan that opens, closes or changes a service writes that into the IP's change history. Tenants that do not want the scripts turn off **Settings > Scanning > Collect service metadata**.
 
 ## How "in use" is decided: the confidence score
 

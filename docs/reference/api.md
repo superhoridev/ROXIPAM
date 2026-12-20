@@ -176,11 +176,27 @@ See [Subnets and pools](../guides/subnets-and-pools.md) and [IP addresses](../gu
 | GET | `/api/ips/all` | ips:read | All IPs, paginated. Each carries `allocation` (`free`, `allocated`, `orphaned`), `power` (`running`, `stopped`, `unknown`, or null without a guest) and `guest` (name, vmid, server, provider, raw state, synced at, why power is unknown). | query `page`, `limit`, `status`, `os`, `search` |
 | GET | `/api/ips/{id}` | ips:read | One IP with detail, with `allocation`, `power` and `guest` as above, and `flapping` (the address's flapping alert group, or null; not for clients). Clients only for IPs in their group. | |
 | POST | `/api/ips` | ips:write | Add one IP. | `ip`, `subnet_id`, `hostname`, `notes` |
-| PUT | `/api/ips/{id}` | ips:write (clients: own IPs, hostname and notes only) | Edit an IP. `status` is `free`, `in_use` or `reserved` (anything else is 422). Asking for `free` on an address a guest holds asks its hypervisor first ([Setting an address free](../guides/ip-addresses.md#setting-an-address-free)): refused with 409 (429 past the check limit) and `{error, code, free_check}`, where `code` is `guest_running`, `unreachable`, `permission_refused`, `state_unknown` or `rate_limited`; otherwise the IP is returned with `free_check` (`outcome` `free` or `offline`, `code`, `reason`, `source` `live`/`sync`/`none`, `server`, `guest`, `error`). Send `status` only when you mean to change it. | `status`, `hostname`, `notes`, `os` |
+| PUT | `/api/ips/{id}` | ips:write (clients: own IPs, hostname and notes only) | Edit an IP. `status` is `free`, `in_use` or `reserved` (anything else is 422). Asking for `free` on an address a guest holds asks its hypervisor first ([Setting an address free](../guides/ip-addresses.md#setting-an-address-free)): refused with 409 (429 past the check limit) and `{error, code, free_check}`, where `code` is `guest_running`, `unreachable`, `permission_refused`, `state_unknown` or `rate_limited`; otherwise the IP is returned with `free_check` (`outcome` `free` or `offline`, `code`, `reason`, `source` `live`/`sync`/`none`, `server`, `guest`, `error`). Send `status` only when you mean to change it. Changing `os` sets `os_source` to `manual`, so hypervisor syncs leave it alone. | `status`, `hostname`, `notes`, `os` |
 | PUT | `/api/ips/bulk` | ips:write | Bulk-set status/notes, all or nothing. With `status: free` every guest-linked address is checked first; if any is blocked nothing changes and the 409 lists `blocked` (one `free_check` each) and `checks`. On success: `updated`, `offline` (the addresses kept for stopped guests) and `checks`. | `ids`, `status`, `notes` |
 | POST | `/api/ips/import` | ips:write | Import a list of IPs into a subnet. | `subnet_id`, `ips` |
 | DELETE | `/api/ips/{id}` | ips:write | Delete an IP. | |
 | GET | `/api/search` | logged in | Search IPs and subnets; results limited to what you can read. | query `q` |
+
+### Open ports
+
+An IP's `open_ports` is a JSON list with one object per open port. The keys older versions wrote are unchanged: `port`, `proto` (`tcp` or `udp`), `service`, `product`, `version`, `extrainfo`, and after a multi-node scan `seen_by` and `nodes`. Since schema 11 a port may also carry (each optional, absent when unknown):
+
+| Key | Meaning |
+|---|---|
+| `cpe` | up to 6 CPE names from nmap (`cpe:/a:openbsd:openssh:9.6p1`) |
+| `tunnel` | `ssl` when nmap reached the service through TLS |
+| `ostype`, `devicetype` | what the service fingerprint says about the host |
+| `conf` | nmap's service confidence, 0-10 |
+| `detect` | `probed` (nmap identified the service) or `table` (named from the port number only) |
+| `info` | parsed facts, string values: `banner`, `title`, `redirect`, `server`, `generator`, `tls_subject`, `tls_issuer`, `tls_san`, `tls_not_before`, `tls_not_after`, `tls_key`, `tls_sig`, `tls_fingerprint`, `alpn`, `ssh_hostkeys`, `smb_os`, `smb_computer`, `smb_domain`, `smb_fqdn`, `ntlm_*`, `windows_version`, `netbios_name`, `mysql_info`, `upnp_server`, `ftp_system` and similar |
+| `scripts` | raw output per service metadata script id, at most 1024 characters each |
+
+The IP also has `os_source` (`scan`, `virtualizor`, `proxmox`, `manual`, or null when unknown) and `host_details`, a JSON object or null: `os_matches` (each `name`, `accuracy`, `classes`, `cpe`), `mac`, `mac_vendor`, `uptime` (seconds), `last_boot`, `distance`, `info` (host script facts such as `smb_os`). All text comes from scanned hosts: it is cleaned and bounded on the server and must be treated as untrusted when you display it. See [Scan types](scan-types.md#what-a-scan-stores-per-port-and-per-host).
 
 ## Groups, tags and custom ports
 
@@ -266,16 +282,16 @@ Used only by `bin/agent.php` on scanner nodes ([CLI](cli.md#binagentphp)). Authe
 | Method | Path | Description | Notable params |
 |---|---|---|---|
 | POST | `/api/agent/heartbeat` | Report version, capabilities and network; the reply carries the server's agent version and URL. | `version`, `capabilities`, `network`, `agent` |
-| POST | `/api/agent/claim` | Claim the next assignment for this node (`{"assignment": null}` when there is none). | |
+| POST | `/api/agent/claim` | Claim the next assignment for this node (`{"assignment": null}` when there is none). Its `context` says whether to run the service metadata scripts (`nse`, true or false); the script list itself is fixed in the agent code. | |
 | POST | `/api/agent/progress` | Report progress of an assignment. | `assignment_id`, `ips_done`, `text` |
-| POST | `/api/agent/results` | Post observations for a chunk, or finish/fail the assignment. Every IP must belong to the assignment's target and the node's allowlist, or the batch is rejected (422). | `assignment_id`, `observations`, `ips_done`, `done`, `error`, `nmap_output` |
+| POST | `/api/agent/results` | Post observations for a chunk, or finish/fail the assignment. Every IP must belong to the assignment's target and the node's allowlist, or the batch is rejected (422). Port extras and an observation's `host` are cleaned and bounded like a local scan's; unknown keys and malformed values are dropped. | `assignment_id`, `observations`, `ips_done`, `done`, `error`, `nmap_output` |
 | GET | `/api/agent/bundle` | Download the agent code as a `.tar.gz` (used by install and self-update). | |
 
 ## Dashboard, history and audit
 
 | Method | Path | Permission | Description | Notable params |
 |---|---|---|---|---|
-| GET | `/api/dashboard` | logged in, not client | Dashboard numbers. | |
+| GET | `/api/dashboard` | logged in, not client | Dashboard numbers, with `os_distribution` (every OS key, zero when absent) and `services`: `hosts`, `open_ports`, `udp_ports`, `distinct` and `top` (up to 12 services, each `service`, `hosts`, `ports` and its 3 most common `products` with `count`). | |
 | GET | `/api/dashboard/client` | client role with a group | The client dashboard: the client's IPs. | |
 | GET | `/api/dashboard/activity` | logged in, not client | Recent activity. | query `limit` |
 | GET | `/api/dashboard/trends` | logged in, not client | Usage trends. | query `days` |
@@ -286,8 +302,8 @@ Used only by `bin/agent.php` on scanner nodes ([CLI](cli.md#binagentphp)). Authe
 | GET | `/api/history/timeline` | history:read | Changes per day. | query `days` (default 30) |
 | GET | `/api/history/scan-diff`, `/api/export/scan-diff` | history:read | Difference between two scans. | query `scan1`, `scan2` |
 | GET | `/api/history/export` | history:read | Export change history. | query `days` (30), `format` (`csv` default, `json`) |
-| GET | `/api/history/export/subnet/{id}`, `/api/export/subnet/{id}` | history:read | Export a subnet's IPs. | query `format` (`csv` default, `json`) |
-| GET | `/api/history/export/all`, `/api/export/all` | history:read | Export all subnets and IPs. | query `format` (`json` default, `csv`) |
+| GET | `/api/history/export/subnet/{id}`, `/api/export/subnet/{id}` | history:read | Export a subnet's IPs. The CSV ends with the columns `OS Source`, `OS Match`, `MAC`, `Services` and `Service Details` (after the older columns, each quoted; a value starting with `=`, `+`, `-` or `@` gets a leading `'` so spreadsheets do not run it); JSON IPs also carry `os_source` and `host_details`. | query `format` (`csv` default, `json`) |
+| GET | `/api/history/export/all`, `/api/export/all` | history:read | Export all subnets and IPs, with the same scan detail columns and fields as the subnet export. | query `format` (`json` default, `csv`) |
 | GET | `/api/audit` | audit:read | Audit log, paginated. | query `page`, `limit`, `username`, `action`, `target`, `from`, `to` |
 | GET | `/api/audit/stats` | audit:read | Audit statistics. | |
 | GET | `/api/audit/export` | audit:read | Export the audit log. | query `format` (`csv` default, `json`), `days`, `username`, `action` |

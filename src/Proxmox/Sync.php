@@ -7,13 +7,13 @@ namespace App\Proxmox;
 use App\Hypervisor\Backoff;
 use App\Hypervisor\Orphans;
 use App\Hypervisor\Transport;
+use App\Scanner\OsCatalog;
 use App\Support\Audit;
 use App\Support\Database;
 use App\Support\IgnoredAddresses;
 use App\Support\IpUtils;
 use App\Support\Settings;
 use App\Support\Tenant;
-use App\Virtualizor\Parser as VirtualizorParser;
 use App\Virtualizor\Sync as VirtualizorSync;
 
 /**
@@ -302,8 +302,7 @@ final class Sync
         if (in_array($raw, ['l24', 'l26'], true)) {
             return 'linux';
         }
-        $os = VirtualizorParser::detectOs($raw);
-        return $os === 'virtualizor' ? ($g['virt'] === 'lxc' ? 'linux' : null) : $os;
+        return OsCatalog::detect($raw) ?? ($g['virt'] === 'lxc' ? 'linux' : null);
     }
 
     private static function applyClaims(array $claims, array &$stats): void
@@ -315,7 +314,7 @@ final class Sync
         foreach (array_chunk(array_keys($claims), 500) as $chunk) {
             $ph = implode(',', array_fill(0, count($chunk), '?'));
             foreach (Database::all(
-                "SELECT id, ip, subnet_id, status, os, hostname, vmid, vname, vserver, virtualizor_link, virt_server_id, virt_orphaned_at
+                "SELECT id, ip, subnet_id, status, os, os_source, hostname, vmid, vname, vserver, virtualizor_link, virt_server_id, virt_orphaned_at
                  FROM ip_addresses WHERE tenant_id = @tenant AND ip IN ({$ph})",
                 $chunk
             ) as $r) {
@@ -360,9 +359,9 @@ final class Sync
                     continue;
                 }
                 $newId = Database::run(
-                    "INSERT INTO ip_addresses (tenant_id, subnet_id, ip, status, hostname, os, scan_reason, virtualizor_link, vmid, vname, vserver, virt_server_id)
-                     VALUES (@tenant, ?, ?, 'in_use', ?, ?, 'proxmox-sync', ?, ?, ?, ?, ?)",
-                    [$subnetId, $ip, $guestHostname, $os ?? 'unknown', $link, $vmid, $vname, $vserver, $sid]
+                    "INSERT INTO ip_addresses (tenant_id, subnet_id, ip, status, hostname, os, os_source, scan_reason, virtualizor_link, vmid, vname, vserver, virt_server_id)
+                     VALUES (@tenant, ?, ?, 'in_use', ?, ?, ?, 'proxmox-sync', ?, ?, ?, ?, ?)",
+                    [$subnetId, $ip, $guestHostname, $os ?? 'unknown', $os === null ? null : 'proxmox', $link, $vmid, $vname, $vserver, $sid]
                 )->lastInsertRowid;
                 Audit::logIpChange($newId, null, 'in_use', null, $os ?? 'unknown', self::ACTOR, 'Proxmox: added, linked to ' . Orphans::describe($vmid, $vname, $vserver, 'guest'));
                 $stats[$sid]['added']++;
@@ -380,19 +379,19 @@ final class Sync
                     $stats[$sid]['conflicts']++;
                     continue;
                 }
-                $rowOs = $os ?? (string) $row['os'];
+                [$rowOs, $rowOsSource] = OsCatalog::fromHypervisor((string) $row['os'], $row['os_source'] ?? null, $os, 'proxmox') ?? [(string) $row['os'], $row['os_source'] ?? null];
                 $hostname = trim((string) ($row['hostname'] ?? '')) === '' ? $guestHostname : (string) $row['hostname'];
                 $moved = $wasLinked && ((string) $row['vmid'] !== $vmid || (int) ($row['virt_server_id'] ?? 0) !== $sid);
-                $changed = $row['os'] !== $rowOs || $row['virtualizor_link'] !== $link
+                $changed = $row['os'] !== $rowOs || ($row['os_source'] ?? null) !== $rowOsSource || $row['virtualizor_link'] !== $link
                     || (string) $row['vmid'] !== $vmid || $row['vname'] !== $vname || $row['vserver'] !== $vserver
                     || (int) ($row['virt_server_id'] ?? 0) !== $sid || $wasOrphan || (string) ($row['hostname'] ?? '') !== $hostname;
                 if (!$changed) {
                     continue;
                 }
                 Database::run(
-                    'UPDATE ip_addresses SET os = ?, virtualizor_link = ?, vmid = ?, vname = ?, vserver = ?,
+                    'UPDATE ip_addresses SET os = ?, os_source = ?, virtualizor_link = ?, vmid = ?, vname = ?, vserver = ?,
                         virt_server_id = ?, virt_orphaned_at = NULL, hostname = ? WHERE id = ? AND tenant_id = @tenant',
-                    [$rowOs, $link, $vmid, $vname, $vserver, $sid, $hostname, $row['id']]
+                    [$rowOs, $rowOsSource, $link, $vmid, $vname, $vserver, $sid, $hostname, $row['id']]
                 );
                 $target = Orphans::describe($vmid, $vname, $vserver, 'guest');
                 if ($moved) {
@@ -406,7 +405,7 @@ final class Sync
                     $stats[$sid]['relinked']++;
                 } else {
                     $stats[$sid]['updated']++;
-                    $detail = null;
+                    $detail = $row['os'] !== $rowOs ? 'Proxmox: OS reported by ' . $target : null;
                 }
                 if ($detail !== null) {
                     Audit::logIpChange((int) $row['id'], $row['status'], $row['status'], $row['os'], $rowOs, self::ACTOR, $detail);

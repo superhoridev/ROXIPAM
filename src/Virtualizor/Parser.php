@@ -245,12 +245,6 @@ final class Parser
 
     public static function detectOs(string $raw): string
     {
-        $raw = strtolower($raw);
-        foreach (['freebsd', 'windows', 'ubuntu', 'debian', 'centos', 'almalinux', 'rocky', 'fedora', 'alpine', 'arch', 'proxmox', 'linux'] as $needle) {
-            if (str_contains($raw, $needle)) {
-                return $needle;
-            }
-        }
-        return 'virtualizor';
+        return \App\Scanner\OsCatalog::detect($raw) ?? 'virtualizor';
     }
 }

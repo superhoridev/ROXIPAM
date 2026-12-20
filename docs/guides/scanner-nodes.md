@@ -85,9 +85,9 @@ Root never runs anything from the agent-owned folder: the bundle is checked and 
 ```bash
 sudo apt-get install -y php-cli php-xml nmap iputils-ping curl
 sudo useradd --system --home-dir /opt/roxipam-agent --shell /usr/sbin/nologin roxipam-agent
-sudo mkdir -p '/opt/roxipam-agent/releases/1.3.2-manual'
-curl -fsSL -H 'Authorization: Bearer <token>' 'https://ipam.example.com/api/agent/bundle' | sudo tar -xz -C '/opt/roxipam-agent/releases/1.3.2-manual'
-sudo ln -sfn '/opt/roxipam-agent/releases/1.3.2-manual' /opt/roxipam-agent/current
+sudo mkdir -p '/opt/roxipam-agent/releases/1.4.0-manual'
+curl -fsSL -H 'Authorization: Bearer <token>' 'https://ipam.example.com/api/agent/bundle' | sudo tar -xz -C '/opt/roxipam-agent/releases/1.4.0-manual'
+sudo ln -sfn '/opt/roxipam-agent/releases/1.4.0-manual' /opt/roxipam-agent/current
 sudo chown -R roxipam-agent:roxipam-agent /opt/roxipam-agent
 sudo tee /etc/roxipam-agent.env >/dev/null <<'ENV'
 AGENT_URL=https://ipam.example.com
@@ -126,6 +126,8 @@ Each node has a **Privileged scans** switch (Capabilities column; needs `scanner
 
 Only the agent user gets raw sockets; `/usr/bin/nmap` and every other user are unchanged, and nothing runs as root. The copy does not follow nmap upgrades, so deploy again after upgrading nmap. Turning the switch off and deploying removes the copy and the `NMAP_PATH` line.
 
+With privileged nmap a node's Deep scans also run OS fingerprinting and a UDP scan ([Scan types](../reference/scan-types.md#deep-on-a-privileged-node)). Standard and Deep scans on every node run the fixed list of service metadata scripts unless the tenant turned **Collect service metadata** off; an assignment only carries that on/off switch, never script names or nmap options, and the agent takes the script list from its own code. A node whose nmap lacks one of the scripts leaves it out.
+
 When the node can be redeployed without typing a secret (Tailscale SSH, or saved credentials) and you have `scanners` execute, flipping the switch starts that deploy at once; otherwise the Deploy dialog opens. Until a deploy applies it, the switch shows **pending**.
 
 The badge always shows what the agent *reports* (checked every ten minutes and whenever the nmap binary changes): `root` when the agent runs as root, `caps` when `NMAP_PATH` can really open a raw socket. (Agents older than 1.3.2 could also report `sudo`.)
@@ -145,9 +147,9 @@ The built-in `local` node's rights come from the main server's worker setup ([Pr
 
 ## Agent self-update
 
-Every heartbeat reply carries the server's agent version (`NodeInfo::VERSION`, 1.3.2 at the time of writing). When it differs, an agent installed with the release layout downloads the new bundle, unpacks it next to the running one, checks every file, runs the new agent's self-test, switches the `current` link and restarts into it. Any failure leaves the old version running and shows in the **Version** column (it retries that version after an hour). If the new version crashes three times in a row before reaching the server, the agent switches back and leaves that version alone for a day.
+Every heartbeat reply carries the server's agent version (`NodeInfo::VERSION`, 1.4.0 at the time of writing). When it differs, an agent installed with the release layout downloads the new bundle, unpacks it next to the running one, checks every file, runs the new agent's self-test, switches the `current` link and restarts into it. Any failure leaves the old version running and shows in the **Version** column (it retries that version after an hour). If the new version crashes three times in a row before reaching the server, the agent switches back and leaves that version alone for a day.
 
-So once a node is deployed, **upgrading the main server is enough**. To opt a node out, put `AGENT_AUTO_UPDATE=false` in its `/etc/roxipam-agent.env`.
+So once a node is deployed, **upgrading the main server is enough**. Agent 1.4.0 brings the deeper scans (service metadata scripts, banners on every open port, the extra UDP probes, host details and, on a privileged node, Deep's OS detection and UDP scan); until a node has updated, it scans as before and its results simply lack those details. To opt a node out, put `AGENT_AUTO_UPDATE=false` in its `/etc/roxipam-agent.env`.
 
 ## Server URL and private transport (tailnet)
 

@@ -12,8 +12,11 @@
 
   function ports(json) {
     let arr = []; try { arr = JSON.parse(json || '[]'); } catch (e) {}
-    if (!arr.length) return '<span class="muted">-</span>';
-    return arr.slice(0, 4).map(p => `<span class="pill-tag" style="color:var(--cyan);border-color:rgba(77,225,255,0.3)">${p.port}/${esc(p.proto || 'tcp')}</span>`).join('') + (arr.length > 4 ? `<span class="muted mono" style="font-size:10px">+${arr.length - 4}</span>` : '');
+    if (!Array.isArray(arr) || !arr.length) return '<span class="muted">-</span>';
+    const line = p => `${Number(p.port)}/${p.proto === 'udp' ? 'udp' : 'tcp'} ${p.service || ''} ${[p.product, p.version].filter(Boolean).join(' ')}`.trim();
+    const all = arr.map(line).join('\n');
+    const chips = arr.slice(0, 4).map(p => `<span class="port-chip${p.proto === 'udp' ? ' udp' : ''}" title="${esc(line(p))}">${Number(p.port)}${p.service && p.service !== 'unknown' ? ' ' + esc(p.service) : ''}</span>`).join('');
+    return `<div class="port-chips" title="${esc(all)}">${chips}${arr.length > 4 ? `<span class="muted mono" style="font-size:10px">+${arr.length - 4}</span>` : ''}</div>`;
   }
   function tags(arr) {
     if (!arr || !arr.length) return '';
@@ -33,12 +36,14 @@
         || (ip.vname || '').toLowerCase().includes(f)
         || (ip.vmid || '').toString().toLowerCase().includes(f)
         || (ip.vserver || '').toLowerCase().includes(f)
-        || (ip.os || '').toLowerCase().includes(f);
+        || (ip.os || '').toLowerCase().includes(f)
+        || (osLabel(ip.os) || '').toLowerCase().includes(f)
+        || (ip.open_ports || '').toLowerCase().includes(f);
     });
     const box = document.getElementById('ip-table');
     shown = rows;
     if (!rows.length) { box.innerHTML = '<div class="empty"><i class="fa-solid fa-network-wired"></i>No matching IPs</div>'; syncSelection(); return; }
-    let html = '<div class="table-wrap"><table class="grid"><thead><tr><th class="sel-col"><label class="sel-hit" title="Select all shown"><input type="checkbox" id="sd-sel-all" aria-label="Select all shown IPs"></label></th><th>IP</th><th>Server</th><th>VM ID</th><th>vName</th><th>Hostname</th><th>Status</th><th>Guest</th><th>OS</th><th>Open Ports</th><th>Tags</th><th>Last Seen</th><th style="text-align:right">Actions</th></tr></thead><tbody>';
+    let html = '<div class="table-wrap"><table class="grid"><thead><tr><th class="sel-col"><label class="sel-hit" title="Select all shown"><input type="checkbox" id="sd-sel-all" aria-label="Select all shown IPs"></label></th><th>IP</th><th>Server</th><th>VM ID</th><th>vName</th><th>Hostname</th><th>Status</th><th>Guest</th><th>OS</th><th>Services</th><th>Tags</th><th>Last Seen</th><th style="text-align:right">Actions</th></tr></thead><tbody>';
     rows.forEach(ip => {
       html += `<tr>
         <td class="sel-col"><label class="sel-hit"><input type="checkbox" class="sd-sel" data-sel="${ip.id}" aria-label="Select ${esc(ip.ip)}"></label></td>

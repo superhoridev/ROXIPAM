@@ -69,6 +69,7 @@
         od.appendChild(row);
       });
     }
+    renderServices(d.services);
   } catch (e) { toast(e.message, 'err'); }
 
   try {
@@ -167,6 +168,32 @@
     prevBtn.addEventListener('click', () => { if (page > 1) { page--; fetchList(); } });
     nextBtn.addEventListener('click', () => { if (page < totalPages) { page++; fetchList(); } });
     fetchList();
+  }
+
+  function renderServices(sv) {
+    const box = document.getElementById('svc-dist');
+    const sum = document.getElementById('svc-summary');
+    if (!box) return;
+    if (!sv || !sv.top || !sv.top.length) { box.innerHTML = '<div class="empty"><i class="fa-solid fa-plug-circle-xmark"></i>No services found yet</div>'; return; }
+    if (sum) sum.textContent = `${sv.open_ports} open ports (${sv.udp_ports} UDP) on ${sv.hosts} hosts, ${sv.distinct} services`;
+    const max = Math.max(...sv.top.map(s => s.hosts), 1);
+    box.innerHTML = '<div class="svc-grid">' + sv.top.map(s => `
+      <div class="svc-row">
+        <div class="flex-between" style="margin-bottom:5px">
+          <span><a class="mono" href="#all-ips-panel" data-svc="${esc(s.service)}" style="color:var(--cyan)">${esc(s.service)}</a>
+            ${(s.products || []).map(p => `<span class="muted" style="font-size:11px" title="${esc(p.name)}">${esc(p.name.length > 32 ? p.name.slice(0, 31) + '…' : p.name)} <span class="mono">×${Number(p.count)}</span></span>`).join(' · ')}</span>
+          <span class="mono muted nowrap" style="font-size:12px">${Number(s.hosts)} host${s.hosts === 1 ? '' : 's'}</span>
+        </div>
+        <div class="progress"><div class="progress-bar" style="width:${Math.round(s.hosts / max * 100)}%"></div></div>
+      </div>`).join('') + '</div>';
+    box.querySelectorAll('a[data-svc]').forEach(a => a.addEventListener('click', ev => {
+      const input = document.getElementById('aip-search');
+      if (!input) return;
+      ev.preventDefault();
+      input.value = a.dataset.svc;
+      input.dispatchEvent(new Event('input'));
+      input.scrollIntoView({ behavior: 'smooth', block: 'center' });
+    }));
   }
 
   function renderTrends(series) {

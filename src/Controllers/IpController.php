@@ -282,11 +282,12 @@ final class IpController
                 Audit::logIpChange((int) $ip['id'], 'free', 'free', $ip['os'], $newOs, Auth::username(), 'Manual edit');
             }
             Database::run(
-                'UPDATE ip_addresses SET hostname = ?, notes = ?, os = ?' . ($check === null ? ', status = ?' : '') . ' WHERE id = ? AND tenant_id = @tenant',
+                'UPDATE ip_addresses SET hostname = ?, notes = ?, os = ?, os_source = ?' . ($check === null ? ', status = ?' : '') . ' WHERE id = ? AND tenant_id = @tenant',
                 [
                     $hostname !== null ? $hostname : $ip['hostname'],
                     $notes !== null ? $notes : $ip['notes'],
                     $newOs,
+                    $newOs !== $ip['os'] ? 'manual' : ($ip['os_source'] ?? null),
                     ...($check === null ? [$newStatus] : []),
                     $id,
                 ]

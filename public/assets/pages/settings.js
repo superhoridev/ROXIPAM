@@ -33,6 +33,7 @@
           <div class="panel"><div class="panel-head"><div class="panel-title"><i class="fa-solid fa-terminal"></i> Scanning</div></div><div class="panel-body">
             <div class="field"><label>Default Scan Type</label>${sel('s_default_scan_type', S.default_scan_type || 'standard', [['quick', 'Quick'], ['standard', 'Standard'], ['deep', 'Deep']])}</div>
             <div class="field"><label>Multi-node Consensus</label>${sel('s_scanner_consensus', S.scanner_consensus || 'majority', [['majority', 'Majority (local breaks ties)'], ['any', 'Any node sees it up'], ['local_authoritative', 'Local authoritative (others annotate)']])}<small>How results from several scanner nodes become the final IP status.</small></div>
+            <div class="field"><label class="check-opt"><input type="checkbox" id="s_scan_nse_metadata" ${S.scan_nse_metadata === undefined || bool(S.scan_nse_metadata) ? 'checked' : ''}> Collect service metadata</label><small>Standard and Deep scans run a fixed set of read-only nmap scripts on open ports (HTTP titles and headers, TLS certificates, SSH host keys, SMB/RDP names, database and mail server info). Turn off to scan without them.</small></div>
             ${window.APP.isSuperAdmin ? '<small class="muted mono" style="display:block"><i class="fa-solid fa-server" style="margin-right:6px"></i>Concurrent scans and timeouts apply to every tenant: <a href="/system">System settings</a></small>' : ''}
           </div></div>
           <div class="panel"><div class="panel-head"><div class="panel-title"><i class="fa-solid fa-clock"></i> Automation</div></div><div class="panel-body">
@@ -184,6 +185,7 @@
     const body = {
       default_scan_type: g('s_default_scan_type').value,
       scanner_consensus: g('s_scanner_consensus').value,
+      scan_nse_metadata: g('s_scan_nse_metadata').checked,
       auto_scan_enabled: g('s_auto_scan_enabled').checked,
       auto_scan_interval: g('s_auto_scan_interval').value,
       auto_scan_time: g('s_auto_scan_time').value,

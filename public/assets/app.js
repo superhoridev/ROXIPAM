@@ -174,12 +174,63 @@ function guestBadges(ip, withServer = true) {
   return [allocationBadge(ip, withServer), powerBadge(ip.power, ip.guest), guestCondition(ip)].filter(Boolean).join(' ');
 }
 
+// Every OS key the server knows (App\Scanner\OsCatalog::KEYS): [label, colour family, icon classes].
+// Families map to existing badge colours: windows blue, apple gray, linux green, bsd amber,
+// appliances/hypervisors magenta, network gear cyan. Icons are Font Awesome 6.7.2 free.
+const OS_FAMILY_BADGE = { windows: 'badge-blue', apple: 'badge-gray', linux: 'badge-green', bsd: 'badge-amber', appliance: 'badge-magenta', network: 'badge-cyan' };
+const OS_CATALOG = {
+  windows: ['Windows', 'windows', 'fa-brands fa-windows'],
+  macos: ['macOS', 'apple', 'fa-brands fa-apple'],
+  ios: ['iOS / iPadOS', 'apple', 'fa-solid fa-mobile-screen-button'],
+  android: ['Android', 'linux', 'fa-brands fa-android'],
+  chromeos: ['ChromeOS', 'linux', 'fa-brands fa-chrome'],
+  linux: ['Linux', 'linux', 'fa-brands fa-linux'],
+  debian: ['Debian', 'linux', 'fa-brands fa-debian'],
+  ubuntu: ['Ubuntu', 'linux', 'fa-brands fa-ubuntu'],
+  mint: ['Linux Mint', 'linux', 'fa-solid fa-leaf'],
+  kali: ['Kali Linux', 'linux', 'fa-solid fa-dragon'],
+  raspbian: ['Raspberry Pi OS', 'linux', 'fa-brands fa-raspberry-pi'],
+  proxmox: ['Proxmox VE', 'appliance', 'fa-solid fa-server'],
+  rhel: ['Red Hat Enterprise Linux', 'linux', 'fa-brands fa-redhat'],
+  centos: ['CentOS', 'linux', 'fa-brands fa-centos'],
+  fedora: ['Fedora', 'linux', 'fa-brands fa-fedora'],
+  rocky: ['Rocky Linux', 'linux', 'fa-solid fa-mountain'],
+  almalinux: ['AlmaLinux', 'linux', 'fa-solid fa-feather-pointed'],
+  oracle: ['Oracle Linux', 'linux', 'fa-solid fa-database'],
+  suse: ['SUSE / openSUSE', 'linux', 'fa-brands fa-suse'],
+  arch: ['Arch Linux', 'linux', 'fa-solid fa-angle-up'],
+  alpine: ['Alpine Linux', 'linux', 'fa-solid fa-mountain-sun'],
+  gentoo: ['Gentoo', 'linux', 'fa-solid fa-gem'],
+  nixos: ['NixOS', 'linux', 'fa-solid fa-snowflake'],
+  openwrt: ['OpenWrt', 'network', 'fa-solid fa-tower-broadcast'],
+  routeros: ['MikroTik RouterOS', 'network', 'fa-solid fa-network-wired'],
+  synology: ['Synology DSM', 'appliance', 'fa-solid fa-boxes-stacked'],
+  unraid: ['Unraid', 'appliance', 'fa-solid fa-box-archive'],
+  qnap: ['QNAP QTS', 'appliance', 'fa-solid fa-warehouse'],
+  freebsd: ['FreeBSD', 'bsd', 'fa-brands fa-freebsd'],
+  truenas: ['TrueNAS', 'appliance', 'fa-solid fa-hard-drive'],
+  pfsense: ['pfSense', 'network', 'fa-solid fa-shield-halved'],
+  opnsense: ['OPNsense', 'network', 'fa-solid fa-building-shield'],
+  openbsd: ['OpenBSD', 'bsd', 'fa-solid fa-fish'],
+  netbsd: ['NetBSD', 'bsd', 'fa-solid fa-flag'],
+  solaris: ['Solaris / illumos', 'bsd', 'fa-solid fa-sun'],
+  esxi: ['VMware ESXi', 'appliance', 'fa-solid fa-cubes'],
+  cisco: ['Cisco IOS', 'network', 'fa-solid fa-ethernet'],
+  junos: ['Juniper Junos', 'network', 'fa-solid fa-circle-nodes'],
+  fortios: ['FortiOS', 'network', 'fa-solid fa-shield'],
+  virtualizor: ['Virtualizor guest', 'appliance', 'fa-solid fa-cube'],
+};
+function osLabel(os) {
+  const c = Object.prototype.hasOwnProperty.call(OS_CATALOG, os) ? OS_CATALOG[os] : null;
+  return c ? c[0] : String(os || '');
+}
 function osBadge(os) {
   if (!os || os === 'unknown') return '<span class="muted mono" style="font-size:12px">-</span>';
-  const map = { windows: 'fa-windows', ubuntu: 'fa-ubuntu', debian: 'fa-debian', centos: 'fa-centos', linux: 'fa-linux', freebsd: 'fa-freebsd', proxmox: 'fa-server' };
-  const icon = map[os] || 'fa-server';
-  const brand = ['windows', 'ubuntu', 'debian', 'centos', 'linux', 'freebsd'].includes(os) ? 'fa-brands' : 'fa-solid';
-  return `<span class="badge badge-blue"><i class="${brand} ${icon}"></i>${esc(os)}</span>`;
+  const c = Object.prototype.hasOwnProperty.call(OS_CATALOG, os) ? OS_CATALOG[os] : null;
+  const label = c ? c[0] : String(os);
+  const cls = c ? OS_FAMILY_BADGE[c[1]] : 'badge-gray';
+  const icon = c ? c[2] : 'fa-solid fa-circle-question';
+  return `<span class="badge os-badge ${cls}" data-os="${esc(os)}" title="${esc(label)}" aria-label="Operating system: ${esc(label)}"><i class="${icon}" aria-hidden="true"></i>${esc(label)}</span>`;
 }
 
 async function vpsSSO(ipId, ev) {

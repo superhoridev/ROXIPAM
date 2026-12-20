@@ -233,7 +233,11 @@ final class Scanner
         return [array_values($targets), $scanType, $customParams];
     }
 
-    private static function buildNmapArgs(array $targets, string $scanType, string $outDir, bool $retryStealth = false, ?array $customParams = null): array
+    /**
+     * $opts: 'nse' runs the fixed ServiceDetails script allowlist (Standard and Deep only),
+     * 'privileged' lets Deep add OS detection and a UDP scan (only when this nmap has raw sockets).
+     */
+    private static function buildNmapArgs(array $targets, string $scanType, string $outDir, bool $retryStealth = false, ?array $customParams = null, array $opts = []): array
     {
         [$targets, $scanType, $customParams] = self::checkedScan($targets, $scanType, $customParams);
         $xmlFile = $outDir . '/nmap.xml';
@@ -250,21 +254,35 @@ final class Scanner
             : ['-T4', '--max-retries', '2'];
 
         $ports = self::plannedPorts($scanType);
-        $versionIntensity = '2';
-        if ($scanType === 'deep') {
-            $versionIntensity = $retryStealth ? '1' : '3';
+        $versionIntensity = match ($scanType) {
+            'deep' => $retryStealth ? '1' : '9',
+            'standard' => $retryStealth ? '1' : '5',
+            default => '2',
+        };
+        $privileged = $scanType === 'deep' && !empty($opts['privileged']);
+        $nse = !empty($opts['nse']) && in_array($scanType, ['standard', 'deep'], true);
+
+        $extra = [];
+        if ($privileged) {
+            $extra = ['-sU', '-O', '--osscan-guess'];
+            $ports = 'T:' . $ports . ',U:' . ServiceDetails::DEEP_UDP_PORTS;
+        }
+        if ($nse) {
+            $extra = array_merge($extra, ServiceDetails::scriptArgs($privileged));
         }
 
         $args = array_merge(
             ['-oX', $xmlFile, '-oN', $normalFile],
             $timing,
-            ['--host-timeout', '5m', '-Pn', '-sT', '-sV', '--version-intensity', $versionIntensity, '-p', $ports],
+            ['--host-timeout', $scanType === 'deep' ? '10m' : '5m', '-Pn', '-sT', '-sV', '--version-intensity', $versionIntensity],
+            $extra,
+            ['-p', $ports],
             $targets
         );
         return ['args' => $args, 'xmlFile' => $xmlFile, 'normalFile' => $normalFile];
     }
 
-    /** The nmap -p list of the built-in (non-custom) scan types. */
+    /** The nmap -p list of the built-in (non-custom) scan types; 'deep-legacy' is what Deep scanned before COVERAGE_VERSION 2. */
     public static function plannedPorts(string $scanType): string
     {
         $commonPorts = '21,22,25,53,80,110,143,443,465,993,995,3306,5432,27017';
@@ -272,7 +290,10 @@ final class Scanner
         $servicePorts = '135,139,445,3389,4085,8006,8080,9090';
         $ports = "{$commonPorts},{$servicePorts},{$gamePorts}";
         if ($scanType === 'deep') {
-            $ports .= ',587,636,1433,1521,5900,6379,8443,8888,10000';
+            return ScanProfile::rangesToString(ScanProfile::parseRanges($ports . ',' . self::LEGACY_DEEP_EXTRA . ',' . ServiceDetails::TOP_1000_TCP));
+        }
+        if ($scanType === 'deep-legacy') {
+            return $ports . ',' . self::LEGACY_DEEP_EXTRA;
         }
         return $ports;
     }
@@ -352,7 +373,7 @@ final class Scanner
                 'ip' => '', 'hostname' => '', 'status' => 'free', 'os' => 'unknown',
                 'ports' => [], 'latency' => null, 'scan_reason' => '',
                 'nmapProvenUp' => false, 'hasClosedPorts' => false,
-                'methods' => [], 'wrapped' => [], 'nmapScanned' => false,
+                'methods' => [], 'wrapped' => [], 'nmapScanned' => false, 'details' => [],
             ];
 
             if (isset($host->times['srtt'])) {
@@ -382,7 +403,8 @@ final class Scanner
             if (isset($host->ports->port)) {
                 foreach ($host->ports->port as $p) {
                     $state = (string) ($p->state['state'] ?? '');
-                    if ($state === 'open') {
+                    $proto = (string) ($p['protocol'] ?? 'tcp');
+                    if ($state === 'open' && in_array($proto, ['tcp', 'udp'], true)) {
                         $portNum = (int) $p['portid'];
                         $svc = $p->service ?? null;
                         $svcName = $svc ? (string) ($svc['name'] ?? '') : '';
@@ -398,7 +420,9 @@ final class Scanner
                             }
                             continue;
                         }
-                        $entry['methods'][$portNum] = $svcMethod;
+                        if ($proto === 'tcp') {
+                            $entry['methods'][$portNum] = $svcMethod;
+                        }
                         $isUnknown = $svcName === '' || $svcName === 'unknown' || $isTcpWrapped;
                         $known = $customLookup($portNum) ?? (self::KNOWN_PORTS[$portNum] ?? null);
                         $isSpecial = in_array($portNum, $builtInSpecials, true);
@@ -411,51 +435,20 @@ final class Scanner
 
                         $entry['ports'][] = [
                             'port' => $portNum,
-                            'proto' => (string) ($p['protocol'] ?? 'tcp'),
-                            'service' => $isKnownSpecial ? $known['service'] : ($svcName !== '' ? $svcName : ($known['service'] ?? 'unknown')),
-                            'product' => $isKnownSpecial ? ($svcProduct !== '' ? $svcProduct : $known['product']) : $svcProduct,
-                            'version' => $svcVersion,
-                            'extrainfo' => $svcExtra,
-                        ];
+                            'proto' => $proto,
+                            'service' => ServiceDetails::clean($isKnownSpecial ? $known['service'] : ($svcName !== '' ? $svcName : ($known['service'] ?? 'unknown')), 64),
+                            'product' => ServiceDetails::clean($isKnownSpecial ? ($svcProduct !== '' ? $svcProduct : $known['product']) : $svcProduct, 160),
+                            'version' => ServiceDetails::clean($svcVersion, 120),
+                            'extrainfo' => ServiceDetails::clean($svcExtra, 200),
+                        ] + ServiceDetails::fromNmapPort($p);
                     } elseif ($state === 'closed') {
                         $entry['hasClosedPorts'] = true;
                     }
                 }
             }
 
-            if (isset($host->os->osmatch)) {
-                $om = $host->os->osmatch;
-                $first = is_iterable($om) ? ($om[0] ?? $om) : $om;
-                $osName = strtolower((string) ($first['name'] ?? ''));
-                $entry['os'] = self::osFromString($osName, $entry['os']);
-            }
-
-            if (count($entry['ports']) > 0) {
-                $portNums = array_column($entry['ports'], 'port');
-                $allText = strtolower(implode(' ', array_map(
-                    fn ($p) => "{$p['service']} {$p['product']} {$p['version']} {$p['extrainfo']}",
-                    $entry['ports']
-                )));
-                if (str_contains($allText, 'proxmox') || in_array(8006, $portNums, true)) {
-                    $entry['os'] = 'proxmox';
-                } elseif (str_contains($allText, 'freebsd')) {
-                    $entry['os'] = 'freebsd';
-                } elseif ($entry['os'] === 'unknown' || $entry['os'] === 'linux') {
-                    if (str_contains($allText, 'ubuntu')) {
-                        $entry['os'] = 'ubuntu';
-                    } elseif (str_contains($allText, 'debian')) {
-                        $entry['os'] = 'debian';
-                    } elseif (str_contains($allText, 'centos') || str_contains($allText, 'red hat')) {
-                        $entry['os'] = 'centos';
-                    } elseif (str_contains($allText, 'virtualizor') || in_array(4085, $portNums, true)) {
-                        $entry['os'] = 'linux';
-                    } elseif (in_array(3389, $portNums, true) || in_array(445, $portNums, true) || in_array(135, $portNums, true)) {
-                        $entry['os'] = 'windows';
-                    } elseif (in_array(22, $portNums, true)) {
-                        $entry['os'] = 'linux';
-                    }
-                }
-            }
+            $entry['details'] = ServiceDetails::fromNmapHost($host);
+            $entry['os'] = self::detectOs($entry['ports'], $entry['details']);
 
             if ($entry['ip'] !== '') {
                 $hosts[] = $entry;
@@ -465,18 +458,41 @@ final class Scanner
         return $hosts;
     }
 
-    private static function osFromString(string $osName, string $fallback): string
+    /**
+     * The OS key for a host, from the most reliable evidence first: Proxmox's own port, what the
+     * services themselves report (operating system CPEs, the ostype nmap read from a banner, product
+     * strings such as "OpenSSH 9.6p1 Ubuntu", SMB and HTTP server headers), nmap's OS match when it
+     * is at least 85% sure, then which ports are open, then a weaker OS match. A later reading only
+     * replaces an earlier one when it is a more specific kind of it (Linux, then Ubuntu).
+     */
+    public static function detectOs(array $ports, array $details): string
     {
-        return match (true) {
-            str_contains($osName, 'windows') => 'windows',
-            str_contains($osName, 'freebsd') => 'freebsd',
-            str_contains($osName, 'ubuntu') => 'ubuntu',
-            str_contains($osName, 'debian') => 'debian',
-            str_contains($osName, 'centos') || str_contains($osName, 'red hat') || str_contains($osName, 'rhel') => 'centos',
-            str_contains($osName, 'proxmox') => 'proxmox',
-            str_contains($osName, 'linux') => 'linux',
-            default => $fallback,
-        };
+        $cands = [];
+        $portNums = array_map('intval', array_column(array_filter($ports, static fn ($p) => ($p['proto'] ?? 'tcp') === 'tcp'), 'port'));
+        $allText = strtolower(implode(' ', array_map(static fn ($p) => ($p['service'] ?? '') . ' ' . ($p['product'] ?? ''), $ports)));
+        if (str_contains($allText, 'proxmox') || in_array(8006, $portNums, true)) {
+            $cands[] = 'proxmox';
+        }
+        foreach (ServiceDetails::osHints($ports, $details) as $hint) {
+            $cands[] = OsCatalog::detect($hint);
+        }
+        $weak = [];
+        foreach ($details['os_matches'] ?? [] as $i => $m) {
+            $read = OsCatalog::detect($m['name'] . ' ' . implode(' ', $m['cpe'] ?? []) . ' ' . implode(' ', $m['classes'] ?? []));
+            if ($i === 0 && ($m['accuracy'] ?? 0) >= 85) {
+                $cands[] = $read;
+            } else {
+                $weak[] = $read;
+            }
+        }
+        if (in_array(4085, $portNums, true)) {
+            $cands[] = 'linux';
+        } elseif (array_intersect([3389, 445, 135, 5985], $portNums)) {
+            $cands[] = 'windows';
+        } elseif (in_array(22, $portNums, true)) {
+            $cands[] = 'linux';
+        }
+        return OsCatalog::best(...array_filter([...$cands, ...$weak], 'is_string'));
     }
 
     /**
@@ -484,11 +500,11 @@ final class Scanner
      * (a sudoers rule for nmap is root for whoever may use it: NSE scripts and output options run
      * and write as root). Raw-socket scans get --privileged so nmap uses those capabilities.
      */
-    private static function runNmap(int $jobId, array $chunk, string $scanType, bool $retryStealth, ?array $customParams): string
+    private static function runNmap(int $jobId, array $chunk, string $scanType, bool $retryStealth, ?array $customParams, array $opts = []): string
     {
         $outDir = self::privateTempDir('roxipam-nmap-');
         try {
-            ['args' => $args, 'xmlFile' => $xmlFile, 'normalFile' => $normalFile] = self::buildNmapArgs($chunk, $scanType, $outDir, $retryStealth, $customParams);
+            ['args' => $args, 'xmlFile' => $xmlFile, 'normalFile' => $normalFile] = self::buildNmapArgs($chunk, $scanType, $outDir, $retryStealth, $customParams, $opts);
             $nmap = (string) env('NMAP_PATH', '/usr/bin/nmap');
 
             if (filter_var(env('NMAP_SUDO', false), FILTER_VALIDATE_BOOLEAN)) {
@@ -497,7 +513,7 @@ final class Scanner
             $command = array_merge([$nmap], self::argsNeedPrivilege($args) ? ['--privileged'] : [], $args);
             echo "[Scan {$jobId}] Chunk running: " . implode(' ', $command) . "\n";
 
-            [$code, $stderr] = self::runProcessRaw($command, 600);
+            [$code, $stderr] = self::runProcessRaw($command, $scanType === 'deep' ? 1500 : 600);
 
             $xmlOutput = is_file($xmlFile) && !is_link($xmlFile) ? (string) @file_get_contents($xmlFile) : '';
             $normalOutput = is_file($normalFile) && !is_link($normalFile) ? (string) @file_get_contents($normalFile) : '';
@@ -514,7 +530,19 @@ final class Scanner
             $note = '[ROXIPAM] nmap could not open raw sockets on this node, so the chunk ran again as a TCP connect scan (-sT) without OS detection or raw-packet host discovery.';
             echo "[Scan {$jobId}] {$note}\n";
             self::appendNmapOutput($jobId, $note);
-            return self::runNmap($jobId, $chunk, $scanType, $retryStealth, ScanProfile::unprivileged(ScanProfile::normalize($customParams)));
+            return self::runNmap($jobId, $chunk, $scanType, $retryStealth, ScanProfile::unprivileged(ScanProfile::normalize($customParams)), $opts);
+        }
+        if ($customParams === null && !empty($opts['privileged']) && self::argsNeedPrivilege($args) && self::lacksRawSockets((string) $stderr)) {
+            $note = '[ROXIPAM] nmap could not open raw sockets on this node, so the chunk ran again without OS detection and the UDP scan.';
+            echo "[Scan {$jobId}] {$note}\n";
+            self::appendNmapOutput($jobId, $note);
+            return self::runNmap($jobId, $chunk, $scanType, $retryStealth, null, ['privileged' => false] + $opts);
+        }
+        if (!empty($opts['nse']) && in_array('--script', $args, true) && $xmlOutput === '' && ServiceDetails::nseFailed((string) $stderr)) {
+            $note = '[ROXIPAM] nmap could not start its service metadata scripts on this node, so the chunk ran again without them.';
+            echo "[Scan {$jobId}] {$note}\n";
+            self::appendNmapOutput($jobId, $note . ' ' . ServiceDetails::clean($stderr, 300));
+            return self::runNmap($jobId, $chunk, $scanType, $retryStealth, $customParams, ['nse' => false] + $opts);
         }
 
         if ($code !== 0 && $xmlOutput === '') {
@@ -523,7 +551,7 @@ final class Scanner
             $retryable = !$retryStealth && (str_contains($lc, 'too many') || str_contains($lc, 'refused') || str_contains($lc, 'blocked') || str_contains($lc, 'connection') || str_contains($lc, 'timeout'));
             if ($retryable) {
                 echo "[Scan {$jobId}] Target blocked/limited - retrying stealthily...\n";
-                return self::runNmap($jobId, $chunk, $scanType, true, $customParams);
+                return self::runNmap($jobId, $chunk, $scanType, true, $customParams, $opts);
             }
             throw new \RuntimeException($err);
         }
@@ -538,7 +566,7 @@ final class Scanner
             'previousState' => static function (array $chunk): array {
                 $preScan = [];
                 foreach ($chunk as $ip) {
-                    $rec = Database::get('SELECT id, ip, status, os FROM ip_addresses WHERE tenant_id = @tenant AND ip = ?', [$ip]);
+                    $rec = Database::get('SELECT id, ip, status, os, os_source FROM ip_addresses WHERE tenant_id = @tenant AND ip = ?', [$ip]);
                     if ($rec) {
                         $preScan[$rec['ip']] = $rec;
                     }
@@ -546,12 +574,72 @@ final class Scanner
                 return $preScan;
             },
             'atlas' => true,
+            'nse' => \App\Support\Settings::bool(self::NSE_SETTING, true),
+            'privileged' => (bool) (NodeInfo::capabilities()['privileged'] ?? false),
         ];
+    }
+
+    /** Tenant setting: run the service metadata scripts (ServiceDetails::TCP_SCRIPTS) in Standard and Deep scans. */
+    public const NSE_SETTING = 'scan_nse_metadata';
+
+    /** At most this many open TCP ports per host get a banner read (a tarpit answers on all of them). */
+    private const BANNER_PORTS_PER_HOST = 64;
+
+    /**
+     * Reads what each open TCP port nmap found says first (SSH, SMTP, FTP, databases...), on a short
+     * connection that sends nothing, and stores it as the port's info.banner. Ports already read
+     * by layer 2 reuse that banner.
+     */
+    private static function readBanners(array &$hosts, array $layer2): void
+    {
+        $pairs = [];
+        foreach ($hosts as $h) {
+            $n = 0;
+            foreach ($h['ports'] as $p) {
+                if (($p['proto'] ?? 'tcp') !== 'tcp' || isset($layer2[$h['ip']]) && self::layer2Banner($layer2[$h['ip']], (int) $p['port']) !== null) {
+                    continue;
+                }
+                if (++$n > self::BANNER_PORTS_PER_HOST) {
+                    break;
+                }
+                $pairs[] = ['ip' => $h['ip'], 'port' => (int) $p['port'], 'service' => (string) ($p['service'] ?? '')];
+            }
+        }
+        $read = [];
+        foreach (array_chunk($pairs, 128) as $batch) {
+            $read += self::concurrentTcpProbe($batch, 2000);
+        }
+        foreach ($hosts as &$h) {
+            foreach ($h['ports'] as &$p) {
+                if (($p['proto'] ?? 'tcp') !== 'tcp') {
+                    continue;
+                }
+                $raw = isset($layer2[$h['ip']]) ? self::layer2Banner($layer2[$h['ip']], (int) $p['port']) : null;
+                $raw ??= $read["{$h['ip']}:{$p['port']}"]['banner'] ?? null;
+                $banner = $raw !== null ? ServiceDetails::banner($raw) : '';
+                if ($banner !== '') {
+                    $p['info'] = ['banner' => $banner] + ($p['info'] ?? []);
+                }
+            }
+            unset($p);
+        }
+        unset($h);
+    }
+
+    private static function layer2Banner(array $l2, int $port): ?string
+    {
+        foreach ($l2['openPorts'] ?? [] as $lp) {
+            if ((int) $lp['port'] === $port && $lp['hasBanner']) {
+                return (string) $lp['banner'];
+            }
+        }
+        return null;
     }
 
     public static function observeChunk(int $jobId, array $chunk, string $scanType, ?array $customParams, array $context): array
     {
-        $xmlOutput = self::runNmap($jobId, $chunk, $scanType, false, $customParams);
+        $opts = ['nse' => ($context['nse'] ?? false) === true, 'privileged' => ($context['privileged'] ?? false) === true];
+        $xmlOutput = self::runNmap($jobId, $chunk, $scanType, false, $customParams, $opts);
 
         $completedAt = gmdate('Y-m-d H:i:s');
 
@@ -609,13 +697,22 @@ final class Scanner
 
         $udp = UdpScanner::scan($chunk, 1500);
         foreach ($hosts as &$h) {
-            if (!empty($udp[$h['ip']])) {
-                foreach ($udp[$h['ip']] as $uport) {
+            foreach ($udp[$h['ip']] ?? [] as $uport) {
+                $have = null;
+                foreach ($h['ports'] as $i => $p) {
+                    if (($p['proto'] ?? 'tcp') === 'udp' && (int) $p['port'] === (int) $uport['port']) {
+                        $have = $i;
+                    }
+                }
+                if ($have === null) {
                     $h['ports'][] = $uport;
+                } elseif (!empty($uport['info'])) {
+                    $h['ports'][$have]['info'] = ($h['ports'][$have]['info'] ?? []) + $uport['info'];
                 }
             }
         }
         unset($h);
+        self::readBanners($hosts, $layer2);
         foreach ($chunk as $ip) {
             if (!empty($udp[$ip]) && !isset($scannedSet[$ip])) {
                 $hosts[] = ['ip' => $ip, 'hostname' => '', 'status' => 'free', 'os' => 'linux', 'ports' => $udp[$ip], 'latency' => null, 'scan_reason' => 'udp-discovery', 'nmapProvenUp' => false, 'hasClosedPorts' => false];
@@ -690,6 +787,18 @@ final class Scanner
         self::persistResults($jobId, $chunk, $observed['hosts'], $observed['preScan'], $targetSubnet, $isCustomPool, $observed['completedAt']);
     }
 
+    /** The server takes at most this many ports per observation (AgentController::MAX_PORTS). */
+    private const MAX_OBSERVED_PORTS = 512;
+
+    /**
+     * The port lists of the built-in scan types this code scans. Observations carry it, so exposure
+     * analysis credits an observation from an older agent (none) only with what that agent scanned:
+     * before 2, Deep was the base ports plus LEGACY_DEEP_EXTRA, not nmap's top 1000.
+     */
+    public const COVERAGE_VERSION = 2;
+
+    public const LEGACY_DEEP_EXTRA = '587,636,1433,1521,5900,6379,8443,8888,10000';
+
     public static function toObservations(array $chunk, array $observed): array
     {
         $hostsByIp = [];
@@ -723,14 +832,16 @@ final class Scanner
                     $ports[] = ['port' => $num, 'proto' => 'tcp', 'service' => 'tcpwrapped', 'product' => '', 'version' => '', 'extrainfo' => '', 'method' => 'probed', 'wrapped' => true];
                 }
             }
+            $fitted = ServiceDetails::fitPorts(array_slice($ports, 0, self::MAX_OBSERVED_PORTS));
             $out[] = [
                 'ip' => $ip,
                 'status' => ($h['status'] ?? 'free') === 'in_use' ? 'up' : 'down',
                 'hostname' => (string) ($h['hostname'] ?? ''),
                 'os' => (string) ($h['os'] ?? 'unknown'),
-                'ports' => $ports,
+                'ports' => $fitted,
                 'latency' => $h['latency'] ?? ($l2['latency'] ?? null),
                 'reason' => $h ? (string) $h['scan_reason'] : 'no-response',
+                'host' => (object) ($h['details'] ?? []),
                 'confidence' => [
                     'listed' => $h !== null,
                     'score' => (int) ($h['_score'] ?? 0),
@@ -740,6 +851,8 @@ final class Scanner
                     'tcp' => (int) ($l2['scoreFromTcp'] ?? 0),
                     'ping' => (bool) ($l2['pingOk'] ?? false),
                     'atlas' => (int) ($observed['atlas'][$ip]['score'] ?? 0),
+                    'ports_complete' => count($fitted) === count($ports),
+                    'coverage_v' => self::COVERAGE_VERSION,
                 ],
             ];
         }
@@ -833,10 +946,16 @@ final class Scanner
 
     public static function persistResults(int $jobId, array $chunk, array $hosts, array $preScan, ?array $targetSubnet, bool $isCustomPool, string $completedAt): void
     {
+        $oldPorts = [];
+        foreach (array_unique([...$chunk, ...array_column($hosts, 'ip')]) as $ip) {
+            foreach (Database::all('SELECT id, open_ports FROM ip_addresses WHERE tenant_id = @tenant AND ip = ?', [$ip]) as $row) {
+                $oldPorts[(int) $row['id']] = json_decode((string) ($row['open_ports'] ?? '[]'), true) ?: [];
+            }
+        }
 
         foreach ($chunk as $ip) {
             Database::run(
-                "UPDATE ip_addresses SET status = 'free', open_ports = '[]', latency = NULL, scan_reason = NULL WHERE tenant_id = @tenant AND ip = ? AND status != 'reserved'",
+                "UPDATE ip_addresses SET status = 'free', open_ports = '[]', host_details = NULL, latency = NULL, scan_reason = NULL WHERE tenant_id = @tenant AND ip = ? AND status != 'reserved'",
                 [$ip]
             );
         }
@@ -868,15 +987,26 @@ final class Scanner
                 continue;
             }
 
+            $ports = ServiceDetails::fitPorts(array_values($host['ports']));
+            $portsJson = json_encode($ports, JSON_UNESCAPED_SLASHES | JSON_INVALID_UTF8_SUBSTITUTE);
+            $details = $host['status'] === 'in_use' ? ServiceDetails::normalizeHost($host['details'] ?? []) : [];
+            $detailsJson = $details === [] ? null : json_encode($details, JSON_UNESCAPED_SLASHES | JSON_INVALID_UTF8_SUBSTITUTE);
             $existing = Database::get('SELECT * FROM ip_addresses WHERE tenant_id = @tenant AND subnet_id = ? AND ip = ?', [$subnetId, $host['ip']]);
             if ($existing) {
                 $pre = $preScan[$host['ip']] ?? null;
                 $oldStatus = $pre['status'] ?? $existing['status'];
                 $oldOs = $pre['os'] ?? $existing['os'];
                 $targetStatus = $oldStatus === 'reserved' ? 'reserved' : $host['status'];
+                [$newOs, $newSource] = self::scanOs((string) $oldOs, $existing['os_source'] ?? null, (string) $host['os']);
 
-                if ($oldStatus !== $targetStatus || ($host['os'] !== 'unknown' && $oldOs !== $host['os'])) {
-                    Audit::logIpChange((int) $existing['id'], $oldStatus, $targetStatus, $oldOs, $host['os'] !== 'unknown' ? $host['os'] : $oldOs, 'scanner', "Scan #{$jobId} (confidence: " . ($host['_score'] ?? 0) . ')');
+                if ($oldStatus !== $targetStatus || $oldOs !== $newOs) {
+                    Audit::logIpChange((int) $existing['id'], $oldStatus, $targetStatus, $oldOs, $newOs, 'scanner', "Scan #{$jobId} (confidence: " . ($host['_score'] ?? 0) . ')');
+                }
+                if ($oldStatus === 'in_use' && $targetStatus === 'in_use') {
+                    $change = self::portChanges($oldPorts[(int) $existing['id']] ?? [], $ports);
+                    if ($change !== null) {
+                        Audit::logIpChange((int) $existing['id'], $targetStatus, $targetStatus, $newOs, $newOs, 'scanner', "Scan #{$jobId}: {$change}");
+                    }
                 }
                 $offline = static function (?array $guest) use ($host, $existing, $subnetId): void {
                     [$label, $power] = GuestAlerts::tag($guest);
@@ -888,22 +1018,26 @@ final class Scanner
                     $offline(null);
                 }
 
-                $sets = ['status = ?', 'last_seen = ?', 'open_ports = ?', 'latency = ?', 'scan_reason = ?'];
-                $vals = [$targetStatus, $completedAt, json_encode($host['ports'], JSON_UNESCAPED_SLASHES), $host['latency'], $host['scan_reason']];
+                $sets = ['status = ?', 'last_seen = ?', 'open_ports = ?', 'host_details = ?', 'latency = ?', 'scan_reason = ?'];
+                $vals = [$targetStatus, $completedAt, $portsJson, $detailsJson, $host['latency'], $host['scan_reason']];
                 if ($host['hostname']) {
                     $sets[] = 'hostname = ?';
-                    $vals[] = $host['hostname'];
+                    $vals[] = mb_substr(ServiceDetails::clean($host['hostname'], 255), 0, 255);
                 }
-                if ($host['os'] !== 'unknown') {
+                if ($newOs !== $existing['os'] || $newSource !== ($existing['os_source'] ?? null)) {
                     $sets[] = 'os = ?';
-                    $vals[] = $host['os'];
+                    $vals[] = $newOs;
+                    $sets[] = 'os_source = ?';
+                    $vals[] = $newSource;
                 }
+                $host['os'] = $newOs;
                 $vals[] = $existing['id'];
                 Database::run('UPDATE ip_addresses SET ' . implode(', ', $sets) . ' WHERE id = ? AND tenant_id = @tenant', $vals);
             } else {
+                $host['os'] = OsCatalog::isKey((string) $host['os']) ? (string) $host['os'] : 'unknown';
                 Database::run(
-                    'INSERT INTO ip_addresses (tenant_id, subnet_id, ip, hostname, status, os, last_seen, open_ports, latency, scan_reason) VALUES (@tenant, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
-                    [$subnetId, $host['ip'], $host['hostname'] ?: '', $host['status'], $host['os'], $completedAt, json_encode($host['ports'], JSON_UNESCAPED_SLASHES), $host['latency'], $host['scan_reason']]
+                    'INSERT INTO ip_addresses (tenant_id, subnet_id, ip, hostname, status, os, os_source, last_seen, open_ports, host_details, latency, scan_reason) VALUES (@tenant, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
+                    [$subnetId, $host['ip'], mb_substr(ServiceDetails::clean($host['hostname'] ?: '', 255), 0, 255), $host['status'], $host['os'], $host['os'] !== 'unknown' ? 'scan' : null, $completedAt, $portsJson, $detailsJson, $host['latency'], $host['scan_reason']]
                 );
             }
 
@@ -919,6 +1053,80 @@ final class Scanner
                 }
             }
         }
+    }
+
+    /**
+     * The OS an address keeps after a scan that read $scanOs, and who set it. A recognised OS
+     * replaces whatever was there (a hypervisor's, a manual one, an older scan's) and is marked as
+     * the scan's, except that a generic reading never replaces a more specific one of the same
+     * family (a scan that only sees "linux" keeps the "ubuntu" a hypervisor reported).
+     *
+     * @return array{0: string, 1: ?string}
+     */
+    public static function scanOs(string $current, ?string $source, string $scanOs): array
+    {
+        if (!OsCatalog::isKey($scanOs) || $scanOs === $current && $source === 'scan') {
+            return [$current, $source];
+        }
+        if (OsCatalog::refines($current, $scanOs)) {
+            return [$current, $source];
+        }
+        return [$scanOs, 'scan'];
+    }
+
+    /**
+     * One line saying which ports opened or closed and which services changed product or version
+     * between two port lists, or null when nothing did. Remote strings are cleaned and bounded;
+     * the pages print this line through esc().
+     */
+    public static function portChanges(array $old, array $new): ?string
+    {
+        $index = static function (array $ports): array {
+            $out = [];
+            foreach ($ports as $p) {
+                if (!is_array($p) || !empty($p['wrapped'])) {
+                    continue;
+                }
+                $out[((int) ($p['port'] ?? 0)) . '/' . (($p['proto'] ?? 'tcp') === 'udp' ? 'udp' : 'tcp')] = $p;
+            }
+            ksort($out, SORT_NATURAL);
+            return $out;
+        };
+        $label = static fn (array $p): string => ServiceDetails::clean(trim(($p['service'] ?? '') . ' ' . trim(($p['product'] ?? '') . ' ' . ($p['version'] ?? ''))), 80);
+        $o = $index($old);
+        $n = $index($new);
+        $opened = $closed = $changed = [];
+        foreach ($n as $k => $p) {
+            if (!isset($o[$k])) {
+                $opened[] = $k . ($label($p) !== '' ? ' ' . $label($p) : '');
+            } else {
+                $before = ServiceDetails::clean(trim(($o[$k]['product'] ?? '') . ' ' . ($o[$k]['version'] ?? '')), 80);
+                $after = ServiceDetails::clean(trim(($p['product'] ?? '') . ' ' . ($p['version'] ?? '')), 80);
+                if ($before !== '' && $after !== '' && $before !== $after || ($o[$k]['service'] ?? '') !== ($p['service'] ?? '') && ($p['service'] ?? '') !== '' && ($o[$k]['service'] ?? '') !== '') {
+                    $changed[] = $k . ' ' . ($before !== '' ? $before : ($o[$k]['service'] ?? '')) . ' → ' . ($after !== '' ? $after : ($p['service'] ?? ''));
+                }
+            }
+        }
+        foreach ($o as $k => $p) {
+            if (!isset($n[$k])) {
+                $closed[] = $k . ($label($p) !== '' ? ' ' . $label($p) : '');
+            }
+        }
+        $parts = [];
+        if ($opened) {
+            $parts[] = 'opened ' . implode(', ', $opened);
+        }
+        if ($closed) {
+            $parts[] = 'closed ' . implode(', ', $closed);
+        }
+        if ($changed) {
+            $parts[] = 'changed ' . implode(', ', $changed);
+        }
+        if ($parts === []) {
+            return null;
+        }
+        $line = 'Ports ' . implode('; ', $parts);
+        return mb_strlen($line) > 1500 ? mb_substr($line, 0, 1499) . '…' : $line;
     }
 
     public static function resolveTarget(string $target): array
@@ -1103,6 +1311,7 @@ final class Scanner
                         'proto' => $p['proto'] ?? 'tcp',
                         'service' => $p['service'] ?? '',
                         'product' => trim(($p['product'] ?? '') . ' ' . ($p['version'] ?? '')),
+                        'detail' => mb_substr((string) ($p['info']['title'] ?? $p['info']['tls_subject'] ?? $p['info']['server'] ?? $p['info']['banner'] ?? ''), 0, 160),
                     ], $ports),
                 ];
             }

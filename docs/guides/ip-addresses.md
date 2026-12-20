@@ -8,13 +8,35 @@ Click any address (in a subnet, on the dashboard, in search) to open it.
 
 ![IP detail](../assets/ip-detail.png)
 
-- **Details:** status, allocation and guest power, hostname, operating-system guess, last seen, response time, notes. Edit them from the subnet page's pencil.
-- **Open Ports:** what the last scan found, with service and product names. Names come from nmap and from your **Custom Ports** (Settings).
-- **Change History:** every change to this address: status, hostname, ports, Virtualizor links.
+- **Details:** status, allocation and guest power, hostname, operating system (with where it came from), last seen, response time, notes. After a Deep scan on a privileged node or a scan that saw the host's MAC address, also nmap's best OS match and its accuracy, the MAC address and vendor, uptime and network distance. Edit hostname, notes and OS from the subnet page's pencil.
+- **Open Ports:** what the last scan found: port and protocol (TCP and UDP), service, product and version, and a Details column with the most telling fact (HTTP title, TLS certificate, the service's banner). **more** on a row opens everything else: CPE names, how nmap identified the service and how sure it was, TLS validity, SSH host keys, Windows and SMB names, and the raw output of each service metadata script. Names come from nmap and from your **Custom Ports** (Settings). See [Scan types](../reference/scan-types.md#what-a-scan-stores-per-port-and-per-host) for what each scan type collects.
+- **Change History:** every change to this address: status, hostname, OS, ports opened, closed or changed by a rescan (with service, product and version), Virtualizor links.
 - **Exposure:** findings for this address (see [Exposure analysis](exposure.md)).
 - **Scanner Perspective:** per-node inside/outside overrides for this one address.
 - **Virtualizor VPS:** when the address belongs to a VPS, its state, plan and live usage (see [Virtualizor](virtualizor.md)).
 - **Traceroute** and **Ping Monitor:** see [Monitoring and tools](monitoring-and-tools.md).
+
+### Operating system
+
+The OS is one of a fixed list, each with its own icon and colour family (Windows, Apple, Linux, BSD, appliance, network device):
+
+| Family | Operating systems |
+|---|---|
+| Windows | Windows |
+| Apple | macOS, iOS / iPadOS |
+| Linux | Linux, Debian, Ubuntu, Linux Mint, Kali Linux, Raspberry Pi OS, Red Hat Enterprise Linux, CentOS, Fedora, Rocky Linux, AlmaLinux, Oracle Linux, SUSE / openSUSE, Arch Linux, Alpine Linux, Gentoo, NixOS, Android, ChromeOS |
+| BSD and Unix | FreeBSD, OpenBSD, NetBSD, Solaris / illumos |
+| Appliance | Proxmox VE, Synology DSM, Unraid, QNAP QTS, TrueNAS, VMware ESXi, and "Virtualizor guest" (older Virtualizor rows whose template named no known OS) |
+| Network | OpenWrt, MikroTik RouterOS, pfSense, OPNsense, Cisco IOS, Juniper Junos, FortiOS |
+
+The badge says the name and its tooltip and screen-reader label say "Operating system: <name>". A scan, a Virtualizor or Proxmox sync, or you can set it, and the IP remembers which:
+
+- A **scan** sets the OS it detects, the most specific reading winning (an SSH banner saying Ubuntu beats nmap's generic "Linux").
+- A **Virtualizor or Proxmox sync** fills in an unknown OS from the guest's template or OS type and keeps the value it set up to date (after a reinstall), but never replaces an OS a scan detected or you entered. It may only make a scan's generic "Linux" more specific ("Debian").
+- A later scan replaces a hypervisor's OS when it detects something else, except that its generic "Linux" keeps a more specific value.
+- **You** can set the OS from the subnet page's pencil; syncs then leave it alone (a later scan still updates it).
+
+Older rows whose source is not known yet are treated as scan-detected when they were scanned and not linked to a guest. See [Scan types](../reference/scan-types.md#os-detection).
 
 ### Statuses
 
@@ -84,7 +106,7 @@ The search box in the top bar (`Ctrl K`) looks through addresses, hostnames, OS 
 
 ## Dashboard
 
-The dashboard summarises the tenant: totals per status, subnet utilisation, OS distribution, a searchable list of all addresses, network changes over the last seven days, scanner health, and recent activity. Client users get a reduced dashboard showing only their group's addresses.
+The dashboard summarises the tenant: totals per status, subnet utilisation, OS distribution, **Services Found** (the most common services on in-use addresses with their products and host counts; a click filters the address list), a searchable list of all addresses, network changes over the last seven days, scanner health, and recent activity. Client users get a reduced dashboard showing only their group's addresses.
 
 ## Audit log
 

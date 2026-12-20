@@ -4,6 +4,7 @@ namespace App\Controllers;
 
 use App\Hypervisor\GuestAlerts;
 use App\Scanner\PingMonitor;
+use App\Scanner\Scanner;
 use App\Support\Audit;
 use App\Support\Acl;
 use App\Support\Auth;
@@ -21,7 +22,7 @@ final class SettingsController
         'site_url', 'alert_subnet_threshold', 'ping_monitor_enabled', PingMonitor::SETTING,
         'ripe_atlas_enabled', 'ripe_atlas_api_key', 'ripe_atlas_probe_count',
         'ripe_atlas_min_confirm', 'ripe_atlas_use_for_ambiguous', 'scanner_consensus',
-        'notify_group_window_hours', 'notify_dedupe_minutes', GuestAlerts::SETTING,
+        'notify_group_window_hours', 'notify_dedupe_minutes', GuestAlerts::SETTING, Scanner::NSE_SETTING,
     ];
 
     /** Tenant secrets: write-only in the API, shown masked to their last 4 characters. */
@@ -77,6 +78,12 @@ final class SettingsController
         }
         if (array_key_exists(GuestAlerts::SETTING, $body) && !in_array($body[GuestAlerts::SETTING], GuestAlerts::MODES, true)) {
             Http::error(GuestAlerts::SETTING . ' must be one of: ' . implode(', ', GuestAlerts::MODES), 400);
+        }
+        if (array_key_exists(Scanner::NSE_SETTING, $body)) {
+            $v = $body[Scanner::NSE_SETTING];
+            if (!is_bool($v) && !in_array($v, ['true', 'false'], true)) {
+                Http::error(Scanner::NSE_SETTING . ' must be true or false', 400);
+            }
         }
         if (array_key_exists(PingMonitor::SETTING, $body)) {
             $interval = PingMonitor::interval($body[PingMonitor::SETTING]);
