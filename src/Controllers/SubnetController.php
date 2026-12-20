@@ -52,25 +52,26 @@ final class SubnetController
             Http::error('Invalid CIDR notation', 400);
         }
 
+        $tooLarge = IpUtils::sizeProblem($cidr);
+        if ($tooLarge !== null) {
+            Http::error($tooLarge, 400);
+        }
+
         if (Database::get('SELECT id FROM subnets WHERE tenant_id = @tenant AND cidr = ?', [$cidr])) {
             Http::error('CIDR already exists', 409);
         }
 
         try {
-            $res = Database::run(
-                'INSERT INTO subnets (tenant_id, name, cidr, description, vlan_id) VALUES (@tenant, ?, ?, ?, ?)',
-                [$name, $cidr, $description ?: '', $vlanId ?: null]
-            );
-            $newId = $res->lastInsertRowid;
-
-            if (!str_starts_with($cidr, 'custom:')) {
-                $ips = IpUtils::expandCidr($cidr);
-                Database::transaction(function () use ($ips, $newId) {
-                    foreach ($ips as $ip) {
-                        Database::run('INSERT IGNORE INTO ip_addresses (tenant_id, subnet_id, ip) VALUES (@tenant, ?, ?)', [$newId, $ip]);
-                    }
-                });
-            }
+            $newId = Database::transaction(static function () use ($name, $cidr, $description, $vlanId) {
+                $id = Database::run(
+                    'INSERT INTO subnets (tenant_id, name, cidr, description, vlan_id) VALUES (@tenant, ?, ?, ?, ?)',
+                    [$name, $cidr, $description ?: '', $vlanId ?: null]
+                )->lastInsertRowid;
+                foreach (IpUtils::hosts($cidr) as $ip) {
+                    Database::run('INSERT IGNORE INTO ip_addresses (tenant_id, subnet_id, ip) VALUES (@tenant, ?, ?)', [$id, $ip]);
+                }
+                return $id;
+            });
 
             Audit::log(Auth::id(), Auth::username(), 'subnet.create', $name, ['cidr' => $cidr, 'vlan_id' => $vlanId]);
             Http::json(Scoped::find('subnets', $newId), 201);

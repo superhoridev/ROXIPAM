@@ -61,6 +61,17 @@ Who can: anyone whose role has **Settings: write** in that organisation (the adm
 2. Fill in the same fields as for the Main SMTP (see the table above) and **Save mail settings**.
 3. **Send test** sends one message through **this organisation's SMTP only**: it never falls back to the Main SMTP, so a test while none is set up answers **Not set up**.
 
+### Where an organisation's relay may be
+
+The panel connects to an organisation's relay on behalf of its admins, so the relay must be a public mail server on a mail port:
+
+- refused: loopback and `localhost` (the panel's own server, where a local MTA would relay mail from anyone), private and shared ranges (RFC 1918, CGNAT and Tailscale, IPv6 ULA), link-local and cloud metadata addresses and names, multicast and reserved ranges, also inside IPv6 forms such as `::ffff:127.0.0.1`;
+- ports: 25, 465, 587 and 2525 only.
+
+Saving such a host or port answers 400 with the reason. A host name is resolved when mail is sent, every address it resolves to is checked, and the connection goes to a checked address (the TLS certificate is still verified for the name), so DNS cannot move it to a refused address afterwards. An install whose organisations really use an internal relay lists its network in `TENANT_SMTP_ALLOWED_NETWORKS` and other ports in `TENANT_SMTP_ALLOWED_PORTS` (see [Configuration](../reference/configuration.md#mail)); link-local and metadata addresses stay refused. The Main SMTP, which only a super-admin sets, has none of these limits.
+
+When an organisation's relay cannot be reached (refused, silent, no SMTP greeting, or a refused address), its admins get one and the same answer, "Could not reach *host:port* as an SMTP server", in **Send test** and in the audit log; the precise reason is written to the PHP error log for the server's administrator. After 10 such failures in 15 minutes the relay is paused for the rest of that time: its mail fails at once with "paused" and nothing connects, so creating users (each of whom is sent a verification link) cannot be used to probe ports either.
+
 **Remove, use the Main SMTP** deletes the organisation's relay and its stored password; its mail goes through the Main SMTP again.
 
 The organisation's relay counts as set up once it has a host and a from address. From then on, a problem with it (a wrong password, a relay that is down, a password that does not open) makes that organisation's mail fail with the reason, as with the Main SMTP; ROXIPAM does **not** silently send through the Main SMTP instead. Users can still sign in with a [recovery code](../guides/account-security.md#recovery-codes) while it is broken; remove the organisation's relay to go back to the Main SMTP.
@@ -84,6 +95,8 @@ The API is `GET`/`PUT`/`DELETE /api/settings/mail` and `POST /api/settings/mail/
 | Message refused | The relay refused the message after receiving it. | Spam filtering on the relay. |
 
 Each test of the Main SMTP is recorded in the platform audit log (`system_mail.test`, with the address, the relay, and either `sent` or the category and the scrubbed reason), and each change of its settings as `system_mail.update` (the password only as `(changed)` or `(removed)`). An organisation's own relay is audited in that organisation's audit log the same way: `settings_mail.test`, `settings_mail.update`, and `settings_mail.remove` when it is removed (a super-admin's changes are marked `super_admin`). At most five tests per user are sent in 15 minutes, counting both kinds; the sixth answers 429 and sends nothing.
+
+Verification links are also limited, whichever relay sends them: one a minute and five an hour per user, 30 an hour per organisation, and three an hour per address across the whole server. A link that is held back is recorded as `auth.email_verification_limited` in the organisation's audit log, and the user can ask for it again later from their Security page.
 
 ## Security notes
 

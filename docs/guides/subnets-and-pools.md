@@ -15,6 +15,8 @@ A **subnet** is a contiguous block of IPv4 addresses written as CIDR, for exampl
 | `/22` | 1,022 | a provider allocation |
 | `/16` | 65,534 | a large private network |
 
+A subnet can hold at most 65,536 addresses by default (a `/16`); a larger one, and a scan of a larger range, is refused with the reason. The server's administrator can change the limit with `MAX_SUBNET_HOSTS` (see [Configuration](../reference/configuration.md#scanner-tools-main-server)).
+
 ROXIPAM leaves out the network and broadcast addresses (the first and last of the block), except for `/31` and `/32`, where every address counts.
 
 ### Add, edit, delete

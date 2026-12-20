@@ -3,6 +3,7 @@
 namespace App\Controllers;
 
 use App\Support\Acl;
+use App\Support\Csv;
 use App\Support\Database;
 use App\Support\Http;
 use App\Support\Scope;
@@ -114,14 +115,9 @@ final class AuditController
             Http::send(json_encode($logs, JSON_UNESCAPED_SLASHES), 'application/json', ['Content-Disposition' => 'attachment; filename="audit-export.json"']);
         }
 
-        $rows = ['Time,User,Action,Target,Details'];
-        foreach ($logs as $l) {
-            $rows[] = implode(',', [
-                $l['created_at'], $l['username'], $l['action'],
-                '"' . str_replace('"', '""', $l['target'] ?? '') . '"',
-                '"' . str_replace('"', '""', $l['details'] ?? '') . '"',
-            ]);
-        }
-        Http::send(implode("\n", $rows), 'text/csv', ['Content-Disposition' => 'attachment; filename="audit-export.csv"']);
+        Csv::send('audit-export.csv', ['Time', 'User', 'Action', 'Target', 'Details'], array_map(
+            static fn (array $l): array => [$l['created_at'], $l['username'], $l['action'], $l['target'] ?? '', $l['details'] ?? ''],
+            $logs
+        ));
     }
 }

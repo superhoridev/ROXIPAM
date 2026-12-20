@@ -75,7 +75,7 @@ final class FanOut
         if ($nodeIds === []) {
             throw new InvalidArgumentException('Select at least one scanner node');
         }
-        $policyError = Scanner::targetPolicyError($target);
+        $policyError = IpUtils::sizeProblem($target) ?? Scanner::targetPolicyError($target);
         if ($policyError !== null) {
             throw new InvalidArgumentException($policyError);
         }

@@ -30,6 +30,10 @@ final class ScanController
         if (!IpUtils::isValidIPv4($target) && !IpUtils::isValidCidrOrPool($target)) {
             Http::error('Target must be a valid IPv4 address or CIDR/Pool', 400);
         }
+        $tooLarge = IpUtils::sizeProblem($target);
+        if ($tooLarge !== null) {
+            Http::error($tooLarge, 400);
+        }
         $policyError = Scanner::targetPolicyError($target);
         if ($policyError !== null) {
             Http::error($policyError, 400);

@@ -30,7 +30,7 @@ declare(strict_types=1);
  */
 
 $root = dirname(__DIR__);
-$appEnv = ['TENANT_GUARD' => 'enforce', 'DEPLOY_SECRET_KEY' => base64_encode(random_bytes(32)), 'APP_KEY' => base64_encode(random_bytes(32)), 'MAIL_TIMEOUT' => '4'];
+$appEnv = ['TENANT_GUARD' => 'enforce', 'DEPLOY_SECRET_KEY' => base64_encode(random_bytes(32)), 'APP_KEY' => base64_encode(random_bytes(32)), 'MAIL_TIMEOUT' => '4', 'TENANT_SMTP_ALLOWED_NETWORKS' => '127.0.0.0/8,::1', 'TENANT_SMTP_ALLOWED_PORTS' => '*'];
 foreach ($appEnv as $k => $v) {
     putenv("{$k}={$v}");
     $_ENV[$k] = $v;
@@ -590,7 +590,7 @@ $x = $client();
 $r = $x->login('alice');
 $ok($r['location'] === '/' && $mails() === $before, 'a flag left on beside a passkey is ignored at sign-in: no code is sent');
 $q("DELETE FROM webauthn_credentials WHERE user_id = ?", [$alice]);
-$r = $a->req('POST', '/api/auth/totp/setup', []);
+$r = $a->req('POST', '/api/auth/totp/setup', ['password' => PASSWORD]);
 $secret = str_replace(' ', '', (string) ($r['json']['secret'] ?? ''));
 $r = $a->req('POST', '/api/auth/totp/enable', ['code' => Totp::code($secret, Totp::step())]);
 $ok($r['status'] === 200 && (int) $user($alice)['email_2fa'] === 0, 'setting up an authenticator app turns email codes off');

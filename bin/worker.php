@@ -180,6 +180,15 @@ function enqueueTenantAutoScans(): void
         if ($exists) {
             continue;
         }
+        $tooLarge = IpUtils::sizeProblem((string) $subnet['cidr']);
+        if ($tooLarge !== null) {
+            static $warnedSize = [];
+            if (!isset($warnedSize[$subnet['tenant_id'] . ':' . $subnet['id']])) {
+                $warnedSize[$subnet['tenant_id'] . ':' . $subnet['id']] = true;
+                echo "[Worker] Auto-scan of {$subnet['cidr']} skipped: {$tooLarge}\n";
+            }
+            continue;
+        }
         $scanType = $settings['default_scan_type'] ?? 'quick';
         $plan = AutoScan::plan($subnet);
         foreach ($plan['skipped'] as $why) {

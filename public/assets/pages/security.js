@@ -158,7 +158,9 @@
 
   async function startSetup() {
     let s;
-    try { s = await API.post('/api/auth/totp/setup', {}); } catch (e) { toast(e.message, 'err'); return; }
+    const pw = await askPassword('Set up an authenticator app', 'Adding a sign-in factor needs your current password, so a session left open somewhere cannot add one.', 'Continue', false);
+    if (pw === null) return;
+    try { s = await API.post('/api/auth/totp/setup', { password: pw }); } catch (e) { toast(e.message, 'err'); return; }
     const body = g('totp-body');
     body.innerHTML = `
       <div class="totp-enrol">
@@ -241,8 +243,10 @@
   g('pk-add').onclick = async () => {
     const name = await askName('Add a passkey', guessName(), 'Continue');
     if (!name) return;
+    const pw = await askPassword('Add a passkey', 'A passkey signs you in without your password, so adding one needs your current password.', 'Continue', false);
+    if (pw === null) return;
     try {
-      await Passkeys.register(name);
+      await Passkeys.register(name, pw);
       toast(status && status.email.active ? 'Passkey added. Email sign-in codes are now off: they are only for accounts without a passkey.' : 'Passkey added', 'ok');
       loadPasskeys();
       loadStatus();

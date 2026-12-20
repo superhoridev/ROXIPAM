@@ -1054,10 +1054,10 @@ $ok($http('PUT', "/api/users/{$rootId}", ['password' => 'taken-over-123', 'role'
 $ok($http('DELETE', "/api/users/{$rootId}", null, $identities['admin/session'])['status'] === 403, 'or delete it');
 $ok((string) $q('SELECT password_hash FROM users WHERE id = ?', [$rootId])->fetchColumn() === $before && (int) $q('SELECT COUNT(*) FROM users WHERE id = ?', [$rootId])->fetchColumn() === 1, 'the super-admin account is untouched');
 $http('POST', '/api/tenants/switch', ['tenant_id' => $tidB], $rootA);
-$r = $http('POST', '/api/apikeys', ['name' => 'from b'], $rootA);
+$r = $http('POST', '/api/apikeys', ['name' => 'from b', 'password' => PASSWORD], $rootA);
 $ok($r['status'] === 400 && str_contains($r['body'], 'own organisation'), "a super-admin acting in B is told to create keys in their own tenant ({$r['status']})");
 $http('POST', '/api/tenants/switch', ['tenant_id' => $tidA], $rootA);
-$r = $http('POST', '/api/apikeys', ['name' => 'root home key'], $rootA);
+$r = $http('POST', '/api/apikeys', ['name' => 'root home key', 'password' => PASSWORD], $rootA);
 $ok($r['status'] >= 200 && $r['status'] < 300, "back home the super-admin creates a key ({$r['status']})");
 $r = $http('POST', '/api/domains', ['domain' => 'new-a.example.test', 'provision' => false], $rootA);
 $ok($r['status'] >= 200 && $r['status'] < 300, "the super-admin can ({$r['status']} " . substr($r['body'], 0, 120) . ')');

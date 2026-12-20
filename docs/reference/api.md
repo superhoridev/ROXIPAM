@@ -29,11 +29,11 @@ There is no API Keys page yet: keys are created and revoked through the API with
      -d '{"username": "alice", "password": "..."}' https://ipam.example.com/api/auth/login
    ```
 
-2. Create a key with a name. The key (`roxy_` followed by 48 hex characters) is in the response and is shown **once**. Only its SHA-256 hash is stored, so it cannot be shown again; create a new one if you lose it.
+2. Create a key with a name and your current password (a session or key alone cannot make a key; a wrong password counts as a failed sign-in). The key (`roxy_` followed by 48 hex characters) is in the response and is shown **once**. Only its SHA-256 hash is stored, so it cannot be shown again; create a new one if you lose it.
 
    ```bash
    curl -s -b jar -H 'X-Requested-With: XMLHttpRequest' -H 'Content-Type: application/json' \
-     -d '{"name": "inventory sync"}' https://ipam.example.com/api/apikeys
+     -d '{"name": "inventory sync", "password": "..."}' https://ipam.example.com/api/apikeys
    ```
 
 3. Send it in the `X-Api-Key` header on every request. The "last used" time is updated on each use.
@@ -146,15 +146,15 @@ These act on **your own** account (session only; API keys are refused). How they
 | POST | `/api/auth/email/verify` | logged in | Send the verification link again. 200 sent, 409 when already verified or no address, 429 in the cooldown (1 a minute, 5 an hour), 502 when the relay refused it. |
 | POST | `/api/auth/email-2fa/enable` | logged in | Turn email codes on (`password`); returns recovery codes. 409 with the reason when the address is unverified, an authenticator app or passkey exists, or mail is not set up. |
 | POST | `/api/auth/email-2fa/disable` | logged in | Turn email codes off (`password`). |
-| POST | `/api/auth/totp/setup` | logged in | Start authenticator setup (secret and QR code). Needs `APP_KEY`. |
-| POST | `/api/auth/totp/enable` | logged in | Confirm setup with a code; returns recovery codes. |
+| POST | `/api/auth/totp/setup` | logged in | Start authenticator setup (secret and QR code) with your current `password`. Needs `APP_KEY`. |
+| POST | `/api/auth/totp/enable` | logged in | Confirm setup with a code, in the session that started it within 5 minutes; returns recovery codes. |
 | POST | `/api/auth/totp/disable` | logged in | Turn the authenticator off. |
 | POST | `/api/auth/recovery-codes` | logged in | New set of recovery codes (old ones stop working). |
 | POST | `/api/auth/passkey/options` | public | Options for signing in with a passkey. |
 | POST | `/api/auth/passkey/login` | public | Sign in with a passkey. |
 | GET | `/api/auth/passkeys` | logged in | List your passkeys. |
-| POST | `/api/auth/passkeys/options` | logged in | Options for registering a passkey on this domain. |
-| POST | `/api/auth/passkeys` | logged in | Register a passkey. |
+| POST | `/api/auth/passkeys/options` | logged in | Options for registering a passkey on this domain, with your current `password`. |
+| POST | `/api/auth/passkeys` | logged in | Register a passkey, in the session that asked for the options within 5 minutes (403 otherwise). |
 | PUT | `/api/auth/passkeys/{id}` | logged in | Rename a passkey. |
 | DELETE | `/api/auth/passkeys/{id}` | logged in | Remove a passkey. |
 | POST | `/api/users/{id}/reset-2fa` | admin | Clear another user's authenticator, recovery codes and passkeys, and turn their email codes off. |
@@ -168,7 +168,7 @@ See [Subnets and pools](../guides/subnets-and-pools.md) and [IP addresses](../gu
 | Method | Path | Permission | Description | Notable params |
 |---|---|---|---|---|
 | GET | `/api/subnets` | subnets:read | List subnets with usage counts. | |
-| POST | `/api/subnets` | subnets:write | Create a subnet or custom pool. | `name`, `cidr`, `description`, `vlan_id` |
+| POST | `/api/subnets` | subnets:write | Create a subnet or custom pool. A CIDR with more addresses than `MAX_SUBNET_HOSTS` (default 65,536) is a 400. | `name`, `cidr`, `description`, `vlan_id` |
 | GET | `/api/subnets/{id}` | subnets:read | One subnet. | |
 | PUT | `/api/subnets/{id}` | subnets:write | Edit name, description, VLAN. | `name`, `description`, `vlan_id` |
 | DELETE | `/api/subnets/{id}` | subnets:write | Delete a subnet. | |
@@ -361,7 +361,7 @@ All need a logged-in user who is not a client (clients get 403). See [Notificati
 | POST | `/api/acl/roles` | admin | Create a custom role (all permissions off). | `label` |
 | DELETE | `/api/acl/roles/{name}` | admin | Delete a custom role with no users. | |
 | GET | `/api/apikeys` | apikeys:read | API keys of the tenant (prefix only). | |
-| POST | `/api/apikeys` | apikeys:write | Create a key for yourself; the key is in the response once. | `name` |
+| POST | `/api/apikeys` | apikeys:write | Create a key for yourself; the key is in the response once. 403 without your current password. | `name`, `password` |
 | DELETE | `/api/apikeys/{id}` | apikeys:write | Revoke a key. | |
 
 ## Branding and domains

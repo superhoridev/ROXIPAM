@@ -442,8 +442,8 @@ $cases = [
     'GET /api/auth/me' => ['GET', '/api/auth/me', null, 'admin', []],
     'POST /api/auth/2fa' => ['POST', '/api/auth/2fa', ['code' => '123456'], 'mfa', ['slots' => ['recovery_code'], 'expect' => [401]]],
     'GET /api/auth/2fa' => ['GET', '/api/auth/2fa', null, 'admin', []],
-    'POST /api/auth/totp/setup' => ['POST', '/api/auth/totp/setup', null, 'pw', []],
-    'POST /api/auth/totp/enable' => ['POST', '/api/auth/totp/enable', ['code' => '123456'], 'pw', ['expect' => [400]]],
+    'POST /api/auth/totp/setup' => ['POST', '/api/auth/totp/setup', ['password' => PASSWORD], 'pw', ['slots' => ['password'], 'reset' => static fn () => $q('DELETE FROM auth_throttle')]],
+    'POST /api/auth/totp/enable' => ['POST', '/api/auth/totp/enable', ['code' => '123456'], 'admin', ['expect' => [400], 'before' => static fn () => $http('POST', '/api/auth/totp/setup', ['password' => PASSWORD], $admin)]],
     'POST /api/auth/totp/disable' => ['POST', '/api/auth/totp/disable', ['password' => PASSWORD], 'pw', ['slots' => ['password', 'code'], 'expect' => [200, 409]]],
     'POST /api/auth/recovery-codes' => ['POST', '/api/auth/recovery-codes', ['password' => PASSWORD], 'pw', ['slots' => ['password', 'code'], 'expect' => [409]]],
     'POST /api/auth/2fa/resend' => ['POST', '/api/auth/2fa/resend', null, 'mfa', ['expect' => [409, 429]]],
@@ -454,8 +454,8 @@ $cases = [
     'POST /api/auth/passkey/options' => ['POST', '/api/auth/passkey/options', ['username' => $a['usernames']['admin']], 'xhrlocal', ['slots' => ['username']]],
     'POST /api/auth/passkey/login' => ['POST', '/api/auth/passkey/login', ['id' => 'AAAA', 'clientDataJSON' => 'e30', 'authenticatorData' => 'AA', 'signature' => 'AA', 'userHandle' => 'AA'], 'xhrlocal', ['slots' => ['id', 'clientDataJSON', 'authenticatorData', 'signature', 'userHandle'], 'expect' => [401], 'reset' => static fn () => $q('DELETE FROM auth_throttle')]],
     'GET /api/auth/passkeys' => ['GET', '/api/auth/passkeys', null, 'admin', []],
-    'POST /api/auth/passkeys/options' => ['POST', '/api/auth/passkeys/options', null, 'adminlocal', []],
-    'POST /api/auth/passkeys' => ['POST', '/api/auth/passkeys', ['name' => 'key', 'clientDataJSON' => 'e30', 'attestationObject' => 'AA'], 'adminlocal', ['slots' => ['clientDataJSON', 'attestationObject'], 'expect' => [400], 'before' => static fn () => $http('POST', '/api/auth/passkeys/options', null, $admin + ['headers' => ['Host: localhost']])]],
+    'POST /api/auth/passkeys/options' => ['POST', '/api/auth/passkeys/options', ['password' => PASSWORD], 'adminlocal', ['slots' => ['password'], 'reset' => static fn () => $q('DELETE FROM auth_throttle')]],
+    'POST /api/auth/passkeys' => ['POST', '/api/auth/passkeys', ['name' => 'key', 'clientDataJSON' => 'e30', 'attestationObject' => 'AA'], 'adminlocal', ['slots' => ['clientDataJSON', 'attestationObject'], 'expect' => [400], 'before' => static fn () => $http('POST', '/api/auth/passkeys/options', ['password' => PASSWORD], $admin + ['headers' => ['Host: localhost']])]],
     'PUT /api/auth/passkeys/(\d+)' => ['PUT', "/api/auth/passkeys/{$a['passkey']}", ['name' => 'renamed'], 'admin', []],
     'DELETE /api/auth/passkeys/(\d+)' => ['DELETE', "/api/auth/passkeys/{$a['passkey']}", null, 'admin', ['last' => true]],
     'POST /api/users/(\d+)/reset-2fa' => ['POST', "/api/users/{$a['mfa_user']}/reset-2fa", null, 'admin', ['last' => true]],
@@ -601,7 +601,7 @@ $cases = [
     'DELETE /api/tags/(\d+)' => ['DELETE', "/api/tags/{$a['tag_spare']}", null, 'admin', ['last' => true]],
 
     'GET /api/apikeys' => ['GET', '/api/apikeys', null, 'admin', []],
-    'POST /api/apikeys' => ['POST', '/api/apikeys', ['name' => 'extra'], 'admin', ['slots' => ['role', 'expires_at']]],
+    'POST /api/apikeys' => ['POST', '/api/apikeys', ['name' => 'extra', 'password' => PASSWORD], 'admin', ['slots' => ['role', 'expires_at'], 'reset' => static fn () => $q('DELETE FROM auth_throttle')]],
     'DELETE /api/apikeys/(\d+)' => ['DELETE', "/api/apikeys/{$a['key_spare']}", null, 'admin', ['last' => true]],
 
     'GET /api/history/ip/(\d+)' => ['GET', "/api/history/ip/{$a['ips'][1]}", null, 'admin', []],
@@ -1024,7 +1024,7 @@ foreach ($roundTrips as $what => [$req, $sql, $id, $readPath, $field]) {
     }
 }
 foreach ($texts as $pName => $value) {
-    $r = $http('POST', '/api/apikeys', ['name' => $value], $admin);
+    $r = $http('POST', '/api/apikeys', ['name' => $value, 'password' => PASSWORD], $admin);
     if ($r['status'] >= 400 && $r['status'] < 500 && $pName === '8 KB') {
         continue;
     }

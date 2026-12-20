@@ -33,7 +33,7 @@ final class AgentController
     private function node(bool $promote = true): array
     {
         $ip = Http::ip();
-        $lockKey = 'agent-auth:' . $ip;
+        $lockKey = 'agent-auth:' . \App\Support\Throttle::address($ip);
         if (!RateLimiter::check($lockKey)['allowed']) {
             Http::error('Too many failed agent authentications', 429);
         }

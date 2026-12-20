@@ -11,9 +11,18 @@ if (!function_exists('base_path')) {
 
 if (!function_exists('env')) {
 
+    /**
+     * A setting from the real process environment (Docker, systemd, a PHP-FPM pool's env[...],
+     * a shell export), else from .env (which phpdotenv puts in $_ENV and $_SERVER only). The process
+     * environment is asked first under every SAPI, so `php -S` reads the same values as PHP-FPM and
+     * the CLI; an empty process value counts as unset. Missing or empty: $default.
+     */
     function env(string $key, mixed $default = null): mixed
     {
-        $value = $_ENV[$key] ?? $_SERVER[$key] ?? getenv($key);
+        $value = getenv($key);
+        if ($value === false || $value === '') {
+            $value = $_ENV[$key] ?? $_SERVER[$key] ?? null;
+        }
         if ($value === false || $value === null || $value === '') {
             return $default;
         }

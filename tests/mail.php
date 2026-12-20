@@ -30,7 +30,7 @@ declare(strict_types=1);
  */
 
 $root = dirname(__DIR__);
-$appEnv = ['TENANT_GUARD' => 'enforce', 'DEPLOY_SECRET_KEY' => base64_encode(random_bytes(32)), 'APP_KEY' => base64_encode(random_bytes(32)), 'MAIL_TIMEOUT' => '4'];
+$appEnv = ['TENANT_GUARD' => 'enforce', 'DEPLOY_SECRET_KEY' => base64_encode(random_bytes(32)), 'APP_KEY' => base64_encode(random_bytes(32)), 'MAIL_TIMEOUT' => '4', 'TENANT_SMTP_ALLOWED_NETWORKS' => '127.0.0.0/8,::1', 'TENANT_SMTP_ALLOWED_PORTS' => '*'];
 foreach ($appEnv as $k => $v) {
     putenv("{$k}={$v}");
     $_ENV[$k] = $v;

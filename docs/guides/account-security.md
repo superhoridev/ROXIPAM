@@ -42,7 +42,7 @@ Any TOTP app works, for example 1Password, Bitwarden, Google Authenticator, Micr
 
 ### Set it up
 
-1. Open **Security** and, under **Authenticator app**, click **Set up**.
+1. Open **Security** and, under **Authenticator app**, click **Set up**, and confirm with your current password.
 2. Scan the QR code with your app. If you can't scan it, type the key shown next to it into your app instead. Choose "time-based" if the app asks.
 3. Enter the 6-digit code your app shows, then click **Verify and turn on**.
 4. Save your **recovery codes** (see below). They are shown only once.
@@ -100,7 +100,8 @@ A passkey counts as both factors: if you also have an authenticator app, you are
 
 1. Open **Security** and, under **Passkeys**, click **Add a passkey**.
 2. Give it a name you will recognise later, such as "Work laptop" or "YubiKey 5C".
-3. Follow your browser's or password manager's prompt.
+3. Confirm with your current password. A passkey signs you in without your password, so a session left open somewhere must not be enough to add one; the same goes for an authenticator app and for API keys.
+4. Follow your browser's or password manager's prompt.
 
 You can add several passkeys, for example one on your laptop and one on a security key, as a backup.
 
@@ -220,7 +221,7 @@ Failed attempts are counted in three ways, each over 15 minutes:
 | One address, any usernames | 30 | That address is locked for 15 minutes. |
 | One username, any addresses | 10 | Nothing is locked. It is recorded (`auth.login_suspicious` in the audit log and a line in the PHP error log) and further failures for that username are answered a second later. |
 
-So someone who knows a username can never lock its owner out from another address. The code step and passkey sign-ins work the same way (5 per account and address, 20 per address, a signal at 10 per account), with one extra limit on the code step described above. A successful sign-in clears its username-and-address count.
+An IPv6 client counts by its `/64` network (the block one subscriber normally gets), so rotating through addresses inside it changes nothing; IPv4 addresses count one by one. So someone who knows a username can never lock its owner out from another address. The code step and passkey sign-ins work the same way (5 per account and address, 20 per address, a signal at 10 per account), with one extra limit on the code step described above. A successful sign-in clears its username-and-address count.
 
 The address is the connection's own address. If ROXIPAM runs behind another reverse proxy or load balancer, list it in `TRUSTED_PROXIES` in `.env` (addresses or CIDRs, comma-separated) so the real client address is read from `X-Forwarded-For`; otherwise every visitor would share the proxy's address. Never list addresses you do not control: `X-Forwarded-For` is only believed from them.
 

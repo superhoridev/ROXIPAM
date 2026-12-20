@@ -10,7 +10,7 @@ if (is_file(__DIR__ . '/.env')) {
     Dotenv::createImmutable(__DIR__)->safeLoad();
 }
 
-$debug = filter_var($_ENV['APP_DEBUG'] ?? false, FILTER_VALIDATE_BOOL);
+$debug = filter_var(env('APP_DEBUG', false), FILTER_VALIDATE_BOOL);
 error_reporting(E_ALL);
 ini_set('display_errors', $debug ? '1' : '0');
 ini_set('log_errors', '1');

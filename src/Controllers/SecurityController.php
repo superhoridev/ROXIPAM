@@ -12,6 +12,7 @@ use App\Support\EmailVerification;
 use App\Support\Http;
 use App\Support\Login;
 use App\Support\Passkeys;
+use App\Support\Reauth;
 use App\Support\Scoped;
 use App\Support\Tenant;
 use App\Support\Throttle;
@@ -43,17 +44,7 @@ final class SecurityController
     /** Re-authentication for sensitive changes: the current password, throttled like a sign-in. */
     private function reauth(int $uid, int $tid, string $username): void
     {
-        $retry = Login::passwordLockedFor($username);
-        if ($retry > 0) {
-            Http::error('Too many attempts. Try again in ' . Throttle::minutes($retry) . ' minute(s).', 429);
-        }
-        $password = (string) Http::input('password', '');
-        $hash = Tenant::run($tid, static fn () => Database::scalar('SELECT password_hash FROM users WHERE id = ? AND tenant_id = @tenant', [$uid]));
-        if ($password === '' || !is_string($hash) || !password_verify($password, $hash)) {
-            Login::recordPasswordFailure($username);
-            Tenant::run($tid, static fn () => Audit::log($uid, $username, 'auth.reauth_failed', $username, ['ip' => Http::ip()]));
-            Http::error('Current password is incorrect', 403);
-        }
+        Reauth::require($uid, $tid, $username);
     }
 
     private function audit(int $tid, string $action, string $target, mixed $details = ''): void
@@ -118,12 +109,14 @@ final class SecurityController
             'not_configured' => 'This server cannot send mail yet, so the address stays unverified; an admin sets up mail under Settings > Mail',
             'cooldown' => 'A link was sent moments ago; ask again in ' . (int) $r['retry'] . ' s',
             'limited' => 'Too many links were sent; try again in ' . Throttle::minutes((int) $r['retry']) . ' minute(s)',
-            default => 'The link could not be sent right now: ' . $r['error']->getMessage(),
+            default => 'The link could not be sent right now; try again later, or ask an admin to check Settings > Mail',
         };
         if ($r['status'] === 'sent') {
             $this->audit($tid, 'auth.email_verification_sent', $username, ['to' => $r['address']]);
         } elseif ($r['status'] === 'failed') {
             $this->audit($tid, 'auth.email_verification_failed', $username, ['to' => $r['address'], 'category' => $r['error']->category, 'error' => $r['error']->getMessage()]);
+        } elseif ($r['status'] === 'limited') {
+            $this->audit($tid, 'auth.email_verification_limited', $username, ['to' => $r['address'], 'retry' => (int) $r['retry']]);
         }
         $out = ['status' => $r['status'], 'message' => $message];
         if (isset($r['retry'])) {
@@ -167,6 +160,8 @@ final class SecurityController
         if (TwoFactor::totpEnabled($uid, $tid)) {
             Http::error('An authenticator app is already set up. Turn it off first to set up a new one.', 409);
         }
+        $this->reauth($uid, $tid, $username);
+        Reauth::grant('totp', $uid);
         $secret = TwoFactor::beginTotp($uid, $tid);
         $issuer = (string) (Branding::all()['site_name'] ?? 'ROXIPAM');
         $uri = Totp::uri($secret, $username . '@' . Passkeys::rpId(), $issuer);
@@ -184,10 +179,12 @@ final class SecurityController
     public function totpEnable(): void
     {
         [$uid, $tid, $username] = $this->self();
+        Reauth::requireGrant('totp', $uid);
         $codes = TwoFactor::confirmTotp($uid, $tid, (string) Http::input('code', ''));
         if ($codes === null) {
             Http::error('That code does not match. Check the time on your phone and try the next code.', 400);
         }
+        Reauth::consume('totp');
         $this->audit($tid, 'auth.totp_enabled', $username);
         EmailTwoFactor::supersede($uid, $tid, $username, 'an authenticator app');
         Http::json(['ok' => true, 'recovery_codes' => $codes]);
@@ -228,12 +225,16 @@ final class SecurityController
         if (!Passkeys::supportedHere()) {
             Http::error('Passkeys need HTTPS', 400);
         }
+        $this->reauth($uid, $tid, $username);
+        Reauth::grant('passkey', $uid);
         Http::json(Passkeys::createOptions($uid, $tid, $username));
     }
 
     public function passkeyRegister(): void
     {
         [$uid, $tid, $username] = $this->self();
+        Reauth::requireGrant('passkey', $uid);
+        Reauth::consume('passkey');
         $name = Passkeys::cleanName(Http::input('name'));
         try {
             $id = Passkeys::register($uid, $tid, Http::body(), $name);
@@ -295,14 +296,15 @@ final class SecurityController
     {
         $this->requireXhr();
         $ip = Http::ip();
-        $retry = Throttle::blocked([['passkey-ip', $ip]]);
+        $net = Throttle::address($ip);
+        $retry = Throttle::blocked([['passkey-ip', $net]]);
         if ($retry > 0) {
             Http::error('Too many attempts. Try again in ' . Throttle::minutes($retry) . ' minute(s).', 429);
         }
         [$cred, $reason] = Passkeys::verifyAssertion(Http::body());
         $owner = $cred !== null ? (string) $cred['user_id'] : null;
         if ($owner !== null) {
-            $retry = Throttle::blocked([['passkey-user-ip', Throttle::pair($owner, $ip)]]);
+            $retry = Throttle::blocked([['passkey-user-ip', Throttle::pair($owner, $net)]]);
             if ($retry > 0) {
                 Http::error('Too many attempts. Try again in ' . Throttle::minutes($retry) . ' minute(s).', 429);
             }
@@ -313,8 +315,8 @@ final class SecurityController
             $reason = $user === null || (int) $user['tenant_id'] !== (int) $cred['tenant_id'] ? 'unknown' : Auth::gate($user, 'passkey');
         }
         if ($reason !== null) {
-            $ipLocked = Throttle::fail('passkey-ip', $ip);
-            $pairLocked = $owner !== null && Throttle::fail('passkey-user-ip', Throttle::pair($owner, $ip));
+            $ipLocked = Throttle::fail('passkey-ip', $net);
+            $pairLocked = $owner !== null && Throttle::fail('passkey-user-ip', Throttle::pair($owner, $net));
             $signal = $owner !== null && Throttle::fail('passkey-user', $owner);
             $details = ['ip' => $ip, 'host' => Branding::currentDomain(), 'reason' => $reason] + ($ipLocked || $pairLocked ? ['locked' => true, 'by' => $pairLocked ? 'user+address' : 'address'] : []);
             if ($cred !== null) {
@@ -338,7 +340,7 @@ final class SecurityController
             }
             Http::error('Invalid credentials', 401);
         }
-        Throttle::clear('passkey-user-ip', Throttle::pair($owner, $ip));
+        Throttle::clear('passkey-user-ip', Throttle::pair($owner, $net));
         Login::complete($user, 'passkey', 'passkey');
         Audit::log((int) $user['id'], (string) $user['username'], 'auth.passkey_used', (string) $cred['name'], ['passkey' => (int) $cred['id'], 'domain' => $cred['rp_id']]);
         Http::json(['ok' => true, 'next' => '/']);

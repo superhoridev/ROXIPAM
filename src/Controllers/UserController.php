@@ -171,6 +171,8 @@ final class UserController
             Audit::log(Auth::id(), Auth::username(), 'auth.email_verification_sent', $username, ['to' => $r['address']]);
         } elseif ($r['status'] === 'failed') {
             Audit::log(Auth::id(), Auth::username(), 'auth.email_verification_failed', $username, ['to' => $r['address'], 'category' => $r['error']->category, 'error' => $r['error']->getMessage()]);
+        } elseif ($r['status'] === 'limited') {
+            Audit::log(Auth::id(), Auth::username(), 'auth.email_verification_limited', $username, ['to' => $r['address'], 'retry' => (int) $r['retry']]);
         }
         return ['status' => $r['status']];
     }

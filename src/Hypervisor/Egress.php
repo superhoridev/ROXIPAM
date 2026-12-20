@@ -42,6 +42,21 @@ final class Egress
         ['fd20:ce::254', 128, 'a cloud metadata address'],
     ];
 
+    /** v4 ranges that are not on the public internet: refused where a policy asks for public destinations only. */
+    private const PRIVATE_V4 = [
+        ['10.0.0.0', 8, 'a private address (RFC 1918)'],
+        ['172.16.0.0', 12, 'a private address (RFC 1918)'],
+        ['192.168.0.0', 16, 'a private address (RFC 1918)'],
+        ['100.64.0.0', 10, 'a shared address (CGNAT, Tailscale)'],
+        ['192.0.0.0', 24, 'an IETF protocol address'],
+        ['198.18.0.0', 15, 'a benchmarking address'],
+    ];
+
+    /** v6 ranges that are not on the public internet. */
+    private const PRIVATE_V6 = [
+        ['fc00::', 7, 'a unique local address (ULA)'],
+    ];
+
     private const METADATA_NAMES = [
         'metadata', 'metadata.google.internal', 'metadata.goog', 'instance-data', 'instance-data.ec2.internal',
         'metadata.azure.internal', 'metadata.tencentyun.com', 'metadata.platformequinix.com',
@@ -56,12 +71,15 @@ final class Egress
     public static function allowedNetworks(): ?array
     {
         $raw = trim((string) env('HYPERVISOR_ALLOWED_NETWORKS', ''));
-        if ($raw === '') {
-            return null;
-        }
+        return $raw === '' ? null : self::cidrList($raw);
+    }
+
+    /** @return list<array{0: string, 1: int}> the valid CIDRs (or bare addresses) of a comma- or space-separated list */
+    public static function cidrList(string $raw): array
+    {
         $out = [];
-        foreach (preg_split('/[\s,]+/', $raw) ?: [] as $cidr) {
-            $parsed = self::parseCidr($cidr);
+        foreach (preg_split('/[\s,]+/', trim($raw)) ?: [] as $cidr) {
+            $parsed = $cidr === '' ? null : self::parseCidr($cidr);
             if ($parsed !== null) {
                 $out[] = $parsed;
             }
@@ -136,6 +154,34 @@ final class Egress
     /** Why the panel must not connect to this IP address, or null when it may. */
     public static function addressProblem(string $ip): ?string
     {
+        $problem = self::addressProblemWith($ip, self::allowLoopback(), true, []);
+        if ($problem !== null) {
+            return $problem;
+        }
+        $allowed = self::allowedNetworks();
+        if ($allowed !== null) {
+            $bin = (string) inet_pton(trim($ip, '[]'));
+            $embedded = self::embeddedV4($bin);
+            foreach ($allowed as [$net, $len]) {
+                if (self::inRange($bin, $net, $len) || ($embedded !== null && self::inRange($embedded, $net, $len))) {
+                    return null;
+                }
+            }
+            return "{$ip} is outside HYPERVISOR_ALLOWED_NETWORKS";
+        }
+        return null;
+    }
+
+    /**
+     * Why $ip is refused under a policy, or null. Unspecified, link-local, metadata, multicast and
+     * reserved addresses are always refused (also when embedded in IPv6). Loopback is refused unless
+     * $allowLoopback, private and shared ranges unless $allowPrivate; an address inside one of
+     * $exempt (cidrList() entries) is let through both of those, never the first group.
+     *
+     * @param list<array{0: string, 1: int}> $exempt
+     */
+    public static function addressProblemWith(string $ip, bool $allowLoopback, bool $allowPrivate, array $exempt): ?string
+    {
         $bin = @inet_pton(trim($ip, '[]'));
         if ($bin === false) {
             return "{$ip} is not an IP address";
@@ -147,28 +193,39 @@ final class Egress
         }
         foreach ($checks as $b) {
             $v4 = strlen($b) === 4;
-            if (($v4 && self::inRange($b, (string) inet_pton('127.0.0.0'), 8)) || (!$v4 && $b === inet_pton('::1'))) {
-                if (!self::allowLoopback()) {
-                    return "{$ip} is a loopback address (this ROXIPAM server itself)";
+            $isExempt = false;
+            foreach ($exempt as [$net, $len]) {
+                if (self::inRange($b, $net, $len) || self::inRange($bin, $net, $len)) {
+                    $isExempt = true;
+                    break;
                 }
-                continue;
             }
             foreach ($v4 ? self::BLOCKED_V4 : self::BLOCKED_V6 as [$net, $len, $why]) {
                 if (self::inRange($b, (string) inet_pton($net), $len)) {
                     return "{$ip} is {$why}";
                 }
             }
-        }
-        $allowed = self::allowedNetworks();
-        if ($allowed !== null) {
-            foreach ($allowed as [$net, $len]) {
-                if (self::inRange($bin, $net, $len) || ($embedded !== null && self::inRange($embedded, $net, $len))) {
-                    return null;
+            if (($v4 && self::inRange($b, (string) inet_pton('127.0.0.0'), 8)) || (!$v4 && $b === inet_pton('::1'))) {
+                if (!$allowLoopback && !$isExempt) {
+                    return "{$ip} is a loopback address (this ROXIPAM server itself)";
+                }
+                continue;
+            }
+            if (!$allowPrivate && !$isExempt) {
+                foreach ($v4 ? self::PRIVATE_V4 : self::PRIVATE_V6 as [$net, $len, $why]) {
+                    if (self::inRange($b, (string) inet_pton($net), $len)) {
+                        return "{$ip} is {$why}";
+                    }
                 }
             }
-            return "{$ip} is outside HYPERVISOR_ALLOWED_NETWORKS";
         }
         return null;
+    }
+
+    /** Whether $host is one of the well-known cloud metadata host names. */
+    public static function isMetadataName(string $host): bool
+    {
+        return in_array(strtolower(rtrim(trim($host, '[]'), '.')), self::METADATA_NAMES, true);
     }
 
     public static function portProblem(int $port): ?string
@@ -203,7 +260,7 @@ final class Egress
      *
      * @return list<string>
      */
-    private static function resolve(string $host): array
+    public static function resolve(string $host): array
     {
         $ips = @gethostbynamel($host) ?: [];
         if ($ips) {
