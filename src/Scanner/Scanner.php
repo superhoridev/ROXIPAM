@@ -282,7 +282,7 @@ final class Scanner
         return ['args' => $args, 'xmlFile' => $xmlFile, 'normalFile' => $normalFile];
     }
 
-    /** The nmap -p list of the built-in (non-custom) scan types. */
+    /** The nmap -p list of the built-in (non-custom) scan types; 'deep-legacy' is what Deep scanned before COVERAGE_VERSION 2. */
     public static function plannedPorts(string $scanType): string
     {
         $commonPorts = '21,22,25,53,80,110,143,443,465,993,995,3306,5432,27017';
@@ -290,8 +290,10 @@ final class Scanner
         $servicePorts = '135,139,445,3389,4085,8006,8080,9090';
         $ports = "{$commonPorts},{$servicePorts},{$gamePorts}";
         if ($scanType === 'deep') {
-            $ports .= ',587,636,1433,1521,5900,6379,8443,8888,10000';
-            return ScanProfile::rangesToString(ScanProfile::parseRanges($ports . ',' . ServiceDetails::TOP_1000_TCP));
+            return ScanProfile::rangesToString(ScanProfile::parseRanges($ports . ',' . self::LEGACY_DEEP_EXTRA . ',' . ServiceDetails::TOP_1000_TCP));
+        }
+        if ($scanType === 'deep-legacy') {
+            return $ports . ',' . self::LEGACY_DEEP_EXTRA;
         }
         return $ports;
     }
@@ -786,7 +788,14 @@ final class Scanner
     }
 
     /** The server takes at most this many ports per observation (AgentController::MAX_PORTS). */
-    private const MAX_OBSERVED_PORTS = 512;
+    /**
+     * The port lists of the built-in scan types this code scans. Observations carry it, so exposure
+     * analysis credits an observation from an older agent (none) only with what that agent scanned:
+     * before 2, Deep was the base ports plus LEGACY_DEEP_EXTRA, not nmap's top 1000.
+     */
+    public const COVERAGE_VERSION = 2;
+
+    public const LEGACY_DEEP_EXTRA = '587,636,1433,1521,5900,6379,8443,8888,10000';
 
     public static function toObservations(array $chunk, array $observed): array
     {
@@ -821,13 +830,13 @@ final class Scanner
                     $ports[] = ['port' => $num, 'proto' => 'tcp', 'service' => 'tcpwrapped', 'product' => '', 'version' => '', 'extrainfo' => '', 'method' => 'probed', 'wrapped' => true];
                 }
             }
-            $ports = ServiceDetails::fitPorts(array_slice($ports, 0, self::MAX_OBSERVED_PORTS));
+            $fitted = ServiceDetails::fitPorts($ports);
             $out[] = [
                 'ip' => $ip,
                 'status' => ($h['status'] ?? 'free') === 'in_use' ? 'up' : 'down',
                 'hostname' => (string) ($h['hostname'] ?? ''),
                 'os' => (string) ($h['os'] ?? 'unknown'),
-                'ports' => $ports,
+                'ports' => $fitted,
                 'latency' => $h['latency'] ?? ($l2['latency'] ?? null),
                 'reason' => $h ? (string) $h['scan_reason'] : 'no-response',
                 'host' => (object) ($h['details'] ?? []),
@@ -840,6 +849,8 @@ final class Scanner
                     'tcp' => (int) ($l2['scoreFromTcp'] ?? 0),
                     'ping' => (bool) ($l2['pingOk'] ?? false),
                     'atlas' => (int) ($observed['atlas'][$ip]['score'] ?? 0),
+                    'ports_complete' => count($fitted) === count($ports),
+                    'coverage_v' => self::COVERAGE_VERSION,
                 ],
             ];
         }

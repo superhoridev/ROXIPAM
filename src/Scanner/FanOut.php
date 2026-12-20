@@ -290,6 +290,12 @@ final class FanOut
         }
         Database::transaction(function () use ($a, $observations) {
             foreach ($observations as $o) {
+                $ports = array_values($o['ports'] ?? []);
+                $fitted = ServiceDetails::fitPorts($ports);
+                $confidence = (array) ($o['confidence'] ?? []);
+                if (count($fitted) < count($ports)) {
+                    $confidence['ports_complete'] = false;
+                }
                 Database::run(
                     'INSERT INTO scan_observations (tenant_id, job_id, assignment_id, node_id, ip, status, hostname, ports, latency, os, reason, confidence, host_details, observed_at)
                      VALUES (@tenant, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, UTC_TIMESTAMP())
@@ -297,9 +303,9 @@ final class FanOut
                         os = VALUES(os), reason = VALUES(reason), confidence = VALUES(confidence), host_details = VALUES(host_details), observed_at = VALUES(observed_at)',
                     [
                         $a['job_id'], $a['id'], $a['node_id'], $o['ip'], $o['status'], substr((string) ($o['hostname'] ?? ''), 0, 255),
-                        json_encode(ServiceDetails::fitPorts(array_values($o['ports'] ?? [])), JSON_UNESCAPED_SLASHES | JSON_INVALID_UTF8_SUBSTITUTE), $o['latency'] ?? null,
+                        json_encode($fitted, JSON_UNESCAPED_SLASHES | JSON_INVALID_UTF8_SUBSTITUTE), $o['latency'] ?? null,
                         substr((string) ($o['os'] ?? 'unknown'), 0, 64), substr((string) ($o['reason'] ?? ''), 0, 191),
-                        json_encode($o['confidence'] ?? new \stdClass(), JSON_UNESCAPED_SLASHES),
+                        json_encode($confidence === [] ? new \stdClass() : $confidence, JSON_UNESCAPED_SLASHES),
                         self::hostJson($o['host'] ?? null),
                     ]
                 );

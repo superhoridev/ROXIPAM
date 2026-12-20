@@ -176,8 +176,10 @@ final class OsCatalog
         if ($h === null || !self::isKey($h)) {
             return null;
         }
-        $known = self::isKey($current);
-        if (!$known) {
+        if ($source === 'manual' && $current !== '' && $current !== 'unknown') {
+            return null;
+        }
+        if (!self::isKey($current)) {
             return [$h, $provider];
         }
         if ($h === 'virtualizor') {

@@ -434,7 +434,11 @@ final class ServiceDetails
         return self::fitHost($out);
     }
 
-    /** Ports whose JSON fits PORTS_BUDGET: raw script output goes first, then the other extras. */
+    /**
+     * Ports whose JSON fits PORTS_BUDGET: raw script output goes first, then the other extras, then
+     * product details. Only a list that still does not fit loses ports; callers then mark the
+     * observation's ports incomplete, so the missing ones never count as closed.
+     */
     public static function fitPorts(array $ports): array
     {
         $size = static fn (array $x): int => strlen((string) json_encode($x, JSON_UNESCAPED_SLASHES | JSON_INVALID_UTF8_SUBSTITUTE));
@@ -456,8 +460,12 @@ final class ServiceDetails
                 return $ports;
             }
         }
-        $base = array_flip(['port', 'proto', 'service', 'product', 'version', 'extrainfo', 'seen_by', 'nodes', 'method', 'wrapped', 'banner']);
-        $ports = array_map(static fn (array $p): array => array_intersect_key($p, $base), $ports);
+        foreach ([['port', 'proto', 'service', 'product', 'version', 'extrainfo', 'seen_by', 'nodes', 'method', 'wrapped', 'banner'], ['port', 'proto', 'service', 'seen_by', 'nodes', 'wrapped']] as $keep) {
+            $ports = array_map(static fn (array $p): array => array_intersect_key($p, array_flip($keep)), $ports);
+            if ($size($ports) <= self::PORTS_BUDGET) {
+                return $ports;
+            }
+        }
         while ($ports !== [] && $size($ports) > self::PORTS_BUDGET) {
             array_pop($ports);
         }

@@ -254,6 +254,10 @@ foreach ([
     ['ubuntu', null, 'ubuntu', 'proxmox', ['ubuntu', 'proxmox'], 'claims an OS of unknown provenance that matches'],
     ['ubuntu', 'scan', '<img src=x>', 'proxmox', null, 'ignores a value that is not a key'],
     ['ubuntu', 'scan', null, 'proxmox', null, 'ignores no value'],
+    ['Ubuntu 24.04 LTS', 'manual', 'debian', 'virtualizor', null, 'never replaces a manual OS that is free text'],
+    ['My build <b>', 'manual', 'ubuntu', 'proxmox', null, 'never replaces any manual free text'],
+    ['unknown', 'manual', 'ubuntu', 'proxmox', ['ubuntu', 'proxmox'], 'fills a manual "unknown"'],
+    ['some text', null, 'ubuntu', 'proxmox', ['ubuntu', 'proxmox'], 'replaces free text of unknown provenance'],
 ] as [$cur, $src, $h, $prov, $want, $why]) {
     $got = OsCatalog::fromHypervisor($cur, $src, $h, $prov);
     $ok($got === $want, "hypervisor ({$cur}/" . ($src ?? 'NULL') . " + {$prov} says " . var_export($h, true) . "): {$why} (" . json_encode($got) . ')');
@@ -548,6 +552,40 @@ $ok(!preg_match('/\p{C}/u', str_replace("\n", '', $hist)) && mb_strlen($hist) <=
 $quiet = (int) $q("SELECT COUNT(*) FROM ip_history WHERE ip_id = ? AND details LIKE 'Scan #{$job2}: Ports%'", [$row11['id']])->fetchColumn();
 $ok($quiet === 0, 'an unchanged host gets no ports history line');
 $renderHistoryIp = (int) $row['id'];
+
+$step('5. Exposure credits each observation only with the ports it really covered');
+$q('INSERT INTO scanner_perspectives (tenant_id, node_id, subnet_id, perspective) VALUES (?, ?, ?, ?)', [$tA, $agentNode, $subnetA, 'external']);
+$deepJob = ['scan_type' => 'deep', 'scan_params' => null] + $q('SELECT * FROM scan_jobs WHERE id = ?', [$jobId])->fetch();
+$subnetRow = $q('SELECT * FROM subnets WHERE id = ?', [$subnetA])->fetch();
+$exposure = static function (array $obs, int $port) use ($q, $tA, $agentNode, $deepJob, $subnetRow): string {
+    $now = gmdate('Y-m-d H:i:s');
+    $q("DELETE FROM exposure_findings WHERE tenant_id = ? AND ip = '192.0.2.40'", [$tA]);
+    $q("DELETE FROM exposure_ports WHERE tenant_id = ? AND ip = '192.0.2.40'", [$tA]);
+    $q("DELETE FROM exposure_hosts WHERE tenant_id = ? AND ip = '192.0.2.40'", [$tA]);
+    $q("INSERT INTO exposure_findings (tenant_id, ip, port, kind, subnet_id, severity, first_seen, last_seen, opened_at) VALUES (?, '192.0.2.40', ?, 'new_external', ?, 'warn', ?, ?, ?)", [$tA, $port, $subnetRow['id'], $now, $now, $now]);
+    $q("INSERT INTO exposure_ports (tenant_id, ip, proto, port, ext_open, ext_nodes, checked_at) VALUES (?, '192.0.2.40', 'tcp', ?, 1, ?, ?)", [$tA, $port, json_encode([$agentNode]), $now]);
+    $obs += ['ip' => '192.0.2.40', 'status' => 'up', 'reason' => 'syn-ack', 'host' => []];
+    Tenant::run($tA, static fn () => \App\Scanner\Exposure::analyze($deepJob, [['node_id' => $agentNode, 'status' => 'completed']], ['192.0.2.40' => [$agentNode => $obs]], $subnetRow, gmdate('Y-m-d H:i:s')));
+    return (string) $q("SELECT state FROM exposure_findings WHERE tenant_id = ? AND ip = '192.0.2.40' AND port = ?", [$tA, $port])->fetchColumn();
+};
+$scanned = ['listed' => true, 'port_scanned' => true, 'nmap_up' => true];
+$ok($exposure(['ports' => [], 'confidence' => $scanned + ['coverage_v' => Scanner::COVERAGE_VERSION, 'ports_complete' => true]], 2222) === 'resolved',
+    'a current Deep observation without 2222/tcp (top 1000) resolves its finding');
+$ok($exposure(['ports' => [], 'confidence' => $scanned], 2222) === 'open',
+    'an agent older than 1.4.0 (no coverage_v) never scanned 2222/tcp in Deep: its finding stays open');
+$ok($exposure(['ports' => [], 'confidence' => $scanned], 3306) === 'resolved',
+    '... but its Deep observation still counts for the ports Deep always scanned (3306/tcp)');
+$ok($exposure(['ports' => [['port' => 22, 'proto' => 'tcp', 'service' => 'ssh']], 'confidence' => $scanned + ['coverage_v' => Scanner::COVERAGE_VERSION, 'ports_complete' => false]], 2222) === 'open',
+    'an observation whose ports were cut to fit says nothing about the ports it left out: the finding stays open');
+$many = [];
+for ($i = 1; $i <= 2500; $i++) {
+    $many[] = ['port' => 20000 + $i, 'proto' => 'tcp', 'service' => 'unknown-service-' . $i, 'product' => 'P', 'version' => '1'];
+}
+$obsMany = Scanner::toObservations(['192.0.2.41'], ['hosts' => [['ip' => '192.0.2.41', 'status' => 'in_use', 'ports' => $many, 'scan_reason' => 'syn-ack', 'latency' => 1]], 'layer2' => [], 'atlas' => []]);
+$ok(($obsMany[0]['confidence']['ports_complete'] ?? null) === false && count($obsMany[0]['ports']) < 2500 && count($obsMany[0]['ports']) > 500, 'a host with 2500 open ports: the observation keeps ' . count($obsMany[0]['ports'] ?? []) . ' within the budget and says it is incomplete');
+$few = array_slice($many, 0, 600);
+$obsFew = Scanner::toObservations(['192.0.2.41'], ['hosts' => [['ip' => '192.0.2.41', 'status' => 'in_use', 'ports' => $few, 'scan_reason' => 'syn-ack', 'latency' => 1]], 'layer2' => [], 'atlas' => []]);
+$ok(count($obsFew[0]['ports']) === 600 && ($obsFew[0]['confidence']['ports_complete'] ?? null) === true, 'a host with 600 open ports keeps all 600 (details trimmed, never ports)');
 
 $step('5. Exports, dashboard, settings and manual edits');
 $r = $http('PUT', '/api/ips/' . $row11['id'], ['os' => '=HYPERLINK("http://example.com","x")']);

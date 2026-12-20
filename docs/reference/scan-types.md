@@ -61,6 +61,8 @@ The list lives in code (`src/Scanner/ServiceDetails.php`). No request, scan prof
 
 When the node can run privileged nmap (the main server's worker with file capabilities or in Docker, or a remote node with **Privileged scans**), Deep adds `-sU` with the UDP ports above, OS fingerprinting (`-O --osscan-guess`, which also yields uptime and network distance) and the UDP scripts. On a node without raw sockets Deep stays a TCP connect scan; if nmap refuses raw sockets at run time, the chunk runs again without `-sU`/`-O` and the nmap output says so.
 
+**Exposure coverage.** Exposure analysis credits each node's observation only with the ports it really scanned: a Deep scan from an agent older than 1.4.0 counts for the old Deep ports alone, and a host whose open ports had to be cut to fit the storage budget proves nothing about the ports left out. Neither can resolve a finding on a port it did not check.
+
 ### What a scan stores per port and per host
 
 Every open port keeps its service, product, version and extra info as before, and can now also carry (all optional, see [API](api.md#open-ports)):

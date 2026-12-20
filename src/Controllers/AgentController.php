@@ -344,11 +344,15 @@ final class AgentController
                 }
             }
         }
+        $fitted = ServiceDetails::fitPorts($cleanPorts);
+        if (count($fitted) < count($cleanPorts)) {
+            $confidence['ports_complete'] = false;
+        }
         return [
             'ip' => $ip,
             'status' => $status,
             'hostname' => mb_substr((string) (is_scalar($o['hostname'] ?? '') ? ($o['hostname'] ?? '') : ''), 0, 255),
-            'ports' => ServiceDetails::fitPorts($cleanPorts),
+            'ports' => $fitted,
             'latency' => $latency,
             'os' => strtolower($os),
             'reason' => mb_substr((string) (is_scalar($o['reason'] ?? '') ? ($o['reason'] ?? '') : ''), 0, 191),
