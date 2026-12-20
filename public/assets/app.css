@@ -937,7 +937,7 @@ tr.is-suspended { opacity: .72; }
 .port-extra pre { margin: 4px 0 0; padding: 8px 10px; background: var(--void-2); border: 1px solid var(--line-2); border-radius: 6px; font-size: 11px; line-height: 1.45; white-space: pre-wrap; overflow-wrap: anywhere; max-height: 220px; overflow: auto; color: var(--paper-dim); }
 .port-product { min-width: 110px; overflow-wrap: anywhere; }
 .port-details { min-width: 170px; max-width: 340px; font-size: 12px; }
-.port-sum { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; line-clamp: 2; overflow: hidden; overflow-wrap: anywhere; }
+.port-sum { display: block; line-height: 1.45; max-height: 2.9em; overflow: hidden; word-break: break-all; }
 .port-sum + .port-sum { margin-top: 3px; }
 .port-toggle { background: none; border: 1px solid var(--line-2); color: var(--paper-dim); border-radius: 4px; cursor: pointer; font-size: 11px; padding: 2px 7px; }
 .port-toggle:hover { color: var(--cyan); border-color: rgba(77,225,255,0.35); }
