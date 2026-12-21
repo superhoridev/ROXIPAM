@@ -177,7 +177,7 @@
   function showToken(title, r) {
     const body = `
       <p style="color:var(--paper-dim);font-size:13px;line-height:1.6;margin-bottom:14px"><i class="fa-solid fa-triangle-exclamation" style="color:var(--amber)"></i>
-        This token is shown <b>once</b>. Only its SHA-256 hash is stored. Install the agent on a box with <span class="mono">php-cli</span>, <span class="mono">php-xml</span> and <span class="mono">nmap</span>; it only needs outbound HTTPS to this server.</p>
+        This token is shown <b>once</b>. Only its SHA-256 hash is stored. Install the agent on a box with <span class="mono">php-cli</span>, <span class="mono">php-xml</span> and <span class="mono">nmap</span> (<span class="mono">php-mbstring</span> and <span class="mono">php-curl</span> are optional); it only needs outbound HTTPS to this server.</p>
       ${copyBlock('tok-token', 'Token', r.token)}
       ${copyBlock('tok-env', 'Environment (/etc/roxipam-agent.env)', r.install.env)}
       ${copyBlock('tok-cmd', 'Install (copy-paste on the node)', r.install.commands)}

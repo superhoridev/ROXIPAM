@@ -61,7 +61,7 @@ All of these, and on/off, can be changed later with **Edit**. Then pick:
 
 The dialog streams the progress and log. On the node, one script runs as root (directly, through passwordless `sudo`, or `sudo -S` with your password) and:
 
-1. checks for systemd and installs `php-cli`, `php-xml` and `nmap` if missing (`apt-get` on Debian/Ubuntu, `dnf`/`yum` on RHEL, Rocky, Alma and Fedora; Alpine is refused because it has no systemd),
+1. checks for systemd and the PHP extensions the agent uses, and installs whatever is missing: `php-cli`, `php-xml`, `php-mbstring`, `php-curl` and `nmap` (`apt-get` on Debian/Ubuntu, for the node's PHP version when `php` is already there; `dnf`/`yum` on RHEL, Rocky, Alma and Fedora, plus `php-process`; Alpine is refused because it has no systemd). SimpleXML, Phar, JSON, filter, PCRE and SPL are required and the deploy fails without them. mbstring, curl, sockets, posix and pcntl are installed when the package manager has them; if it does not (or the package manager fails on a node that already has every required extension and nmap), the deploy goes on and its log names the ones missing, because the agent runs without them (without sockets it skips the extra UDP probes, without curl it cannot use RIPE Atlas),
 2. creates the `roxipam-agent` system user,
 3. downloads the agent from the node's Server URL with a fresh token (which also proves the node can reach the server), checks the PHP syntax, runs the agent's self-test, unpacks it into `/opt/roxipam-agent/releases/<version>-<timestamp>` and switches the `current` link to it (older releases beyond the last three are removed),
 4. writes `AGENT_URL` and `AGENT_TOKEN` into `/etc/roxipam-agent.env` (mode 600), keeping any other lines you added,
@@ -83,11 +83,11 @@ Root never runs anything from the agent-owned folder: the bundle is checked and 
 **Create & show install snippet** shows the token **once** together with commands like these (Debian/Ubuntu):
 
 ```bash
-sudo apt-get install -y php-cli php-xml nmap iputils-ping curl
+sudo apt-get install -y php-cli php-xml php-mbstring php-curl nmap iputils-ping curl
 sudo useradd --system --home-dir /opt/roxipam-agent --shell /usr/sbin/nologin roxipam-agent
-sudo mkdir -p '/opt/roxipam-agent/releases/1.4.0-manual'
-curl -fsSL -H 'Authorization: Bearer <token>' 'https://ipam.example.com/api/agent/bundle' | sudo tar -xz -C '/opt/roxipam-agent/releases/1.4.0-manual'
-sudo ln -sfn '/opt/roxipam-agent/releases/1.4.0-manual' /opt/roxipam-agent/current
+sudo mkdir -p '/opt/roxipam-agent/releases/1.4.1-manual'
+curl -fsSL -H 'Authorization: Bearer <token>' 'https://ipam.example.com/api/agent/bundle' | sudo tar -xz -C '/opt/roxipam-agent/releases/1.4.1-manual'
+sudo ln -sfn '/opt/roxipam-agent/releases/1.4.1-manual' /opt/roxipam-agent/current
 sudo chown -R roxipam-agent:roxipam-agent /opt/roxipam-agent
 sudo tee /etc/roxipam-agent.env >/dev/null <<'ENV'
 AGENT_URL=https://ipam.example.com
@@ -147,9 +147,9 @@ The built-in `local` node's rights come from the main server's worker setup ([Pr
 
 ## Agent self-update
 
-Every heartbeat reply carries the server's agent version (`NodeInfo::VERSION`, 1.4.0 at the time of writing). When it differs, an agent installed with the release layout downloads the new bundle, unpacks it next to the running one, checks every file, runs the new agent's self-test, switches the `current` link and restarts into it. Any failure leaves the old version running and shows in the **Version** column (it retries that version after an hour). If the new version crashes three times in a row before reaching the server, the agent switches back and leaves that version alone for a day.
+Every heartbeat reply carries the server's agent version (`NodeInfo::VERSION`, 1.4.1 at the time of writing). When it differs, an agent installed with the release layout downloads the new bundle, unpacks it next to the running one, checks every file, runs the new agent's self-test, switches the `current` link and restarts into it. Any failure leaves the old version running and shows in the **Version** column (it retries that version after an hour). If the new version crashes three times in a row before reaching the server, the agent switches back and leaves that version alone for a day.
 
-So once a node is deployed, **upgrading the main server is enough**. Agent 1.4.0 brings the deeper scans (service metadata scripts, banners on every open port, the extra UDP probes, host details and, on a privileged node, Deep's OS detection and UDP scan); until a node has updated, it scans as before and its results simply lack those details. To opt a node out, put `AGENT_AUTO_UPDATE=false` in its `/etc/roxipam-agent.env`.
+So once a node is deployed, **upgrading the main server is enough**. Agent 1.4.0 brings the deeper scans (service metadata scripts, banners on every open port, the extra UDP probes, host details and, on a privileged node, Deep's OS detection and UDP scan); until a node has updated, it scans as before and its results simply lack those details. Agent 1.4.1 fixes 1.4.0 on nodes whose PHP has no mbstring (every scan failed there with `Call to undefined function App\Scanner\mb_scrub()`): the agent bundle uses nothing beyond PHP's core, SimpleXML and Phar, and its self-test runs the scan sanitising on hostile bytes, so a release that needs something the node lacks is never switched to. To opt a node out, put `AGENT_AUTO_UPDATE=false` in its `/etc/roxipam-agent.env`.
 
 ## Server URL and private transport (tailnet)
 

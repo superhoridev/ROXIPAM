@@ -59,6 +59,7 @@ roxipam/
 │   │   ├── Provisioner.php         one-click domain provisioning (nginx + certbot through bin/provision-domain.sh)
 │   │   ├── Http.php                JSON responses, input, headers, client IP
 │   │   ├── IpUtils.php             IPv4 and CIDR helpers
+│   │   ├── Utf8.php                UTF-8 scrub, length and truncation without mbstring (shipped to scanner nodes)
 │   │   ├── RateLimiter.php         login and agent-auth lockouts
 │   │   ├── helpers.php             env(), base_path(), render(), e()
 │   │   └── ...                     RunResult, SetupError, TenantScopeError
@@ -171,6 +172,7 @@ roxipam/
 │   ├── pwa-render-check.mjs        the installable app in Chromium: worker, caches, offline, logout, update, safe areas
 │   ├── browser-security.php        run by check-browser-security.sh: CSRF, sessions, privileges, redirects, headers, email headers
 │   ├── browser-security-render-check.mjs  hostile stored and reflected values, forged requests, framing, caches, in Chromium
+│   ├── agent-bundle-check.php      the agent bundle needs no mbstring or other optional extension; the deploy's package step (no database)
 │   ├── xss-sink-lint.php           no script in markup: on*= handlers, javascript: URLs, inline <script> (no database)
 │   ├── provision-helper-check.sh   run by check-server-security.sh in a container: the root helper attacked as www-data
 │   ├── server-security.php         run by check-server-security.sh: uploads, agent input, nmap temp files, install command, errors

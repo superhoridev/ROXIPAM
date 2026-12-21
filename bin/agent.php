@@ -5,7 +5,9 @@ declare(strict_types=1);
 use App\Scanner\NodeInfo;
 use App\Scanner\ScanProfile;
 use App\Scanner\Scanner;
+use App\Scanner\ServiceDetails;
 use App\Support\IpUtils;
+use App\Support\Utf8;
 
 $root = dirname(__DIR__);
 require $root . '/src/Support/helpers.php';
@@ -407,8 +409,35 @@ final class AgentRuntime
     }
 }
 
+/**
+ * Runs the code every scan result goes through on hostile bytes, so a bundle that needs something this
+ * PHP lacks fails its self-test (and is never installed) instead of failing every scan.
+ */
+function agent_self_test_sanitising(): void
+{
+    $check = static function (bool $ok, string $what): void {
+        if (!$ok) {
+            throw new RuntimeException($what);
+        }
+    };
+    $hostile = "caf\xC3\xA9 \xFF\xFE\xC0\xAF\xED\xA0\x80\xF0\x9F\x98 \x00\x1B[31m\u{202E}evil\r\n\t" . str_repeat("\xE2\x82\xAC", 400);
+    $clean = ServiceDetails::clean($hostile, 64);
+    $check(Utf8::isValid($clean) && Utf8::length($clean) <= 64 && str_ends_with($clean, '…') && str_starts_with($clean, 'café ?'), 'ServiceDetails::clean');
+    $multi = ServiceDetails::clean($hostile, 2000, true);
+    $check(Utf8::isValid($multi) && !preg_match('/[\x00-\x09\x0B-\x1F\x7F]/', $multi), 'ServiceDetails::clean (multiline)');
+    $banner = ServiceDetails::banner("SSH-2.0-OpenSSH_9.6\xFF\xFE\x00\r\n");
+    $check($banner === 'SSH-2.0-OpenSSH_9.6....', 'ServiceDetails::banner');
+    $port = ['port' => 443, 'proto' => 'tcp', 'service' => 'https', 'product' => "nginx\xFF", 'version' => '1.2'];
+    $port += ServiceDetails::normalizePort(['cpe' => ['cpe:/a:nginx:nginx'], 'info' => ['title' => $hostile, 'server' => str_repeat("\xF0\x9F\x98\x80", 3000)], 'scripts' => ['http-title' => $hostile]]);
+    $fit = ServiceDetails::fitPorts(array_fill(0, 200, $port));
+    $json = json_encode($fit, JSON_UNESCAPED_SLASHES | JSON_INVALID_UTF8_SUBSTITUTE);
+    $check(is_string($json) && strlen($json) <= ServiceDetails::PORTS_BUDGET, 'ServiceDetails::fitPorts');
+    $changes = Scanner::portChanges([['port' => 22, 'product' => "Open\xFFSSH", 'version' => '8.9']], array_map(static fn (int $n): array => ['port' => $n, 'service' => 'x', 'product' => $hostile], range(1, 300)));
+    $check(is_string($changes) && Utf8::isValid($changes) && Utf8::length($changes) <= 1500, 'Scanner::portChanges');
+}
+
 if (in_array('--self-test', $argv ?? [], true)) {
-    foreach ([NodeInfo::class, Scanner::class, App\Scanner\ScanProfile::class, App\Scanner\UdpScanner::class, App\Scanner\RipeAtlas::class, App\Scanner\ServiceDetails::class, App\Scanner\OsCatalog::class, App\Support\IpUtils::class] as $class) {
+    foreach ([NodeInfo::class, Scanner::class, App\Scanner\ScanProfile::class, App\Scanner\UdpScanner::class, App\Scanner\RipeAtlas::class, App\Scanner\ServiceDetails::class, App\Scanner\OsCatalog::class, IpUtils::class, App\Support\Utf8::class] as $class) {
         if (!class_exists($class)) {
             fwrite(STDERR, "missing class {$class}\n");
             exit(1);
@@ -418,7 +447,14 @@ if (in_array('--self-test', $argv ?? [], true)) {
         fwrite(STDERR, "php-xml (SimpleXML) is missing\n");
         exit(1);
     }
-    echo 'roxipam-agent ' . NodeInfo::VERSION . ' on PHP ' . PHP_VERSION . "\n";
+    try {
+        agent_self_test_sanitising();
+    } catch (Throwable $e) {
+        fwrite(STDERR, 'sanitising hostile scan data failed: ' . get_class($e) . ': ' . $e->getMessage() . "\n");
+        exit(1);
+    }
+    $optional = array_values(array_filter(['sockets', 'posix', 'pcntl', 'curl', 'mbstring'], static fn (string $ext): bool => !extension_loaded($ext)));
+    echo 'roxipam-agent ' . NodeInfo::VERSION . ' on PHP ' . PHP_VERSION . ($optional === [] ? '' : ' (without ' . implode(', ', $optional) . ')') . "\n";
     exit(0);
 }
 

@@ -11,6 +11,7 @@ ROXIPAM has no unit-test framework. Its tests are end-to-end checks: each one bu
 | `php tests/tenant-sql-lint.php` | Every SQL statement in the code is tied to the current tenant | PHP, `composer install` | under 1 s |
 | `php tests/sql-injection-lint.php` | No SQL string in the code splices in anything but literals and reviewed parts | PHP | under 1 s |
 | `scripts/check-sql-injection.sh` | No route can be made to run SQL: every input fuzzed with SQL meta-characters | Docker, PHP, `composer install` | about 70 s |
+| `php tests/agent-bundle-check.php` | The scanner agent bundle needs no PHP extension a node may lack: no shipped file calls mbstring, iconv, ctype, intl and the like, curl/sockets/posix/pcntl only behind `function_exists()`; the shipped files alone pass the agent self-test with those functions disabled; the deploy script installs `php-mbstring` and `php-curl` (apt and dnf, the node's PHP version) and fails only on a required extension | PHP | about 1 s |
 | `php tests/ignored-ranges.php` | The ignored-address CIDR matcher and the setting's validation (boundaries, `/0`, `/32`, `/128`, IPv4-mapped, hostile input) | PHP, `composer install` | under 1 s |
 | `scripts/check-fresh-install.sh` | A new install starts empty; the first admin creates exactly one tenant and its defaults | Docker, PHP, `composer install` | 7-10 s |
 | `scripts/check-tenancy-migration.sh` | Schema upgrades and downgrades are lossless and repeatable; `schema.sql` matches the migrated schema | same | 22-25 s |
@@ -496,6 +497,18 @@ Runs `tests/email-auth.php` against a throwaway MariaDB at schema 10, the real a
 
 **Time.** About 40 seconds. **Success** ends with `N render checks, 0 failed.` and `N checks, 0 failed`.
 
+## Agent bundle
+
+```bash
+php tests/agent-bundle-check.php
+```
+
+**What it proves.** The files `AgentController::bundle()` ships (the agent on every scanner node) run on a PHP that has only its core, SimpleXML and Phar. It reads the bundle list from the controller, tokenises every shipped PHP file and fails on any call into an extension a node may lack (mbstring, iconv, ctype, intl, gmp, bcmath, sodium, openssl, zlib, ...) and on curl, sockets, posix or pcntl calls in a file that never checks `function_exists()` for them. It copies exactly the shipped files into an empty directory and runs `bin/agent.php --self-test` there with every mbstring, iconv, ctype, intl and curl function disabled; the self-test cleans hostile scan data, and the check also proves that a bundle calling `mb_*` fails it. Then it runs the deploy script's package step (`RemoteScript`) against stub `php`, `apt-get`, `dnf` and `nmap`: a node with `php-cli` but no mbstring or curl gets `php8.3-mbstring php8.3-curl` (its own PHP version) after `apt-get update`, a fresh node the generic packages (`php-process` too on dnf), a node with everything installs nothing, a node whose package manager cannot install `php-mbstring` still deploys with a note, a node that already runs the agent still deploys when `apt-get update` or every install fails, and a fresh node that cannot install `php-xml` (or update apt) fails with `packages_failed`.
+
+**What it cannot prove.** Real package managers; the package step was run once by hand on `ubuntu:24.04` (with `php-cli`, `php-xml` and `nmap` but no mbstring) and `rockylinux:9` (fresh) containers when it was written (ZOR-1106).
+
+**Time.** About a second. **Success** ends with `N checks, 0 failed.`
+
 ## Browser and identity security
 
 ```bash
@@ -529,6 +542,7 @@ The lint reads `public/assets/` and `src/views/`. Neither may contain an event h
 | Sign-in, sessions, `Csrf`, `TwoFactor`, `EmailTwoFactor`, `EmailVerification`, the Security or Users page | Email sign-in check, browser security check, tenant isolation suite, SQL injection fuzz |
 | A page, a template, a route, `public/index.php` headers | Browser security check, `php tests/xss-sink-lint.php` |
 | `src/Support/IgnoredAddresses.php` or the settings page | `php tests/ignored-ranges.php`, Proxmox VE end to end, tenant isolation suite |
+| Anything in the agent bundle (`AgentController::bundle()`), `RemoteScript`, `Utf8` | `php tests/agent-bundle-check.php`, plus the rows below for the same files |
 | `bin/provision-domain.sh`, `deploy/ipam-provision.sudoers`, `Provisioner`, `Scanner`, `ScanProfile`, `bin/agent.php`, `RemoteScript`, `ServerUrl`, branding uploads, `Audit` | Server-side security check, plus `shellcheck` for shell files |
 | `Scanner`, `ServiceDetails`, `UdpScanner`, `OsCatalog`, `Consensus`, `FanOut`, the agent API, OS handling in the Virtualizor or Proxmox sync, the IP, subnet or dashboard pages | Scan depth check, server-side security check, tenant isolation suite |
 | `Throttle`, `Login`, `Auth`, `Reauth`, `SecurityController`, `ApiKeyController`, `Csv` or an export, `IpUtils`, `SmtpEgress`, `SmtpTransport`, `helpers.php`, `bootstrap.php` | Security sweep check, plus the checks above for the same files |
@@ -540,6 +554,7 @@ When in doubt, run all of them: together they take about three minutes.
 ```bash
 php tests/tenant-sql-lint.php \
   && php tests/sql-injection-lint.php \
+  && php tests/agent-bundle-check.php \
   && scripts/check-fresh-install.sh \
   && scripts/check-tenancy-migration.sh \
   && scripts/check-tenant-split.sh \

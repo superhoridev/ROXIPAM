@@ -47,35 +47,74 @@ if ! command -v systemctl >/dev/null 2>&1 || [ ! -d /run/systemd/system ]; then
 fi
 echo "Host: $(hostname) / $( (. /etc/os-release 2>/dev/null && echo "${PRETTY_NAME:-unknown OS}") || uname -sr) / $(uname -m)"
 
+REQUIRED_EXT="simplexml phar json filter pcre spl"
+WANTED_EXT="mbstring curl sockets posix pcntl"
+php_missing() {
+  php -r 'foreach (array_slice($argv, 1) as $e) { if (!extension_loaded($e)) { $m[] = $e; } } echo implode(" ", $m ?? []);' -- "$@" 2>/dev/null
+}
 have_runtime() {
-  command -v php >/dev/null 2>&1 && command -v nmap >/dev/null 2>&1 \
-    && php -r 'exit(function_exists("simplexml_load_string") && class_exists("PharData") ? 0 : 1);' >/dev/null 2>&1
+  command -v php >/dev/null 2>&1 && command -v nmap >/dev/null 2>&1 && [ -z "$(php_missing $REQUIRED_EXT)" ]
+}
+have_everything() {
+  have_runtime && [ -z "$(php_missing $WANTED_EXT)" ]
+}
+pkg_failed() {
+  tail -n 25 "$TMP/pkg.log"
+  if have_runtime; then
+    echo "Note: $1; PHP and nmap already have everything the agent needs, so the deploy goes on"
+    return 0
+  fi
+  fail packages_failed "$1 (see the output above)"
+}
+pkg_install() {
+  if [ "$PM" = apt-get ]; then
+    apt-get install -y -q -o Dpkg::Use-Pty=0 --no-install-recommends "$@" >>"$TMP/pkg.log" 2>&1
+  else
+    "$PM" -y install "$@" >>"$TMP/pkg.log" 2>&1
+  fi
 }
 
-step 15 "Installing php-cli, php-xml and nmap"
-if have_runtime; then
-  echo "Already installed: PHP $(php -r 'echo PHP_VERSION;'), $(nmap --version | head -n 1)"
-elif command -v apt-get >/dev/null 2>&1; then
-  echo "apt-get install php-cli php-xml nmap iputils-ping ca-certificates"
-  if ! { apt-get update -q && apt-get install -y -q -o Dpkg::Use-Pty=0 --no-install-recommends php-cli php-xml nmap iputils-ping ca-certificates; } >"$TMP/pkg.log" 2>&1; then
-    tail -n 25 "$TMP/pkg.log"
-    fail packages_failed "apt-get could not install the packages (see the output above)"
-  fi
-  grep -E '^Setting up (php[0-9.]*-(cli|xml)|nmap) ' "$TMP/pkg.log" || true
-elif command -v dnf >/dev/null 2>&1 || command -v yum >/dev/null 2>&1; then
-  PM=$(command -v dnf || command -v yum)
-  echo "$(basename "$PM") install php-cli php-xml php-process nmap iputils"
-  if ! "$PM" -y install php-cli php-xml php-process nmap iputils ca-certificates >"$TMP/pkg.log" 2>&1; then
-    tail -n 25 "$TMP/pkg.log"
-    fail packages_failed "$(basename "$PM") could not install the packages (see the output above)"
-  fi
-  grep -E '^\s*(Installing|Upgrading)\s*:\s*(php|nmap)' "$TMP/pkg.log" | sed 's/^ *//' || true
-elif command -v apk >/dev/null 2>&1; then
-  fail unsupported_os "Alpine uses OpenRC, not systemd; install the agent by hand (README, Installing an agent)"
+step 15 "Installing PHP (cli, xml, mbstring, curl) and nmap"
+: >"$TMP/pkg.log"
+if have_everything; then
+  echo "Already installed: PHP $(php -r 'echo PHP_VERSION;') with $REQUIRED_EXT $WANTED_EXT, $(nmap --version | head -n 1)"
 else
-  fail unsupported_os "no apt-get, dnf or yum on this node"
+  LACKS=$(command -v php >/dev/null 2>&1 && php_missing $REQUIRED_EXT $WANTED_EXT || true)
+  [ -z "$LACKS" ] || echo "PHP $(php -r 'echo PHP_VERSION;') has no $LACKS"
+  if command -v apt-get >/dev/null 2>&1; then
+    PM=apt-get
+    if ! apt-get update -q >>"$TMP/pkg.log" 2>&1; then
+      pkg_failed "apt-get update failed"
+      PM=""
+    fi
+    P=php
+    if command -v php >/dev/null 2>&1; then
+      PV=$(php -r 'echo PHP_MAJOR_VERSION, ".", PHP_MINOR_VERSION;')
+      if apt-cache show "php$PV-cli" >/dev/null 2>&1; then P="php$PV"; fi
+    fi
+    NEED="$P-cli $P-xml nmap iputils-ping ca-certificates"
+    WANT="$P-mbstring $P-curl"
+  elif command -v dnf >/dev/null 2>&1 || command -v yum >/dev/null 2>&1; then
+    PM=$(command -v dnf || command -v yum)
+    NEED="php-cli php-xml php-process nmap iputils ca-certificates"
+    WANT="php-mbstring php-curl"
+  elif command -v apk >/dev/null 2>&1; then
+    fail unsupported_os "Alpine uses OpenRC, not systemd; install the agent by hand (README, Installing an agent)"
+  else
+    fail unsupported_os "no apt-get, dnf or yum on this node"
+  fi
+  if [ -n "$PM" ]; then
+    echo "$(basename "$PM") install $NEED $WANT"
+    if ! pkg_install $NEED $WANT; then
+      echo "Could not install $NEED $WANT together; trying without $WANT"
+      pkg_install $NEED || pkg_failed "$(basename "$PM") could not install the packages"
+    fi
+  fi
+  grep -E '^Setting up (php[0-9.]*-[a-z]+|nmap) |^\s*(Installing|Upgrading)\s*:\s*(php|nmap)' "$TMP/pkg.log" | sed 's/^ *//' || true
 fi
-have_runtime || fail packages_missing "php-cli with SimpleXML/Phar and nmap are still missing after the install"
+have_runtime || fail packages_missing "php-cli with $REQUIRED_EXT and nmap are still missing after the install (missing: $(php_missing $REQUIRED_EXT))"
+NOTWANT=$(php_missing $WANTED_EXT || true)
+[ -z "$NOTWANT" ] || echo "Note: PHP on this node has no $NOTWANT; the agent works without them (sockets: UDP probes, curl: RIPE Atlas)"
 php -r 'exit(PHP_VERSION_ID >= 80000 ? 0 : 1);' || fail php_too_old "the agent needs PHP 8.0 or newer, found $(php -r 'echo PHP_VERSION;')"
 
 step 35 "Creating the roxipam-agent service user"

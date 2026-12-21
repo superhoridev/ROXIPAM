@@ -7,6 +7,7 @@ use App\Support\Audit;
 use App\Support\Database;
 use App\Support\IpUtils;
 use App\Support\Tenant;
+use App\Support\Utf8;
 
 final class Scanner
 {
@@ -1022,7 +1023,7 @@ final class Scanner
                 $vals = [$targetStatus, $completedAt, $portsJson, $detailsJson, $host['latency'], $host['scan_reason']];
                 if ($host['hostname']) {
                     $sets[] = 'hostname = ?';
-                    $vals[] = mb_substr(ServiceDetails::clean($host['hostname'], 255), 0, 255);
+                    $vals[] = ServiceDetails::clean($host['hostname'], 255);
                 }
                 if ($newOs !== $existing['os'] || $newSource !== ($existing['os_source'] ?? null)) {
                     $sets[] = 'os = ?';
@@ -1037,7 +1038,7 @@ final class Scanner
                 $host['os'] = OsCatalog::isKey((string) $host['os']) ? (string) $host['os'] : 'unknown';
                 Database::run(
                     'INSERT INTO ip_addresses (tenant_id, subnet_id, ip, hostname, status, os, os_source, last_seen, open_ports, host_details, latency, scan_reason) VALUES (@tenant, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
-                    [$subnetId, $host['ip'], mb_substr(ServiceDetails::clean($host['hostname'] ?: '', 255), 0, 255), $host['status'], $host['os'], $host['os'] !== 'unknown' ? 'scan' : null, $completedAt, $portsJson, $detailsJson, $host['latency'], $host['scan_reason']]
+                    [$subnetId, $host['ip'], ServiceDetails::clean($host['hostname'] ?: '', 255), $host['status'], $host['os'], $host['os'] !== 'unknown' ? 'scan' : null, $completedAt, $portsJson, $detailsJson, $host['latency'], $host['scan_reason']]
                 );
             }
 
@@ -1126,7 +1127,7 @@ final class Scanner
             return null;
         }
         $line = 'Ports ' . implode('; ', $parts);
-        return mb_strlen($line) > 1500 ? mb_substr($line, 0, 1499) . '…' : $line;
+        return Utf8::truncate($line, 1500);
     }
 
     public static function resolveTarget(string $target): array
@@ -1311,7 +1312,7 @@ final class Scanner
                         'proto' => $p['proto'] ?? 'tcp',
                         'service' => $p['service'] ?? '',
                         'product' => trim(($p['product'] ?? '') . ' ' . ($p['version'] ?? '')),
-                        'detail' => mb_substr((string) ($p['info']['title'] ?? $p['info']['tls_subject'] ?? $p['info']['server'] ?? $p['info']['banner'] ?? ''), 0, 160),
+                        'detail' => Utf8::prefix((string) ($p['info']['title'] ?? $p['info']['tls_subject'] ?? $p['info']['server'] ?? $p['info']['banner'] ?? ''), 160),
                     ], $ports),
                 ];
             }

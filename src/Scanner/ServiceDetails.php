@@ -2,6 +2,8 @@
 
 namespace App\Scanner;
 
+use App\Support\Utf8;
+
 /**
  * What a scan learns about a host and its services beyond port, service, product and version: the
  * service CPEs, TLS tunnel and detection method, a short banner, the output of a fixed list of
@@ -63,7 +65,7 @@ final class ServiceDetails
         if (strlen($s) > $max * 4 + 16) {
             $s = substr($s, 0, $max * 4 + 16);
         }
-        $s = mb_scrub($s, 'UTF-8');
+        $s = Utf8::scrub($s);
         $s = str_replace(["\r\n", "\r", "\t"], ["\n", "\n", ' '], $s);
         $s = (string) preg_replace($multiline ? '/[^\P{C}\n]/u' : '/\p{C}/u', $multiline ? '' : ' ', $s);
         if ($multiline) {
@@ -72,14 +74,14 @@ final class ServiceDetails
             $s = (string) preg_replace('/ {2,}/', ' ', $s);
         }
         $s = trim($s);
-        return mb_strlen($s) > $max ? rtrim(mb_substr($s, 0, $max - 1)) . '…' : $s;
+        return Utf8::length($s) > $max ? rtrim(Utf8::prefix($s, $max - 1)) . '…' : $s;
     }
 
     /** A banner read off a socket: raw bytes as printable text (other bytes as '.'), one paragraph. */
     public static function banner(string $raw): string
     {
         $raw = substr($raw, 0, self::MAX_BANNER * 2);
-        if (!mb_check_encoding($raw, 'UTF-8')) {
+        if (!Utf8::isValid($raw)) {
             $raw = (string) preg_replace('/[^\x20-\x7E\n]/', '.', $raw);
         }
         $s = self::clean($raw, self::MAX_BANNER, true);
@@ -449,7 +451,7 @@ final class ServiceDetails
             foreach ($ports as &$p) {
                 foreach ($drop as $k) {
                     if ($k === 'info_long' && isset($p['info'])) {
-                        $p['info'] = array_map(static fn (string $v): string => mb_strlen($v) > 120 ? mb_substr($v, 0, 119) . '…' : $v, $p['info']);
+                        $p['info'] = array_map(static fn (string $v): string => Utf8::truncate($v, 120), $p['info']);
                     } else {
                         unset($p[$k]);
                     }

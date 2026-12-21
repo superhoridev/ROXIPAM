@@ -107,7 +107,7 @@ final class IpUtils
             return false;
         }
         foreach ($parts as $p) {
-            if (!ctype_digit($p)) {
+            if (preg_match('/\A[0-9]+\z/', $p) !== 1) {
                 return false;
             }
             $n = (int) $p;
@@ -130,7 +130,7 @@ final class IpUtils
         if (!self::isValidIPv4($parts[0])) {
             return false;
         }
-        if (!ctype_digit($parts[1])) {
+        if (preg_match('/\A[0-9]+\z/', $parts[1]) !== 1) {
             return false;
         }
         $prefix = (int) $parts[1];
