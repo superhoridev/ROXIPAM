@@ -14,7 +14,8 @@ declare(strict_types=1);
  *     disabled;
  *   - the deploy script's package step (RemoteScript), run against stub php, apt-get, dnf and nmap,
  *     installs php-mbstring and php-curl next to php-cli and php-xml, for the node's PHP version,
- *     retries without them when they cannot be installed, and fails only on a missing required one.
+ *     retries without them when they cannot be installed, and fails only on a missing required one (a
+ *     package manager failure on a node that already has every required extension is only a note).
  *
  *   php tests/agent-bundle-check.php
  *
@@ -161,7 +162,7 @@ for p in "$@"; do
 done
 SH;
     if ($node['pm'] === 'apt-get') {
-        $stub('apt-get', "BROKEN=" . escapeshellarg($node['broken']) . "\n[ \"\$1\" = update ] && { echo \"apt-get update\" >> \"\$D/calls\"; exit 0; }\nshift 6\n" . $install);
+        $stub('apt-get', "BROKEN=" . escapeshellarg($node['broken']) . "\n[ \"\$1\" = update ] && { echo \"apt-get update\" >> \"\$D/calls\"; case \" \$BROKEN \" in *\" update \"*) echo 'E: Could not get lock /var/lib/apt/lists/lock'; exit 100;; esac; exit 0; }\nshift 6\n" . $install);
         $stub('apt-cache', '[ "' . ($node['versioned'] ? 1 : 0) . '" = 1 ] && [ -f "$D/has-php" ]' . "\n");
     } else {
         $stub('dnf', "BROKEN=" . escapeshellarg($node['broken']) . "\nshift 2\n" . $install);
@@ -195,6 +196,15 @@ $ok($rc === 0 && $calls === 'dnf php-cli php-xml php-process nmap iputils ca-cer
 
 [$rc, $out, $calls] = $deploy(['php' => false, 'missing' => 'simplexml phar json filter pcre spl', 'pm' => 'dnf', 'versioned' => false, 'broken' => 'php-xml']);
 $ok($rc !== 0 && str_contains($out, '##FAIL packages_failed'), "a node that cannot install php-xml fails the deploy ({$rc}: {$out})");
+
+[$rc, $out, $calls] = $deploy(['php' => true, 'missing' => 'mbstring curl', 'pm' => 'apt-get', 'versioned' => true, 'broken' => 'update']);
+$ok($rc === 0 && $calls === 'apt-get update' && str_contains($out, 'Note: apt-get update failed') && str_contains($out, 'Note: PHP on this node has no mbstring curl') && str_contains($out, 'DONE'), "a node that already runs the agent still deploys when apt-get update fails ({$rc}: {$calls} / {$out})");
+
+[$rc, $out, $calls] = $deploy(['php' => false, 'missing' => 'simplexml phar json filter pcre spl', 'pm' => 'apt-get', 'versioned' => false, 'broken' => 'update']);
+$ok($rc !== 0 && str_contains($out, '##FAIL packages_failed apt-get update failed'), "a fresh node fails the deploy when apt-get update fails ({$rc}: {$out})");
+
+[$rc, $out, $calls] = $deploy(['php' => true, 'missing' => 'mbstring', 'pm' => 'dnf', 'versioned' => false, 'broken' => 'php-cli']);
+$ok($rc === 0 && str_contains($out, 'Note: ') && str_contains($out, 'could not install the packages; PHP and nmap already have everything') && str_contains($out, 'DONE'), "a node that already runs the agent still deploys when no package installs ({$rc}: {$out})");
 
 [$rc, $out, $calls] = $deploy(['php' => true, 'missing' => 'sockets', 'pm' => 'apt-get', 'versioned' => true, 'broken' => '']);
 $ok($rc === 0 && str_contains($out, 'Note: PHP on this node has no sockets'), "a node whose PHP has no sockets deploys with a note ({$rc}: {$out})");

@@ -58,6 +58,14 @@ have_runtime() {
 have_everything() {
   have_runtime && [ -z "$(php_missing $WANTED_EXT)" ]
 }
+pkg_failed() {
+  tail -n 25 "$TMP/pkg.log"
+  if have_runtime; then
+    echo "Note: $1; PHP and nmap already have everything the agent needs, so the deploy goes on"
+    return 0
+  fi
+  fail packages_failed "$1 (see the output above)"
+}
 pkg_install() {
   if [ "$PM" = apt-get ]; then
     apt-get install -y -q -o Dpkg::Use-Pty=0 --no-install-recommends "$@" >>"$TMP/pkg.log" 2>&1
@@ -75,7 +83,10 @@ else
   [ -z "$LACKS" ] || echo "PHP $(php -r 'echo PHP_VERSION;') has no $LACKS"
   if command -v apt-get >/dev/null 2>&1; then
     PM=apt-get
-    apt-get update -q >>"$TMP/pkg.log" 2>&1 || { tail -n 25 "$TMP/pkg.log"; fail packages_failed "apt-get update failed (see the output above)"; }
+    if ! apt-get update -q >>"$TMP/pkg.log" 2>&1; then
+      pkg_failed "apt-get update failed"
+      PM=""
+    fi
     P=php
     if command -v php >/dev/null 2>&1; then
       PV=$(php -r 'echo PHP_MAJOR_VERSION, ".", PHP_MINOR_VERSION;')
@@ -92,12 +103,11 @@ else
   else
     fail unsupported_os "no apt-get, dnf or yum on this node"
   fi
-  echo "$(basename "$PM") install $NEED $WANT"
-  if ! pkg_install $NEED $WANT; then
-    echo "Could not install $NEED $WANT together; trying without $WANT"
-    if ! pkg_install $NEED; then
-      tail -n 25 "$TMP/pkg.log"
-      fail packages_failed "$(basename "$PM") could not install the packages (see the output above)"
+  if [ -n "$PM" ]; then
+    echo "$(basename "$PM") install $NEED $WANT"
+    if ! pkg_install $NEED $WANT; then
+      echo "Could not install $NEED $WANT together; trying without $WANT"
+      pkg_install $NEED || pkg_failed "$(basename "$PM") could not install the packages"
     fi
   fi
   grep -E '^Setting up (php[0-9.]*-[a-z]+|nmap) |^\s*(Installing|Upgrading)\s*:\s*(php|nmap)' "$TMP/pkg.log" | sed 's/^ *//' || true
