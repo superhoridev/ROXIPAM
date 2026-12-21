@@ -240,16 +240,19 @@ function osBadge(os) {
   return `<span class="badge os-badge ${cls}" data-os="${esc(os)}" title="${esc(label)}" aria-label="Operating system: ${esc(label)}"><i class="${icon}" aria-hidden="true"></i>${esc(label)}</span>`;
 }
 
-async function vpsSSO(ipId, ev) {
+function vpsSSO(ipId, ev) {
   if (ev) { ev.preventDefault(); ev.stopPropagation(); }
+  return openVirtualizorSSO('/api/virtualizor/sso/' + ipId);
+}
+async function openVirtualizorSSO(path) {
   const tab = window.open('', '_blank');
   if (tab) tab.opener = null;
   if (tab) tab.document.write('<p style="font-family:monospace;padding:20px">Opening Virtualizor session...</p>');
   try {
-    const r = await API.post('/api/virtualizor/sso/' + ipId, {});
+    const r = await API.post(path, {});
     if (r && r.url) {
       if (tab) tab.location = r.url; else window.open(r.url, '_blank', 'noopener');
-      if (typeof toast === 'function') toast(r.sso ? 'Opening Virtualizor session' : 'Opening Virtualizor (login required)', 'ok');
+      if (typeof toast === 'function') toast(r.sso ? 'Opening Virtualizor session' : 'Opening Virtualizor (login required)' + (r.reason ? ': ' + r.reason : ''), 'ok');
     } else {
       if (tab) tab.close();
       if (typeof toast === 'function') toast('Could not open Virtualizor', 'err');

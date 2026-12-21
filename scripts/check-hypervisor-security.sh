@@ -51,7 +51,7 @@ for _ in $(seq 1 90); do
                 sleep 0.5
             done
             if [ -s "$render" ]; then
-                NODE_PATH="$PWD/scripts/docs/node_modules" node tests/hypervisor-render-check.mjs "$render" || status=1
+                NODE_PATH="$PWD/scripts/docs/node_modules" node tests/hypervisor-render-check.mjs "$render" ${RENDER_SHOTS:+"$RENDER_SHOTS"} || status=1
                 rm -f "$render"
             else
                 echo "the PHP check ended before the render check could start" >&2

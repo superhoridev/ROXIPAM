@@ -76,7 +76,7 @@ When an organisation's relay cannot be reached (refused, silent, no SMTP greetin
 
 The organisation's relay counts as set up once it has a host and a from address. From then on, a problem with it (a wrong password, a relay that is down, a password that does not open) makes that organisation's mail fail with the reason, as with the Main SMTP; ROXIPAM does **not** silently send through the Main SMTP instead. Users can still sign in with a [recovery code](../guides/account-security.md#recovery-codes) while it is broken; remove the organisation's relay to go back to the Main SMTP.
 
-The API is `GET`/`PUT`/`DELETE /api/settings/mail` and `POST /api/settings/mail/test` (see the [API reference](../reference/api.md#settings)), with the same validation, answers and rate limit as the Main SMTP. The settings are stored as `tenant_smtp_*` keys in that organisation's `tenant_settings` (see [Settings](../reference/settings.md#organisation-mail-relay)).
+The API is `GET`/`PUT`/`DELETE /api/settings/mail` and `POST /api/settings/mail/test` (see the [API reference](../reference/api.md#settings-users-roles-and-api-keys)), with the same validation, answers and rate limit as the Main SMTP. The settings are stored as `tenant_smtp_*` keys in that organisation's `tenant_settings` (see [Settings](../reference/settings.md#organisation-mail-relay)).
 
 ## When it fails
 

@@ -469,6 +469,34 @@ final class VirtualizorController
         Http::json(['url' => $url ?? $manage, 'sso' => $url !== null] + ($off !== null ? ['reason' => $off] : []));
     }
 
+    /**
+     * POST: the Login button on a server row. A Virtualizor admin SSO session on that server under
+     * the per-address SSO's rules (console switch, action limit, a session only on the panel's own
+     * host), or the panel's login page with the reason there is no session.
+     */
+    public function serverSso(string $id): void
+    {
+        Acl::require('virtualizor', 'execute');
+        $server = Servers::runtime((int) $id);
+        if ($server === null) {
+            Http::error('Server not found', 404);
+        }
+        if (($egress = Egress::hostProblem((string) $server['host'], Client::PORT)) !== null) {
+            Http::error(Egress::refusal($egress), 409);
+        }
+        if (($limited = ActionLimit::action()) !== null) {
+            Http::error($limited, 429);
+        }
+        $off = GuestFeatures::switchProblem($server, 'console');
+        $reason = $off ?? $server['credential_problem'] ?? null;
+        $url = $reason === null ? self::ssoUrl($server) : null;
+        if ($reason === null && $url === null) {
+            $reason = 'Virtualizor handed out no admin session. Check that the API key may use Single Sign On (sso).';
+        }
+        Audit::log(Auth::id(), self::username(), 'virtualizor.server.sso', $server['name'], ['id' => (int) $server['id'], 'sso' => $url !== null, 'console_enabled' => $off === null]);
+        Http::json(['url' => $url ?? Client::baseUrl((string) $server['host']), 'sso' => $url !== null] + ($reason !== null ? ['reason' => $reason] : []));
+    }
+
     /** An SSO session URL the panel handed out, only when it is https on the panel's own host and that host passes the egress policy. */
     private static function ssoUrl(array $server): ?string
     {

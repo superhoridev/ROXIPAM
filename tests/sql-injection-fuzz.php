@@ -649,6 +649,7 @@ $cases = [
     'POST /api/virtualizor/servers/test' => ['POST', '/api/virtualizor/servers/test', ['id' => $virtLive, 'name' => 'probe', 'host' => '127.0.0.1', 'key' => 'key-a', 'pass' => 'x'], 'admin', ['slots' => ['name', 'host', 'key', 'pass'], 'noTiming' => true]],
     'POST /api/virtualizor/servers' => ['POST', '/api/virtualizor/servers', ['name' => 'virt-new', 'host' => 'virt-new.invalid', 'key' => 'k', 'pass' => 'p'], 'admin', ['slots' => ['name', 'host', 'key', 'pass', 'panel_url']]],
     'PUT /api/virtualizor/servers/(\d+)' => ['PUT', "/api/virtualizor/servers/{$a['virt']}", ['name' => 'virt-renamed', 'host' => 'virt.invalid', 'key' => 'k', 'pass' => 'p'], 'admin', ['slots' => ['name', 'host', 'key', 'pass', 'panel_url']]],
+    'POST /api/virtualizor/servers/(\d+)/sso' => ['POST', "/api/virtualizor/servers/{$virtLive}/sso", null, 'admin', ['noTiming' => true, 'reset' => static fn () => $q('DELETE FROM auth_throttle')]],
     'DELETE /api/virtualizor/servers/(\d+)' => ['DELETE', "/api/virtualizor/servers/{$a['virt']}", null, 'admin', ['last' => true]],
 
     'GET /api/proxmox/servers' => ['GET', '/api/proxmox/servers', null, 'admin', []],

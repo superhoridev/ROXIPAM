@@ -1,6 +1,6 @@
 # ROXIPAM documentation
 
-Everything about installing, using and running ROXIPAM, the self-hosted IP address manager and network scanner. New here? Start with **Getting started**, top to bottom.
+Everything about installing, using and running ROXIPAM, the self-hosted IP address manager and network scanner. New here? Start with **Getting started**, top to bottom. For everything ROXIPAM can do on one page, see [Features](../README.md#features).
 
 ## Getting started
 
@@ -14,18 +14,18 @@ Everything about installing, using and running ROXIPAM, the self-hosted IP addre
 How to use each part of the app.
 
 - [Subnets and pools](guides/subnets-and-pools.md): ranges, hand-made address lists, utilisation.
-- [IP addresses, groups, tags, history and search](guides/ip-addresses.md)
-- [Scans and consensus](guides/scans-and-consensus.md): scan types, how "in use" is decided, scans from several nodes.
+- [IP addresses, groups, tags, history and search](guides/ip-addresses.md), with the [operating system list](guides/ip-addresses.md#operating-system) and what sets it.
+- [Scans and consensus](guides/scans-and-consensus.md): scan types, service details, how "in use" is decided, scans from several nodes.
 - [Scanner nodes and agents](guides/scanner-nodes.md): extra vantage points, deploying from the browser, privileged scans, tailnet, self-update.
 - [Exposure analysis](guides/exposure.md): what answers from outside that should not.
-- [Notifications and alerts](guides/notifications.md)
+- [Notifications and alerts](guides/notifications.md): what raises one, grouping, flapping, stopped guests.
 - [Ping monitor and network tools](guides/monitoring-and-tools.md)
-- [Virtualizor integration](guides/virtualizor.md)
+- [Virtualizor integration](guides/virtualizor.md): VPS addresses, power actions, console and a signed-in admin panel.
 - [Proxmox VE integration](guides/proxmox.md): VMs and containers from any Proxmox VE node or cluster, with their addresses, power actions and console.
-- [Branding and domains](guides/branding-and-domains.md): white-label, several domains, one-click HTTPS.
+- [Branding and domains](guides/branding-and-domains.md): white-label, several domains, one-click HTTPS, [installing it as an app](guides/branding-and-domains.md#installing-it-as-an-app).
 - [Tenants and super-admins](guides/tenants.md): several organisations on one install.
 - [Users, roles and permissions](guides/users-roles-acl.md)
-- [Account security](guides/account-security.md): passkeys, two-factor codes, password managers.
+- [Account security](guides/account-security.md): passkeys, authenticator apps, email codes, recovery codes, password managers.
 
 ## Operations
 
@@ -35,7 +35,7 @@ Running the server day to day.
 - [Docker Compose](operations/docker-compose.md)
 - [Upgrading](operations/upgrading.md) and [upgrading with the installer](operations/upgrading-with-installer.md)
 - [Backups and restore](operations/backups.md)
-- [Mail](operations/mail.md): the SMTP relay for sign-in codes and address checks, what is sent and what a failure means.
+- [Mail](operations/mail.md): the Main SMTP, [an organisation's own SMTP](operations/mail.md#an-organisations-own-smtp), the branded templates, and what a failure means.
 - [Moving to a new server](operations/moving-servers.md)
 - [Splitting a tenant](operations/tenant-split-example.md): moving users, nodes and pools to a new tenant with `bin/tenant.php`, with a worked example plan.
 - [Troubleshooting](operations/troubleshooting.md): common errors, logs, the tenant-guard emergency switch.
@@ -48,8 +48,8 @@ Exact details, for when you need them.
 - [Configuration (`.env`)](reference/configuration.md)
 - [Command line (`bin/`)](reference/cli.md)
 - [REST API](reference/api.md)
-- [Permissions](reference/permissions.md)
-- [Scan types](reference/scan-types.md)
+- [Permissions](reference/permissions.md): what read, write and execute unlock for each resource.
+- [Scan types](reference/scan-types.md): ports and flags, the service metadata scripts, Deep's top 1000 ports, UDP and OS detection.
 - [Settings](reference/settings.md): per-tenant and system-wide.
 - [Installer options](reference/installer.md)
 

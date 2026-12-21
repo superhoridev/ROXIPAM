@@ -805,6 +805,7 @@ $cases = [
     'POST /api/virtualizor/servers' => [['POST', '/api/virtualizor/servers', ['name' => 'virt-shared', 'host' => 'virt-shared.invalid', 'key' => 'k', 'pass' => 'p'], 'any']],
     'PUT /api/virtualizor/servers/(\d+)' => [['PUT', "/api/virtualizor/servers/{$b['virt']}", ['name' => 'hijack', 'host' => 'hijack.invalid'], 'deny']],
     'DELETE /api/virtualizor/servers/(\d+)' => [['DELETE', "/api/virtualizor/servers/{$b['virt']}", null, 'deny']],
+    'POST /api/virtualizor/servers/(\d+)/sso' => [['POST', "/api/virtualizor/servers/{$b['virt']}/sso", null, 'deny']],
 
     'GET /api/proxmox/servers' => [['GET', '/api/proxmox/servers', null, 'any']],
     'POST /api/proxmox/servers/test' => [['POST', '/api/proxmox/servers/test', ['id' => $b['pve'], 'name' => 'probe', 'host' => 'pve-b.invalid', 'token_id' => 'roxipam@pve!sync'], 'denyBody']],

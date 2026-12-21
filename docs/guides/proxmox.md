@@ -276,7 +276,7 @@ Check it: `systemctl status ipam-console-relay`, and `curl -s http://127.0.0.1:8
 
 ## Open in Proxmox
 
-Each server row has **Open in Proxmox** (`https://<host>:<port>/`, the server's web UI), and each guest row and guest panel one that deep-links the guest's page (`#v1:0:=qemu%2F<vmid>…`, or `lxc%2F<vmid>` for a container). Both open in a new tab with `noopener`, and both **land on Proxmox's sign-in page** unless the browser already has a Proxmox session: an API token cannot mint a web session, so ROXIPAM opens the right page and stops there. The links carry no token or ticket, and are not shown for a server whose host fails the [egress policy](#security-notes).
+Each server row has **Open in Proxmox** (`https://<host>:<port>/`, the server's web UI), and each guest row and guest panel one that deep-links the guest's page (`#v1:0:=qemu%2F<vmid>…`, or `lxc%2F<vmid>` for a container). Both open in a new tab with `noopener`, and both **land on Proxmox's sign-in page** unless the browser already has a Proxmox session: an API token cannot mint a web session, so ROXIPAM opens the right page and stops there. Proxmox's web UI signs in with a ticket from `POST /access/ticket`, which needs a user's password; Proxmox refuses that call to API tokens (`allowtoken => 0` in its source). That is why there is no **Login** button like [Virtualizor's](virtualizor.md#signing-in-to-the-panel). The links carry no token or ticket, and are not shown for a server whose host fails the [egress policy](#security-notes).
 
 ## Notes and tags
 
