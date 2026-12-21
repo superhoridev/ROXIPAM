@@ -365,7 +365,7 @@ final class AgentController
     {
         $node = $this->node(false);
         $files = [
-            'bin/agent.php', 'deploy/roxipam-agent.service', 'src/Support/helpers.php', 'src/Support/IpUtils.php',
+            'bin/agent.php', 'deploy/roxipam-agent.service', 'src/Support/helpers.php', 'src/Support/IpUtils.php', 'src/Support/Utf8.php',
             'src/Scanner/Scanner.php', 'src/Scanner/ScanProfile.php', 'src/Scanner/UdpScanner.php',
             'src/Scanner/RipeAtlas.php', 'src/Scanner/NodeInfo.php', 'src/Scanner/ServiceDetails.php', 'src/Scanner/OsCatalog.php',
         ];

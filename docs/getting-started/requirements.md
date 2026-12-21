@@ -33,7 +33,7 @@ PHP versions by distribution, as the installer picks them: 8.1 on Ubuntu 22.04, 
 
 ## Scanner node machines (optional)
 
-A scanner node is any extra Linux box with systemd, `php-cli`, `php-xml` and `nmap`. It does not need a database, Composer or a web server. Debian, Ubuntu, RHEL, Rocky, Alma and Fedora all work; Alpine does not (it has no systemd).
+A scanner node is any extra Linux box with systemd, PHP 8.0 or newer (`php-cli` and `php-xml`) and `nmap`. A deploy from the web interface also installs `php-mbstring` and `php-curl`; the agent works without them, `sockets` (part of `php-cli` on Debian and Ubuntu) adds the extra UDP probes, and `curl` is only used for RIPE Atlas. It does not need a database, Composer or a web server. Debian, Ubuntu, RHEL, Rocky, Alma and Fedora all work; Alpine does not (it has no systemd).
 
 ## Other ways to run it
 

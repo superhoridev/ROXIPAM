@@ -62,7 +62,7 @@ It needs `ping` (`PING_PATH`) to be allowed to send ICMP (the stock `ping` binar
 
 ## bin/agent.php
 
-The scanner node agent. It runs on a remote node (see [Scanner nodes](../guides/scanner-nodes.md)), normally as the `roxipam-agent` systemd service, and talks to the server only over the [agent API](api.md#agent-api). It needs only `php-cli`, `php-xml` and `nmap`; no database or Composer.
+The scanner node agent. It runs on a remote node (see [Scanner nodes](../guides/scanner-nodes.md)), normally as the `roxipam-agent` systemd service, and talks to the server only over the [agent API](api.md#agent-api). It needs only `php-cli`, `php-xml` and `nmap`; no database, Composer or other PHP extension (it uses `sockets` for the extra UDP probes and `curl` for RIPE Atlas when present, and never `mbstring`).
 
 ```bash
 sudo systemctl status roxipam-agent
@@ -73,7 +73,7 @@ php /opt/roxipam-agent/current/bin/agent.php --self-test
 | Flag | Effect |
 |---|---|
 | (none) | Run the agent loop: heartbeat, follow server URL changes, self-update if the server has a newer agent version, claim an assignment, scan, post results, repeat. |
-| `--self-test` | Check that the scanner classes load and that SimpleXML (`php-xml`) is present, print `roxipam-agent <version> on PHP <version>`, and exit 0 (1 on failure). The agent runs this on a new release before switching to it during self-update. |
+| `--self-test` | Check that the scanner classes load and that SimpleXML (`php-xml`) is present, clean hostile scan data (invalid UTF-8, control characters, oversized service details and port changes) the way every scan does, print `roxipam-agent <version> on PHP <version>` (followed by `(without ...)` naming any of sockets, posix, pcntl, curl and mbstring PHP lacks), and exit 0 (1 on failure). The agent runs this on a new release before switching to it during self-update. |
 
 Exit codes: `2` when `AGENT_URL` or `AGENT_TOKEN` is missing, or `php-xml` is missing; `0` on a clean stop (`SIGTERM`).
 

@@ -225,7 +225,7 @@ final class ScannerController
         $auth = escapeshellarg('Authorization: Bearer ' . $token);
         $bundle = escapeshellarg($url . '/api/agent/bundle');
         $commands = implode("\n", [
-            'sudo apt-get install -y php-cli php-xml nmap iputils-ping curl',
+            'sudo apt-get install -y php-cli php-xml php-mbstring php-curl nmap iputils-ping curl',
             'sudo useradd --system --home-dir /opt/roxipam-agent --shell /usr/sbin/nologin roxipam-agent 2>/dev/null || true',
             "sudo mkdir -p {$rel}",
             "curl -fsSL -H {$auth} {$bundle} | sudo tar -xz -C {$rel}",

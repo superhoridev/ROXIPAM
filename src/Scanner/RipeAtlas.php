@@ -22,6 +22,9 @@ final class RipeAtlas
 
     public static function isAvailable(): bool
     {
+        if (!function_exists('curl_init')) {
+            return false;
+        }
         $s = self::settings();
         return $s['enabled'] && strlen($s['apiKey']) > 10;
     }
