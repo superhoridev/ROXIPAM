@@ -15,7 +15,7 @@ An admin edits the switches on the **Permissions** page (Administration menu). C
 | Role | Meant for |
 |---|---|
 | `admin` | Full control of the tenant. Always has every permission; it cannot be edited (the UI locks it and the API refuses). |
-| `operator` | Day-to-day network staff: manage subnets and IPs, run scans, but no users, keys, branding, settings or Virtualizor. |
+| `operator` | Day-to-day network staff: manage subnets and IPs, run scans, but no users, keys, branding, settings, Virtualizor or Proxmox VE. |
 | `viewer` | Read-only staff. |
 | `client` | A customer who should only see the IPs in one group (for example their own VPS addresses). |
 
@@ -62,21 +62,24 @@ Actions not listed for a resource are not checked anywhere, so switching them on
 | `ping` | Ping targets and ping history | Add and remove ping targets | - |
 | `tools` | - | - | Traceroute (`mtr`) |
 | `ports` | Custom port labels | Add and delete custom port labels | - |
-| `virtualizor` | Virtualizor page, servers, VPS, links | Add/edit/delete UI servers, sync settings, resolve orphans | Sync now, test a server, single sign-on into a VPS |
-| `proxmox` | Proxmox page, servers, nodes, guests, links, an IP's guest panel | Add/edit/delete servers, sync settings, guest IP overrides, resolve orphans | Sync now, test a server, power actions, console link |
-| `settings` | Settings page (tenant settings) | Change tenant settings | - |
-| `branding` | Branding page, the tenant's domain list | Change branding, logos, colours | - |
-| `users` | Users page | Create, edit, delete users (a role other than admin: only non-admin accounts, and never its own role; see below) | - |
+| `virtualizor` | Virtualizor page, servers, VPS list and detail panel, links | Add/edit/delete servers and their power and console switches, sync settings, VPS notes and tags, resolve orphans | Sync now, test a server, power actions, console, **Login** on a server's row, Admin SSO on an address |
+| `proxmox` | Proxmox page, servers, nodes, guests and detail panel, links, an IP's guest panel | Add/edit/delete servers and their power and console switches, sync settings, guest notes, tags and IP overrides, resolve orphans | Sync now, test a server, power actions, console |
+| `settings` | Settings page, the organisation's Mail settings (never the password), ignored address ranges | Change them: scan defaults, **Collect service metadata**, schedules, ping interval, RIPE Atlas, notification grouping, ignored ranges; set up, test and remove the organisation's own SMTP | - |
+| `branding` | Branding page, email preview, the tenant's domain list | Change branding, logos, colours | - |
+| `users` | Users page, with each user's email and 2FA state | Create, edit, delete users and set their email address (a role other than admin: only non-admin accounts, and never its own role; see below) | - |
 | `apikeys` | API key list | Create and revoke API keys | - |
-| `scanners` | Scanners page, deploy history, multi-node comparison (with `scans` read) | Add, edit, rotate, revoke, remove nodes; re-trust host keys; forget saved credentials | Scans on more than the `local` node, deploy over SSH, view deploy logs |
+| `scanners` | Scanners page, deploy history, multi-node comparison (with `scans` read) | Add, edit, rotate, revoke, remove nodes; switch privileged scans; re-trust host keys; forget saved credentials | Scans on more than the `local` node, deploy over SSH, view deploy logs |
 | `exposure` | Exposure page, IP badge, dashboard tile | Acknowledge/accept/reopen findings, edit policy, set perspective overrides | - |
+
+Testing a hypervisor server **before saving it** (Test in the add/edit form) needs both write and execute. Power actions, consoles, Login and Admin SSO also need the server's own [power or console switch](../guides/virtualizor.md#power-and-console-switches), which is off until someone with write turns it on.
 
 A few things are not on the matrix at all:
 
 | Needs | What |
 |---|---|
-| Role `admin` | Permissions page and ACL API (`/api/acl*`), resetting another user's password |
-| Super-admin | Tenants, domain mapping and provisioning, the nginx config generator, sharing scanner nodes, install-wide system settings, promoting super-admins |
+| Role `admin` | Permissions page and ACL API (`/api/acl*`), resetting another user's password or two-factor sign-in |
+| Super-admin | Tenants, domain mapping and provisioning, the nginx config generator, sharing scanner nodes, install-wide system settings, the Main SMTP, promoting super-admins |
+| Any signed-in user, in the browser | Their own **Security** page: password, passkeys, authenticator app, email address and codes. An API key cannot use it, or open a console. |
 | Any logged-in non-client | Dashboard, alerts and notifications |
 
 Full per-endpoint detail is in the [API reference](api.md).

@@ -6,7 +6,7 @@
 // and asserts that none of it becomes markup: window.__xss stays unset, no injected element
 // exists, and the hostile text is visible as text. Run by scripts/check-hypervisor-security.sh:
 //
-//   NODE_PATH=scripts/docs/node_modules node tests/hypervisor-render-check.mjs <render-state.json>
+//   NODE_PATH=scripts/docs/node_modules node tests/hypervisor-render-check.mjs <render-state.json> [screenshot-dir]
 //
 // Playwright comes from scripts/docs (cd scripts/docs && npm ci && npx playwright install chromium).
 
@@ -127,6 +127,40 @@ for (const [provider, id] of state.details || []) {
 }
 await visit('/virtualizor', 'Virtualizor page', ['host<img src=x onerror=', 'Virtualizor returned an empty VPS list', 'Nothing was reconciled']);
 await openLinks('Virtualizor page', 'Virtualizor', ['server', 'guest']);
+{
+  const panel = 'https://127.0.0.1:4085/';
+  await context.route(panel + '**', route => route.fulfill({ contentType: 'text/html', body: '<p>panel</p>' }));
+  const login = async label => {
+    await page.evaluate(() => document.querySelectorAll('.toast').forEach(t => t.remove()));
+    const [tab] = await Promise.all([context.waitForEvent('page'), page.click('#servers-list [data-server-login]')]);
+    await tab.waitForURL(panel + '**', { timeout: 15000 }).catch(() => {});
+    const r = { url: tab.url(), opener: await tab.evaluate(() => window.opener === null), toast: await page.locator('.toast').first().innerText() };
+    await tab.close();
+    ok(r.opener, `${label}: the tab has no link back to ROXIPAM`);
+    return r;
+  };
+  const rows = await page.$$eval('#servers-list tbody tr', trs => trs.map(tr => [tr.querySelectorAll('[data-server-login]').length, tr.querySelectorAll('a[data-open-provider="server"]').length]));
+  ok(rows.length > 0 && rows.every(([a, b]) => a === 1 && b === 1), `Virtualizor page: every server row has Login next to Open in Virtualizor (${JSON.stringify(rows)})`);
+  if (process.argv[3]) await page.locator('#servers-list').screenshot({ path: `${process.argv[3]}/virtualizor-servers.png` });
+  const signedIn = await login('Server Login');
+  ok(signedIn.url === panel + 'stubtoken/index.php?as=stubsid' && /Opening Virtualizor session/.test(signedIn.toast), `Server Login: opens the panel's SSO session in a new tab (${JSON.stringify(signedIn)})`);
+  await page.route('**/api/virtualizor/servers/*/sso', route => route.fulfill({ json: { url: panel, sso: false, reason: 'no <img src=x onerror="window.__xss=1"> session' } }));
+  const fallback = await login('Server Login without a session');
+  ok(fallback.url === panel && /login required/.test(fallback.toast) && fallback.toast.includes('no <img src=x'), `Server Login without a session: the login page, and why, as text (${JSON.stringify(fallback)})`);
+  await inspect('Server Login without a session');
+  await page.unroute('**/api/virtualizor/servers/*/sso');
+  const readOnly = await browser.newContext({ serviceWorkers: 'block' });
+  await readOnly.addCookies([{ name: cookieName, value: rest.join('='), url: state.base }]);
+  const rp = await readOnly.newPage();
+  await rp.route('**/virtualizor', async route => {
+    const resp = await route.fetch();
+    await route.fulfill({ response: resp, body: (await resp.text()).replace('data-can-execute="1"', 'data-can-execute="0"') });
+  });
+  await rp.goto(state.base + '/virtualizor', { waitUntil: 'networkidle' });
+  const ro = await rp.evaluate(() => [document.querySelectorAll('[data-server-login]').length, document.querySelectorAll('#servers-list a[data-open-provider="server"]').length]);
+  ok(ro[0] === 0 && ro[1] > 0, `Virtualizor page without execute: no Login, only Open in Virtualizor (${JSON.stringify(ro)})`);
+  await readOnly.close();
+}
 await page.evaluate(() => document.querySelectorAll('.tab, [data-tab]').forEach(t => t.click()));
 await inspect('Virtualizor page, every tab');
 await openLinks('Virtualizor page, every tab', 'Virtualizor', ['server']);

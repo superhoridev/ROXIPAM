@@ -136,7 +136,8 @@
           <button class="btn btn-sm btn-ghost btn-icon" title="Show this server's VPS" aria-label="Show VPS" ${act('virtFilter', 'all', s.id)}><i class="fa-solid fa-cubes"></i><span class="lbl-m">VPS</span></button>
           ${canWrite ? `<button class="btn btn-sm btn-ghost btn-icon" title="Edit" aria-label="Edit" ${act('editServer', s.id)} ${manage.enabled ? '' : 'disabled'}><i class="fa-solid fa-pen"></i><span class="lbl-m">Edit</span></button>
             <button class="btn btn-sm btn-danger btn-icon" title="Remove" aria-label="Remove" ${act('removeServer', s.id)}><i class="fa-solid fa-trash"></i><span class="lbl-m">Remove</span></button>` : ''}
-          ${s.panel_url ? `<a href="${esc(s.panel_url)}" target="_blank" rel="noopener noreferrer" class="btn btn-sm btn-ghost" data-open-provider="server" title="Open this server's Virtualizor admin panel (you sign in there)"><i class="fa-solid fa-arrow-up-right-from-square"></i> Open in Virtualizor</a>` : ''}
+          ${canExecute && s.panel_url ? `<button class="btn btn-sm btn-ghost" data-server-login ${act('virtLogin', s.id)} title="${s.console_enabled ? 'Open this server\'s Virtualizor admin panel, signed in as the API key\'s owner' : 'Console access is off for this server, so this opens the panel\'s login page'}"><i class="fa-solid fa-right-to-bracket"></i> Login</button>` : ''}
+          ${s.panel_url ? `<a href="${esc(s.panel_url)}" target="_blank" rel="noopener noreferrer" class="btn btn-sm btn-ghost btn-icon" data-open-provider="server" title="Open in Virtualizor (you sign in there)" aria-label="Open in Virtualizor"><i class="fa-solid fa-arrow-up-right-from-square"></i><span class="lbl-m">Open in Virtualizor</span></a>` : ''}
         </div></td>
       </tr>`;
     });
@@ -423,6 +424,7 @@
   onAction('removeServer', (...a) => window.removeServer(...a));
   onAction('resolveOrphan', (...a) => window.resolveOrphan(...a));
   onAction('testServer', function (id) { return window.testServer(id, this); });
+  onAction('virtLogin', (id) => openVirtualizorSSO(`/api/virtualizor/servers/${Number(id)}/sso`));
   onAction('virtDetail', (...a) => window.virtDetail(...a));
   onAction('virtFilter', (...a) => window.virtFilter(...a));
 })();

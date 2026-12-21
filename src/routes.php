@@ -223,6 +223,7 @@ $router->post('/api/virtualizor/servers/test', 'VirtualizorController@testDraft'
 $router->post('/api/virtualizor/servers', 'VirtualizorController@createServer');
 $router->put('/api/virtualizor/servers/(\d+)', 'VirtualizorController@updateServer');
 $router->delete('/api/virtualizor/servers/(\d+)', 'VirtualizorController@deleteServer');
+$router->post('/api/virtualizor/servers/(\d+)/sso', 'VirtualizorController@serverSso');
 
 $router->get('/api/proxmox/servers', 'ProxmoxController@servers');
 $router->post('/api/proxmox/servers/test', 'ProxmoxController@testDraft');

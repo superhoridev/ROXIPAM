@@ -240,7 +240,7 @@ $ok($code === 0, "migrate.php exited {$code}: " . trim($out)) || exit(1);
 $ok($code === 0, "create-admin exited {$code}: " . trim($out)) || exit(1);
 $tid = (int) $q('SELECT id FROM tenants ORDER BY id LIMIT 1')->fetchColumn();
 $hash = password_hash(PASSWORD, PASSWORD_DEFAULT);
-foreach (['hv-viewer' => 'viewer', 'hv-operator' => 'operator', 'hv-client' => 'client', 'hv-admin2' => 'admin', 'hv-admin3' => 'admin', 'hv-admin4' => 'admin'] as $u => $role) {
+foreach (['hv-viewer' => 'viewer', 'hv-operator' => 'operator', 'hv-client' => 'client', 'hv-admin2' => 'admin', 'hv-admin3' => 'admin', 'hv-admin4' => 'admin', 'hv-admin5' => 'admin'] as $u => $role) {
     $q('INSERT INTO users (tenant_id, username, password_hash, role) VALUES (?, ?, ?, ?)', [$tid, $u, $hash, $role]);
 }
 $q("INSERT INTO subnets (tenant_id, cidr, name) VALUES (?, '192.0.2.0/24', 'TEST-NET-1')", [$tid]);
@@ -389,6 +389,11 @@ $ipV = (int) $q("SELECT id FROM ip_addresses WHERE tenant_id = ? AND ip = '192.0
 $r = $as('POST', "/api/virtualizor/sso/{$ipV}");
 $ok($r['status'] === 200 && ($r['json']['sso'] ?? true) === false && str_contains((string) ($r['json']['reason'] ?? ''), 'Console access is turned off') && !str_contains((string) ($r['json']['url'] ?? ''), 'stubtoken'),
     'the IP page\'s Virtualizor SSO hands out no session while console is off, only the panel link');
+$ssoBefore = substr_count((string) @file_get_contents($stubLog), "sso \n");
+$r = $as('POST', "/api/virtualizor/servers/{$vid}/sso");
+$ok($r['status'] === 200 && ($r['json']['sso'] ?? true) === false && ($r['json']['url'] ?? '') === 'https://127.0.0.1:4085/' && str_contains((string) ($r['json']['reason'] ?? ''), 'Console access is turned off'),
+    "nor does a server row's Login: the panel's login page, with why: {$r['body']}");
+$ok(substr_count((string) @file_get_contents($stubLog), "sso \n") === $ssoBefore, 'and the panel was not asked for a session');
 $ok($reqCount() === $before, 'nothing reached the fake Proxmox');
 $r = $as('PUT', "/api/proxmox/servers/{$sid}", $form(['power_enabled' => true, 'console_enabled' => true]));
 $r2 = $as('PUT', "/api/virtualizor/servers/{$vid}", $vform(['power_enabled' => true, 'console_enabled' => true]));
@@ -468,7 +473,7 @@ $routes = [
     ['POST', '/api/proxmox/servers/test', $form()], ['POST', '/api/proxmox/servers', $form(['name' => 'x2', 'host' => 'pve-x.example.com'])],
     ['PUT', "/api/proxmox/servers/{$sid}", $form()], ['DELETE', "/api/proxmox/servers/{$sid}", null], ['DELETE', "/api/virtualizor/servers/{$vid}", null],
     ['PUT', '/api/proxmox/guests/' . $guestId('101') . '/ips', ['ips' => ['192.0.2.99']]],
-    ['POST', "/api/virtualizor/sso/{$ipId}", null], ['GET', '/api/proxmox/guests', null], ['GET', '/api/virtualizor/vps', null],
+    ['POST', "/api/virtualizor/sso/{$ipId}", null], ['POST', "/api/virtualizor/servers/{$vid}/sso", null], ['GET', '/api/proxmox/guests', null], ['GET', '/api/virtualizor/vps', null],
     ['GET', '/api/proxmox/servers', null], ['GET', '/api/virtualizor/servers', null], ['GET', '/api/virtualizor/status', null],
     ['PUT', '/api/proxmox/settings', ['interval' => 1]],
     ['GET', '/api/proxmox/guests/' . $guestId('100') . '/detail', null],
@@ -800,6 +805,8 @@ $q('UPDATE virtualizor_servers SET host = ?, credentials = ? WHERE id = ?', ['16
 $stubBefore = $stubLogLines();
 $r = $http('POST', "/api/virtualizor/guests/{$vg}/console", null, $login('hv-admin2'));
 $ok($r['status'] === 409 && !isset($r['json']['url']) && $stubLogLines() === $stubBefore, "a Virtualizor server re-pointed at the metadata address: no console, nothing sent ({$r['status']})");
+$r = $http('POST', "/api/virtualizor/servers/{$vid}/sso", null, $login('hv-admin2'));
+$ok($r['status'] === 409 && !isset($r['json']['url']) && str_contains((string) ($r['json']['error'] ?? ''), 'Refused to contact') && $stubLogLines() === $stubBefore, "nor a Login on its row, not even the login page's link ({$r['status']})");
 $vl = array_column($http('GET', '/api/virtualizor/servers', null, $login('hv-admin2'))['json']['servers'] ?? [], 'panel_url', 'id');
 $ok(array_key_exists($vid, $vl) && $vl[$vid] === null, 'and no Open in Virtualizor link on its row');
 $q('UPDATE virtualizor_servers SET host = ?, credentials = ? WHERE id = ?', ['127.0.0.1', App\Virtualizor\Servers::seal($vid, '127.0.0.1', VKEY, VPASS), $vid]);
@@ -881,6 +888,66 @@ $r = $as3('POST', '/api/virtualizor/guests/' . $vps('304') . '/power', ['action'
 $r2 = $as3('POST', '/api/virtualizor/guests/' . $vps('304') . '/console');
 $ok($r['status'] === 403 && $r2['status'] === 403, 'turned off again: power and console refused');
 $as('PUT', "/api/virtualizor/servers/{$vid}", $vform(['power_enabled' => true, 'console_enabled' => true]));
+
+$step('Virtualizor server Login: an admin SSO session per server, or the login page with why');
+$admin5 = $login('hv-admin5');
+$ssoPath = "/api/virtualizor/servers/{$vid}/sso";
+$as5 = static fn (string $path, array $extra = ['X-Requested-With: XMLHttpRequest'], string $method = 'POST') => $http($method, $path, null, $admin5, $extra);
+$ssoAudit = static fn () => $q("SELECT * FROM audit_log WHERE action = 'virtualizor.server.sso' ORDER BY id DESC LIMIT 1")->fetch() ?: [];
+$ssoFault = static function (?string $f) use ($vpsFile, $setVps): void {
+    $cfg = json_decode((string) file_get_contents($vpsFile), true);
+    unset($cfg['_faults']);
+    $setVps($cfg + ($f === null ? [] : ['_faults' => ['sso' => $f]]));
+};
+$ssoFault(null);
+$sent = $stubLogLines('sso');
+$r = $as5($ssoPath);
+$ok($r['status'] === 200 && ($r['json']['sso'] ?? null) === true && ($r['json']['url'] ?? '') === 'https://127.0.0.1:4085/stubtoken/index.php?as=stubsid' && !isset($r['json']['reason'])
+    && !str_contains($r['body'], VKEY) && !str_contains($r['body'], VPASS) && $stubLogLines('sso') === $sent + 1, "a session on the panel's own host, asked for once, without credentials: {$r['body']}");
+$a = $ssoAudit();
+$ok(($a['username'] ?? '') === 'hv-admin5' && ($a['target'] ?? '') === 'virt-lab' && json_decode((string) ($a['details'] ?? ''), true) == ['id' => $vid, 'sso' => true, 'console_enabled' => true],
+    'audited: user, server, outcome: ' . json_encode($a));
+foreach ([
+    'an API error' => 'error',
+    'an Access Denied page (a key without the sso permission)' => 'json:{"title":"Access Denied","fatal_error_text":"You do not have enough access privileges for this page."}',
+    'a URL on another host' => 'json:{"url":"https://evil.example.com/steal","sso":"https://169.254.169.254/x"}',
+    'a plain http URL' => 'json:{"url":"http://127.0.0.1:4085/stubtoken/"}',
+    'a URL carrying the API key' => 'json:{"url":"https://127.0.0.1:4085/?k=' . VKEY . '"}',
+    'a redirect to the metadata address' => 'redirect:https://169.254.169.254/latest/meta-data/',
+    'an echo of the request' => 'echo',
+] as $what => $f) {
+    $ssoFault($f);
+    $r = $as5($ssoPath);
+    $ok($r['status'] === 200 && ($r['json']['sso'] ?? null) === false && ($r['json']['url'] ?? '') === 'https://127.0.0.1:4085/' && str_contains((string) ($r['json']['reason'] ?? ''), 'Single Sign On')
+        && !str_contains($r['body'], VKEY) && (json_decode((string) ($ssoAudit()['details'] ?? ''), true)['sso'] ?? null) === false, "{$what}: the login page and why, audited as no session: {$r['body']}");
+}
+$ssoFault(null);
+$sealedCreds = $q('SELECT credentials FROM virtualizor_servers WHERE id = ?', [$vid])->fetchColumn();
+$sent = $stubLogLines();
+$q("UPDATE virtualizor_servers SET credentials = 'v1:broken' WHERE id = ?", [$vid]);
+$r = $as5($ssoPath);
+$q('UPDATE virtualizor_servers SET credentials = ? WHERE id = ?', [$sealedCreds, $vid]);
+$ok($r['status'] === 200 && ($r['json']['sso'] ?? null) === false && ($r['json']['url'] ?? '') === 'https://127.0.0.1:4085/' && str_contains((string) ($r['json']['reason'] ?? ''), 'credentials') && $stubLogLines() === $sent,
+    "credentials that do not open: the login page and why, nothing sent: {$r['body']}");
+$vidB = (int) $q("SELECT id FROM virtualizor_servers WHERE tenant_id = ? AND provider = 'virtualizor'", [$tidB])->fetchColumn();
+foreach (["tenant B's server" => $vidB, 'a Proxmox server' => $sid, 'a server that does not exist' => 999999] as $what => $id) {
+    $r = $as5("/api/virtualizor/servers/{$id}/sso");
+    $ok($id > 0 && $r['status'] === 404 && !isset($r['json']['url']), "{$what} is a 404 ({$r['status']})");
+}
+$r = $as5($ssoPath, []);
+$r2 = $as5($ssoPath, ['X-Requested-With: XMLHttpRequest', 'Origin: https://evil.example.com']);
+$r3 = $as5($ssoPath, ['X-Requested-With: XMLHttpRequest'], 'GET');
+$ok($r['status'] === 403 && $r2['status'] === 403 && in_array($r3['status'], [404, 405], true) && $stubLogLines() === $sent, "a cross-site form, a foreign origin and a GET get nothing ({$r['status']}, {$r2['status']}, {$r3['status']})");
+$codes = [];
+for ($i = 0; $i < 21 && end($codes) !== 429; $i++) {
+    $r = $as5($ssoPath);
+    $codes[] = $r['status'];
+}
+$sent = $stubLogLines();
+$r2 = $as5("/api/virtualizor/sso/{$ipV}");
+$ok(end($codes) === 429 && count($codes) === 12 && !isset($r['json']['url']) && $r2['status'] === 429 && $stubLogLines() === $sent,
+    'the 21st action in a minute is refused, in one budget with the IP page\'s SSO: ' . json_encode($codes) . " {$r2['status']}");
+$ok(!str_contains((string) json_encode($q('SELECT * FROM audit_log')->fetchAll()) . @file_get_contents($appLog), 'stubtoken'), 'no session URL in the audit log or the PHP log');
 
 // ---------------------------------------------------------------------------------------------
 $step('Hostile VM IDs and node names never reach an API path');
@@ -1055,6 +1122,7 @@ if ($renderState !== null) {
         }
     });
     $q('UPDATE virtualizor_vps SET stats_cache = NULL, stats_at = NULL');
+    $q("DELETE FROM auth_throttle WHERE kind = 'hv-action-user'");
     $pveIp = (int) $q("SELECT id FROM ip_addresses WHERE tenant_id = ? AND ip = '192.0.2.10'", [$tid])->fetchColumn();
     file_put_contents($renderState, json_encode(['base' => $base, 'cookie' => $admin, 'ip_id' => $ipId, 'pve_ip_id' => $pveIp,
         'guest_ids' => [$guestId('100'), $guestId('102'), $guestId('200')], 'checks' => $checks, 'failed' => count($failures),

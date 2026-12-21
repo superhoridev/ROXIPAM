@@ -13,14 +13,52 @@ It runs on one small Linux server, installs with one command, and is free to sel
 | | |
 |---|---|
 | ![Subnets](docs/assets/subnets.png) | **Subnets and addresses in one place.** Add your ranges (`192.0.2.0/24`) or loose lists of addresses, see how full each one is, reserve addresses, add hostnames and notes, and keep a history of every change. |
-| ![Scan results](docs/assets/scan-details.png) | **Scans that do not lie.** nmap plus ROXIPAM's own TCP and ping checks are combined into a confidence score, so a host that ignores ping still counts. Optional RIPE Atlas probes give a third opinion. Schedule scans or run them on demand. |
+| ![Scan results](docs/assets/scan-details.png) | **Scans that do not lie.** nmap plus ROXIPAM's own TCP and ping checks are combined into a confidence score, so a host that ignores ping still counts. Optional RIPE Atlas probes give a third opinion. Standard and Deep scans also read what each service says about itself: page titles, TLS certificates, SSH host keys, versions. |
 | ![Scanner nodes](docs/assets/scanners.png) | **Scan from several places.** Add scanner nodes (another VPS, a Raspberry Pi in a customer's rack) from the browser over SSH. They phone home, need no open ports, and update themselves. Compare what each one sees side by side. |
 | ![Exposure findings](docs/assets/exposure.png) | **Exposure alerts.** Nodes outside your network tell you which databases, admin panels or remote desktops answer from the internet, and which ports have *newly* opened, with the evidence. Accept what is meant to be public. |
 | ![Tenants](docs/assets/tenants.png) | **Many organisations, one install.** Separate tenants with their own users, data, domains and branding (logo, colours, name). Super-admins switch between them. |
-| ![Virtualizor](docs/assets/virtualizor.png) | **Virtualizor integration.** VPS addresses are filed automatically with their VPS, power state and bandwidth usage, and orphaned addresses are flagged. |
-| ![Proxmox VE](docs/assets/proxmox/guests.png) | **Proxmox VE integration.** Add any Proxmox VE node or cluster with an API token: VMs and containers are synced with their addresses (guest agent, container config or cloud-init), linked to your subnets, and can be started, stopped and rebooted from ROXIPAM. |
+| ![Virtualizor](docs/assets/virtualizor.png) | **Virtualizor integration.** VPS addresses are filed automatically with their VPS, power state and bandwidth usage, and orphaned addresses are flagged. Start, stop and reboot a VPS, open its console, or press **Login** on a server to land in its admin panel already signed in. |
+| ![Proxmox VE](docs/assets/proxmox/guests.png) | **Proxmox VE integration.** Add any Proxmox VE node or cluster with an API token: VMs and containers are synced with their addresses (guest agent, container config or cloud-init), linked to your subnets, and can be started, stopped and rebooted from ROXIPAM. VM consoles open in the browser without a Proxmox login. |
 
-Also included: role-based permissions (admin, operator, viewer, and a *client* role that sees only its own addresses), an audit log, a ping monitor with alerts, traceroute, global search, a JSON API with API keys, and a phone-friendly interface.
+## Features
+
+**Addresses**
+
+- [Subnets and pools](docs/guides/subnets-and-pools.md) with utilisation, reserved addresses, hostnames, notes, groups, tags and bulk edits
+- [Change history](docs/guides/ip-addresses.md#history) for every address, global search (`Ctrl K`), and a [dashboard](docs/guides/ip-addresses.md#dashboard) with subnet use, operating systems and **Services Found**
+- [Ping monitor](docs/guides/monitoring-and-tools.md) with an interval per organisation, traceroute, and [in-app alerts](docs/guides/notifications.md) that group repeats and spot flapping hosts
+
+**Scanning**
+
+- [Quick, Standard, Deep and Custom scans](docs/reference/scan-types.md), on demand or on a schedule
+- Standard reads [service details](docs/reference/scan-types.md#service-metadata-scripts-nse) with a fixed list of safe nmap scripts: HTTP titles and headers, TLS certificates, SSH host keys, Windows, database and mail server details, plus the banner of every open port
+- Deep covers nmap's top 1000 TCP ports; on a [privileged node](docs/reference/scan-types.md#deep-on-a-privileged-node) it adds OS fingerprinting, uptime and a UDP scan
+- CPE names, OS matches, MAC address and vendor are kept per address; [40 operating system types](docs/guides/ip-addresses.md#operating-system) with icons, each marked as set by a scan, a hypervisor or a person
+- [Scanner nodes](docs/guides/scanner-nodes.md) deployed over SSH or Tailscale SSH, with [automatic updates](docs/guides/scanner-nodes.md#agent-self-update) and [raw-socket scans without sudo](docs/guides/scanner-nodes.md#privileged-scans-on-a-node)
+- [Consensus between nodes](docs/guides/scans-and-consensus.md#consensus-modes), side-by-side comparison, and optional [RIPE Atlas](docs/guides/scans-and-consensus.md#ripe-atlas-optional-third-opinion) checks
+- [Exposure analysis](docs/guides/exposure.md): what answers from outside, against a policy you set
+
+**Hypervisors**
+
+- [Virtualizor](docs/guides/virtualizor.md) and [Proxmox VE](docs/guides/proxmox.md) sync: guests, addresses, power state, usage charts, notes and tags
+- Power buttons and [browser consoles](docs/guides/proxmox.md#console) (noVNC through ROXIPAM's own relay), each switched on per server and off by default
+- [Signed-in Virtualizor admin panel](docs/guides/virtualizor.md#signing-in-to-the-panel) from a server's row or an address
+- [Alerts that know a guest is stopped](docs/guides/notifications.md#stopped-guests-and-guest-power), and a [check with the hypervisor](docs/guides/ip-addresses.md#setting-an-address-free) before a linked address is set free
+- Nothing destructive: ROXIPAM refuses to send a delete, rebuild, snapshot or storage call
+
+**Accounts and security**
+
+- [Passkeys, authenticator apps, emailed sign-in codes and recovery codes](docs/guides/account-security.md), with verified email addresses
+- [Permissions](docs/reference/permissions.md): read, write and execute per resource for the admin, operator, viewer and *client* roles, set per organisation; a client sees only its own group's addresses
+- Password check before adding a passkey, authenticator app or API key, sign-in throttling, and an [audit log](docs/guides/ip-addresses.md#audit-log)
+- SMTP, hypervisor and saved deploy credentials [encrypted at rest](docs/guides/virtualizor.md#how-the-credentials-are-stored); [browser and server hardening](docs/developers/security.md) with a strict Content-Security-Policy
+
+**Running it**
+
+- [Several organisations](docs/guides/tenants.md) on one install, each with its own [branding, domains and one-click HTTPS](docs/guides/branding-and-domains.md)
+- [Mail](docs/operations/mail.md) through a main SMTP relay or an organisation's own, with branded templates and a preview
+- [Installs as an app](docs/guides/branding-and-domains.md#installing-it-as-an-app) on phones and desktops, in your branding
+- One-command [installer](docs/getting-started/install.md) or [Docker Compose](docs/operations/docker-compose.md), and a [JSON API](docs/reference/api.md) with API keys
 
 ---
 
@@ -86,7 +124,7 @@ Running ROXIPAM for several customers or brands? **Platform → Tenants → New 
 
 ### On your phone
 
-The whole interface works on a phone: the sidebar folds away, tables stack.
+The whole interface works on a phone: the sidebar folds away, tables stack. [Install it as an app](docs/guides/branding-and-domains.md#installing-it-as-an-app) to open it from the home screen; it needs a connection to show data.
 
 <p>
   <img src="docs/assets/phone-dashboard.png" alt="Dashboard on a phone" width="240">
@@ -108,7 +146,7 @@ The full documentation lives in [`docs/`](docs/index.md), and the same pages are
 | [First login](docs/getting-started/first-login.md) | [Scanner nodes](docs/guides/scanner-nodes.md) | [Upgrading](docs/operations/upgrading.md) | [REST API](docs/reference/api.md) |
 | [First scan](docs/getting-started/first-scan.md) | [Exposure analysis](docs/guides/exposure.md) | [Backups and restore](docs/operations/backups.md) | [Permissions](docs/reference/permissions.md) |
 | | [Tenants](docs/guides/tenants.md) | [Moving servers](docs/operations/moving-servers.md) | [Scan types](docs/reference/scan-types.md) |
-| | [Users and roles](docs/guides/users-roles-acl.md) | [Troubleshooting](docs/operations/troubleshooting.md) | [Settings](docs/reference/settings.md) |
+| | [Users and roles](docs/guides/users-roles-acl.md) · [Account security](docs/guides/account-security.md) | [Mail](docs/operations/mail.md) · [Troubleshooting](docs/operations/troubleshooting.md) | [Settings](docs/reference/settings.md) |
 | | [Branding and domains](docs/guides/branding-and-domains.md) | [Uninstalling](docs/operations/uninstalling.md) | [Installer options](docs/reference/installer.md) |
 | | [Virtualizor](docs/guides/virtualizor.md) · [Proxmox VE](docs/guides/proxmox.md) · [Alerts](docs/guides/notifications.md) | | |
 
@@ -121,6 +159,7 @@ ROXIPAM is plain PHP 8.1+ with a small vanilla-JS front end: no Node build step.
 - [Tests and checks](docs/developers/testing.md): fresh install, tenancy migration, tenant isolation, SQL lint, SQL injection lint and fuzz
 - [SQL safety](docs/developers/architecture.md#sql-safety): values are always bound parameters; `php tests/sql-injection-lint.php` and `scripts/check-sql-injection.sh` keep it that way
 - [Adding routes and tables safely](docs/developers/tenant-guard.md) and [migrations](docs/developers/migrations.md)
+- Security: [browser, identity and server](docs/developers/security.md), and [hypervisors](docs/developers/hypervisor-security.md)
 - [Project structure](docs/developers/project-structure.md) and [contributing](docs/developers/contributing.md)
 
 ## License and credits
