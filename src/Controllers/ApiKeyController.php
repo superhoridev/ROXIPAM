@@ -30,8 +30,7 @@ final class ApiKeyController
     {
         Acl::require('apikeys', 'write');
         $name = Http::input('name');
-        $name = is_string($name) ? trim((string) preg_replace('/[\x00-\x1f\x7f]+/', ' ', $name)) : '';
-        if ($name === '') {
+        if (!is_string($name) || trim($name) === '') {
             Http::error('Key name is required', 400);
         }
         if (mb_strlen($name) > 191) {

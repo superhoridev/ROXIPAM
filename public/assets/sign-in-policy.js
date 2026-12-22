@@ -43,7 +43,7 @@
       require_2fa_grace_days: g('sip-grace').value, session_lifetime_hours: g('sip-hours').value,
     };
     if (body.require_2fa !== 'off' && body.require_2fa !== policy.require_2fa && !await confirmAction('Require two-factor sign-in',
-      `${n} account${n === 1 ? '' : 's'} without a second step will be asked to set one up${Number(body.require_2fa_grace_days) ? ` within ${body.require_2fa_grace_days} day(s)` : ' straight away'}, and sessions opened with a password alone must sign in again. This includes you.`, 'Require it', false)) return;
+      `${n} account${n === 1 ? '' : 's'} without a second step will be asked to set one up${Number(body.require_2fa_grace_days) ? ` within ${body.require_2fa_grace_days} day(s)` : ' straight away'}, and sessions opened with a password alone must sign in again. The same goes for your own account.`, 'Require it', false)) return;
     try { policy = await API.put('/api/settings/sign-in-policy', body); toast('Sign-in policy saved', 'ok'); render(); } catch (err) { toast(err.message, 'err'); }
   };
   API.get('/api/settings/sign-in-policy').then((p) => {

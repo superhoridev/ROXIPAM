@@ -46,6 +46,14 @@ diff <(grep -o '^[A-Z_0-9]*=' .env.example | sort) <(grep -o '^[A-Z_0-9]*=' .env
 
 See the [configuration reference](../reference/configuration.md) for what each one does.
 
+## Accounts after upgrading to schema version 12
+
+Schema version 12 adds the list of signed-in sessions, revocable API keys on record, custom roles on accounts and the per-organisation sign-in policy. Nobody is signed out, and two-factor sign-in stays optional until an admin turns it on under **Settings > Sign-in Policy** (see [Require two-factor sign-in](../guides/account-security.md#require-two-factor-sign-in)). Three things to know:
+
+- Alerts are now a permission of their own. Operators and viewers keep them; a custom role gets them only when ticked.
+- The dashboard's **Recent Activity** follows the History and Audit Log permissions, so a viewer no longer sees audit entries there unless you grant Audit Log read.
+- Someone who was granted Users write without being an admin can no longer give out, or manage an account with, a role that can do more than their own.
+
 ## Guest addresses after upgrading to schema version 9
 
 Schema version 9 adds one column, `virtualizor_vps.ip_read_at`, so Proxmox guests can keep their last known addresses (see [Proxmox VE: when Proxmox cannot read a guest](../guides/proxmox.md#when-proxmox-cannot-read-a-guest)). Nothing to do: the first sync after the upgrade stamps every guest it can read, and a guest it cannot read keeps what it already had with an unknown age until a read succeeds. To change how old a set may get before it is marked stale, open the **Proxmox VE** page and set **Addresses older than (hours)** (default 24, `0` never marks one stale).

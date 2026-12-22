@@ -125,6 +125,9 @@ final class ScanController
         Acl::require('scans', 'execute');
         Scoped::findOr404('scan_jobs', $id, 'Scan');
 
+        if (session_status() === PHP_SESSION_ACTIVE) {
+            session_write_close();
+        }
         @ini_set('zlib.output_compression', '0');
         while (ob_get_level() > 0) {
             ob_end_flush();

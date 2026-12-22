@@ -287,6 +287,11 @@ Creates or upgrades the database schema. The app does the same automatically on 
 ```bash
 php database/migrate.php                 # create database if allowed, apply schema, seed defaults
 php database/migrate.php --schema-only   # schema without seeding
+php database/migrate.php --down 11       # reverse schema version 12 -> 11 (sessions, API key revocation, sign-in policy)
+php database/migrate.php --down 10       # reverse schema version 11 -> 10 (scan depth, OS provenance)
+php database/migrate.php --down 9        # reverse schema version 10 -> 9 (email sign-in)
+php database/migrate.php --down 8        # reverse schema version 9 -> 8 (guest address cache)
+php database/migrate.php --down 7        # reverse schema version 8 -> 7 (guest-aware alerting)
 php database/migrate.php --down 6        # reverse schema version 7 -> 6 (guest features)
 php database/migrate.php --down 5        # reverse schema version 6 -> 5 (Virtualizor env_slot)
 php database/migrate.php --down 4        # reverse schema version 5 -> 4 (Proxmox VE)

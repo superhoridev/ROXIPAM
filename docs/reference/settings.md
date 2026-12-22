@@ -77,6 +77,19 @@ See [Notifications](../guides/notifications.md).
 | `notify_dedupe_minutes` | `{"ping_failed": 10, "ping_recovered": 10}` (not seeded; code default) | Settings > Notification Grouping > Repeat Suppression | web, worker, ping monitor | JSON object of notification type to minutes (0 to 1440; 0 = off) during which a repeat of the same event is suppressed. Types: `ping_failed`, `ping_recovered`, `ip_offline`, `guest_anomaly`, `guest_stopped`, `virtualizor`, `proxmox`, `exposure`. |
 | `guest_stopped_alerts` | `suppress` (not seeded; code default) | Settings > Stopped Guests | web, worker, ping monitor | What an unreachable address of a stopped hypervisor guest does. `suppress`: nothing is raised and the address is marked expected offline. `notify`: also one `guest_stopped` info notification per transition into expected offline. Any other value is refused with 400. An address that answers while its guest is stopped always raises one `guest_anomaly` warning per transition. See [Stopped guests](../guides/notifications.md#stopped-guests-and-guest-power). |
 
+### Sign-in policy
+
+Changed on **Settings > Sign-in Policy** (`GET` and `PUT /api/settings/sign-in-policy`). Reading needs `settings` read; changing needs the role `admin`, not just `settings` write. Read by the web app and the console relay on every request. See [Require two-factor sign-in](../guides/account-security.md#require-two-factor-sign-in).
+
+| Key | Default | What it does |
+|---|---|---|
+| `require_2fa` | `off` | `off`, `admins` (the admin role and this tenant's super-admins) or `all`. |
+| `require_2fa_clients` | `true` | With `all`: whether client accounts are covered. |
+| `require_2fa_email` | `true` | Whether emailed sign-in codes count as a second step. |
+| `require_2fa_grace_days` | `0` | Days (0 to 30) an account without a second step can still be used. |
+| `require_2fa_since` | (none) | Unix time from which the days count; set by the app when the policy starts to cover more accounts. |
+| `session_lifetime_hours` | `0` | How long a sign-in lasts; 0 for the server's `SESSION_LIFETIME`, which it can only shorten. |
+
 ### Virtualizor
 
 Changed on the **Virtualizor** page (`PUT /api/virtualizor/settings`, needs `virtualizor` write) or the **Proxmox VE** page (`PUT /api/proxmox/settings`, needs `proxmox` write). Both integrations use the same two keys. See [Virtualizor](../guides/virtualizor.md) and [Proxmox VE](../guides/proxmox.md).

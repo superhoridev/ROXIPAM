@@ -847,7 +847,7 @@ tr.is-suspended { opacity: .72; }
 .sec-grid .sec-wide { grid-column: 1 / -1; }
 .sec-grid .panel { margin-bottom: 0; scroll-margin-top: 140px; }
 .sec-lead { margin: 0 0 16px; max-width: 78ch; font-size: 13px; line-height: 1.6; }
-.sec-done[hidden], .sec-actions .btn[hidden] { display: none; }
+.btn[hidden], .mail-check[hidden], .sec-done[hidden] { display: none; }
 .sec-done { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; color: var(--green); font-size: 13px; }
 .sec-state { display: flex; gap: 12px; align-items: flex-start; margin-bottom: 16px; font-size: 13px; line-height: 1.6; }
 .sec-state i { font-size: 20px; margin-top: 2px; }
@@ -871,7 +871,7 @@ tr.is-suspended { opacity: .72; }
 .login-note-strip i { color: var(--cyan); }
 .ak-show { margin-bottom: 12px; width: max-content; max-width: 100%; }
 .is-revoked .pk-name, .is-revoked .pk-c-domain { text-decoration: line-through; opacity: .6; }
-.role-list { display: grid; gap: 8px; }
+.role-list { display: grid; gap: 8px; margin-top: 14px; }
 .role-row { display: grid; grid-template-columns: 180px minmax(0, 1fr); gap: 8px 18px; align-items: start; text-align: left; padding: 12px 14px; background: rgba(255,255,255,0.02); border: 1px solid var(--line-2); color: var(--paper); font: inherit; cursor: pointer; }
 .role-row:hover, .role-row.is-current { border-color: var(--line); background: rgba(255,43,214,0.06); }
 .role-name { font-weight: 600; overflow-wrap: anywhere; }
@@ -882,9 +882,15 @@ tr.is-suspended { opacity: .72; }
 .tfs-frame { max-width: 440px; }
 .tfs-gap { margin-top: 10px; }
 .tfs-lead { font-size: 13px; line-height: 1.6; margin: 0; }
+.tfs-frame .codes-grid { grid-template-columns: 1fr; justify-items: center; }
 .tfs-qr { margin: 0 auto 12px; }
 .tfs-frame [hidden] { display: none; }
-@media (max-width: 620px) { .role-row { grid-template-columns: 1fr; } }
+@media (max-width: 620px) {
+    .role-row { grid-template-columns: 1fr; }
+    .panel-head { flex-wrap: wrap; }
+    .panel-head > * { max-width: 100%; }
+    .sec-grid > .panel { min-width: 0; }
+}
 .pk-table td .pk-name { font-weight: 600; }
 .pk-table td .pk-sub { font-family: var(--font-mono); font-size: 11px; color: var(--paper-dim); margin-top: 2px; }
 .domain-tag { display: inline-flex; align-items: center; gap: 6px; font-family: var(--font-mono); font-size: 12px; padding: 2px 8px; border: 1px solid var(--line); }

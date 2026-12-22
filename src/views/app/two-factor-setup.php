@@ -16,7 +16,7 @@ require __DIR__ . '/login-head.php';
 
         <div id="tfs-choose">
             <button class="btn btn-primary login-alt" type="button" id="tfs-totp" disabled><i class="fa-solid fa-mobile-screen-button" aria-hidden="true"></i> Authenticator app</button>
-            <?php if ($passkeys): ?><button class="btn btn-ghost login-alt tfs-gap" type="button" id="tfs-passkey" hidden><i class="fa-solid fa-fingerprint" aria-hidden="true"></i> Passkey: fingerprint, face or device PIN</button><?php endif; ?>
+            <?php if ($passkeys): ?><button class="btn btn-ghost login-alt tfs-gap" type="button" id="tfs-passkey" hidden><i class="fa-solid fa-fingerprint" aria-hidden="true"></i> Passkey (fingerprint, face or PIN)</button><?php endif; ?>
             <?php if ($policy['email']): ?><button class="btn btn-ghost login-alt tfs-gap" type="button" id="tfs-email" hidden><i class="fa-solid fa-envelope" aria-hidden="true"></i> Codes by email</button><?php endif; ?>
         </div>
 

@@ -25,7 +25,7 @@ How to use each part of the app.
 - [Branding and domains](guides/branding-and-domains.md): white-label, several domains, one-click HTTPS, [installing it as an app](guides/branding-and-domains.md#installing-it-as-an-app).
 - [Tenants and super-admins](guides/tenants.md): several organisations on one install.
 - [Users, roles and permissions](guides/users-roles-acl.md)
-- [Account security](guides/account-security.md): passkeys, authenticator apps, email codes, recovery codes, password managers.
+- [Account security](guides/account-security.md): passkeys, authenticator apps, email codes, recovery codes, password managers, required two-factor sign-in, sessions, API keys.
 
 ## Operations
 
