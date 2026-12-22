@@ -19,6 +19,7 @@ ROXIPAM has no unit-test framework. Its tests are end-to-end checks: each one bu
 | `scripts/check-tenant-split.sh` | The tenant split example works end to end, forwards and backwards | same | about 26 s |
 | `scripts/check-tenant-isolation.sh` | No route, role, daemon or API key can read or change another tenant's data | same | about 60 s |
 | `scripts/check-ping-monitor.sh` | The per-tenant ping interval: due-time scheduling against a fake clock, tenants independent, changes without a restart, the setting's validation and audit, alerts unchanged, and the real daemon on its interval | same | about 35 s |
+| `scripts/check-small-finishes.sh` | Guest-held free addresses are counted as Offline (not Free) with totals that add up across subnet list/detail, dashboard and API; per-tenant ping history retention (settings validation and audit, age and row caps, ties, isolation, worker pruning, manual prune endpoint and audit, history views); worker and ping monitor heartbeats; Health permissions, tenant isolation, stale warnings, queues and no secrets; then the pages rendered in Chromium at desktop and phone widths | same, plus Playwright from `scripts/docs` | about 45 s |
 | `scripts/check-guest-alerts.sh` | Alerts follow guest power state: stopped guests raise no outage, flapping folds into one group, per-tenant setting and isolation hold | same | about 15 s |
 | `scripts/check-free-guard.sh` | Setting an address free asks its hypervisor first: running refuses, stopped keeps it as offline, gone frees, unknown never frees; bulk is all or nothing; no route around it | same (uses port 4085 for the Virtualizor stub) | about 15 s |
 | `scripts/check-ip-lifecycle.sh` | Reservation end dates, reminders and auto-free (never an address a guest holds or may hold), client IP requests, per-subnet scan schedules, their settings, and the pages on a phone and a desktop | same (uses port 4085 for the Virtualizor stub), plus Playwright from `scripts/docs` | about 40 s |
@@ -168,11 +169,14 @@ Loads `tests/fixtures/v1-sample.sql`, a synthetic database at schema version 1 (
 
 | Step | Expectation |
 |---|---|
-| up (1 -> 7) | Row counts and all original columns unchanged; every row now belongs to the one default tenant; settings split into install-wide keys and per-tenant `tenant_settings`; the fixture's `.env`-era Virtualizor server keeps its id without credentials, `env_slot` is gone, `source` only takes `'ui'`, and the UI-added server's sealed credentials still open |
+| up (1 -> 16) | Row counts and all original columns unchanged; every row now belongs to the one default tenant; settings split into install-wide keys and per-tenant `tenant_settings`; the fixture's `.env`-era Virtualizor server keeps its id without credentials, `env_slot` is gone, `source` only takes `'ui'`, and the UI-added server's sealed credentials still open |
 | re-run | Nothing changes at all |
-| `--down 12` | Refused, changing nothing, while a user has a role name longer than 32 characters; then only version 13 (account and access) is removed: `user_sessions`, the revocation columns, revoked keys and the sign-in policy, live keys kept; going up again equals the first up |
-| `--down 11` | Only version 12 (services inventory) is removed; going up again fills it from the open ports as the first up did |
-| `--down 10` | Only version 11 (scan depth, OS provenance) is removed; going up again equals the first up |
+| `--down 15` | Only version 16 is removed: `daemon_heartbeats`, the `ping_history (tenant_id, checked_at)` index and the retention and health threshold settings; the version 15, 14, 13 and 12 objects stay; going up again equals the first up |
+| `--down 14` | Version 16 objects are removed first if present, then only version 15 (notification delivery) tables and settings; going up again equals the first up |
+| `--down 13` | Versions 16 and 15 objects are removed first if present, then only version 14 (reservation end dates, address requests, per-subnet scan schedules), counted, keeping every address reserved; going up again equals the first up; also proves an interrupted `--down 13` finishes when re-run |
+| `--down 12` | Refused, changing nothing, while a user has a role name longer than 32 characters; then versions 16, 15 and 14 objects are removed first if present, then version 13 (account and access): `user_sessions`, the revocation columns, revoked keys and the sign-in policy, live keys kept; going up again equals the first up |
+| `--down 11` | Versions 16, 15, 14 and 13 objects are removed first if present, then version 12 (services inventory) and the change and certificate alert settings; going up again fills it from the open ports as the first up did |
+| `--down 10` | Versions 16 to 13 objects are removed first if present, then version 11 (scan depth, OS provenance) and its setting; going up again equals the first up |
 | `--down 9` | Only version 10 (email sign-in) is removed: the two tables and the two `users` columns, saying how many users lose email codes; the address stays; going up again equals the first up |
 | `--down 8`, `--down 7` | Only versions 9 and 8 respectively are removed; going up again equals the first up |
 | `--down 6` | Only version 7 (guest features) is removed: the power and console switches and the notes and stats columns; going up again equals the first up, with both switches off |
@@ -192,7 +196,7 @@ It also checks that a fresh install from `database/schema.sql` ends with exactly
 **Success** ends with a line like:
 
 ```text
-PASS: v1 -> v7 -> re-run -> v6 -> v7 -> v5 -> v7 -> v4 -> v7 -> v3 -> v7 -> v2 -> v7 -> v1 -> v7 on MariaDB 10.6.28-MariaDB-ubu2204
+PASS: v1 -> v16 -> re-run -> v15 -> v16 -> v14 -> v16 -> v13 -> v16 -> v12 -> v16 -> v11 -> v16 -> v10 -> v16 -> v9 -> v16 -> v8 -> v16 -> v7 -> v16 -> v6 -> v16 -> v5 -> v16 -> v4 -> v16 -> v3 -> v16 -> v2 -> v16 -> v1 -> v16 on MariaDB 10.6.28-MariaDB-ubu2204
 ```
 
 **Failure** prints `FAIL <what>` lines as it goes (for example a table whose checksum changed, or a key present in `schema.sql` but not in the migrated database), then `FAIL: N check(s) failed`, and exits 1.
@@ -357,13 +361,32 @@ scripts/check-ping-monitor.sh --no-live     # skip the 25 s wall-clock daemon ru
 
 Runs `tests/ping-monitor.php` against a throwaway MariaDB with two tenants, guard enforcing.
 
-**What it proves.** Against a fake clock and a fake probe, through the real queries and `PingRecorder`: every target is pinged on first sight; a target is skipped until its tenant's `ping_monitor_interval` has passed since it was last pinged, then pinged; a late round or a slow probe moves the next due time to when the ping started; tenant A at 10 s and tenant B at 30 s each keep their own schedule; a setting changed between rounds (3600 s to 10 s, 10 s to 60 s, back to the default) applies on the next round; 70 newly due targets of A are probed in batches and B's due target still goes into the next round's first batch; a tenant switched off drops out and comes back; history older than 7 days is pruned every 5 minutes whatever the tenants' schedules; the daemon never sleeps past the next due target or longer than 5 s. Through the real app (`php -S`): the setting's round trip, 13 hostile values refused with 400 and nothing saved, a bad interval refusing the whole save, one audit entry in the right tenant, `GET /api/ping/targets` reporting the interval, and saving the interval alone pinging and raising nothing; down, repeat and up through the scheduler raise exactly one `ping_failed` and one `ping_recovered`. Then the real `bin/ping-monitor.php` with `tests/stubs/ping` for about 25 seconds: A at 10 s gets pings about 10 s apart, B at 3600 s switched to 10 s four seconds in follows at about 10 s without a restart, a disabled target is never pinged, and SIGTERM stops it within 2 s.
+**What it proves.** Against a fake clock and a fake probe, through the real queries and `PingRecorder`: every target is pinged on first sight; a target is skipped until its tenant's `ping_monitor_interval` has passed since it was last pinged, then pinged; a late round or a slow probe moves the next due time to when the ping started; tenant A at 10 s and tenant B at 30 s each keep their own schedule; a setting changed between rounds (3600 s to 10 s, 10 s to 60 s, back to the default) applies on the next round; 70 newly due targets of A are probed in batches and B's due target still goes into the next round's first batch; a tenant switched off drops out and comes back; a round never prunes ping history (retention belongs to the worker); the daemon never sleeps past the next due target or longer than 5 s. Through the real app (`php -S`): the setting's round trip, 13 hostile values refused with 400 and nothing saved, a bad interval refusing the whole save, one audit entry in the right tenant, `GET /api/ping/targets` reporting the interval, and saving the interval alone pinging and raising nothing; down, repeat and up through the scheduler raise exactly one `ping_failed` and one `ping_recovered`. Then the real `bin/ping-monitor.php` with `tests/stubs/ping` for about 25 seconds: A at 10 s gets pings about 10 s apart, B at 3600 s switched to 10 s four seconds in follows at about 10 s without a restart, a disabled target is never pinged, and SIGTERM stops it within 2 s.
 
 `scripts/check-tenant-isolation.sh` covers the setting across tenants and roles (only each tenant's admin can set it, and only for that tenant), and `scripts/check-guest-alerts.sh` drives the stopped-guest hold and the flap fold through the scheduler.
 
 **What it cannot prove.** Real ICMP and timing on a loaded box: the live run uses the stub `ping`, and a real `ping -W 2` to a silent address takes up to 2 seconds per batch of 32.
 
 **Time.** About 35 seconds (8 with `--no-live`). **Success** ends with `N checks, 0 failed`.
+
+## Small finishes check
+
+```bash
+scripts/check-small-finishes.sh
+scripts/check-small-finishes.sh --no-browser    # skip the Chromium render check, about 8 s
+MARIADB_IMAGE=mariadb:11 scripts/check-small-finishes.sh
+```
+
+Runs `tests/small-finishes.php` against a throwaway MariaDB with two tenants, the tenant guard enforcing and the real app on `php -S`.
+
+**What it proves.**
+
+1. **Free counts.** A `/29` CIDR and a custom pool hold addresses in all four states, including free addresses linked to guest VM IDs. Subnet list and detail, the subnet's `/ips` endpoint, dashboard cards and `/api/dashboard/trends` current counts report `used_ips`, `reserved_ips`, `offline_ips` and `free_ips` that add up to `total_ips`; guest-held free addresses count as Offline, not Free, in both the API and the status filters (`status=offline` / `status=free`). Tenant B sees only its own counts and gets 404 for tenant A's subnet.
+2. **Retention settings and pruning.** Defaults are enabled, 30 days, no row cap. Bounds and hostile values are refused with 400 and nothing saved; a good save is stored and audited. Age pruning deletes only rows older than the cutoff and keeps a row exactly at it; the max-rows cap keeps the newest rows and breaks timestamp ties by higher id; age then row cap apply together; tenant B is untouched. The manual prune endpoint needs settings write, is audited as `ping_history.prune`, and leaves targets, history and IP pages working. The real `bin/worker.php --once` leaves old rows when pruning is off and prunes the tenant's old rows when on; both worker and ping monitor write heartbeats.
+3. **Health.** Permissions (admin and operator allowed; viewer, client and anonymous refused), tenant B seeing only its own nodes and queues while global daemons stay visible, queue counts and oldest pending/active ages, deploy queue and last deploy, offline node warning, stale worker and ping monitor warnings with tenant thresholds, fresh heartbeats returning `ok` with no warnings, and no token, credential, host, address or error detail anywhere in the answer. The `/health` page redirects other roles and is linked from the navigation, Settings and System.
+4. **Renders.** `tests/small-finishes-render-check.mjs` loads the Dashboard, Subnets, Subnet detail, Settings → Ping Monitor and Health in Chromium at 390 px and 1280 px: Offline and Free appear as separate cards, columns and stats with the right numbers and filters; retention limits save through the page and **Prune now** confirms and posts; Health shows the stale-worker warning and an OK state, services, storage, queues, ping history and scanner nodes, with no script errors, no secrets and no horizontal scrolling. Set `SF_SHOTS=<dir>` to save the screenshots.
+
+It refuses a database that already has tables. **Success** ends with `N checks, 0 failed.` (201 with the browser run, 118 of them render checks).
 
 ## Mail
 

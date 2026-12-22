@@ -11,8 +11,9 @@ declare(strict_types=1);
  *     passed since it was last pinged, then pinged again; a late tick moves the next due time to
  *     when the ping really ran; two tenants with different intervals each keep their own schedule;
  *     a setting changed between ticks applies on the next tick; 70 due targets of one tenant do not
- *     hold back another tenant's due target; a disabled tenant drops out; old history is pruned on
- *     its own clock; the daemon never sleeps past the next due target or longer than 5 s;
+ *     hold back another tenant's due target; a disabled tenant drops out; a tick never prunes ping
+ *     history (retention is the worker's App\Scanner\PingHistory, covered by tests/small-finishes.php);
+ *     the daemon never sleeps past the next due target or longer than 5 s;
  *   - the setting through the real app (php -S): round trip, bounds, hostile values are 400, the
  *     change is audited, and saving it alone pings nothing and raises nothing; down / repeat / up
  *     through the scheduler raise exactly what they raised before;
@@ -175,7 +176,7 @@ $at = static function (float $t) use (&$now, $mon): array {
 $setInterval($tA, 10);
 $r = $at(1000);
 $ok($r['pinged'] === [$a1, $b1, $a2], 'first tick: every target is due on first sight, the tenants taking turns (' . json_encode($r['pinged']) . ')');
-$ok($r['pruned'] === true, 'and the first tick prunes old history');
+$ok(!array_key_exists('pruned', $r), 'a tick has no pruning of its own');
 $ok($history($a1) === 1 && $history($b1) === 1, 'one history row each, recorded in its own tenant');
 $ok((int) $q('SELECT COUNT(*) FROM ping_history WHERE tenant_id = ? AND ip_id IN (SELECT ip_id FROM ping_targets WHERE tenant_id = ?)', [$tB, $tA])->fetchColumn() === 0, 'no A address lands in B');
 $ok($r['sleep'] === 5.0, 'the next due is 10 s away; the daemon sleeps at most 5 s (' . $r['sleep'] . ')');
@@ -251,19 +252,18 @@ Tenant::run($tB, static fn () => Settings::set('ping_monitor_enabled', 'true'));
 $r = $at(1501);
 $ok($r['pinged'] === [$b1], 'B on again: pinged on the next tick');
 
-$step('Fake clock: history pruning keeps its own 5-minute clock');
-$old = static fn () => $q("INSERT INTO ping_history (tenant_id, ip_id, latency, reachable, checked_at) SELECT tenant_id, ip_id, 1, 1, UTC_TIMESTAMP() - INTERVAL 8 DAY FROM ping_targets WHERE id = ?", [$a1]);
-$stale = static fn () => (int) $q('SELECT COUNT(*) FROM ping_history WHERE checked_at < UTC_TIMESTAMP() - INTERVAL 7 DAY')->fetchColumn();
+$step('Fake clock: the monitor leaves ping history retention to the worker');
+$old = static fn () => $q("INSERT INTO ping_history (tenant_id, ip_id, latency, reachable, checked_at) SELECT tenant_id, ip_id, 1, 1, UTC_TIMESTAMP() - INTERVAL 40 DAY FROM ping_targets WHERE id = ?", [$a1]);
+$stale = static fn () => (int) $q('SELECT COUNT(*) FROM ping_history WHERE checked_at < UTC_TIMESTAMP() - INTERVAL 30 DAY')->fetchColumn();
 $setInterval($tA, 3600);
 $setInterval($tB, 3600);
 $old();
 $r = $at(1600);
-$ok($r['pinged'] === [] && $r['pruned'] === true && $stale() === 0, 'with nothing due at all, the round 5 minutes after the last prune still prunes');
-$old();
+$ok($r['pinged'] === [] && !array_key_exists('pruned', $r) && $stale() === 1, 'a tick with nothing due leaves old history untouched: the worker prunes it by the tenant retention settings');
 $r = $at(1700);
-$ok($r['pruned'] === false && $stale() === 1, 'not again 100 s later');
+$ok($r['pinged'] === [] && $stale() === 1, 'and 100 s later still untouched');
 $r = $at(1900);
-$ok($r['pruned'] === true && $stale() === 0, 'again 300 s after the last prune');
+$ok($r['pinged'] === [] && $stale() === 1, 'and 300 s later still untouched');
 $ok($r['sleep'] === 5.0, 'with nothing due for an hour the daemon still ticks every 5 s');
 
 // ---------------------------------------------------------------------------------------------

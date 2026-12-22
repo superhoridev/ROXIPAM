@@ -4,12 +4,14 @@ namespace App\Controllers;
 
 use App\Hypervisor\GuestAlerts;
 use App\Hypervisor\HeldAddresses;
+use App\Scanner\PingHistory;
 use App\Scanner\PingMonitor;
 use App\Scanner\Scanner;
 use App\Support\Audit;
 use App\Support\Acl;
 use App\Support\Auth;
 use App\Support\Database;
+use App\Support\Health;
 use App\Support\Http;
 use App\Support\IgnoredAddresses;
 use App\Support\IpRequests;
@@ -27,6 +29,8 @@ final class SettingsController
         'ripe_atlas_enabled', 'ripe_atlas_api_key', 'ripe_atlas_probe_count',
         'ripe_atlas_min_confirm', 'ripe_atlas_use_for_ambiguous', 'scanner_consensus',
         'notify_group_window_hours', 'notify_dedupe_minutes', GuestAlerts::SETTING, Scanner::NSE_SETTING,
+        PingHistory::SETTING_ENABLED, PingHistory::SETTING_KEEP_DAYS, PingHistory::SETTING_MAX_ROWS,
+        Health::SETTING_WORKER_STALE, Health::SETTING_PING_STALE,
         'reservation_default_days', 'reservation_reminders', 'reservation_reminder_days', 'reservation_expiry_action',
         'reservation_notify_expired', 'ip_requests_enabled', 'ip_request_max_pending',
     ];
@@ -120,6 +124,35 @@ final class SettingsController
                 Http::error(PingMonitor::SETTING . ' must be a whole number of seconds from ' . PingMonitor::MIN_INTERVAL . ' to ' . PingMonitor::MAX_INTERVAL, 400);
             }
             $body[PingMonitor::SETTING] = (string) $interval;
+        }
+        if (array_key_exists(PingHistory::SETTING_ENABLED, $body)) {
+            $v = $body[PingHistory::SETTING_ENABLED];
+            if (!is_bool($v) && !in_array($v, ['true', 'false'], true)) {
+                Http::error(PingHistory::SETTING_ENABLED . ' must be true or false', 400);
+            }
+        }
+        if (array_key_exists(PingHistory::SETTING_KEEP_DAYS, $body)) {
+            $days = PingHistory::keepDays($body[PingHistory::SETTING_KEEP_DAYS]);
+            if ($days === null) {
+                Http::error(PingHistory::SETTING_KEEP_DAYS . ' must be a whole number of days from ' . PingHistory::MIN_KEEP_DAYS . ' to ' . PingHistory::MAX_KEEP_DAYS, 400);
+            }
+            $body[PingHistory::SETTING_KEEP_DAYS] = (string) $days;
+        }
+        if (array_key_exists(PingHistory::SETTING_MAX_ROWS, $body)) {
+            $rows = PingHistory::maxRows($body[PingHistory::SETTING_MAX_ROWS]);
+            if ($rows === null) {
+                Http::error(PingHistory::SETTING_MAX_ROWS . ' must be a whole number of rows from 0 to ' . PingHistory::MAX_ROWS, 400);
+            }
+            $body[PingHistory::SETTING_MAX_ROWS] = (string) $rows;
+        }
+        foreach ([Health::SETTING_WORKER_STALE, Health::SETTING_PING_STALE] as $staleKey) {
+            if (array_key_exists($staleKey, $body)) {
+                $seconds = Health::staleSeconds($body[$staleKey]);
+                if ($seconds === null) {
+                    Http::error($staleKey . ' must be a whole number of seconds from ' . Health::MIN_STALE . ' to ' . Health::MAX_STALE, 400);
+                }
+                $body[$staleKey] = (string) $seconds;
+            }
         }
         if (isset($body['notify_group_window_hours'])) {
             $hours = filter_var($body['notify_group_window_hours'], FILTER_VALIDATE_INT);

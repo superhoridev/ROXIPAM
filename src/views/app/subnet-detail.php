@@ -12,7 +12,7 @@
 <div id="sd-stats" class="stat-grid"></div>
 <div class="filter-bar">
     <input class="input" id="sd-filter" placeholder="Filter by IP, hostname, vName, VM ID, server, OS..." style="min-width:240px">
-    <select class="select" id="sd-status"><option value="">All statuses</option><option value="in_use">In Use</option><option value="free">Free</option><option value="offline">Offline (guest's address)</option><option value="reserved">Reserved</option><option value="expired">Reservation ended</option></select>
+    <select class="select" id="sd-status"><option value="">All statuses</option><option value="in_use">In Use</option><option value="free">Free</option><option value="offline">Offline (held by a guest)</option><option value="reserved">Reserved</option><option value="expired">Reservation ended</option></select>
 </div>
 <div class="panel panel-flush">
     <div id="ip-table"><div class="loading"><span class="spinner"></span> Loading IPs</div></div>

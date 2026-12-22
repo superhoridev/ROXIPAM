@@ -34,11 +34,14 @@ ROXIPAM leaves out the network and broadcast addresses (the first and last of th
 
 | Column | Meaning |
 |---|---|
-| **Utilization** | In-use plus reserved addresses as a share of all addresses. |
+| **Utilization** | In-use, reserved and offline addresses as a share of all addresses. |
 | **In Use** | Addresses where something answered the last scan (or that Virtualizor reports as assigned to a VPS). |
 | **Reserved** | Addresses you marked as taken. Scans never touch them. |
-| **Free** | Everything else. |
+| **Offline** | Addresses linked to a [Virtualizor](virtualizor.md) VPS or [Proxmox VE](proxmox.md) guest that are not in use: held by the guest, so they do not answer, but they are **not free**. |
+| **Free** | Free addresses that no hypervisor guest holds. |
 | **Auto scan** | The automatic scan schedule in effect for this subnet, its own or the one from Settings. |
+
+The four state columns add up to the subnet's total addresses: In Use + Reserved + Offline + Free = total (Tracked IPs). The same split appears on the Dashboard cards and per-subnet breakdown, on the subnet page stats and in the API (`used_ips`, `reserved_ips`, `offline_ips`, `free_ips`), and the status filter offers both **Offline (held by a guest)** and **Free** with the same meaning.
 
 Click a row to open the subnet.
 
@@ -49,7 +52,7 @@ Click a row to open the subnet.
 - **Filter** by status, search, and page through the addresses.
 - **Scan** starts a Standard scan of the whole subnet.
 - **Add IP** adds a single address (useful for pools, below).
-- **Pencil on a row:** set the hostname, status (In Use, Free, Reserved), a reservation's [end date](ip-addresses.md#reservations-and-end-dates), OS and notes.
+- **Pencil on a row:** set the hostname, status (In Use, Free, Reserved), a reservation's [end date](ip-addresses.md#reservations-and-end-dates), OS and notes. A guest-held address shown as **Offline** keeps its guest link; see [Setting an address free](ip-addresses.md#setting-an-address-free).
 - **Automatic scans, nodes and perspective:** when this subnet is scanned and with which scan type (see [Automatic scans](scans-and-consensus.md#automatic-scans)), which scanner nodes run those scans, and whether each node sees the subnet from inside or outside. See [Exposure analysis](exposure.md#continuous-coverage).
 
 ## Pools: addresses that are not one range

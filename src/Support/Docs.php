@@ -36,7 +36,7 @@ final class Docs
         'getting-started' => ['requirements', 'install', 'first-login', 'first-scan'],
         'guides'          => [
             'subnets-and-pools', 'ip-addresses', 'scans-and-consensus', 'scanner-nodes', 'exposure', 'virtualizor', 'proxmox',
-            'notifications', 'monitoring-and-tools', 'branding-and-domains', 'tenants', 'users-roles-acl', 'account-security',
+            'notifications', 'monitoring-and-tools', 'health', 'branding-and-domains', 'tenants', 'users-roles-acl', 'account-security',
         ],
         'operations'      => [
             'manual-install', 'docker-compose', 'upgrading-with-installer', 'upgrading', 'backups', 'mail', 'moving-servers',

@@ -21,6 +21,7 @@ How to use each part of the app.
 - [Inventory, certificates and change alerts](guides/inventory.md): which service and version runs where, when certificates expire, and what changed since the last scan.
 - [Notifications and alerts](guides/notifications.md): what raises one, grouping, flapping, stopped guests, sending them by email or to a webhook, Discord or Slack.
 - [Ping monitor and network tools](guides/monitoring-and-tools.md)
+- [Health](guides/health.md): read-only system status, background services, queues, scanner nodes, disk and database.
 - [Virtualizor integration](guides/virtualizor.md): VPS addresses, power actions, console and a signed-in admin panel.
 - [Proxmox VE integration](guides/proxmox.md): VMs and containers from any Proxmox VE node or cluster, with their addresses, power actions and console.
 - [Branding and domains](guides/branding-and-domains.md): white-label, several domains, one-click HTTPS, [installing it as an app](guides/branding-and-domains.md#installing-it-as-an-app).

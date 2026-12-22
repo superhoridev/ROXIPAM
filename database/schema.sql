@@ -338,6 +338,7 @@ CREATE TABLE IF NOT EXISTS ping_history (
     reachable  TINYINT NOT NULL DEFAULT 0,
     checked_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
     KEY idx_pinghist_t_ip (tenant_id, ip_id),
+    KEY idx_pinghist_tenant_time (tenant_id, checked_at),
     CONSTRAINT fk_pinghist_ip_t FOREIGN KEY (tenant_id, ip_id)
         REFERENCES ip_addresses(tenant_id, id) ON DELETE CASCADE ON UPDATE CASCADE
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
@@ -903,6 +904,12 @@ CREATE TABLE IF NOT EXISTS auth_throttle (
     window_start  DATETIME NOT NULL,
     locked_until  DATETIME NULL,
     KEY idx_throttle_window (window_start)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+CREATE TABLE IF NOT EXISTS daemon_heartbeats (
+    daemon      VARCHAR(32) NOT NULL PRIMARY KEY,
+    last_run_at DATETIME    NOT NULL,
+    details     TEXT        NULL
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
 -- Address requests of client users (schema version 12). The address handed out is kept as text, so

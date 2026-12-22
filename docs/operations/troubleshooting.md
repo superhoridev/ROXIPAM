@@ -6,6 +6,7 @@ Fixes for the problems people hit most, where the logs are, and the emergency sw
 
 | What | Command or file |
 |---|---|
+| Everything at a glance | **Administration → Health** (`/health`): last worker and ping monitor runs, queues, disk, database, scanner nodes and warnings. See [Health](../guides/health.md). |
 | Scan worker | `journalctl -u ipam-worker -f` (Docker: `docker compose logs -f worker`) |
 | Ping monitor | `journalctl -u ipam-ping-monitor -f` |
 | Console relay | `journalctl -u ipam-console-relay -f` |
@@ -23,6 +24,22 @@ systemctl status ipam-worker ipam-ping-monitor ipam-console-relay php8.3-fpm ngi
 ```
 
 For more detail in error responses while debugging, set `APP_DEBUG=true` in `.env` and restart PHP-FPM. Turn it off again afterwards.
+
+## Health page warnings
+
+Open **Administration → Health** (admins and operators) before reading logs: it shows the last run of the scan worker and ping monitor, their stale thresholds, queue counts, scanner nodes, disk and database size, schema version and uptime. Each warning code names what to check:
+
+| Warning | First thing to check |
+|---|---|
+| `worker_never`, `worker_stale` | `systemctl status ipam-worker`. The threshold is on **Settings → Health** (default 60 seconds; the worker beats every loop, 5 seconds by default). |
+| `ping_monitor_never`, `ping_monitor_stale` | `systemctl status ipam-ping-monitor`, and **Settings → Ping Monitor → Enable ping monitoring** if you expect alerts. Threshold on **Settings → Health** (default 60 seconds). |
+| `node_offline` | The node's `roxipam-agent` service, its Server URL and token; see [Scanner nodes](../guides/scanner-nodes.md). |
+| `agent_queue_stuck` | A pending remote agent task has waited more than 10 minutes: the nodes may be offline or unable to claim work. |
+| `deploy_stuck` | A pending or running SSH deploy is older than 30 minutes: read its log on the Scanners page; restarting PHP-FPM mid-deploy kills it. |
+| `disk_low` | Under 500 MB or 10% free on the install disk: clear `storage/logs` or enlarge the disk. |
+| `schema_mismatch` | Run `sudo -u www-data php database/migrate.php` and read `storage/logs/schema.log`. |
+
+The page is read-only and shows no tokens, credentials or addresses. See [Health](../guides/health.md) for every panel and the [API reference](../reference/api.md#health) for the data.
 
 ## Installing and signing in
 
@@ -48,7 +65,7 @@ For more detail in error responses while debugging, set `APP_DEBUG=true` in `.en
 
 Scans are run by the worker service, not the web page.
 
-1. `systemctl status ipam-worker`. If it is not running: `sudo systemctl enable --now ipam-worker` and read `journalctl -u ipam-worker`.
+1. Open **Administration → Health**: the scan worker warning and the Scan queue show whether the worker is running and how many jobs wait. Then `systemctl status ipam-worker`. If it is not running: `sudo systemctl enable --now ipam-worker` and read `journalctl -u ipam-worker`.
 2. Docker with the worker on the host network: it cannot reach the database as `db`; see [Docker Compose](docker-compose.md#scanning-your-lan-from-a-container).
 3. The worker runs a limited number of scans at once (3 by default, Platform → System). Others wait their turn.
 4. A multi-node scan waits for every node. Offline nodes time out after `STUCK_SCAN_TIMEOUT_MIN` (30 minutes).
@@ -105,7 +122,9 @@ The server cannot reach the range (routing, firewall), or the hosts drop everyth
 
 ## Ping monitor and alerts
 
-**No ping alerts.** Check Settings → Ping Monitor is enabled for the tenant, the IP's Ping Monitor switch is on, and `systemctl status ipam-ping-monitor`.
+**No ping alerts.** Check Settings → Ping Monitor is enabled for the tenant, the IP's Ping Monitor switch is on, and `systemctl status ipam-ping-monitor`. **Administration → Health** shows the monitor's last run and warns when it is stale.
+
+**Ping history grows too large or disappears too soon.** Check Settings → Ping Monitor → Ping history retention: keep days (default 30), max rows (default no limit) and automatic pruning. The scan worker runs pruning every 5 minutes; **Prune now** applies the limits immediately. See [Ping history retention](../guides/monitoring-and-tools.md#ping-history-retention).
 
 ## Branding and domains
 

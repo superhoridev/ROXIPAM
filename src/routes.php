@@ -142,6 +142,7 @@ $router->get('/api/dashboard/activity', 'DashboardController@activity');
 $router->get('/api/dashboard/trends', 'DashboardController@trends');
 $router->get('/api/dashboard/health', 'DashboardController@health');
 $router->get('/api/dashboard', 'DashboardController@index');
+$router->get('/api/health', 'HealthController@index');
 
 $router->get('/api/settings', 'SettingsController@index');
 $router->put('/api/settings', 'SettingsController@update');
@@ -217,6 +218,7 @@ $router->get('/api/ping/targets', 'PingController@targets');
 $router->post('/api/ping/targets', 'PingController@addTarget');
 $router->delete('/api/ping/targets/(\d+)', 'PingController@removeTarget');
 $router->get('/api/ping/history/(\d+)', 'PingController@history');
+$router->post('/api/ping/history/prune', 'PingController@pruneHistory');
 
 $router->get('/api/notifications/preview', 'NotificationController@preview');
 $router->put('/api/notifications/read-all', 'NotificationController@markAllRead');
@@ -311,6 +313,7 @@ $router->get('/groups/detail', 'FrontendController@groupDetail');
 $router->get('/history', 'FrontendController@history');
 $router->get('/alerts', 'FrontendController@alerts');
 $router->get('/settings', 'FrontendController@settings');
+$router->get('/health', 'FrontendController@health');
 $router->get('/users', 'FrontendController@users');
 $router->get('/permissions', 'FrontendController@permissions');
 $router->get('/tags', 'FrontendController@tags');

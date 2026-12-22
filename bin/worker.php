@@ -9,8 +9,10 @@ use App\Scanner\AutoScan;
 use App\Scanner\FanOut;
 use App\Scanner\NodeInfo;
 use App\Scanner\Nodes;
+use App\Scanner\PingHistory;
 use App\Scanner\ScanAlerts;
 use App\Scanner\Scanner;
+use App\Support\DaemonHeartbeat;
 use App\Support\Database;
 use App\Support\IpUtils;
 use App\Support\Migrator;
@@ -26,6 +28,7 @@ $canFork = function_exists('pcntl_fork') && function_exists('pcntl_waitpid');
 $once = in_array('--once', array_slice($argv, 1), true);
 
 $children = [];
+$lastPrune = null;
 
 echo "================================================\n";
 echo "  ROXIPAM scan worker started\n";
@@ -63,12 +66,18 @@ while ($running) {
         break;
     }
     try {
+        DaemonHeartbeat::beat(DaemonHeartbeat::WORKER, ['pid' => getmypid(), 'poll' => $poll]);
         reapChildren($children, $canFork);
         heartbeatLocalNode($localCapabilities);
         recoverStuckScans($stuckTimeoutMin, $children);
         FanOut::timeoutStale($stuckTimeoutMin);
         FanOut::finalizeReady();
         Deployer::sweepStale();
+        $now = time();
+        if ($lastPrune === null || $now - $lastPrune >= PingHistory::SWEEP_EVERY) {
+            prunePingHistory();
+            $lastPrune = $now;
+        }
         enqueueAutoScans();
         expireReservations($once);
         processQueue($children, $canFork);
@@ -137,6 +146,26 @@ function heartbeatLocalNode(string $capabilities): void
         'UPDATE scanner_nodes SET last_heartbeat_at = UTC_TIMESTAMP(), version = ?, capabilities = ?, network = ?, network_at = UTC_TIMESTAMP() WHERE is_local = 1',
         [NodeInfo::VERSION, $capabilities, $network]
     ));
+}
+
+function prunePingHistory(): void
+{
+    foreach (Tenant::activeIds() as $tenantId) {
+        try {
+            $deleted = Tenant::run($tenantId, static function (): int {
+                $cfg = PingHistory::current();
+                if (!$cfg['enabled']) {
+                    return 0;
+                }
+                return PingHistory::prune($cfg['keep_days'], $cfg['max_rows'])['deleted'];
+            });
+            if ($deleted > 0) {
+                echo "[Worker] Pruned {$deleted} ping history row(s) of tenant #{$tenantId}\n";
+            }
+        } catch (\Throwable $e) {
+            echo "[Worker] Ping history prune of tenant #{$tenantId} failed: {$e->getMessage()}\n";
+        }
+    }
 }
 
 function enqueueAutoScans(): void
