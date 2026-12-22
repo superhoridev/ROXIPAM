@@ -1,33 +1,38 @@
+<?php
+$isClient = \App\Support\Scope::isClient();
+$sees = static fn (string $resource, string $action = 'read'): bool => $isClient || \App\Support\Acl::can($resource, $action);
+$hide = static fn (string ...$resources): string => array_filter($resources, $sees) ? '' : ' hidden';
+?>
 <div class="page-head">
     <div>
         <h1 class="page-title">Dashboard</h1>
         <div class="page-sub">Network Overview</div>
     </div>
     <div class="page-head-actions">
-        <button class="btn btn-ghost" data-href="/subnets"><i class="fa-solid fa-sitemap"></i> Subnets</button>
-        <button class="btn btn-primary" data-href="/scan"><i class="fa-solid fa-terminal"></i> New Scan</button>
+        <button class="btn btn-ghost" data-href="/subnets"<?= $hide('subnets') ?>><i class="fa-solid fa-sitemap"></i> Subnets</button>
+        <button class="btn btn-primary" data-href="/scan"<?= $sees('scans', 'execute') ? '' : ' hidden' ?>><i class="fa-solid fa-terminal"></i> New Scan</button>
     </div>
 </div>
 
 <div id="stat-grid" class="stat-grid"><div class="loading"><span class="spinner"></span> Loading metrics</div></div>
 
 <div class="grid-3">
-    <div class="panel">
+    <div class="panel"<?= $hide('subnets') ?>>
         <div class="panel-head"><div class="panel-title"><i class="fa-solid fa-sitemap"></i> Subnet Utilization</div></div>
         <div class="panel-body" id="subnet-usage"><div class="loading"><span class="spinner"></span></div></div>
     </div>
-    <div class="panel">
+    <div class="panel"<?= $hide('ips') ?>>
         <div class="panel-head"><div class="panel-title"><i class="fa-solid fa-microchip"></i> OS Distribution</div></div>
         <div class="panel-body" id="os-dist"><div class="loading"><span class="spinner"></span></div></div>
     </div>
 </div>
 
-<div class="panel">
+<div class="panel"<?= $hide('ips') ?>>
     <div class="panel-head"><div class="panel-title"><i class="fa-solid fa-plug"></i> Services Found</div><div class="muted mono" id="svc-summary" style="font-size:12px"></div></div>
     <div class="panel-body" id="svc-dist"><div class="loading"><span class="spinner"></span></div></div>
 </div>
 
-<div class="panel" id="all-ips-panel">
+<div class="panel" id="all-ips-panel"<?= $hide('ips') ?>>
     <div class="panel-head" style="flex-wrap:wrap;gap:10px">
         <div class="panel-title"><i class="fa-solid fa-network-wired"></i> All IP Addresses</div>
         <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap">
@@ -77,10 +82,10 @@
     </div>
 </div>
 
-<div class="panel">
+<div class="panel"<?= $hide('audit', 'history') ?>>
     <div class="panel-head">
         <div class="panel-title"><i class="fa-solid fa-wave-square"></i> Recent Activity</div>
-        <a href="/history" class="btn btn-sm btn-ghost">View All <i class="fa-solid fa-arrow-right"></i></a>
+        <a href="/history" class="btn btn-sm btn-ghost"<?= $hide('history') ?>>View All <i class="fa-solid fa-arrow-right"></i></a>
     </div>
     <div class="panel-body panel-flush"><div id="activity"><div class="loading"><span class="spinner"></span></div></div></div>
 </div>

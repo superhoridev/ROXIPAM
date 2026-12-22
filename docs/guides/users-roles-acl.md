@@ -8,21 +8,24 @@ Administration → **Users** (needs `users` read to see, write to change; admins
 
 ![The Users page](../assets/users.png)
 
-- **Add User:** a username, a password (at least 6 characters), a **role**, and optionally a **group** (used for client accounts, below).
+- **Add User:** a username, a password (at least 6 characters), a **role** (built in or [custom](#permissions); the form says in words what it may do), and optionally a **group** (used for client accounts, below).
+- **Sessions** (the laptop icon, admins only): see where someone is signed in and sign them out of one browser or everywhere. See [Signed-in sessions](account-security.md#signed-in-sessions).
 - **Edit:** change the role, group or email address, or set a **New Password** for someone who forgot theirs.
 - **Reset 2FA** (admins only): for someone who lost their phone. See [Account security](account-security.md#for-administrators).
-- **Delete:** removes the account. The last admin of a tenant and the last super-admin on the install cannot be deleted.
+- **Delete:** removes the account. The last admin of a tenant and the last super-admin on the install cannot be deleted, and the only admin of a tenant cannot be given another role.
 - Users belong to the tenant you are in. To add someone to another tenant, a super-admin switches to it first (see [Tenants](tenants.md)).
 
 Passkeys, two-factor codes and password managers are covered in [Account security](account-security.md).
 
-**Granting Users write to another role.** An admin can tick Users write for the operator role (or the viewer or client role) on the Permissions page. Such a user can add, edit and delete accounts, but only non-admin ones: they cannot give anyone the admin role, cannot change, reset or delete an admin's account, and cannot change their own role. Otherwise the grant would be a way to become admin. Only an admin can do those things.
+**Granting Users write to another role.** An admin can tick Users write for another role on the Permissions page. Such a user can add, edit and delete accounts, but only ones whose role can do **no more than their own**: they cannot give out a role with a permission they lack (admin included), cannot change or delete an account that has one, and cannot change their own role. Otherwise the grant would be a way to gain permissions. Only an admin can do those things.
+
+**Making a second step mandatory.** An admin can require two-factor sign-in for admins or for everyone. See [Require two-factor sign-in](account-security.md#require-two-factor-sign-in).
 
 **Setting someone's password signs them out.** When a password changes (on the Security page, by an admin on Users, or with Reset password), every session of that account that was signed in with the old password ends at its next request. The person who changed their own password stays signed in in that browser.
 
 ## Roles
 
-Every user has one role. The four built-in roles:
+Every user has one role: one of the four built in, or a custom role your organisation made. The built-in roles:
 
 | Role | Meant for | In short |
 |---|---|---|
@@ -45,24 +48,23 @@ Administration → **Permissions** (admins only) shows a grid of resources × ro
 - **Write:** create, edit, delete.
 - **Execute:** run actions: scans, traceroutes, node deploys, and for Virtualizor and Proxmox VE sync, power actions and consoles. Virtualizor execute also covers **Login** on a server's row and Admin SSO, which open the panel as the API key's owner: grant it only to people you would give that account.
 
-Resources: subnets, IP addresses, scans, groups, tags, history, audit log, ping monitor, network tools, custom ports, Virtualizor, Proxmox VE, settings, branding, users, API keys, scanner nodes, exposure.
+Resources: subnets, IP addresses, scans, groups, tags, history, audit log, ping monitor, network tools, custom ports, Virtualizor, Proxmox VE, settings, branding, users, API keys, scanner nodes, exposure, alerts.
 
 ![The Permissions page](../assets/permissions.png)
 
 - The **admin** role always has full access; it is locked in the page and refused by the server.
 - **Settings write** includes the organisation's own [mail relay](../operations/mail.md#an-organisations-own-smtp) and the switch for [service metadata scripts](../reference/scan-types.md#service-metadata-scripts-nse).
+- **Roles** at the top lists every role with how many people have it and what it grants (R, W, X per resource). Press one to edit it.
 - Change any tick for **operator**, **viewer** and **client** and press **Save**. Changes apply immediately, no restart.
-- **New Role** creates a custom role with everything off; set its permissions and save. A custom role cannot be deleted while users have it.
+- **New Role** creates a custom role with everything off; set its permissions, save, then pick it as the **Role** of a user on **Users**. A custom role cannot be deleted while users have it. Someone with a custom role sees only the menu items, dashboard panels and alerts it grants.
 - Permissions are per tenant: each organisation can tune its own.
 - What each tick unlocks, and what is not on the grid, is in the [permissions reference](../reference/permissions.md#what-each-permission-unlocks).
-
-> **Known gap:** the Users page and the users API currently only offer the four built-in roles, so a custom role cannot be given to anyone yet. Until that is fixed, adjust the built-in operator, viewer and client roles instead.
 
 Enforcement happens on the server for every API call. Hiding a menu item is cosmetic; the API check is the real boundary.
 
 ## API keys
 
-An API key lets a script act as you without your password. Send it in the `X-Api-Key` header. Keys are personal, belong to your own tenant, have your permissions, and are shown **once** when created (only a SHA-256 hash is stored). There is no page for keys yet; create, list and delete them through the API (`POST /api/apikeys` with `{"name": "..."}` while signed in, `GET /api/apikeys`, `DELETE /api/apikeys/{id}`). See [API reference → Authentication](../reference/api.md).
+An API key lets a script act as you without your password. Send it in the `X-Api-Key` header. Keys are personal, belong to your own tenant, have your permissions, and are shown **once** when created (only a SHA-256 hash is stored). Make and revoke them on your **Security** page; see [Account security → API keys](account-security.md#api-keys). The API Keys permission decides who can.
 
 ## Super-admins
 

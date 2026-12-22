@@ -465,7 +465,7 @@ foreach (['noc-viewer' => $viewer, 'client-initech' => $clientUser] as $name => 
         }
     }
     $ok($allowed === [], "{$name}: no route outside their own account and notifications accepts a change: " . implode(', ', $allowed));
-    $changed = $diff($before, $fingerprint(), ['audit_log', 'auth_throttle', 'notifications', 'notification_groups', 'user_totp', 'users', 'email_verifications']);
+    $changed = $diff($before, $fingerprint(), ['audit_log', 'auth_throttle', 'notifications', 'notification_groups', 'user_totp', 'users', 'email_verifications', 'user_sessions']);
     $ok($changed === [], "{$name}: no shared table changed (changed: " . implode(', ', $changed) . ')');
     $ok($q($othersSql, [$id])->fetchColumn() === $others, "{$name}: no other account changed");
     $ok((int) $q('SELECT COUNT(*) FROM users WHERE role = ? AND id = ?', [$name === 'noc-viewer' ? 'viewer' : 'client', $id])->fetchColumn() === 1, "{$name}: still has their own role");

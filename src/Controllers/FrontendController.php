@@ -13,6 +13,7 @@ use App\Support\Http;
 use App\Support\Login;
 use App\Support\Passkeys;
 use App\Support\Scope;
+use App\Support\SignInPolicy;
 use App\Support\Tenant;
 use App\Support\Throttle;
 
@@ -83,6 +84,10 @@ final class FrontendController
         Login::cancelPending();
         $next = Login::safeNext((string) ($_GET['next'] ?? '/'));
         $notice = isset($_GET['expired']) ? 'The sign-in expired. Enter your password again.' : (str_starts_with($next, '/verify-email') ? 'Sign in to confirm your email address.' : null);
+        if (!empty($_SESSION['second_step_notice'])) {
+            unset($_SESSION['second_step_notice']);
+            $notice = 'Your organisation requires two-factor sign-in. Sign in again with your second step.';
+        }
         $this->renderLogin(null, '', $notice, 200, $next);
     }
 
@@ -108,7 +113,32 @@ final class FrontendController
             'suspended' => $this->renderLogin('This organisation is suspended', $username, null, 403, $next),
             default => $this->renderLogin('Invalid credentials', $username, null, 401, $next),
         };
-        $this->redirect(Login::afterPassword($r['user'], 'app', $next) === 'pending' ? '/login/2fa' : $next);
+        $step = Login::afterPassword($r['user'], 'app', $next);
+        if ($step === 'passkey') {
+            $this->renderLogin(Login::PASSKEY_NEEDED, $username, null, 403, $next);
+        }
+        $this->redirect($step === 'pending' ? '/login/2fa' : $next);
+    }
+
+    /**
+     * GET /two-factor-setup: where a session lands whose tenant requires two-factor sign-in and that has
+     * no second step yet (Auth::enforceSignInPolicy); every other page redirects here until it has one.
+     */
+    public function twoFactorSetup(): void
+    {
+        $next = Login::safeNext((string) ($_GET['next'] ?? '/'));
+        if (Auth::policyState()['status'] !== 'setup') {
+            $this->redirect(Auth::check() ? $next : '/login', 302);
+        }
+        $branding = Branding::all();
+        $payload = Branding::publicPayload();
+        $payload['title'] = 'Set up two-factor sign-in - ' . $branding['site_name'];
+        header('Cache-Control: no-store');
+        echo render('app/two-factor-setup', [
+            'branding' => $branding, 'payload' => $payload, 'username' => (string) Auth::username(), 'next' => $next,
+            'policy' => SignInPolicy::of((int) Auth::homeTenantId()), 'passkeys' => Passkeys::supportedHere(),
+        ]);
+        exit;
     }
 
     public function twoFactor(): void
@@ -297,7 +327,7 @@ final class FrontendController
     public function groups(): void { $this->requirePage('groups'); $this->shell('groups', 'Groups', 'groups', 'groups'); }
     public function groupDetail(): void { $this->requirePage('groups'); $this->shell('group-detail', 'Group', 'groups', 'group-detail'); }
     public function history(): void { $this->requirePage('history'); $this->shell('history', 'History', 'history', 'history'); }
-    public function alerts(): void { $this->blockClient(); $this->shell('alerts', 'Alerts', 'alerts', 'alerts'); }
+    public function alerts(): void { $this->blockClient(); $this->requirePage('alerts'); $this->shell('alerts', 'Alerts', 'alerts', 'alerts'); }
     public function settings(): void { $this->requirePage('settings'); $this->shell('settings', 'Settings', 'settings', 'settings'); }
     public function health(): void
     {

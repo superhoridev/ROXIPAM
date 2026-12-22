@@ -46,9 +46,9 @@ diff <(grep -o '^[A-Z_0-9]*=' .env.example | sort) <(grep -o '^[A-Z_0-9]*=' .env
 
 See the [configuration reference](../reference/configuration.md) for what each one does.
 
-## Health and ping history retention after upgrading to schema version 13
+## Health and ping history retention after upgrading to schema version 14
 
-Schema version 13 adds the global `daemon_heartbeats` table (the scan worker's and ping monitor's last run for the [Health](../guides/health.md) page) and the `ping_history (tenant_id, checked_at)` index used by retention pruning. It also introduces per-organisation ping history retention and health stale thresholds. Nothing else needs changing, but two things are worth knowing:
+Schema version 14 adds the global `daemon_heartbeats` table (the scan worker's and ping monitor's last run for the [Health](../guides/health.md) page) and the `ping_history (tenant_id, checked_at)` index used by retention pruning. It also introduces per-organisation ping history retention and health stale thresholds. Nothing else needs changing, but two things are worth knowing:
 
 - **Daemons and heartbeats.** Restart the worker and the ping monitor as in the upgrade steps above. They write a heartbeat on every loop and round; until each has run once, **Administration → Health** (admins and operators) shows it as **Never ran**, and warns. The Health page is read-only and needs no configuration.
 - **Ping history.** The ping monitor no longer deletes ping history itself. The scan worker prunes each active organisation's ping history every 5 minutes using its retention settings: automatic pruning on, keep 30 days, no row cap by default. These are code defaults, not seeded rows. On the worker's first sweep after the upgrade, **rows older than 30 days are deleted**. If you need to keep older history, set a larger `ping_history_keep_days` (1 to 3650), or turn automatic pruning off for the organisations, before the new worker starts — or export/copy `ping_history` before upgrading. For example, to keep one year for every existing organisation:
@@ -59,7 +59,15 @@ Schema version 13 adds the global `daemon_heartbeats` table (the scan worker's a
     ON DUPLICATE KEY UPDATE value = VALUES(value);
   ```
 
-  After the upgrade the same limits are on **Settings → Ping Monitor**, with **Prune now** to prune immediately, and on **Settings → Health** for the stale thresholds (60 seconds by default). See [Settings](../reference/settings.md#ping-history-retention) and [Ping history retention](../guides/monitoring-and-tools.md#ping-history-retention). **Going back:** `php database/migrate.php --down 12` drops the heartbeat table, the index and those settings; a release before schema version 13 keeps its old fixed 7-day pruning in the ping monitor.
+  After the upgrade the same limits are on **Settings → Ping Monitor**, with **Prune now** to prune immediately, and on **Settings → Health** for the stale thresholds (60 seconds by default). See [Settings](../reference/settings.md#ping-history-retention) and [Ping history retention](../guides/monitoring-and-tools.md#ping-history-retention). **Going back:** `php database/migrate.php --down 13` drops the heartbeat table, the index and those settings; a release before schema version 14 keeps its old fixed 7-day pruning in the ping monitor.
+
+## Accounts after upgrading to schema version 13
+
+Schema version 13 adds the list of signed-in sessions, revocable API keys on record, custom roles on accounts and the per-organisation sign-in policy. Nobody is signed out, and two-factor sign-in stays optional until an admin turns it on under **Settings > Sign-in Policy** (see [Require two-factor sign-in](../guides/account-security.md#require-two-factor-sign-in)). Three things to know:
+
+- Alerts are now a permission of their own. Operators and viewers keep them; a custom role gets them only when ticked.
+- The dashboard's **Recent Activity** follows the History and Audit Log permissions, so a viewer no longer sees audit entries there unless you grant Audit Log read.
+- Someone who was granted Users write without being an admin can no longer give out, or manage an account with, a role that can do more than their own.
 
 ## Guest addresses after upgrading to schema version 9
 

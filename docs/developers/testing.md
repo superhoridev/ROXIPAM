@@ -30,6 +30,7 @@ ROXIPAM has no unit-test framework. Its tests are end-to-end checks: each one bu
 | `scripts/check-virtualizor-console.sh` | The Virtualizor console through the relay: every refusal, the console over Virtualizor's noVNC websocket and over the VNC port, fresh VNC details per connection, hostile viewers and a hostile Virtualizor, re-checks, the button and the page, no credential or VNC password anywhere; nginx with the shipped block | same, plus nginx; needs 127.0.0.1:4085 free | about 20 s |
 | `scripts/check-mail.sh` | The Main SMTP and each organisation's own SMTP, the mailer and branded templates: the Main SMTP super-admin only, an organisation's relay its Settings write only and sealed to it, each tenant's mail through its own relay else the Main SMTP, the password sealed and never shown or logged, Test over STARTTLS and implicit TLS, every failure readable within `MAIL_TIMEOUT` and scrubbed, the rate limit, templates with no remote CSS, scripts or tracking, rendered in Chromium at desktop and phone width | same (plus the `openssl` command and PHP `pcntl`), plus Playwright from `scripts/docs` | about 30 s |
 | `scripts/check-email-auth.sh` | Email verification and email sign-in codes (through the organisation's own SMTP when set, the owner's too, else the Main SMTP, never a silent fallback): links only the signed-in owner can use, once, for the address they were sent to; codes mailed only after the password, single use, bound to the sign-in, expiring, burned after 5 tries, rate-limited; email codes refused or switched off with an authenticator app or passkey; no account enumeration; driven in Chromium | same as the mail check | about 40 s |
+| `scripts/check-account-access.sh` | Custom roles on accounts, API keys, the sign-in policy and the session list, over HTTP and in Chromium (see [Account and access](#account-and-access)) | same as the mail check | about 1.5 min |
 | `php tests/xss-sink-lint.php` | No event handler attribute, `javascript:` URL or inline `<script>` in the page scripts or views, and every `data-action` has a handler | PHP | under 1 s |
 | `scripts/check-browser-security.sh` | CSRF on every state-changing route, session flags, ids, rotation, lifetime and invalidation, delegated privileges, API keys, redirects, security headers, the sign-in lock and email header injection; then stored and reflected payloads in every free-text column on every page, forged cross-site requests, framing, the service worker's caches and the emails, in Chromium (see [Browser and identity security](security.md)) | same as the mail check, plus Playwright from `scripts/docs` | 4-6 min |
 | `scripts/check-server-security.sh` | The server-side findings of ROX-103: the provisioning helper and its sudoers rule attacked as www-data (in a container with real nginx and sudo), hostile SVG uploads and the upload location, the scanner agent fed by a hostile panel, nmap temp files, the generated install command, no sudo for nmap, error answers and audit rows; then the branding image URLs in Chromium (see [Server-side security](security.md#server-side-security)) | Docker, PHP with `curl`, `composer install`, nmap (the real-nmap part is skipped without it), plus Playwright from `scripts/docs` | about 3 min (the first run builds a small Ubuntu image) |
@@ -166,11 +167,12 @@ Loads `tests/fixtures/v1-sample.sql`, a synthetic database at schema version 1 (
 
 | Step | Expectation |
 |---|---|
-| up (1 -> 13) | Row counts and all original columns unchanged; every row now belongs to the one default tenant; settings split into install-wide keys and per-tenant `tenant_settings`; the fixture's `.env`-era Virtualizor server keeps its id without credentials, `env_slot` is gone, `source` only takes `'ui'`, and the UI-added server's sealed credentials still open |
+| up (1 -> 14) | Row counts and all original columns unchanged; every row now belongs to the one default tenant; settings split into install-wide keys and per-tenant `tenant_settings`; the fixture's `.env`-era Virtualizor server keeps its id without credentials, `env_slot` is gone, `source` only takes `'ui'`, and the UI-added server's sealed credentials still open |
 | re-run | Nothing changes at all |
-| `--down 12` | Only version 13 is removed: `daemon_heartbeats`, the `ping_history (tenant_id, checked_at)` index and the retention and health threshold settings; the version 12 services inventory stays; going up again equals the first up |
-| `--down 11` | Version 13 is removed first if present, then the version 12 services inventory and the change and certificate alert settings; each address keeps its `open_ports`, and going up again fills the inventory from them exactly as the first up did |
-| `--down 10` | Only version 11 (OS provenance and scan host details) and its setting are removed; going up again equals the first up |
+| `--down 13` | Only version 14 is removed: `daemon_heartbeats`, the `ping_history (tenant_id, checked_at)` index and the retention and health threshold settings; the version 13 account objects and version 12 services inventory stay; going up again equals the first up |
+| `--down 12` | Refused, changing nothing, while a user has a role name longer than 32 characters; then version 14 is removed first if present, then version 13 (account and access): `user_sessions`, the revocation columns, revoked keys and the sign-in policy, live keys kept; going up again equals the first up |
+| `--down 11` | Versions 14 and 13 are removed first if present, then version 12 (services inventory) and the change and certificate alert settings; going up again fills it from the open ports as the first up did |
+| `--down 10` | Version 14 and 13 objects are removed first if present, then version 11 (scan depth, OS provenance) and its setting; going up again equals the first up |
 | `--down 9` | Only version 10 (email sign-in) is removed: the two tables and the two `users` columns, saying how many users lose email codes; the address stays; going up again equals the first up |
 | `--down 8`, `--down 7` | Only versions 9 and 8 respectively are removed; going up again equals the first up |
 | `--down 6` | Only version 7 (guest features) is removed: the power and console switches and the notes and stats columns; going up again equals the first up, with both switches off |
@@ -190,7 +192,7 @@ It also checks that a fresh install from `database/schema.sql` ends with exactly
 **Success** ends with a line like:
 
 ```text
-PASS: v1 -> v13 -> re-run -> v12 -> v13 -> v11 -> v13 -> v10 -> v13 -> v9 -> v13 -> v8 -> v13 -> v7 -> v13 -> v6 -> v13 -> v5 -> v13 -> v4 -> v13 -> v3 -> v13 -> v2 -> v13 -> v1 -> v13 on MariaDB 10.6.28-MariaDB-ubu2204
+PASS: v1 -> v14 -> re-run -> v13 -> v14 -> v12 -> v14 -> v11 -> v14 -> v10 -> v14 -> v9 -> v14 -> v8 -> v14 -> v7 -> v14 -> v6 -> v14 -> v5 -> v14 -> v4 -> v14 -> v3 -> v14 -> v2 -> v14 -> v1 -> v14 on MariaDB 10.6.28-MariaDB-ubu2204
 ```
 
 **Failure** prints `FAIL <what>` lines as it goes (for example a table whose checksum changed, or a key present in `schema.sql` but not in the migrated database), then `FAIL: N check(s) failed`, and exits 1.
@@ -542,6 +544,23 @@ Runs `tests/email-auth.php` against a throwaway MariaDB at schema 10, the real a
 
 **Time.** About 40 seconds. **Success** ends with `N render checks, 0 failed.` and `N checks, 0 failed`.
 
+## Account and access
+
+```bash
+scripts/check-account-access.sh
+MARIADB_IMAGE=mariadb:11 scripts/check-account-access.sh
+ACCOUNT_ACCESS_NO_BROWSER=1 scripts/check-account-access.sh      # without the Chromium step
+RENDER_SHOTS=/tmp/access-shots scripts/check-account-access.sh   # keep the screenshots
+```
+
+Runs `tests/account-access.php` against a throwaway MariaDB and the real app (`php -S`, guard enforcing).
+
+**What it proves.** Roles: a custom role can be given to a user and applies at once, unknown and foreign ones are refused, a delegated user manager stays inside their own role, the only admin cannot be demoted. API keys: password needed, shown once, stored hashed, revoked at once and kept on record. Sign-in policy: off, admins, all, clients, email codes and days of grace; a session that owes a second step gets 403 from every API route outside the setup (read from `src/routes.php`, so a new route is covered on its own); password-only sessions of accounts that have one end; a passkey-only account cannot use its password; API keys are unaffected; the lifetime applies to open sessions. Sessions: listed without anything usable, ended one by one or all, by the user or an admin, also on an open live stream; sessions from before the register are adopted unless revoked since. Each with its audit row, and other users and tenants out of reach.
+
+`tests/account-access-render-check.mjs` then drives those pages in Chromium at 1280 and 375 px, including the setup page with a real TOTP code and a passkey on a virtual authenticator.
+
+**What it cannot prove.** Real authenticator devices and phones. That a revoked session also ends an open guest console is checked by `scripts/check-console-relay.sh`.
+
 ## Agent bundle
 
 ```bash
@@ -612,6 +631,7 @@ php tests/tenant-sql-lint.php \
   && scripts/check-scan-intelligence.sh \
   && scripts/check-mail.sh \
   && scripts/check-email-auth.sh \
+  && scripts/check-account-access.sh \
   && php tests/xss-sink-lint.php \
   && scripts/check-browser-security.sh \
   && scripts/check-server-security.sh \

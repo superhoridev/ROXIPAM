@@ -14,6 +14,8 @@ use App\Support\Login;
 use App\Support\Passkeys;
 use App\Support\Reauth;
 use App\Support\Scoped;
+use App\Support\Sessions;
+use App\Support\SignInPolicy;
 use App\Support\Tenant;
 use App\Support\Throttle;
 use App\Support\Totp;
@@ -41,10 +43,22 @@ final class SecurityController
         return [(int) Auth::id(), (int) Auth::homeTenantId(), (string) Auth::username()];
     }
 
-    /** Re-authentication for sensitive changes: the current password, throttled like a sign-in. */
+    /**
+     * Re-authentication for sensitive changes: the current password, throttled like a sign-in. A
+     * session that must set up its second step before anything else and typed the password moments ago
+     * (Login::complete) is not asked again.
+     */
     private function reauth(int $uid, int $tid, string $username): void
     {
+        if (self::freshSetup($uid)) {
+            return;
+        }
         Reauth::require($uid, $tid, $username);
+    }
+
+    private static function freshSetup(int $uid): bool
+    {
+        return Auth::policyState()['status'] === 'setup' && Reauth::granted('second-step', $uid);
     }
 
     private function audit(int $tid, string $action, string $target, mixed $details = ''): void
@@ -58,7 +72,11 @@ final class SecurityController
         [$uid, $tid] = $this->self();
         $email = EmailTwoFactor::status($uid, $tid);
         $email['refusal'] = $email['enabled'] ? null : EmailTwoFactor::refusal($uid, $tid);
-        Http::json(TwoFactor::status($uid, $tid) + ['passkeys_here' => Passkeys::supportedHere(), 'domain' => Passkeys::rpId(), 'email' => $email]);
+        Http::json(TwoFactor::status($uid, $tid) + ['passkeys_here' => Passkeys::supportedHere(), 'domain' => Passkeys::rpId(), 'email' => $email,
+            'policy' => ['required' => Auth::policyState()['required'], 'setup_required' => Auth::policyState()['status'] === 'setup',
+                'deadline' => Auth::policyState()['deadline'] === null ? null : gmdate('Y-m-d H:i:s', Auth::policyState()['deadline']),
+                'email_allowed' => SignInPolicy::of($tid)['email']],
+            'password_needed' => !self::freshSetup($uid)]);
     }
 
     /**
@@ -135,6 +153,7 @@ final class SecurityController
         } catch (\DomainException $e) {
             Http::error($e->getMessage(), 409);
         }
+        Auth::secondStepProven();
         $this->audit($tid, 'auth.email_2fa_enabled', $username, ['to' => EmailTwoFactor::mask((string) EmailVerification::state($uid, $tid)['email'])]);
         Http::json(['ok' => true, 'recovery_codes' => $codes]);
     }
@@ -185,6 +204,7 @@ final class SecurityController
             Http::error('That code does not match. Check the time on your phone and try the next code.', 400);
         }
         Reauth::consume('totp');
+        Auth::secondStepProven();
         $this->audit($tid, 'auth.totp_enabled', $username);
         EmailTwoFactor::supersede($uid, $tid, $username, 'an authenticator app');
         Http::json(['ok' => true, 'recovery_codes' => $codes]);
@@ -244,6 +264,7 @@ final class SecurityController
             $this->audit($tid, 'auth.passkey_register_failed', $username, ['domain' => Passkeys::rpId(), 'reason' => $e->getMessage()]);
             Http::error($e->getMessage(), 400);
         }
+        Auth::secondStepProven();
         $this->audit($tid, 'auth.passkey_registered', $username, ['id' => $id, 'name' => $name, 'domain' => Passkeys::rpId()]);
         EmailTwoFactor::supersede($uid, $tid, $username, 'a passkey');
         Http::json(['id' => $id, 'name' => $name, 'domain' => Passkeys::rpId()], 201);
@@ -397,6 +418,68 @@ final class SecurityController
         $removed = TwoFactor::reset((int) $target['id']);
         Audit::log(Auth::id(), Auth::username(), 'auth.2fa_reset', $target['username'], $removed);
         Http::json(['ok' => true, 'removed' => $removed]);
+    }
+
+    /** GET /api/auth/sessions: the browsers the user is signed in on. */
+    public function sessions(): void
+    {
+        [$uid, $tid] = $this->self();
+        Http::json(['sessions' => Sessions::all($uid, $tid)]);
+    }
+
+    /** DELETE /api/auth/sessions/{id}: signs one of the user's other browsers out. */
+    public function sessionRevoke(string $id): void
+    {
+        [$uid, $tid, $username] = $this->self();
+        foreach (Sessions::all($uid, $tid) as $s) {
+            if ($s['id'] === (int) $id && $s['current']) {
+                Http::error('This is the session you are using: sign out instead', 409);
+            }
+        }
+        $s = Sessions::revoke($uid, $tid, (int) $id) ?? Http::error('Session not found', 404);
+        $this->audit($tid, 'auth.session_revoked', $username, ['session' => $s['id'], 'device' => $s['device'], 'session_ip' => $s['ip'], 'ip' => Http::ip()]);
+        Http::json(['ok' => true]);
+    }
+
+    /** DELETE /api/auth/sessions: signs every other browser of the user out. */
+    public function sessionsRevokeOthers(): void
+    {
+        [$uid, $tid, $username] = $this->self();
+        $n = Sessions::revokeOthers($uid, $tid);
+        $this->audit($tid, 'auth.sessions_revoked', $username, ['sessions' => $n, 'ip' => Http::ip()]);
+        Http::json(['ok' => true, 'revoked' => $n]);
+    }
+
+    /** The user of an admin's session route: in the acting tenant, and a super-admin only for a super-admin. */
+    private function managedUser(string $id): array
+    {
+        Auth::requireAdmin();
+        $target = Scoped::findOr404('users', $id, 'User');
+        UserController::guardSuperAdmin($target);
+        return $target;
+    }
+
+    public function adminSessions(string $id): void
+    {
+        $target = $this->managedUser($id);
+        Http::json(['sessions' => Sessions::all((int) $target['id'], Tenant::id())]);
+    }
+
+    public function adminSessionRevoke(string $id, string $sessionId): void
+    {
+        $target = $this->managedUser($id);
+        $s = Sessions::revoke((int) $target['id'], Tenant::id(), (int) $sessionId) ?? Http::error('Session not found', 404);
+        Audit::log(Auth::id(), Auth::username(), 'auth.session_revoked', $target['username'], ['session' => $s['id'], 'device' => $s['device'], 'session_ip' => $s['ip'], 'admin' => Auth::username()]);
+        Http::json(['ok' => true]);
+    }
+
+    /** Signs the user out everywhere (an admin doing this to their own account keeps the session in use). */
+    public function adminSessionsRevoke(string $id): void
+    {
+        $target = $this->managedUser($id);
+        $n = Sessions::revokeOthers((int) $target['id'], Tenant::id());
+        Audit::log(Auth::id(), Auth::username(), 'auth.sessions_revoked', $target['username'], ['sessions' => $n, 'admin' => Auth::username()]);
+        Http::json(['ok' => true, 'revoked' => $n]);
     }
 
     private function requireXhr(): void
