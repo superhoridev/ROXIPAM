@@ -2,8 +2,11 @@
 
 namespace App\Controllers;
 
+use App\Scanner\PingHistory;
 use App\Scanner\PingMonitor;
 use App\Support\Acl;
+use App\Support\Audit;
+use App\Support\Auth;
 use App\Support\Database;
 use App\Support\Http;
 use App\Support\Scope;
@@ -56,6 +59,23 @@ final class PingController
         Database::run('DELETE FROM ping_targets WHERE tenant_id = @tenant AND ip_id = ?', [$ipId]);
         Database::run('DELETE FROM ping_history WHERE tenant_id = @tenant AND ip_id = ?', [$ipId]);
         Http::json(['ok' => true]);
+    }
+
+    public function pruneHistory(): void
+    {
+        Acl::require('settings', 'write');
+        $cfg = PingHistory::current();
+        $result = PingHistory::prune($cfg['keep_days'], $cfg['max_rows']);
+        Audit::log(Auth::id(), Auth::username(), 'ping_history.prune', 'Ping history', [
+            'deleted' => $result['deleted'],
+            'deleted_by_age' => $result['deleted_by_age'],
+            'deleted_by_max_rows' => $result['deleted_by_max_rows'],
+            'remaining' => $result['remaining'],
+            'keep_days' => $result['keep_days'],
+            'max_rows' => $result['max_rows'],
+            'cutoff' => $result['cutoff'],
+        ]);
+        Http::json($result);
     }
 
     public function history(string $ipId): void

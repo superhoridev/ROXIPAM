@@ -16,8 +16,8 @@ use App\Support\Tenant;
  * tenant's interval again, so a changed setting applies on the next tick without a restart. The
  * due targets are probed together in batches, the tenants taking turns, so one tenant's short
  * interval or long target list never holds back another tenant's targets, and each result is
- * recorded inside its own tenant.
- * Ping history older than 7 days is pruned on its own clock, apart from any tenant's schedule.
+ * recorded inside its own tenant. Ping history retention is pruned by the worker, per tenant
+ * (App\Scanner\PingHistory).
  *
  * `ping_targets.interval_ms` is not read: the tenant setting is the only interval.
  */
@@ -29,12 +29,10 @@ final class PingMonitor
     public const MAX_INTERVAL = 3600;
     /** The longest the daemon sleeps between ticks, so new targets and setting changes are seen quickly. */
     public const MAX_SLEEP = 5;
-    public const PRUNE_EVERY = 300;
     public const BATCH = 32;
 
     /** @var array<int, float> ping_targets.id => when this process last pinged it */
     private array $last = [];
-    private ?float $pruned = null;
     private \Closure $probe;
     private \Closure $clock;
     private \Closure $log;
@@ -76,10 +74,10 @@ final class PingMonitor
     }
 
     /**
-     * One round: ping every due target, record each result in its tenant, prune old history when its
-     * time has come. Returns the ids pinged (in order) and how long to sleep before the next tick.
+     * One round: ping every due target and record each result in its tenant. Returns the ids
+     * pinged (in order) and how long to sleep before the next tick.
      *
-     * @return array{pinged: list<int>, sleep: float, pruned: bool}
+     * @return array{pinged: list<int>, sleep: float}
      */
     public function tick(): array
     {
@@ -120,16 +118,9 @@ final class PingMonitor
             }
         }
 
-        $pruned = false;
         $now = ($this->clock)();
-        if ($this->pruned === null || $now - $this->pruned >= self::PRUNE_EVERY) {
-            Tenant::system(static fn () => Database::run('DELETE FROM ping_history WHERE checked_at < DATE_SUB(UTC_TIMESTAMP(), INTERVAL 7 DAY)'));
-            $this->pruned = $now;
-            $pruned = true;
-        }
-
         $sleep = $next === null ? self::MAX_SLEEP : max(0.0, min((float) self::MAX_SLEEP, $next - $now));
-        return ['pinged' => $pinged, 'sleep' => $sleep, 'pruned' => $pruned];
+        return ['pinged' => $pinged, 'sleep' => $sleep];
     }
 
     /**

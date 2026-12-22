@@ -18,7 +18,7 @@ use RuntimeException;
  */
 final class Migrator
 {
-    public const VERSION = 16;
+    public const VERSION = 17;
 
     /** Tables added by schema version 4 (sign-in factors), dropped by --down 3. */
     public const V4_TABLES = ['webauthn_credentials', 'user_recovery_codes', 'user_totp', 'auth_throttle'];
@@ -142,8 +142,15 @@ final class Migrator
      */
     public const V15_TABLES = ['notification_outbox', 'notification_deliveries'];
 
-    /** Tables added by schema version 16 (single sign-on), created from database/schema.sql and dropped by --down 15. */
-    public const V16_TABLES = ['user_identities', 'oidc_providers'];
+    /**
+     * Schema version 16 adds daemon_heartbeats (the scan worker's and ping monitor's last run for
+     * the Health page) and the ping_history (tenant_id, checked_at) index used by retention pruning,
+     * dropped by --down 15.
+     */
+    public const V16_TABLES = ['daemon_heartbeats'];
+
+    /** Tables added by schema version 17 (single sign-on), created from database/schema.sql and dropped by --down 16. */
+    public const V17_TABLES = ['user_identities', 'oidc_providers'];
 
     private const COLUMNS = [
         ['scan_jobs', 'scan_params', 'TEXT NULL'],
@@ -251,6 +258,12 @@ final class Migrator
             }
         }
         TenancyMigration::up($say);
+        if (!Database::get(
+            "SELECT INDEX_NAME FROM INFORMATION_SCHEMA.STATISTICS WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'ping_history' AND INDEX_NAME = 'idx_pinghist_tenant_time'"
+        )) {
+            Database::exec('ALTER TABLE ping_history ADD INDEX idx_pinghist_tenant_time (tenant_id, checked_at)');
+            $say('  added index ping_history.idx_pinghist_tenant_time');
+        }
         foreach ($deferred as [$table, $name, $clause]) {
             if (!self::foreignKeyExists($table, $name)) {
                 Database::exec("ALTER TABLE `{$table}` ADD {$clause}");
@@ -336,12 +349,16 @@ final class Migrator
     }
 
     /**
-     * Reverses the schema to $target: 16 -> 15 drops the single sign-on providers and account links, 15 -> 14 drops notification delivery (what still waits, the delivery log
-     * and the tenants' delivery settings), 14 -> 13 drops reservation expiry dates, client address requests and
-     * per-subnet scan schedules (counted before they go), 13 -> 12 drops the session list, deletes revoked API keys (older code would
-     * accept them again) and the sign-in policy settings, and refuses while a role name on a user is
-     * longer than version 12 can hold, 12 -> 11 drops the services inventory and the alert settings of its changes and certificates (the next scans
-     * rebuild it), 11 -> 10 drops the OS provenance and scan host detail columns, 10 -> 9 drops the email sign-in code and address verification
+     * Reverses the schema to $target: 17 -> 16 drops the single sign-on providers and account links,
+     * 16 -> 15 drops daemon heartbeats, the ping history retention
+     * index and its settings, 15 -> 14 drops notification delivery (what still waits, the delivery log
+     * and the tenants' delivery settings), 14 -> 13 drops reservation expiry dates, client address
+     * requests and per-subnet scan schedules (counted before they go), 13 -> 12 drops the session
+     * list, deletes revoked API keys (older code would accept them again) and the sign-in policy
+     * settings, and refuses while a role name on a user is longer than version 12 can hold,
+     * 12 -> 11 drops the services inventory and the alert settings of its changes and certificates
+     * (the next scans rebuild it), 11 -> 10 drops the OS provenance and scan host detail columns,
+     * 10 -> 9 drops the email sign-in code and address verification
      * tables and the users columns (counting who loses emailed codes and verified addresses), 9 -> 8
      * drops the guest address cache timestamp, 8 -> 7 drops the guest-aware alert columns and the tenants'
      * stopped-guest alert setting (notifications keep their rows, without the guest they were about),
@@ -357,8 +374,8 @@ final class Migrator
      */
     public static function down(callable $say, int $target): void
     {
-        if (!in_array($target, [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15], true)) {
-            throw new RuntimeException("Only --down 15, --down 14, --down 13, --down 12, --down 11, --down 10, --down 9, --down 8, --down 7, --down 6, --down 5, --down 4, --down 3, --down 2 or --down 1 is supported (schema version {$target} requested)");
+        if (!in_array($target, [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16], true)) {
+            throw new RuntimeException("Only --down 16, --down 15, --down 14, --down 13, --down 12, --down 11, --down 10, --down 9, --down 8, --down 7, --down 6, --down 5, --down 4, --down 3, --down 2 or --down 1 is supported (schema version {$target} requested)");
         }
         Tenant::system(static function () use ($say, $target): void {
             if ($target <= 4 && self::columnExists('virtualizor_servers', 'provider')) {
@@ -369,6 +386,14 @@ final class Migrator
             }
             if ($target <= 12) {
                 self::assertV13Reversible();
+            }
+            if (self::downV17($say)) {
+                self::stamp(16);
+                $say('✓ Schema is at version 16.');
+            }
+            if ($target === 16) {
+                $say("Check out a release of schema version {$target} now.");
+                return;
             }
             if (self::downV16($say)) {
                 self::stamp(15);
@@ -560,17 +585,17 @@ final class Migrator
     }
 
     /**
-     * 16 -> 15: single sign-on. Every provider with its sealed secret, every account link and the
+     * 17 -> 16: single sign-on. Every provider with its sealed secret, every account link and the
      * tenants' password sign-in switch go; accounts created by a provider stay but have no password,
      * so they are counted: an admin sets one before they can sign in. False when nothing to reverse.
      */
-    private static function downV16(callable $say): bool
+    private static function downV17(callable $say): bool
     {
-        $tables = array_values(array_filter(self::V16_TABLES, static fn (string $t): bool => Database::tableExists($t)));
+        $tables = array_values(array_filter(self::V17_TABLES, static fn (string $t): bool => Database::tableExists($t)));
         if (!$tables) {
-            return self::storedVersion() > 15;
+            return self::storedVersion() > 16;
         }
-        $say('→ Reversing schema version 16 (single sign-on)...');
+        $say('→ Reversing schema version 17 (single sign-on)...');
         $stranded = (int) Tenant::system(static fn () => Database::scalar("SELECT COUNT(*) FROM users WHERE password_hash LIKE '!sso:%'"));
         $say("  {$stranded} account(s) have no password and cannot sign in until an admin sets one");
         $settings = Tenant::system(static fn () => Database::run("DELETE FROM tenant_settings WHERE `key` = 'sso_password_login'")->changes);
@@ -686,6 +711,43 @@ final class Migrator
             $say("  dropped column {$table}.{$column}");
         }
         Database::exec("ALTER TABLE users MODIFY COLUMN role VARCHAR(32) NOT NULL DEFAULT 'viewer'");
+        return true;
+    }
+
+    /**
+     * 14 -> 13: daemon heartbeats and the ping history retention index and settings. Heartbeats are
+     * rewritten by the daemons on their next loop. False when nothing to reverse.
+     */
+    private static function downV16(callable $say): bool
+    {
+        $tables = array_values(array_filter(self::V16_TABLES, static fn (string $t): bool => Database::tableExists($t)));
+        $hasIndex = (bool) Database::get(
+            "SELECT INDEX_NAME FROM INFORMATION_SCHEMA.STATISTICS WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'ping_history' AND INDEX_NAME = 'idx_pinghist_tenant_time'"
+        );
+        $settings = (int) Tenant::system(static fn () => Database::scalar(
+            "SELECT COUNT(*) FROM tenant_settings WHERE `key` IN ('ping_history_prune_enabled', 'ping_history_keep_days', 'ping_history_max_rows', 'health_worker_stale_seconds', 'health_ping_stale_seconds')",
+            [],
+            0
+        ));
+        if (!$tables && !$hasIndex && $settings === 0) {
+            return self::storedVersion() > 15;
+        }
+        $say('→ Reversing schema version 16 (daemon heartbeats, ping history retention index and settings)...');
+        foreach ($tables as $table) {
+            $rows = (int) Database::scalar("SELECT COUNT(*) FROM `{$table}`");
+            Database::exec("DROP TABLE `{$table}`");
+            $say("  dropped table {$table} ({$rows} row(s))");
+        }
+        if ($hasIndex) {
+            Database::exec('ALTER TABLE ping_history DROP INDEX idx_pinghist_tenant_time');
+            $say('  dropped index ping_history.idx_pinghist_tenant_time');
+        }
+        if ($settings > 0) {
+            Tenant::system(static fn () => Database::run(
+                "DELETE FROM tenant_settings WHERE `key` IN ('ping_history_prune_enabled', 'ping_history_keep_days', 'ping_history_max_rows', 'health_worker_stale_seconds', 'health_ping_stale_seconds')"
+            ));
+            $say("  deleted {$settings} ping history retention and health threshold setting(s)");
+        }
         return true;
     }
 

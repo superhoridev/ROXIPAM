@@ -31,8 +31,9 @@ Test and check scripts in `tests/` and `scripts/` are described in [Testing](../
 
 The scan worker. It runs forever and, every `WORKER_POLL_SECONDS` (default 5):
 
-- marks the `local` node as alive (its heartbeat),
+- marks the `local` node as alive (its heartbeat) and records its own heartbeat for the Health page,
 - fails scans stuck longer than `STUCK_SCAN_TIMEOUT_MIN`, times out silent multi-node assignments and reconciles finished multi-node scans,
+- every 5 minutes prunes each active tenant's ping history with its retention settings (`ping_history_prune_enabled`, `ping_history_keep_days`, `ping_history_max_rows`; see [Settings](settings.md#ping-history-retention)),
 - fails SSH deploys whose runner died,
 - queues automatic subnet scans that are due, by each subnet's own schedule or its tenant's,
 - once a minute, sends reservation reminders and handles reservations that have ended,
@@ -52,7 +53,7 @@ On start it brings the database schema up to date (waiting up to 300 s if anothe
 
 ## bin/ping-monitor.php
 
-Pings every enabled ping target of every active tenant whose `ping_monitor_enabled` setting is on, each one every `ping_monitor_interval` seconds of its tenant (default 30; Settings > Ping Monitor > Ping interval, see [Settings](settings.md#ping-monitor)). It wakes at least every 5 seconds, reads the targets and every tenant's interval again each time (a change applies without a restart), pings the targets that are due in parallel batches with the tenants taking turns, records each result, raises "unreachable" / "back online" notifications on state changes, and every 5 minutes deletes ping history older than 7 days. `--once` pings every target once, prunes, and exits.
+Pings every enabled ping target of every active tenant whose `ping_monitor_enabled` setting is on, each one every `ping_monitor_interval` seconds of its tenant (default 30; Settings > Ping Monitor > Ping interval, see [Settings](settings.md#ping-monitor)). It wakes at least every 5 seconds, reads the targets and every tenant's interval again each time (a change applies without a restart), pings the targets that are due in parallel batches with the tenants taking turns, records each result, raises "unreachable" / "back online" notifications on state changes, and records its heartbeat after each round for the Health page. It does not prune ping history: the scan worker does that using each tenant's retention settings. `--once` pings every target once, records its heartbeat, and exits.
 
 ```bash
 php bin/ping-monitor.php          # run forever (ipam-ping-monitor service)
@@ -288,7 +289,8 @@ Creates or upgrades the database schema. The app does the same automatically on 
 ```bash
 php database/migrate.php                 # create database if allowed, apply schema, seed defaults
 php database/migrate.php --schema-only   # schema without seeding
-php database/migrate.php --down 15       # reverse schema version 16 -> 15 (single sign-on)
+php database/migrate.php --down 16       # reverse schema version 17 -> 16 (single sign-on)
+php database/migrate.php --down 15       # reverse schema version 16 -> 15 (daemon heartbeats, retention index and settings)
 php database/migrate.php --down 14       # reverse schema version 15 -> 14 (notification delivery)
 php database/migrate.php --down 13       # reverse schema version 14 -> 13 (reservation expiry, IP requests, subnet scan schedules)
 php database/migrate.php --down 12       # reverse schema version 13 -> 12 (sessions, API key revocation, sign-in policy)
@@ -310,12 +312,16 @@ php database/migrate.php --help
 |---|---|
 | (none) | Creates the database if it is missing and the database user may, applies `database/schema.sql` and every column/index change, seeds default settings, tags and sensitive-port rules, records the schema version. Safe to re-run. It never creates a user. |
 | `--schema-only` | Applies the schema without seeding. The version is not recorded, so the app finishes the seeding itself later. |
-| `--down 15` | Reverses schema version 16 (single sign-on): drops every organisation's providers, the account links and the password sign-in setting. Accounts stay; those without a password cannot sign in until an admin sets one. |
+| `--down 16` | Reverses schema version 17 (single sign-on): drops every organisation's providers, the account links and the password sign-in setting. Accounts stay; those without a password cannot sign in until an admin sets one. |
+| `--down 15` | Reverses schema version 16 (Health and ping history retention): drops the `daemon_heartbeats` table, the `ping_history (tenant_id, checked_at)` index and the ping history retention and health threshold settings (defaults apply again). |
 | `--down 14` | Reverses schema version 15 (notification delivery): drops what still waits to go out, the delivery log and every tenant's delivery settings. Notifications stay in the app. |
 | `--down 13` | Reverses schema version 14: reservations lose their end date (the addresses stay reserved), every IP request is deleted (addresses already handed out stay in the client's group), and every subnet follows the organisation's scan schedule again. |
 | `--down 12` | Reverses schema version 13 (account and access): drops the list of sessions and the sign-in policy, and deletes revoked API keys (live keys stay). Refuses while a user has a role name longer than 32 characters. |
 | `--down 11` | Reverses schema version 12 (services inventory): drops the Inventory and Certificates data and the change and certificate alert settings. The open ports on each address stay, and upgrading again fills the inventory from them. |
-| `--down 10` to `--down 7` | See [Going back down](../developers/migrations.md#going-back-down---down-n). |
+| `--down 10` | Reverses schema version 11 (scan depth and OS provenance): drops the OS source and host detail columns and the `scan_nse_metadata` setting. |
+| `--down 9` | Reverses schema version 10 (email sign-in): drops the email verification and login code tables and the two `users` columns. |
+| `--down 8` | Reverses schema version 9 (guest address cache read time): drops `virtualizor_vps.ip_read_at`. |
+| `--down 7` | Reverses schema version 8 (guest-aware alerting): drops `ip_addresses.guest_alert`, `notifications.guest` and `guest_power`, and `guest_stopped_alerts`. |
 | `--down 6` | Reverses schema version 7 (guest features): drops the per-server power and console switches and the guests' notes and stats cache columns. Proxmox notes stay on Proxmox; Virtualizor notes and tags kept in ROXIPAM are lost. |
 | `--down 5` | Reverses schema version 6 (Virtualizor servers from the database only): brings back `virtualizor_servers.env_slot` and puts every server that came from a `.env` slot and still has no credentials back on that slot. |
 | `--down 4` | Reverses schema version 5 (Proxmox VE): drops the provider columns. Refuses, changing nothing, while any tenant still has a Proxmox server: remove them on the Proxmox VE page first. Virtualizor servers, VPS and links are untouched. |
@@ -324,7 +330,7 @@ php database/migrate.php --help
 | `--down 1` | Reverses to version 1 (also undoes version 2, tenants). **Refused while any tenant other than the default owns rows.** |
 | `-h`, `--help` | Usage. |
 
-The current schema version is **16**. `--down 15` to `--down 1` are accepted ([what each one removes](../developers/migrations.md#going-back-down---down-n)); a lower target also reverses every version above it. Before a downgrade:
+The current schema version is **17**. `--down 16` to `--down 1` are accepted ([what each one removes](../developers/migrations.md#going-back-down---down-n)); a lower target also reverses every version above it. Before a downgrade:
 
 1. Stop the web server, the worker and the ping monitor (otherwise the next request or daemon start migrates up again).
 2. Take a backup (see [Backups](../operations/backups.md)).

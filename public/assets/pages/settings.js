@@ -43,7 +43,7 @@
             <div class="field"><label>Daily Scan Time</label><input class="input" type="time" id="s_auto_scan_time" value="${esc(S.auto_scan_time || '03:00')}"></div>
             <div class="field"><label>Subnet Alert Threshold (%)</label><input class="input" type="number" id="s_alert_subnet_threshold" value="${esc(S.alert_subnet_threshold || '80')}"></div>
           </div></div>
-          <div class="panel"><div class="panel-head"><div class="panel-title"><i class="fa-solid fa-heart-pulse"></i> Ping Monitor</div></div><div class="panel-body">
+          <div class="panel"><div class="panel-head"><div class="panel-title"><i class="fa-solid fa-heart-pulse"></i> Ping Monitor</div><button class="btn btn-sm btn-danger" type="button" id="prune-ping-history"><i class="fa-solid fa-broom"></i> Prune now</button></div><div class="panel-body">
             <div class="field"><label class="check-opt"><input type="checkbox" id="s_ping_monitor_enabled" ${bool(S.ping_monitor_enabled) ? 'checked' : ''}> Enable ping monitoring</label><small>Requires the ping-monitor worker to be running.</small></div>
             <div class="field"><label for="s_ping_interval">Ping interval</label>
               <div style="display:flex;gap:8px;align-items:center;max-width:320px">
@@ -51,6 +51,19 @@
                 ${sel('s_ping_interval_unit', pingShown.unit, [['s', 'seconds'], ['m', 'minutes']])}
               </div>
               <small id="s_ping_interval_hint"></small></div>
+            <div class="field"><label class="check-opt"><input type="checkbox" id="s_ping_history_prune_enabled" ${S.ping_history_prune_enabled === undefined || bool(S.ping_history_prune_enabled) ? 'checked' : ''}> Automatic ping history pruning</label><small>While on, the worker prunes this organisation's ping history every 5 minutes using the limits below.</small></div>
+            <div class="form-row">
+              <div class="field"><label for="s_ping_history_keep_days">Keep ping history (days)</label><input class="input" type="number" inputmode="numeric" min="1" max="3650" id="s_ping_history_keep_days" value="${esc(S.ping_history_keep_days || '30')}"><small>Rows older than this are deleted. Default 30 days.</small></div>
+              <div class="field"><label for="s_ping_history_max_rows">Max rows (0 = no limit)</label><input class="input" type="number" inputmode="numeric" min="0" max="10000000" id="s_ping_history_max_rows" value="${esc(S.ping_history_max_rows || '0')}"><small>When above 0, the oldest rows beyond the newest this many are deleted too.</small></div>
+            </div>
+            <small>Prune now uses the saved limits immediately, even when automatic pruning is off, and asks you to save unsaved edits first. The prune is recorded in the audit log.</small>
+          </div></div>
+          <div class="panel"><div class="panel-head"><div class="panel-title"><i class="fa-solid fa-heart-pulse"></i> Health</div></div><div class="panel-body">
+            <p class="muted" style="margin-top:0">The <a href="/health">Health</a> page warns when a background service has not run for longer than its threshold.</p>
+            <div class="form-row">
+              <div class="field"><label for="s_health_worker_stale_seconds">Worker stale after (seconds)</label><input class="input" type="number" inputmode="numeric" min="10" max="3600" id="s_health_worker_stale_seconds" value="${esc(S.health_worker_stale_seconds || '60')}"><small>10 to 3600. Default 60.</small></div>
+              <div class="field"><label for="s_health_ping_stale_seconds">Ping monitor stale after (seconds)</label><input class="input" type="number" inputmode="numeric" min="10" max="3600" id="s_health_ping_stale_seconds" value="${esc(S.health_ping_stale_seconds || '60')}"><small>10 to 3600. Default 60.</small></div>
+            </div>
           </div></div>
           <div class="panel"><div class="panel-head"><div class="panel-title"><i class="fa-solid fa-globe"></i> RIPE Atlas</div></div><div class="panel-body">
             <div class="field"><label class="check-opt"><input type="checkbox" id="s_ripe_atlas_enabled" ${bool(S.ripe_atlas_enabled) ? 'checked' : ''}> Enable external verification</label></div>
@@ -121,6 +134,33 @@
       pingHint();
       document.getElementById('ir-save').onclick = saveIgnored;
       document.getElementById('ir-reset').onclick = resetIgnored;
+      document.getElementById('prune-ping-history').onclick = prunePingHistory;
+    } catch (e) { toast(e.message, 'err'); }
+  }
+
+  async function prunePingHistory() {
+    let fresh;
+    try {
+      fresh = await API.get('/api/settings');
+    } catch (e) {
+      toast(e.message, 'err');
+      return;
+    }
+    S = fresh;
+    const savedKeep = S.ping_history_keep_days === undefined ? '30' : String(S.ping_history_keep_days);
+    const savedMax = S.ping_history_max_rows === undefined ? '0' : String(S.ping_history_max_rows);
+    const keepInput = document.getElementById('s_ping_history_keep_days');
+    const maxInput = document.getElementById('s_ping_history_max_rows');
+    if (keepInput.value.trim() !== savedKeep || maxInput.value.trim() !== savedMax) {
+      toast('Save Changes before pruning: Prune now uses the saved retention limits', 'err');
+      keepInput.focus();
+      return;
+    }
+    const limits = `keep ${savedKeep} day${savedKeep === '1' ? '' : 's'}` + (savedMax === '0' ? ', no row limit' : `, max ${savedMax} rows`);
+    if (!await confirmAction('Prune ping history?', `Prune now uses the saved limits (${limits}). Ping results older than the keep-days limit, and the oldest beyond the max-rows cap, are deleted now. This cannot be undone.`, 'Prune now')) return;
+    try {
+      const r = await API.post('/api/ping/history/prune', {});
+      toast(`Pruned ${r.deleted} ping result${r.deleted === 1 ? '' : 's'}; ${r.remaining} remaining`, 'ok');
     } catch (e) { toast(e.message, 'err'); }
   }
 
@@ -206,6 +246,11 @@
       alert_subnet_threshold: g('s_alert_subnet_threshold').value,
       ping_monitor_enabled: g('s_ping_monitor_enabled').checked,
       ping_monitor_interval: pingSeconds(),
+      ping_history_prune_enabled: g('s_ping_history_prune_enabled').checked,
+      ping_history_keep_days: g('s_ping_history_keep_days').value,
+      ping_history_max_rows: g('s_ping_history_max_rows').value,
+      health_worker_stale_seconds: g('s_health_worker_stale_seconds').value,
+      health_ping_stale_seconds: g('s_health_ping_stale_seconds').value,
       ripe_atlas_enabled: g('s_ripe_atlas_enabled').checked,
       ripe_atlas_api_key: g('s_ripe_atlas_api_key').value,
       ripe_atlas_probe_count: g('s_ripe_atlas_probe_count').value,
@@ -222,7 +267,7 @@
       notify_dedupe_minutes: Object.fromEntries([...document.querySelectorAll('[data-dedupe]')].map(i => [i.dataset.dedupe, Number(i.value) || 0])),
     };
     if (!(body.ping_monitor_interval >= PING.min && body.ping_monitor_interval <= PING.max)) { toast('Ping interval: choose 10 seconds to 60 minutes', 'err'); g('s_ping_interval').focus(); return; }
-    try { await API.put('/api/settings', body); toast('Settings saved', 'ok'); } catch (e) { toast(e.message, 'err'); }
+    try { S = await API.put('/api/settings', body); toast('Settings saved', 'ok'); } catch (e) { toast(e.message, 'err'); }
   };
   load();
   onAction('delPort', (...a) => window.delPort(...a));
