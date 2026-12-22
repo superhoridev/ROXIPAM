@@ -38,6 +38,8 @@ It runs on one small Linux server, installs with one command, and is free to sel
 - CPE names, OS matches, MAC address and vendor are kept per address; [40 operating system types](docs/guides/ip-addresses.md#operating-system) with icons, each marked as set by a scan, a hypervisor or a person
 - [Scanner nodes](docs/guides/scanner-nodes.md) deployed over SSH or Tailscale SSH, with [automatic updates](docs/guides/scanner-nodes.md#agent-self-update) and [raw-socket scans without sudo](docs/guides/scanner-nodes.md#privileged-scans-on-a-node)
 - [Consensus between nodes](docs/guides/scans-and-consensus.md#consensus-modes), side-by-side comparison, and optional [RIPE Atlas](docs/guides/scans-and-consensus.md#ripe-atlas-optional-third-opinion) checks
+- [Inventory](docs/guides/inventory.md) of every service, product and version across all addresses, and of [TLS certificates](docs/guides/inventory.md#certificates) with expiry alerts
+- [Alerts when a service changes](docs/guides/inventory.md#service-change-alerts): new ports, versions, certificates and operating systems, each with its own switch
 - [Exposure analysis](docs/guides/exposure.md): what answers from outside, against a policy you set
 
 **Hypervisors**

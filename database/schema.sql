@@ -691,6 +691,59 @@ CREATE TABLE IF NOT EXISTS exposure_hosts (
         REFERENCES tenants(id)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
+-- What scans know about each address's services, one row per open port. Unlike
+-- ip_addresses.open_ports (the last scan's answer, emptied when a host is silent or a Quick scan
+-- covers fewer ports), a row stays until a scan that covers the port finds it closed. It is the
+-- state change detection compares against, and the source of the Inventory and Certificates pages.
+CREATE TABLE IF NOT EXISTS ip_services (
+    id              INT AUTO_INCREMENT PRIMARY KEY,
+    tenant_id       INT NOT NULL,
+    ip_id           INT NOT NULL,
+    proto           VARCHAR(4)   NOT NULL DEFAULT 'tcp',
+    port            INT          NOT NULL,
+    service         VARCHAR(64)  NOT NULL DEFAULT '',
+    product         VARCHAR(191) NOT NULL DEFAULT '',
+    version         VARCHAR(128) NOT NULL DEFAULT '',
+    extrainfo       VARCHAR(255) NOT NULL DEFAULT '',
+    cpe             TEXT         NULL,
+    probed          TINYINT(1)   NOT NULL DEFAULT 0,
+    tls             TINYINT(1)   NOT NULL DEFAULT 0,
+    title           VARCHAR(512) NULL,
+    banner          VARCHAR(512) NULL,
+    cert_subject    VARCHAR(512) NULL,
+    cert_issuer     VARCHAR(512) NULL,
+    cert_san        TEXT         NULL,
+    cert_not_before DATETIME     NULL,
+    cert_not_after  DATETIME     NULL,
+    cert_key        VARCHAR(64)  NULL,
+    cert_sig        VARCHAR(128) NULL,
+    cert_fp         VARCHAR(128) NULL,
+    cert_alerted    SMALLINT     NULL,
+    nodes           MEDIUMTEXT   NULL,
+    misses          TINYINT      NOT NULL DEFAULT 0,
+    first_seen      DATETIME     NOT NULL,
+    last_seen       DATETIME     NOT NULL,
+    UNIQUE KEY uniq_ip_service (ip_id, proto, port),
+    KEY idx_ipsvc_t_ip (tenant_id, ip_id),
+    KEY idx_ipsvc_t_service (tenant_id, service),
+    KEY idx_ipsvc_t_cert (tenant_id, cert_not_after),
+    CONSTRAINT fk_ipsvc_ip_t FOREIGN KEY (tenant_id, ip_id)
+        REFERENCES ip_addresses(tenant_id, id) ON DELETE CASCADE ON UPDATE CASCADE
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+-- Per address: which ports each scanner node has looked at, so a port no earlier scan covered is a
+-- discovery and not a change. No row: no scan has recorded this address's services yet.
+CREATE TABLE IF NOT EXISTS ip_service_hosts (
+    ip_id        INT NOT NULL PRIMARY KEY,
+    tenant_id    INT NOT NULL,
+    covered      MEDIUMTEXT NULL,
+    first_at     DATETIME NOT NULL,
+    last_at      DATETIME NOT NULL,
+    KEY idx_ipsvchost_t_ip (tenant_id, ip_id),
+    CONSTRAINT fk_ipsvchost_ip_t FOREIGN KEY (tenant_id, ip_id)
+        REFERENCES ip_addresses(tenant_id, id) ON DELETE CASCADE ON UPDATE CASCADE
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
 -- Sign-in factors (schema version 4). Each row belongs to a user and carries the user's tenant,
 -- tied to users(tenant_id, id) like api_keys, so moving a user moves its factors with it.
 CREATE TABLE IF NOT EXISTS user_totp (

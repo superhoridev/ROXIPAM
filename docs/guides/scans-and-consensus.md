@@ -53,7 +53,7 @@ Custom scans are checked on the server against a strict list of allowed values (
 
 ![Scan details](../assets/scan-details.png)
 
-Everything a scan learns about a port (CPE names, TLS certificate, SSH host keys, script output) and about the host (OS matches, MAC address, uptime) is kept on the IP and shown on its page; see [IP addresses](ip-addresses.md#the-ip-page). A rescan that opens, closes or changes a service writes that into the IP's change history. Tenants that do not want the scripts turn off **Settings > Scanning > Collect service metadata**.
+Everything a scan learns about a port (CPE names, TLS certificate, SSH host keys, script output) and about the host (OS matches, MAC address, uptime) is kept on the IP and shown on its page; see [IP addresses](ip-addresses.md#the-ip-page). A rescan that opens, closes or changes a service writes that into the IP's change history and can raise an [alert](inventory.md#service-change-alerts). **Inventory** and **Certificates** list what scans found across all addresses; see [Inventory](inventory.md). Tenants that do not want the scripts turn off **Settings > Scanning > Collect service metadata**.
 
 ## How "in use" is decided: the confidence score
 

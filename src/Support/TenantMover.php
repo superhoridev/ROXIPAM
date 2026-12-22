@@ -780,7 +780,7 @@ final class TenantMover
                 $this->notes[] = count($split) . " address request(s) deleted: their user and subnet end up in different tenants";
             }
         }
-        foreach (['ip_history', 'ping_targets', 'ping_history'] as $table) {
+        foreach (['ip_history', 'ping_targets', 'ping_history', 'ip_services', 'ip_service_hosts'] as $table) {
             $this->move($table, $S, $D, 'ip_id', $I);
         }
         foreach ($tagMap as $ipTagId => $tagId) {
