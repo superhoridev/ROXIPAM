@@ -147,7 +147,8 @@ On every loop the worker also:
 
 - fails single-node scans that have run longer than `STUCK_SCAN_TIMEOUT_MIN`, and times out assignments that were never claimed or stopped sending progress (`FanOut::timeoutStale()`);
 - heartbeats the `local` scanner node so it shows as online;
-- queues subnets whose auto-scan interval has passed (`AutoScan::plan()` picks the nodes);
+- queues subnets whose automatic scan is due (`AutoScan::schedule()` combines the subnet's own schedule with the tenant's settings, `AutoScan::plan()` picks the nodes);
+- once a minute, sends reservation reminders and handles ended reservations for every active tenant (`Reservations`, which frees through `FreeGuard::apply` and never frees an address `Hypervisor\HeldAddresses` says a guest holds or may hold);
 - runs `Deployer::sweepStale()` for deploys that never finished;
 - starts due Virtualizor and Proxmox VE syncs (`Hypervisor\Scheduler::tick()`, one forked child per provider and tenant).
 

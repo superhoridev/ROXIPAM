@@ -8,9 +8,23 @@ There are three ways:
 
 - **Scan page:** pick a target (a subnet/pool, or any IP or CIDR you type), a scan type and the scanner nodes, then **Start Scan**.
 - **Terminal icon** on the Subnets list or **Scan** on a subnet page: a Standard scan from the local server.
-- **Automatic scans:** Settings → Automation (see [Settings reference](../reference/settings.md)).
+- **Automatic scans:** on a schedule, for every subnet or per subnet. See [Automatic scans](#automatic-scans).
 
 Scans never run inside the web page. The page puts a job in a queue; the **scan worker** (`ipam-worker` service, or the `worker` container) picks it up, runs nmap in batches of a few addresses at a time (`SCAN_CHUNK_SIZE`, 16 by default) and writes the results. The worker runs up to **3 scans at the same time** by default (System settings, super-admin). A scan that makes no progress for `STUCK_SCAN_TIMEOUT_MIN` minutes (30 by default) is marked failed.
+
+## Automatic scans
+
+**Settings → Automation** holds the schedule and **Settings → Scanning** the scan type for every subnet that has none of its own. A subnet can differ: use the pencil on the Subnets list, or the subnet page's **Automatic scans, nodes and perspective** panel.
+
+| Automatic scans | What happens |
+|---|---|
+| **Follow Settings** (default) | The organisation's schedule applies, and nothing runs while **Enable automatic scans** is off. |
+| **Own schedule** | Every hour, 6 hours or 12 hours, daily at a time you pick (UTC), or weekly. It runs even while **Enable automatic scans** is off. |
+| **Never** | No automatic scans of this subnet. You can still scan it by hand. |
+
+**Scan type** is separate: choose Quick, Standard or Deep for this subnet, or leave **Default from Settings**. It applies to both **Follow Settings** and **Own schedule**. The panel says what is in effect and when the next scan is due.
+
+Changing a schedule needs `subnets` write and `scans` execute. Which nodes run the scans is chosen in the same panel; see [Continuous coverage](exposure.md#continuous-coverage).
 
 ## Scan types
 

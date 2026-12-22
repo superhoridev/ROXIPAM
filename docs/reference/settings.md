@@ -5,7 +5,7 @@ This page lists every setting stored in the database: the per-tenant settings ea
 ROXIPAM has three places configuration lives:
 
 - **`.env`** (install-wide, edited on the server): paths, database, secrets. See [Configuration](configuration.md).
-- **Tenant settings** (one set per tenant, edited in the app on **Settings** and the **Virtualizor** page): scan defaults, automatic scans, ping monitor, RIPE Atlas, notification grouping.
+- **Tenant settings** (one set per tenant, edited in the app on **Settings** and the **Virtualizor** page): scan defaults, automatic scans, reservations, IP requests, ping monitor, RIPE Atlas, notification grouping.
 - **System settings** (one set for the whole install, edited by a super-admin on **System Settings**): limits that protect the server itself.
 
 Settings saved in the app apply without a restart: the daemons read them from the database on every loop.
@@ -18,13 +18,36 @@ Stored in the `tenant_settings` table, one row per tenant and key. A new tenant 
 
 | Key | Default | UI location | Read by | What it does |
 |---|---|---|---|---|
-| `default_scan_type` | `standard` | Settings > Scanning > Default Scan Type | worker | Scan type for **automatic** scans: `quick`, `standard` or `deep`. It does not change the preselected type on the Scan page (always Standard). |
+| `default_scan_type` | `standard` | Settings > Scanning > Default Scan Type | worker | Scan type for **automatic** scans: `quick`, `standard` or `deep`. A subnet can override it. It does not change the preselected type on the Scan page (always Standard). |
 | `scan_nse_metadata` | `true` (not seeded; code default) | Settings > Scanning > Collect service metadata | worker, web (node claims) | `true` or `false`. Whether Standard and Deep scans run nmap's fixed list of safe service metadata scripts (HTTP titles, TLS certificates, SSH host keys, SMB/RDP names, database and mail capabilities). Off: they still read versions and banners, but run no scripts. It can only turn the fixed list off; no setting adds scripts. Remote nodes get the switch with each assignment. See [Scan types](scan-types.md#service-metadata-scripts-nse). |
 | `scanner_consensus` | `majority` | Settings > Scanning > Multi-node Consensus | web (when a multi-node scan is created), worker (automatic multi-node scans) | How several scanner nodes' results become one status: `majority`, `any`, `local_authoritative`. Captured on each job when it is created. See [Scans and consensus](../guides/scans-and-consensus.md). |
-| `auto_scan_enabled` | `false` | Settings > Automation > Enable automatic scans | worker | Master switch for scheduled subnet scans. |
-| `auto_scan_interval` | `disabled` | Settings > Automation > Auto-scan Interval | worker | `disabled`, `1h`, `6h`, `12h` or `24h` (Daily). Each subnet is scanned when its last scan is older than the interval (or it was never scanned). |
+| `auto_scan_enabled` | `false` | Settings > Automation > Enable automatic scans | worker | Switches scheduled scans on for every subnet that follows Settings. A subnet with its own schedule runs regardless. |
+| `auto_scan_interval` | `disabled` | Settings > Automation > Auto-scan Interval | worker | `disabled`, `1h`, `6h`, `12h` or `24h` (Daily). Each subnet that follows Settings is scanned when its last scan is older than the interval (or it was never scanned). |
 | `auto_scan_time` | `03:00` | Settings > Automation > Daily Scan Time | worker | Time of day for the `24h` interval, in **UTC**, `HH:MM`. The worker starts the scan during that exact minute if the last scan is at least 23 hours old. Ignored for other intervals. |
 | `alert_subnet_threshold` | `80` | Settings > Automation > Subnet Alert Threshold (%) | nothing | Saved, but no code reads it: no subnet-usage alerts are raised. |
+
+The schedule and scan type of a single subnet are stored on the subnet, not here: see [Automatic scans](../guides/scans-and-consensus.md#automatic-scans) and `PUT /api/subnets/{id}/schedule`.
+
+### Reservations
+
+See [Reservations and end dates](../guides/ip-addresses.md#reservations-and-end-dates). None of these are seeded; the defaults are in the code. An invalid value is refused with 400 and nothing is saved.
+
+| Key | Default | UI location | Read by | What it does |
+|---|---|---|---|---|
+| `reservation_default_days` | `0` | Settings > Reservations > New reservations last (days) | web | Days until the end date a new reservation gets when none is given, 0 to 3650. `0` = no end date. |
+| `reservation_reminders` | `true` | Settings > Reservations > Remind before a reservation ends | worker | `true` or `false`. Raise a `reservation` alert before a reservation ends. |
+| `reservation_reminder_days` | `3` | Settings > Reservations > Remind this many days before | worker | 1 to 90. |
+| `reservation_expiry_action` | `alert` | Settings > Reservations > When a reservation has ended | worker | `alert`: the address stays reserved. `free`: it is set free, unless a hypervisor guest uses or may use it. |
+| `reservation_notify_expired` | `true` | Settings > Reservations > Alert when a reservation has ended | worker | `true` or `false`. An address kept because of a guest is always announced once. |
+
+### IP requests
+
+See [IP requests from clients](../guides/subnets-and-pools.md#ip-requests-from-clients). Not seeded either.
+
+| Key | Default | UI location | Read by | What it does |
+|---|---|---|---|---|
+| `ip_requests_enabled` | `false` | Settings > IP Requests > Let client users request addresses | web | `true` or `false`. Whether client users can send requests for the subnets opened to them. |
+| `ip_request_max_pending` | `3` | Settings > IP Requests > Open requests per client user | web | 1 to 50 requests waiting at once per client user. |
 
 ### Ping monitor
 
@@ -74,7 +97,7 @@ See [Notifications](../guides/notifications.md).
 | Key | Default | UI location | Read by | What it does |
 |---|---|---|---|---|
 | `notify_group_window_hours` | `24` (not seeded; code default) | Settings > Notification Grouping > Burst Window | web, worker, ping monitor | A new notification joins its group's current entry when the group's last event is within this many hours; later it starts a new entry. 1 to 720. |
-| `notify_dedupe_minutes` | `{"ping_failed": 10, "ping_recovered": 10}` (not seeded; code default) | Settings > Notification Grouping > Repeat Suppression | web, worker, ping monitor | JSON object of notification type to minutes (0 to 1440; 0 = off) during which a repeat of the same event is suppressed. Types: `ping_failed`, `ping_recovered`, `ip_offline`, `guest_anomaly`, `guest_stopped`, `virtualizor`, `proxmox`, `exposure`. |
+| `notify_dedupe_minutes` | `{"ping_failed": 10, "ping_recovered": 10}` (not seeded; code default) | Settings > Notification Grouping > Repeat Suppression | web, worker, ping monitor | JSON object of notification type to minutes (0 to 1440; 0 = off) during which a repeat of the same event is suppressed. Types: `ping_failed`, `ping_recovered`, `ip_offline`, `guest_anomaly`, `guest_stopped`, `virtualizor`, `proxmox`, `exposure`, `reservation`, `ip_request`. |
 | `guest_stopped_alerts` | `suppress` (not seeded; code default) | Settings > Stopped Guests | web, worker, ping monitor | What an unreachable address of a stopped hypervisor guest does. `suppress`: nothing is raised and the address is marked expected offline. `notify`: also one `guest_stopped` info notification per transition into expected offline. Any other value is refused with 400. An address that answers while its guest is stopped always raises one `guest_anomaly` warning per transition. See [Stopped guests](../guides/notifications.md#stopped-guests-and-guest-power). |
 
 ### Virtualizor

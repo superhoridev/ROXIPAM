@@ -13,9 +13,9 @@ Everything about installing, using and running ROXIPAM, the self-hosted IP addre
 
 How to use each part of the app.
 
-- [Subnets and pools](guides/subnets-and-pools.md): ranges, hand-made address lists, utilisation.
-- [IP addresses, groups, tags, history and search](guides/ip-addresses.md), with the [operating system list](guides/ip-addresses.md#operating-system) and what sets it.
-- [Scans and consensus](guides/scans-and-consensus.md): scan types, service details, how "in use" is decided, scans from several nodes.
+- [Subnets and pools](guides/subnets-and-pools.md): ranges, hand-made address lists, utilisation, [IP requests from clients](guides/subnets-and-pools.md#ip-requests-from-clients).
+- [IP addresses, groups, tags, history and search](guides/ip-addresses.md), with the [operating system list](guides/ip-addresses.md#operating-system) and what sets it, and [reservations with an end date](guides/ip-addresses.md#reservations-and-end-dates).
+- [Scans and consensus](guides/scans-and-consensus.md): scan types, service details, [automatic scans](guides/scans-and-consensus.md#automatic-scans), how "in use" is decided, scans from several nodes.
 - [Scanner nodes and agents](guides/scanner-nodes.md): extra vantage points, deploying from the browser, privileged scans, tailnet, self-update.
 - [Exposure analysis](guides/exposure.md): what answers from outside that should not.
 - [Notifications and alerts](guides/notifications.md): what raises one, grouping, flapping, stopped guests.
