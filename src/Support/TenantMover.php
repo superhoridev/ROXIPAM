@@ -507,6 +507,9 @@ final class TenantMover
             if (str_starts_with($key, \App\Mail\SmtpConfig::TENANT_PREFIX . 'smtp_')) {
                 throw new RuntimeException("copy-settings does not copy a tenant's SMTP ('{$key}'): its password is sealed to that tenant; enter it under Settings > Mail");
             }
+            if (str_starts_with($key, \App\Notify\DeliveryConfig::KEY)) {
+                throw new RuntimeException("copy-settings does not copy notification delivery ('{$key}'): its recipients are that tenant's users and its webhook is sealed to it; enter it under Settings > Notification delivery");
+            }
             $value = Database::scalar('SELECT value FROM tenant_settings WHERE tenant_id = ? AND `key` = ?', [$from['id'], $key]);
             if ($value === null) {
                 $this->notes[] = "copy-settings: '{$from['slug']}' has no '{$key}', left as is";

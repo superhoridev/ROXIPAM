@@ -168,6 +168,10 @@ $router->delete('/api/settings/sso/providers/(\d+)', 'SsoController@destroy');
 $router->post('/api/settings/sso/providers/(\d+)/test', 'SsoController@test');
 $router->get('/api/settings/sso/providers/(\d+)/links', 'SsoController@links');
 $router->delete('/api/settings/sso/providers/(\d+)/links/(\d+)', 'SsoController@destroyLink');
+$router->get('/api/settings/notification-delivery', 'NotificationDeliveryController@show');
+$router->put('/api/settings/notification-delivery', 'NotificationDeliveryController@save');
+$router->post('/api/settings/notification-delivery/test', 'NotificationDeliveryController@test');
+$router->get('/api/settings/notification-delivery/log', 'NotificationDeliveryController@log');
 
 $router->get('/api/groups', 'GroupController@index');
 $router->post('/api/groups', 'GroupController@store');

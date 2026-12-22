@@ -92,6 +92,15 @@ Providers are set up in the app (**Settings > Single sign-on**, see [Single sign
 |---|---|---|---|---|
 | `OIDC_ALLOWED_NETWORKS` | empty (public servers only) | Comma-separated CIDRs where an identity provider may be although they are loopback or private, for example `10.20.0.30/32` for an internal Keycloak. Every organisation's admins can then point a provider there. Link-local and cloud metadata addresses are refused whatever this says. | web | next request |
 
+## Notification webhooks
+
+Where an organisation's [notification webhook](../guides/notifications.md#webhook) may point. The URL itself is set in the app; storing it needs `DEPLOY_SECRET_KEY`.
+
+| Name | Default | What it does | Read by | Restart needed |
+|---|---|---|---|---|
+| `NOTIFY_WEBHOOK_ALLOWED_NETWORKS` | empty (public HTTPS hosts only) | Comma-separated CIDRs a webhook may reach although they are loopback or private (RFC 1918, CGNAT/Tailscale, ULA), for example `10.20.0.30/32` for an internal chat server. Private addresses listed here also accept `http://`. Link-local and cloud metadata addresses are refused whatever this says. Every organisation's admins can post to anything listed here. | web, worker | next request; restart the worker |
+| `NOTIFY_WEBHOOK_ALLOWED_PORTS` | `443,8443` | Ports a webhook may use; `*` allows any. | web, worker | next request; restart the worker |
+
 ## Proxmox VE
 
 See [Proxmox VE guide](../guides/proxmox.md). Servers are added in the UI only (needs `DEPLOY_SECRET_KEY`); these settings tune every server.

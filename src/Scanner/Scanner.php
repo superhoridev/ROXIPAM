@@ -1250,6 +1250,7 @@ final class Scanner
                 'UPDATE scan_jobs SET status = ?, completed_at = ?, progress = 100, error_message = ?, progress_text = ? WHERE id = ? AND tenant_id = @tenant',
                 ['failed', $now, 'Target has no IPs to scan.', 'Scan aborted: No targets available', $jobId]
             );
+            ScanAlerts::finished($jobId);
             return;
         }
 
@@ -1287,10 +1288,12 @@ final class Scanner
                 if ($targetSubnet && !empty($targetSubnet['id'])) {
                     Database::run('UPDATE subnets SET last_scan_at = ? WHERE id = ? AND tenant_id = @tenant', [$completedAt, $targetSubnet['id']]);
                 }
+                ScanAlerts::finished($jobId);
             }
         } catch (\Throwable $e) {
             echo "[Scan {$jobId}] Fatal error: {$e->getMessage()}\n";
             Database::run('UPDATE scan_jobs SET status = ?, completed_at = ?, error_message = ? WHERE id = ? AND tenant_id = @tenant', ['failed', gmdate('Y-m-d H:i:s'), $e->getMessage(), $jobId]);
+            ScanAlerts::finished($jobId);
         }
     }
 

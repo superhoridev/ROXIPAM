@@ -33,7 +33,9 @@ roxipam/
 │   │   ├── ScannerDeployController.php  SSH deploys of scanner nodes
 │   │   ├── SetupController.php     the /setup first-admin page
 │   │   └── ...                     Acl, ApiKey, Audit, Auth, Branding, Dashboard, Exposure, Group, History, Ip,
-│   │                               Notification, Ping, Port, Scan, Search, Settings, Subnet, Tag, Tool, User, Virtualizor
+│   │                               Notification, NotificationDelivery, Ping, Port, Scan, Search, Settings, Subnet, Tag, Tool, User, Virtualizor
+│   ├── Notify/                     sending notifications out: DeliveryConfig (settings), Outbox (capture), Dispatcher (worker),
+│   │                               Webhook (body, signature, request), WebhookTarget (URL policy)
 │   ├── Sso/                        single sign-on: providers, the OpenID Connect and GitHub exchange, ID token checks, account links
 │   ├── Support/                    shared plumbing
 │   │   ├── Database.php            PDO wrapper; runs TenantGuard on every statement

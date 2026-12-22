@@ -14,8 +14,10 @@ declare(strict_types=1);
  *           the .env-era Virtualizor server (env_slot 1) becomes a server without credentials and
  *           env_slot is gone, while the UI-added one keeps credentials that still open
  *   re-run  no change at all
- *   down 14 (`--down 14`) drops only the version 15 tables (single sign-on) and the password sign-in
+ *   down 15 (`--down 15`) drops only the version 16 tables (single sign-on) and the password sign-in
  *           setting, saying how many accounts have no password; up again equals the first up
+ *   down 14 (`--down 14`) drops only the version 15 tables (notification delivery) and its settings and
+ *           up again equals the first up
  *   down 13 (`--down 13`) drops only the version 14 table, columns, index and settings (reservation end
  *           dates, address requests, per-subnet scan schedules), counting them, keeping every address
  *           reserved; up again equals the first up
@@ -415,27 +417,45 @@ echo "\n== 2. re-run: php database/migrate.php\n";
 $rc !== 0 ? $fail("re-run exited with {$rc}:\n{$out}") : null;
 $compare('re-run vs first up', $s1, $snapshot());
 
-echo "\n== 2---------. down to version 14 (single sign-on), then up\n";
-$uid15 = (int) $q('SELECT id FROM users ORDER BY id LIMIT 1')->fetchColumn();
-$hash15 = $q('SELECT password_hash FROM users WHERE id = ?', [$uid15])->fetchColumn();
-$s15 = $snapshot();
+echo "\n== 2----------. down to version 15 (single sign-on), then up\n";
+$uid16 = (int) $q('SELECT id FROM users ORDER BY id LIMIT 1')->fetchColumn();
+$hash16 = $q('SELECT password_hash FROM users WHERE id = ?', [$uid16])->fetchColumn();
+$s16 = $snapshot();
 $q("INSERT INTO oidc_providers (tenant_id, slug, type, label, issuer, client_id, scopes) VALUES (?, 'corp', 'oidc', 'Corp', 'https://id.example.com', 'c', 'openid')", [$defaultId]);
-$q("INSERT INTO user_identities (tenant_id, provider_id, user_id, subject, subject_hash) VALUES (?, ?, ?, 's', REPEAT('a', 64))", [$defaultId, (int) $pdo->lastInsertId(), $uid15]);
+$q("INSERT INTO user_identities (tenant_id, provider_id, user_id, subject, subject_hash) VALUES (?, ?, ?, 's', REPEAT('a', 64))", [$defaultId, (int) $pdo->lastInsertId(), $uid16]);
 $q("INSERT INTO tenant_settings (tenant_id, `key`, value) VALUES (?, 'sso_password_login', 'false')", [$defaultId]);
-$q("UPDATE users SET password_hash = '!sso:x' WHERE id = ?", [$uid15]);
-[$rc, $out] = $migrate($db, '--down 14');
-if ($rc !== 0 || array_intersect(Migrator::V15_TABLES, $tables($db)) || (int) $q("SELECT value FROM schema_meta WHERE name = 'version'")->fetchColumn() !== 14
+$q("UPDATE users SET password_hash = '!sso:x' WHERE id = ?", [$uid16]);
+[$rc, $out] = $migrate($db, '--down 15');
+if ($rc !== 0 || array_intersect(Migrator::V16_TABLES, $tables($db)) || (int) $q("SELECT value FROM schema_meta WHERE name = 'version'")->fetchColumn() !== 15
     || !str_contains($out, '1 account(s) have no password') || !str_contains($out, 'deleted 1 password sign-in setting(s)')
     || !str_contains($out, 'dropped table user_identities (1 row(s))') || !str_contains($out, 'dropped table oidc_providers (1 row(s))')) {
-    $fail("--down 14 (exit {$rc}) did not drop exactly the version 15 tables and setting at version 14, counting what goes:\n{$out}");
+    $fail("--down 15 (exit {$rc}) did not drop exactly the version 16 tables and setting at version 15, counting what goes:\n{$out}");
 } else {
-    echo '  ok   --down 14 dropped ' . implode(', ', Migrator::V15_TABLES) . " and the setting, version 14, said what was lost\n";
+    echo '  ok   --down 15 dropped ' . implode(', ', Migrator::V16_TABLES) . " and the setting, version 15, said what was lost\n";
 }
-$q('UPDATE users SET password_hash = ? WHERE id = ?', [$hash15, $uid15]);
-$diff14 = array_keys(array_filter($snapshot(), static fn (array $x, string $t) => $x['sum'] !== ($s15[$t]['sum'] ?? '') && $t !== 'schema_meta', ARRAY_FILTER_USE_BOTH));
-$diff14 ? $fail('--down 14 changed other tables: ' . implode(', ', $diff14)) : print("  ok   --down 14 changed no other table\n");
+$q('UPDATE users SET password_hash = ? WHERE id = ?', [$hash16, $uid16]);
+$diff15 = array_keys(array_filter($snapshot(), static fn (array $x, string $t) => $x['sum'] !== ($s16[$t]['sum'] ?? '') && $t !== 'schema_meta', ARRAY_FILTER_USE_BOTH));
+$diff15 ? $fail('--down 15 changed other tables: ' . implode(', ', $diff15)) : print("  ok   --down 15 changed no other table\n");
+[$rc, $out] = $migrate($db, '--down 15');
+($rc !== 0 || str_contains($out, 'Reversing schema version 16')) ? $fail("a second --down 15 was not a no-op (exit {$rc}):\n{$out}") : print("  ok   a further --down 15 changes nothing\n");
+[$rc, $out] = $migrate($db);
+$rc !== 0 ? $fail("up after --down 15 exited with {$rc}:\n{$out}") : null;
+$compare('down 15 + up vs first up', $s1, $snapshot());
+
+echo "\n== 2---------. down to version 14 (notification delivery), then up\n";
+$q("INSERT INTO notification_outbox (tenant_id, channel, type, severity, title, created_at) VALUES ({$defaultId}, 'email', 'exposure', 'info', 'x', '2026-01-01 00:00:00')");
+$q("INSERT INTO tenant_settings (tenant_id, `key`, value) VALUES ({$defaultId}, 'notify_delivery', '{}')");
+$s15 = $snapshot();
 [$rc, $out] = $migrate($db, '--down 14');
-($rc !== 0 || str_contains($out, 'Reversing schema version 15')) ? $fail("a second --down 14 was not a no-op (exit {$rc}):\n{$out}") : print("  ok   a further --down 14 changes nothing\n");
+$v15Left = array_filter(Migrator::V15_TABLES, static fn (string $t) => (int) $q('SELECT COUNT(*) FROM information_schema.TABLES WHERE TABLE_SCHEMA = ? AND TABLE_NAME = ?', [$db, $t])->fetchColumn() > 0);
+if ($rc !== 0 || $v15Left || (int) $q("SELECT value FROM schema_meta WHERE name = 'version'")->fetchColumn() !== 14
+    || !str_contains($out, 'dropped table notification_outbox (1 row(s))') || !str_contains($out, 'deleted 1 notification delivery setting(s)')) {
+    $fail("--down 14 (exit {$rc}) did not drop exactly the version 15 tables and settings at version 14:\n{$out}");
+} else {
+    echo '  ok   --down 14 dropped ' . count(Migrator::V15_TABLES) . " version 15 tables and the settings, version 14\n";
+}
+$diff14 = array_keys(array_filter($snapshot(), static fn (array $x, string $t) => $x['sum'] !== ($s15[$t]['sum'] ?? '') && $t !== 'schema_meta', ARRAY_FILTER_USE_BOTH));
+array_diff($diff14, ['tenant_settings']) ? $fail('--down 14 changed other tables: ' . implode(', ', $diff14)) : print("  ok   --down 14 changed no other table\n");
 [$rc, $out] = $migrate($db);
 $rc !== 0 ? $fail("up after --down 14 exited with {$rc}:\n{$out}") : null;
 $compare('down 14 + up vs first up', $s1, $snapshot());
@@ -807,4 +827,4 @@ if ($failures) {
     echo 'FAIL: ' . count($failures) . " check(s) failed\n";
     exit(1);
 }
-echo "PASS: v1 -> v15 -> re-run -> v14 -> v15 -> v13 -> v15 -> v12 -> v15 -> v11 -> v15 -> v10 -> v15 -> v9 -> v15 -> v8 -> v15 -> v7 -> v15 -> v6 -> v15 -> v5 -> v15 -> v4 -> v15 -> v3 -> v15 -> v2 -> v15 -> v1 -> v15 on MariaDB {$v1Version}" . ($scaleLive ? ' (live-size fixture)' : '') . "\n";
+echo "PASS: v1 -> v16 -> re-run -> v15 -> v16 -> v14 -> v16 -> v13 -> v16 -> v12 -> v16 -> v11 -> v16 -> v10 -> v16 -> v9 -> v16 -> v8 -> v16 -> v7 -> v16 -> v6 -> v16 -> v5 -> v16 -> v4 -> v16 -> v3 -> v16 -> v2 -> v16 -> v1 -> v16 on MariaDB {$v1Version}" . ($scaleLive ? ' (live-size fixture)' : '') . "\n";

@@ -617,6 +617,10 @@ $cases = [
     'GET /api/settings/sso/providers/(\d+)/links' => ['GET', "/api/settings/sso/providers/{$a['sso']}/links", null, 'admin', []],
     'DELETE /api/settings/sso/providers/(\d+)/links/(\d+)' => ['DELETE', "/api/settings/sso/providers/{$a['sso']}/links/{$a['sso_link']}", null, 'admin', ['last' => true, 'before' => static fn () => $q("INSERT IGNORE INTO user_identities (id, tenant_id, provider_id, user_id, subject, subject_hash) VALUES (?, ?, ?, ?, 's', REPEAT('a', 64))", [$a['sso_link'], $tidA, $a['sso'], $a['users']['viewer']])]],
     'DELETE /api/settings/sso/providers/(\d+)' => ['DELETE', "/api/settings/sso/providers/{$a['sso']}", ['password' => PASSWORD], 'admin', ['last' => true, 'reset' => static fn () => $q('DELETE FROM auth_throttle')]],
+    'GET /api/settings/notification-delivery' => ['GET', '/api/settings/notification-delivery', null, 'admin', []],
+    'PUT /api/settings/notification-delivery' => ['PUT', '/api/settings/notification-delivery', ['email' => ['addresses' => ['rcpt@example.com']], 'webhook' => ['format' => 'json'], 'quiet' => ['enabled' => false], 'types' => ['exposure' => ['email' => true]], 'scan_alerts' => 'off', 'timezone' => 'UTC', 'log_days' => 30], 'admin', []],
+    'POST /api/settings/notification-delivery/test' => ['POST', '/api/settings/notification-delivery/test', ['channel' => 'webhook', 'to' => 'rcpt@example.com'], 'admin', ['slots' => ['channel', 'to'], 'expect' => [409]]],
+    'GET /api/settings/notification-delivery/log' => ['GET', '/api/settings/notification-delivery/log?page=1&limit=20&channel=email&status=sent', null, 'admin', []],
 
     'GET /api/groups' => ['GET', '/api/groups', null, 'admin', []],
     'POST /api/groups' => ['POST', '/api/groups', ['name' => 'grp-new'], 'admin', []],

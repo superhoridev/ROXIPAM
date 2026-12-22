@@ -29,6 +29,7 @@ ROXIPAM has no unit-test framework. Its tests are end-to-end checks: each one bu
 | `scripts/check-console-relay.sh` | The Proxmox console relay: every refusal, the console itself, a fresh ticket per connection, hostile viewers and a hostile Proxmox, re-checks that end open consoles, no credential anywhere; nginx with the shipped block; the console page rendered in Chromium | same, plus nginx and Playwright from `scripts/docs` | about 25 s |
 | `scripts/check-virtualizor-console.sh` | The Virtualizor console through the relay: every refusal, the console over Virtualizor's noVNC websocket and over the VNC port, fresh VNC details per connection, hostile viewers and a hostile Virtualizor, re-checks, the button and the page, no credential or VNC password anywhere; nginx with the shipped block | same, plus nginx; needs 127.0.0.1:4085 free | about 20 s |
 | `scripts/check-mail.sh` | The Main SMTP and each organisation's own SMTP, the mailer and branded templates: the Main SMTP super-admin only, an organisation's relay its Settings write only and sealed to it, each tenant's mail through its own relay else the Main SMTP, the password sealed and never shown or logged, Test over STARTTLS and implicit TLS, every failure readable within `MAIL_TIMEOUT` and scrubbed, the rate limit, templates with no remote CSS, scripts or tracking, rendered in Chromium at desktop and phone width | same (plus the `openssl` command and PHP `pcntl`), plus Playwright from `scripts/docs` | about 30 s |
+| `scripts/check-notification-delivery.sh` | Notifications by email and webhook: hostile webhook URLs and addresses refused, signature, formats and escaping, settings permissions and sealing, any notification type flows through, bursts, caps, digest time, quiet hours, retries, tests, the log and the worker itself; the panel driven in Chromium at desktop and phone width | same as the mail check, plus PHP `curl` | about 25 s |
 | `scripts/check-email-auth.sh` | Email verification and email sign-in codes (through the organisation's own SMTP when set, the owner's too, else the Main SMTP, never a silent fallback): links only the signed-in owner can use, once, for the address they were sent to; codes mailed only after the password, single use, bound to the sign-in, expiring, burned after 5 tries, rate-limited; email codes refused or switched off with an authenticator app or passkey; no account enumeration; driven in Chromium | same as the mail check | about 40 s |
 | `scripts/check-oidc-sso.sh` | Single sign-on against a fake identity provider (never a real one): who may set it up, secrets sealed to their tenant, internal issuers refused; PKCE, state and nonce, forged, replayed and misaddressed answers refused; linking only by addresses verified on both sides, never a super-admin; provisioning, domains, second factor, single sign-on only, sessions ended with the link; driven in Chromium | same as the mail check, plus Playwright | about 1 min |
 | `scripts/check-account-access.sh` | Custom roles on accounts, API keys, the sign-in policy and the session list, over HTTP and in Chromium (see [Account and access](#account-and-access)) | same as the mail check | about 1.5 min |
@@ -170,7 +171,8 @@ Loads `tests/fixtures/v1-sample.sql`, a synthetic database at schema version 1 (
 |---|---|
 | up (1 -> 7) | Row counts and all original columns unchanged; every row now belongs to the one default tenant; settings split into install-wide keys and per-tenant `tenant_settings`; the fixture's `.env`-era Virtualizor server keeps its id without credentials, `env_slot` is gone, `source` only takes `'ui'`, and the UI-added server's sealed credentials still open |
 | re-run | Nothing changes at all |
-| `--down 14` | Only version 15 (single sign-on) is removed: the two tables and the password sign-in setting, saying how many accounts have no password; going up again equals the first up |
+| `--down 15` | Only version 16 (single sign-on) is removed: the two tables and the password sign-in setting, saying how many accounts have no password; going up again equals the first up |
+| `--down 14` | Only version 15 (notification delivery) is removed: its two tables and settings; going up again equals the first up |
 | `--down 13` | Only version 14 (address lifecycle) is removed: reservation end dates, address requests and per-subnet scan schedules, counted, with every address still reserved; going up again equals the first up, also after a run that stopped half way |
 | `--down 12` | Refused, changing nothing, while a user has a role name longer than 32 characters; then only version 13 (account and access) is removed: `user_sessions`, the revocation columns, revoked keys and the sign-in policy, live keys kept; going up again equals the first up |
 | `--down 11` | Only version 12 (services inventory) is removed; going up again fills it from the open ports as the first up did |
@@ -387,6 +389,18 @@ For an organisation's own SMTP (`/api/settings/mail`): 401 signed out, 403 to a 
 **What it cannot prove.** A real provider: its TLS setup, whether it accepts the sign-in, whether its SPF/DKIM/DMARC let the mail into an inbox, and how Gmail, Outlook and Apple Mail draw the HTML (Chromium is not a mail client; the structure follows what those clients support). Pressing **Send test** after deploying with real details covers the first three.
 
 **Time.** About 30 seconds. **Success** ends with `N render checks, 0 failed.` and `N checks, 0 failed`.
+
+## Notification delivery
+
+```bash
+scripts/check-notification-delivery.sh
+MARIADB_IMAGE=mariadb:11 scripts/check-notification-delivery.sh
+NOTIFY_NO_BROWSER=1 scripts/check-notification-delivery.sh    # without the Chromium part
+```
+
+Runs `tests/notification-delivery.php` against a throwaway MariaDB, the real app on `php -S`, a fake webhook receiver (`tests/stubs/webhook-sink.php`) and the fake SMTP server, all on random local ports, then `tests/notification-delivery-render-check.mjs` in Chromium.
+
+**What it proves.** About 40 hostile webhook URLs (schemes, credentials, disguised loopback, private, metadata, names that resolve inside) are refused, and metadata stays refused whatever the allowlist says. Settings need Settings read or write; about 35 invalid saves store nothing; the URL and secret are sealed to their tenant and appear in no answer, log row, audit entry or app log. A notification type the code has never seen goes out by both channels and appears in the settings; toggles, severities, repeats and flapping decide what leaves. A burst is one mail per verified recipient, the hourly cap holds the rest, a hostile title is escaped in the mail, Discord and Slack; the digest is due at the right moment across time zones and daylight saving; quiet hours span midnight. The HMAC verifies; 5xx, 429 with `Retry-After`, timeouts, final 4xx, redirects and huge answers each do what the guide says; a delivery cut off by a crash is resumed. `bin/worker.php` sends both for real, and `discord_webhook` migrates up and down.
 
 ## Virtualizor behaviour snapshot
 
@@ -616,7 +630,8 @@ The lint reads `public/assets/` and `src/views/`. Neither may contain an event h
 | `install.sh`, `bin/create-admin.php`, setup pages | Fresh-install check, `bash -n` and ShellCheck |
 | `src/Hypervisor/`, `src/Virtualizor/`, `src/Proxmox/`, their controllers or pages | Hypervisor security check, Proxmox VE end to end, guest-aware alerting, Virtualizor snapshot, tenant isolation suite |
 | `ServiceTracker`, `ServiceAlerts`, `InventoryController`, the scanner's persist step, `FanOut`, `UdpScanner` | Scan intelligence check, scan depth check, tenant isolation suite |
-| Notifications, the scanner's persist step, the ping monitor | Guest-aware alerting, tenant isolation suite |
+| Notifications, the scanner's persist step, the ping monitor | Guest-aware alerting, notification delivery check, tenant isolation suite |
+| `src/Notify/`, its controller, page or templates | Notification delivery check, mail check, tenant isolation suite, SQL injection fuzz |
 | `Reservations`, `IpRequests`, `HeldAddresses`, `FreeGuard`, `AutoScan`, their settings or pages | Address lifecycle check, free guard, tenant isolation suite |
 | `src/Mail/`, the mail settings or a template | Mail check, tenant isolation suite, SQL injection fuzz |
 | Sign-in, sessions, `Csrf`, `TwoFactor`, `EmailTwoFactor`, `EmailVerification`, the Security or Users page | Email sign-in check, browser security check, tenant isolation suite, SQL injection fuzz |

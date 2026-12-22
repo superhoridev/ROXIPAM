@@ -674,6 +674,42 @@ tr.is-suspended { opacity: .72; }
     .mail-frame-wrap { padding: 8px; }
 }
 
+/* settings: notification delivery */
+.nd [hidden] { display: none !important; }
+.nd-block { padding: 18px 0; border-top: 1px solid var(--line-2); }
+.nd-block h3 { font-size: 16px; margin: 0 0 6px; }
+.nd-block h3 .check-opt { font-size: 16px; }
+.nd-hint { font-size: 13px; color: var(--paper-dim); margin: 0 0 14px; max-width: 76ch; }
+.nd-label { display: block; font-family: var(--font-mono); font-size: 11px; letter-spacing: .08em; text-transform: uppercase; color: var(--paper-dim); margin-bottom: 7px; }
+.nd .field .check-opt { font-family: inherit; font-size: 13px; letter-spacing: 0; text-transform: none; color: var(--paper); display: flex; margin: 0; padding: 5px 0; }
+.nd-users { display: grid; grid-template-columns: repeat(auto-fill, minmax(260px, 1fr)); gap: 0 18px; max-height: 220px; overflow-y: auto; }
+.nd-url, .nd-secret { grid-column: span 2; }
+.nd-with-btn { display: flex; gap: 8px; }
+.nd-with-btn .input { flex: 1 1 auto; min-width: 0; }
+.nd-checks { display: flex; flex-wrap: wrap; gap: 8px 24px; }
+.nd-types th:not(:first-child), .nd-tick { width: 96px; text-align: center; }
+.nd-tick label { display: inline-flex; align-items: center; justify-content: center; min-width: 32px; min-height: 32px; cursor: pointer; }
+.nd-tick input { width: 18px; height: 18px; accent-color: var(--magenta); }
+.nd-tick span { display: none; }
+.nd-key { font-size: 11px; }
+.nd-general { padding-top: 18px; border-top: 1px solid var(--line-2); }
+.nd-test { grid-template-columns: minmax(0, 360px) auto auto; }
+.nd-test + .nd-hint { margin-top: 10px; }
+.nd-log-head { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; margin-bottom: 8px; }
+.nd-log-head h3 { margin: 0 auto 0 0; }
+.nd-log-head .select { width: auto; }
+.nd-wrap { overflow-wrap: anywhere; }
+.nd-error { font-size: 12px; color: var(--paper-dim); margin-top: 4px; }
+@media (max-width: 960px) {
+    .nd-url, .nd-secret { grid-column: auto; }
+    .nd-test { grid-template-columns: 1fr; }
+    .nd-types th:not(:first-child), .nd-tick { width: 68px; padding-left: 4px; padding-right: 4px; }
+    .nd-tick label { min-width: 44px; min-height: 44px; }
+    .nd .field .check-opt, .nd-checks .check-opt, .nd-block h3 .check-opt { min-height: 40px; }
+    .nd-log-head h3 { flex: 1 0 100%; }
+    .nd-log-head .select { flex: 1 1 130px; }
+}
+
 @media (max-width: 960px) {
     .tenant-pill { max-width: 128px; padding: 0 10px; gap: 7px; }
     .tenant-pill i { display: none; }

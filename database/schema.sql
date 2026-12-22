@@ -228,6 +228,54 @@ CREATE TABLE IF NOT EXISTS notification_groups (
         REFERENCES tenants(id)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
+-- Notifications waiting to leave the app, one row per channel (App\Notify\Outbox).
+CREATE TABLE IF NOT EXISTS notification_outbox (
+    id              BIGINT AUTO_INCREMENT PRIMARY KEY,
+    tenant_id       INT NOT NULL,
+    channel         VARCHAR(16)  NOT NULL,
+    notification_id INT NULL,
+    type            VARCHAR(64)  NOT NULL,
+    severity        VARCHAR(32)  NOT NULL,
+    title           VARCHAR(255) NOT NULL,
+    message         TEXT,
+    target_url      VARCHAR(512) NOT NULL DEFAULT '',
+    subject         VARCHAR(191) NULL,
+    guest_name      VARCHAR(191) NULL,
+    created_at      DATETIME NOT NULL,
+    KEY idx_notif_outbox_t_due (tenant_id, channel, created_at),
+    CONSTRAINT fk_notif_outbox_tenant FOREIGN KEY (tenant_id)
+        REFERENCES tenants(id)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+-- The delivery log: one row per mail recipient or webhook request. The payload is kept only until
+-- the delivery ends; the webhook's URL is never stored here, only its scheme and host. tries: the
+-- unix time of each attempt, comma-separated, for the hourly webhook cap.
+CREATE TABLE IF NOT EXISTS notification_deliveries (
+    id              BIGINT AUTO_INCREMENT PRIMARY KEY,
+    tenant_id       INT NOT NULL,
+    batch           CHAR(16)     NOT NULL,
+    channel         VARCHAR(16)  NOT NULL,
+    kind            VARCHAR(16)  NOT NULL,
+    target          VARCHAR(255) NOT NULL,
+    summary         VARCHAR(255) NOT NULL,
+    events          INT NOT NULL,
+    types           VARCHAR(255) NOT NULL,
+    format          VARCHAR(16)  NULL,
+    status          VARCHAR(16)  NOT NULL,
+    attempts        INT NOT NULL DEFAULT 0,
+    tries           VARCHAR(255) NULL,
+    http_status     INT NULL,
+    error           VARCHAR(500) NULL,
+    payload         MEDIUMTEXT NULL,
+    next_attempt_at DATETIME NULL,
+    created_at      DATETIME NOT NULL,
+    finished_at     DATETIME NULL,
+    KEY idx_notif_deliv_t_status (tenant_id, status, next_attempt_at),
+    KEY idx_notif_deliv_t_channel (tenant_id, channel, created_at),
+    CONSTRAINT fk_notif_deliv_tenant FOREIGN KEY (tenant_id)
+        REFERENCES tenants(id)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
 CREATE TABLE IF NOT EXISTS api_keys (
     id         INT AUTO_INCREMENT PRIMARY KEY,
     tenant_id  INT NOT NULL,

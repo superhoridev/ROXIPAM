@@ -76,7 +76,7 @@
           <p class="muted" style="margin-top:0">Notifications about the same subject are shown as one group on Alerts and in the bell. Every notification is still stored individually.</p>
           <div class="form-row" style="align-items:flex-start">
             <div class="field" style="flex:0 0 240px"><label>Burst Window (hours)</label><input class="input" type="number" id="s_notify_group_window_hours" min="1" max="720" value="${esc(String(N.window_hours))}"><small>A new event joins its group's current entry when the group's last event was within this window; later it starts a new entry. Default ${esc(String(N.defaults.window_hours || 24))}h.</small></div>
-            <div class="field">
+            <div class="field" style="min-width:0">
               <label>Repeat Suppression (minutes, per type)</label>
               <div class="table-wrap"><table class="grid"><thead><tr><th>Type</th><th style="width:150px">At most one per group every</th><th>Default</th></tr></thead><tbody>
                 ${N.types.map(t => `<tr><td class="mono">${esc(t)}</td><td><input class="input" type="number" min="0" max="1440" data-dedupe="${esc(t)}" value="${esc(String(N.dedupe[t] || 0))}" style="padding:5px 8px"></td><td class="muted mono" style="font-size:11px">${N.defaults.dedupe[t] ? N.defaults.dedupe[t] + ' min' : 'off'}</td></tr>`).join('')}
@@ -130,7 +130,7 @@
 
   function renderIgnored(ir) {
     document.getElementById('ir-classes').innerHTML = (ir.classes || []).map(c => `
-      <div class="field" style="display:flex;gap:12px;align-items:flex-start;margin-bottom:10px">
+      <div class="field" style="display:flex;flex-wrap:wrap;gap:4px 12px;align-items:flex-start;margin-bottom:10px">
         <label class="check-opt" style="flex:0 0 220px;margin:0"><input type="checkbox" data-ir-class="${esc(c.key)}" ${c.enabled ? 'checked' : ''}> ${esc(c.label)}</label>
         <div class="mono muted" style="font-size:12px;padding-top:2px">${(c.ranges || []).map(r => `<span class="pill-tag">${esc(r)}</span>`).join(' ')}</div>
       </div>`).join('');

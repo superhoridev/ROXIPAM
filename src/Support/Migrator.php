@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace App\Support;
 
+use App\Notify\DeliveryConfig;
 use App\Scanner\Nodes;
 use App\Scanner\ServiceAlerts;
 use App\Scanner\ServiceTracker;
@@ -17,7 +18,7 @@ use RuntimeException;
  */
 final class Migrator
 {
-    public const VERSION = 15;
+    public const VERSION = 16;
 
     /** Tables added by schema version 4 (sign-in factors), dropped by --down 3. */
     public const V4_TABLES = ['webauthn_credentials', 'user_recovery_codes', 'user_totp', 'auth_throttle'];
@@ -134,8 +135,15 @@ final class Migrator
     ];
     private const V14_INDEX = 'idx_ip_reserved_until';
 
-    /** Tables added by schema version 15 (single sign-on), created from database/schema.sql and dropped by --down 14. */
-    public const V15_TABLES = ['user_identities', 'oidc_providers'];
+    /**
+     * Schema version 15 (notification delivery by email and webhook): the tables, created from
+     * database/schema.sql, dropped by --down 14. The never-used `discord_webhook` setting becomes the
+     * sealed webhook URL (Notify\DeliveryConfig::adoptDiscordWebhook()).
+     */
+    public const V15_TABLES = ['notification_outbox', 'notification_deliveries'];
+
+    /** Tables added by schema version 16 (single sign-on), created from database/schema.sql and dropped by --down 15. */
+    public const V16_TABLES = ['user_identities', 'oidc_providers'];
 
     private const COLUMNS = [
         ['scan_jobs', 'scan_params', 'TEXT NULL'],
@@ -278,6 +286,7 @@ final class Migrator
             Database::exec('ALTER TABLE ip_addresses ADD INDEX ' . self::V14_INDEX . ' (tenant_id, reserved_until)');
             $say('  added index ip_addresses.' . self::V14_INDEX);
         }
+        self::adoptDiscordWebhooks($say);
         if (self::storedVersion() < 12) {
             ServiceTracker::backfill($say);
         }
@@ -327,7 +336,8 @@ final class Migrator
     }
 
     /**
-     * Reverses the schema to $target: 15 -> 14 drops the single sign-on providers and account links, 14 -> 13 drops reservation expiry dates, client address requests and
+     * Reverses the schema to $target: 16 -> 15 drops the single sign-on providers and account links, 15 -> 14 drops notification delivery (what still waits, the delivery log
+     * and the tenants' delivery settings), 14 -> 13 drops reservation expiry dates, client address requests and
      * per-subnet scan schedules (counted before they go), 13 -> 12 drops the session list, deletes revoked API keys (older code would
      * accept them again) and the sign-in policy settings, and refuses while a role name on a user is
      * longer than version 12 can hold, 12 -> 11 drops the services inventory and the alert settings of its changes and certificates (the next scans
@@ -347,8 +357,8 @@ final class Migrator
      */
     public static function down(callable $say, int $target): void
     {
-        if (!in_array($target, [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14], true)) {
-            throw new RuntimeException("Only --down 14, --down 13, --down 12, --down 11, --down 10, --down 9, --down 8, --down 7, --down 6, --down 5, --down 4, --down 3, --down 2 or --down 1 is supported (schema version {$target} requested)");
+        if (!in_array($target, [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15], true)) {
+            throw new RuntimeException("Only --down 15, --down 14, --down 13, --down 12, --down 11, --down 10, --down 9, --down 8, --down 7, --down 6, --down 5, --down 4, --down 3, --down 2 or --down 1 is supported (schema version {$target} requested)");
         }
         Tenant::system(static function () use ($say, $target): void {
             if ($target <= 4 && self::columnExists('virtualizor_servers', 'provider')) {
@@ -359,6 +369,14 @@ final class Migrator
             }
             if ($target <= 12) {
                 self::assertV13Reversible();
+            }
+            if (self::downV16($say)) {
+                self::stamp(15);
+                $say('✓ Schema is at version 15.');
+            }
+            if ($target === 15) {
+                $say("Check out a release of schema version {$target} now.");
+                return;
             }
             if (self::downV15($say)) {
                 self::stamp(14);
@@ -497,10 +515,24 @@ final class Migrator
         $say("  OS provenance: {$scan} address(es) marked as scan-detected, {$hyper} as set by their hypervisor");
     }
 
+    /** Moves each tenant's `discord_webhook` into notification delivery (switched off), or keeps a value that cannot be. */
+    private static function adoptDiscordWebhooks(callable $say): void
+    {
+        foreach (Tenant::system(static fn () => Database::all("SELECT tenant_id, value FROM tenant_settings WHERE `key` = 'discord_webhook' AND value <> ''")) as $row) {
+            $tenant = (int) $row['tenant_id'];
+            $url = trim((string) $row['value']);
+            if (!Tenant::run($tenant, static fn (): bool => DeliveryConfig::adoptDiscordWebhook($url))) {
+                $say("  tenant {$tenant}: discord_webhook left as is (not an allowed https URL, no DEPLOY_SECRET_KEY, or a webhook is already set)");
+                continue;
+            }
+            Tenant::run($tenant, static fn () => Settings::delete('discord_webhook'));
+            $say("  tenant {$tenant}: discord_webhook moved to Settings > Notification delivery, turned off");
+        }
+    }
+
     /**
-     * 15 -> 14: single sign-on. Every provider with its sealed secret, every account link and the
-     * tenants' password sign-in switch go; accounts created by a provider stay but have no password,
-     * so they are counted: an admin sets one before they can sign in. False when nothing to reverse.
+     * 15 -> 14: notification delivery. A webhook URL in Discord format that still opens goes back to
+     * `discord_webhook`. False when nothing to reverse.
      */
     private static function downV15(callable $say): bool
     {
@@ -508,7 +540,37 @@ final class Migrator
         if (!$tables) {
             return self::storedVersion() > 14;
         }
-        $say('→ Reversing schema version 15 (single sign-on)...');
+        $say('→ Reversing schema version 15 (notification delivery by email and webhook)...');
+        foreach (array_map('intval', array_column(Database::all('SELECT id FROM tenants ORDER BY id'), 'id')) as $tenant) {
+            $url = Tenant::run($tenant, static fn (): string => DeliveryConfig::load()['webhook']['format'] === 'discord' ? (string) DeliveryConfig::url() : '');
+            if ($url !== '') {
+                Tenant::run($tenant, static fn () => Settings::set('discord_webhook', $url));
+            }
+        }
+        $settings = Tenant::system(static fn () => Database::run("DELETE FROM tenant_settings WHERE `key` IN ('notify_delivery', 'notify_delivery_url', 'notify_delivery_secret')")->changes);
+        if ($settings) {
+            $say("  deleted {$settings} notification delivery setting(s): notifications are shown in the app only again");
+        }
+        foreach ($tables as $table) {
+            $rows = (int) Database::scalar("SELECT COUNT(*) FROM `{$table}`");
+            Database::exec("DROP TABLE `{$table}`");
+            $say("  dropped table {$table} ({$rows} row(s))");
+        }
+        return true;
+    }
+
+    /**
+     * 16 -> 15: single sign-on. Every provider with its sealed secret, every account link and the
+     * tenants' password sign-in switch go; accounts created by a provider stay but have no password,
+     * so they are counted: an admin sets one before they can sign in. False when nothing to reverse.
+     */
+    private static function downV16(callable $say): bool
+    {
+        $tables = array_values(array_filter(self::V16_TABLES, static fn (string $t): bool => Database::tableExists($t)));
+        if (!$tables) {
+            return self::storedVersion() > 15;
+        }
+        $say('→ Reversing schema version 16 (single sign-on)...');
         $stranded = (int) Tenant::system(static fn () => Database::scalar("SELECT COUNT(*) FROM users WHERE password_hash LIKE '!sso:%'"));
         $say("  {$stranded} account(s) have no password and cannot sign in until an admin sets one");
         $settings = Tenant::system(static fn () => Database::run("DELETE FROM tenant_settings WHERE `key` = 'sso_password_login'")->changes);
