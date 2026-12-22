@@ -125,7 +125,25 @@
   }
 
   async function prunePingHistory() {
-    if (!await confirmAction('Prune ping history?', 'Ping results older than the keep-days limit (and beyond the max-rows cap) are deleted now. This cannot be undone.', 'Prune now')) return;
+    let fresh;
+    try {
+      fresh = await API.get('/api/settings');
+    } catch (e) {
+      toast(e.message, 'err');
+      return;
+    }
+    S = fresh;
+    const savedKeep = S.ping_history_keep_days === undefined ? '30' : String(S.ping_history_keep_days);
+    const savedMax = S.ping_history_max_rows === undefined ? '0' : String(S.ping_history_max_rows);
+    const keepInput = document.getElementById('s_ping_history_keep_days');
+    const maxInput = document.getElementById('s_ping_history_max_rows');
+    if (keepInput.value.trim() !== savedKeep || maxInput.value.trim() !== savedMax) {
+      toast('Save Changes before pruning: Prune now uses the saved retention limits', 'err');
+      keepInput.focus();
+      return;
+    }
+    const limits = `keep ${savedKeep} day${savedKeep === '1' ? '' : 's'}` + (savedMax === '0' ? ', no row limit' : `, max ${savedMax} rows`);
+    if (!await confirmAction('Prune ping history?', `Prune now uses the saved limits (${limits}). Ping results older than the keep-days limit, and the oldest beyond the max-rows cap, are deleted now. This cannot be undone.`, 'Prune now')) return;
     try {
       const r = await API.post('/api/ping/history/prune', {});
       toast(`Pruned ${r.deleted} ping result${r.deleted === 1 ? '' : 's'}; ${r.remaining} remaining`, 'ok');
@@ -228,7 +246,7 @@
       notify_dedupe_minutes: Object.fromEntries([...document.querySelectorAll('[data-dedupe]')].map(i => [i.dataset.dedupe, Number(i.value) || 0])),
     };
     if (!(body.ping_monitor_interval >= PING.min && body.ping_monitor_interval <= PING.max)) { toast('Ping interval: choose 10 seconds to 60 minutes', 'err'); g('s_ping_interval').focus(); return; }
-    try { await API.put('/api/settings', body); toast('Settings saved', 'ok'); } catch (e) { toast(e.message, 'err'); }
+    try { S = await API.put('/api/settings', body); toast('Settings saved', 'ok'); } catch (e) { toast(e.message, 'err'); }
   };
   load();
   onAction('delPort', (...a) => window.delPort(...a));

@@ -10,7 +10,7 @@ Click any address (in a subnet, on the dashboard, in search) to open it.
 
 - **Details:** status, allocation and guest power, hostname, operating system (with where it came from), last seen, response time, notes. After a Deep scan on a privileged node or a scan that saw the host's MAC address, also nmap's best OS match and its accuracy, the MAC address and vendor, uptime and network distance. Edit hostname, notes and OS from the subnet page's pencil.
 - **Open Ports:** what the last scan found: port and protocol (TCP and UDP), service, product and version, and a Details column with the most telling fact (HTTP title, TLS certificate, the service's banner). **more** on a row opens everything else: CPE names, how nmap identified the service and how sure it was, TLS validity, SSH host keys, Windows and SMB names, and the raw output of each service metadata script. Names come from nmap and from your **Custom Ports** (Settings). See [Scan types](../reference/scan-types.md#what-a-scan-stores-per-port-and-per-host) for what each scan type collects.
-- **Change History:** every change to this address: status, hostname, OS, ports opened, closed or changed by a rescan (with service, product and version), Virtualizor links.
+- **Change History:** every change to this address: status, hostname, OS, ports opened, closed or changed by a rescan (with service, product and version), new TLS certificates, page titles and banners, Virtualizor links.
 - **Exposure:** findings for this address (see [Exposure analysis](exposure.md)).
 - **Scanner Perspective:** per-node inside/outside overrides for this one address.
 - **Virtualizor VPS:** when the address belongs to a VPS, its state, plan and live usage (see [Virtualizor](virtualizor.md)).
@@ -99,7 +99,7 @@ They are read from the sync when the page loads, so a sync that changes a guest'
 
 ## History
 
-**History** lists recent changes across all your subnets (status changes, new hosts, hostnames, ports), newest first, with the scan that caused them. Each IP page shows its own history. The API can export history and scan-to-scan differences (CSV or JSON) (`/api/history/export`, `/api/export/subnet/{id}`, `/api/history/scan-diff`); see the [API reference](../reference/api.md).
+**History** lists recent changes across all your subnets (status changes, new hosts, hostnames, ports), newest first, with the scan that caused them. Each IP page shows its own history. Service changes can also raise [alerts](inventory.md#service-change-alerts). The API can export history and scan-to-scan differences (CSV or JSON) (`/api/history/export`, `/api/export/subnet/{id}`, `/api/history/scan-diff`); see the [API reference](../reference/api.md).
 
 ## Search
 

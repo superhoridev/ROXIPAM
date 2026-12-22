@@ -130,9 +130,17 @@ try {
       await page.reload({ waitUntil: 'domcontentloaded' });
       await page.waitForSelector('#s_ping_history_keep_days', { timeout: 15000 });
       ok(await page.inputValue('#s_ping_history_keep_days') === '15' && await page.inputValue('#s_ping_history_max_rows') === '500', 'after a reload the saved retention limits show');
+      await page.fill('#s_ping_history_keep_days', '30');
+      await page.click('#prune-ping-history');
+      await page.waitForSelector('.toast.err', { timeout: 5000 }).catch(() => null);
+      const guardToasts = await page.locator('.toast.err').allInnerTexts();
+      ok(guardToasts.some(t => t.includes('Save Changes before pruning')), `Prune now refuses unsaved retention edits: ${guardToasts.join(' | ')}`);
+      ok(await page.locator('#cf-yes').count() === 0, 'and opens no confirmation while the edits are unsaved');
+      await page.fill('#s_ping_history_keep_days', '15');
       await page.click('#prune-ping-history');
       await page.waitForSelector('#cf-yes', { timeout: 5000 });
-      ok((await page.locator('.modal').innerText()).includes('Ping results older than'), 'Prune now asks for confirmation');
+      const confirmText = await page.locator('.modal').innerText();
+      ok(confirmText.includes('keep 15 days, max 500 rows'), `Prune now confirms the exact saved limits: ${confirmText.replace(/\s+/g, ' ')}`);
       await page.click('#cf-yes');
       await page.waitForSelector('.toast.ok', { timeout: 5000 }).catch(() => null);
       const toasts = await page.locator('.toast.ok').allInnerTexts();

@@ -95,10 +95,10 @@ register_shutdown_function(static function () use ($tmp): void {
 });
 
 // ---------------------------------------------------------------------------------------------
-$step('Install: migrate (schema v12), tenants, users, real app server');
+$step('Install: migrate (schema v13), tenants, users, real app server');
 [$code, $out] = $sh('database/migrate.php');
 $ok($code === 0, "migrate.php exited {$code}: " . trim($out)) || exit(1);
-$ok(Tenant::system(Migrator::storedVersion(...)) === Migrator::VERSION && Migrator::VERSION === 12, 'fresh install is schema version 12');
+$ok(Tenant::system(Migrator::storedVersion(...)) === Migrator::VERSION && Migrator::VERSION === 13, 'fresh install is schema version 13');
 $ok((bool) $one("SELECT COUNT(*) FROM information_schema.TABLES WHERE TABLE_SCHEMA = ? AND TABLE_NAME = 'daemon_heartbeats'", [$dbName]), 'daemon_heartbeats table exists');
 $ok((bool) $one("SELECT COUNT(*) FROM information_schema.STATISTICS WHERE TABLE_SCHEMA = ? AND TABLE_NAME = 'ping_history' AND INDEX_NAME = 'idx_pinghist_tenant_time'", [$dbName]), 'ping_history has the (tenant_id, checked_at) index');
 [$code, $out] = $sh('bin/create-admin.php sf-admin', PASSWORD . "\n");

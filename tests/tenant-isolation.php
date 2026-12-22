@@ -268,6 +268,13 @@ $seed = static function (int $tid, string $mark, string $side) use ($ins, $q): a
     $ins('exposure_ports', ['tenant_id' => $tid, 'ip' => '10.20.30.1', 'port' => 3306, 'ext_open' => 1, 'ext_nodes' => json_encode([$t['node']]), 'checked_at' => $now, 'job_id' => $t['job']]);
     $ins('exposure_hosts', ['tenant_id' => $tid, 'ip' => '10.20.30.1', 'covered' => json_encode(['tcp' => true]), 'last_external_at' => $now, 'last_job_id' => $t['job']]);
 
+    $ins('ip_services', [
+        'tenant_id' => $tid, 'ip_id' => $t['ips'][1], 'proto' => 'tcp', 'port' => 3306, 'service' => 'mysql', 'product' => "MySQL {$mark}", 'version' => '8.0', 'probed' => 1, 'tls' => 1,
+        'title' => "title {$mark}", 'cert_subject' => "commonName=db.{$low}.example.test", 'cert_issuer' => "commonName=CA {$mark}", 'cert_not_after' => gmdate('Y-m-d H:i:s', time() + 90 * 86400),
+        'nodes' => json_encode([$t['node']]), 'first_seen' => $now, 'last_seen' => $now,
+    ]);
+    $ins('ip_service_hosts', ['tenant_id' => $tid, 'ip_id' => $t['ips'][1], 'covered' => json_encode([$t['node'] => ['base']]), 'first_at' => $now, 'last_at' => $now]);
+
     $t['virt'] = $ins('virtualizor_servers', ['tenant_id' => $tid, 'source' => 'ui', 'name' => "virt-{$low}", 'host' => "virt-{$side}.invalid", 'last_sync_status' => 'ok']);
     $t['vps'] = $ins('virtualizor_vps', ['tenant_id' => $tid, 'server_id' => $t['virt'], 'vpsid' => '101', 'vps_name' => 'v101', 'hostname' => "vps-{$low}", 'state' => 'running', 'ipv4' => '["10.20.30.4"]']);
     $t['pve'] = $ins('virtualizor_servers', [
@@ -477,7 +484,8 @@ $step('Positive controls: each tenant sees its own rows, never the other\'s');
 $positive = ['/api/subnets', '/api/ips/all?limit=200', '/api/groups', '/api/tags', '/api/users', '/api/scanners', '/api/exposure/findings',
     '/api/exposure/policy', '/api/audit', '/api/history/recent', '/api/notifications', '/api/ping/targets', '/api/ports',
     '/api/virtualizor/servers', '/api/search?q=host1', '/api/acl', '/api/apikeys', '/api/domains', '/api/history/export/all?format=csv',
-    '/api/dashboard', '/api/scans', '/api/virtualizor/vps', '/api/exposure/coverage', '/api/proxmox/servers', '/api/proxmox/guests'];
+    '/api/dashboard', '/api/scans', '/api/virtualizor/vps', '/api/exposure/coverage', '/api/proxmox/servers', '/api/proxmox/guests',
+    '/api/inventory/services', '/api/inventory/services/export?format=csv', '/api/inventory/software', '/api/inventory/certificates', '/api/inventory/certificates/export?format=json', '/api/inventory/filters'];
 $needles = ['/api/tags' => ['tag-only-a', 'tag-only-b'], '/api/domains' => [$A['domain_name'], $B['domain_name']]];
 foreach ($positive as $path) {
     [$needleA, $needleB] = $needles[$path] ?? [MARK_A, MARK_B];
@@ -663,6 +671,18 @@ $cases = [
     'GET /api/exposure/ip-perspective' => [['GET', '/api/exposure/ip-perspective?ip=10.20.30.1', null, 'any']],
     'PUT /api/exposure/ip-perspective' => [['PUT', '/api/exposure/ip-perspective', ['ip' => '10.20.30.1', 'node_id' => $b['node'], 'perspective' => 'internal'], 'denyBody']],
 
+    'GET /api/inventory/services' => [
+        ['GET', '/api/inventory/services?offline=true', null, 'any'],
+        ['GET', "/api/inventory/services?offline=true&subnet_id={$b['subnet']}", null, 'any'],
+        ['GET', "/api/inventory/services?offline=true&tag={$b['tag']}", null, 'any'],
+        ['GET', '/api/inventory/services?offline=true&exposure=any', null, 'any'],
+    ],
+    'GET /api/inventory/services/export' => [['GET', '/api/inventory/services/export?format=csv&offline=true', null, 'any'], ['GET', '/api/inventory/services/export?format=json&offline=true', null, 'any']],
+    'GET /api/inventory/software' => [['GET', '/api/inventory/software?offline=true', null, 'any']],
+    'GET /api/inventory/certificates' => [['GET', '/api/inventory/certificates?offline=true', null, 'any'], ['GET', "/api/inventory/certificates?offline=true&subnet_id={$b['subnet']}", null, 'any']],
+    'GET /api/inventory/certificates/export' => [['GET', '/api/inventory/certificates/export?format=csv&offline=true', null, 'any'], ['GET', '/api/inventory/certificates/export?format=json&offline=true', null, 'any']],
+    'GET /api/inventory/filters' => [['GET', '/api/inventory/filters', null, 'any']],
+
     'GET /api/scanners' => [['GET', '/api/scanners', null, 'any']],
     'POST /api/scanners' => [['POST', '/api/scanners', ['name' => 'edge-1', 'kind' => 'internal'], 'any']],
     'PUT /api/scanners/(\d+)' => [['PUT', "/api/scanners/{$b['node']}", ['name' => 'hijack'], 'deny']],
@@ -699,6 +719,8 @@ $cases = [
     'GET /api/settings/ignored-ranges' => [['GET', '/api/settings/ignored-ranges', null, 'any']],
     'PUT /api/settings/ignored-ranges' => [['PUT', '/api/settings/ignored-ranges', ['classes' => ['private_ipv4' => false], 'custom' => '203.0.113.0/24'], 'any']],
     'DELETE /api/settings/ignored-ranges' => [['DELETE', '/api/settings/ignored-ranges', null, 'any']],
+    'GET /api/settings/scan-alerts' => [['GET', '/api/settings/scan-alerts', null, 'any']],
+    'PUT /api/settings/scan-alerts' => [['PUT', '/api/settings/scan-alerts', ['changes' => ['enabled' => false], 'certificates' => ['enabled' => false, 'days' => [1]]], 'any']],
     'GET /api/settings/mail' => [['GET', '/api/settings/mail', null, 'any']],
     'PUT /api/settings/mail' => [['PUT', '/api/settings/mail', ['from_name' => 'Hijack'], 'any'], ['PUT', '/api/settings/mail', ['host' => '', 'username' => '', 'clear_password' => true, 'from_address' => ''], 'any']],
     'DELETE /api/settings/mail' => [['DELETE', '/api/settings/mail', null, 'any']],
@@ -851,7 +873,7 @@ $cases = [
     'GET /setup' => [['GET', '/setup', null, 'any']],
     'POST /setup' => [['POST', '/setup', ['__form' => ['username' => 'intruder', 'password' => 'long-enough-1', 'password_confirm' => 'long-enough-1']], 'any']],
 ];
-foreach (['/login', '/', '/subnets', '/scan', '/groups', '/history', '/alerts', '/settings', '/health', '/users', '/permissions', '/tags', '/audit', '/virtualizor', '/proxmox', '/branding', '/scanners', '/exposure', '/tenants', '/domains', '/super-admins', '/system', '/security', '/help'] as $page) {
+foreach (['/login', '/', '/subnets', '/scan', '/groups', '/history', '/alerts', '/settings', '/health', '/users', '/permissions', '/tags', '/audit', '/virtualizor', '/proxmox', '/branding', '/scanners', '/exposure', '/inventory', '/certificates', '/tenants', '/domains', '/super-admins', '/system', '/security', '/help'] as $page) {
     $cases["GET {$page}"] = [['GET', $page, null, 'any']];
 }
 $cases['GET /subnets/detail'] = [['GET', "/subnets/detail?id={$b['subnet']}", null, 'any']];
@@ -982,7 +1004,8 @@ $ok($http('POST', '/api/tenants/switch', ['tenant_id' => $tidB], $identities['ad
 $ok($http('POST', '/api/tenants/switch', ['tenant_id' => 999999], $rootA)['status'] === 404, 'switching to a missing tenant is 404');
 $lists = ['/api/subnets', '/api/ips/all?limit=200', '/api/groups', '/api/users', '/api/scanners', '/api/exposure/findings', '/api/exposure/policy',
     '/api/audit', '/api/history/recent', '/api/notifications', '/api/ping/targets', '/api/virtualizor/servers', '/api/virtualizor/vps',
-    '/api/apikeys', '/api/domains', '/api/dashboard', '/api/scans', '/api/search?q=host1', '/api/history/export/all?format=csv'];
+    '/api/apikeys', '/api/domains', '/api/dashboard', '/api/scans', '/api/search?q=host1', '/api/history/export/all?format=csv',
+    '/api/inventory/services', '/api/inventory/certificates'];
 // Failed logins are audited in the host tenant under the username that was typed; drop the ones
 // this run typed with the other tenant's usernames so the audit list carries only its own marker.
 $q("DELETE FROM audit_log WHERE action IN ('auth.login_failed', 'branding.login_failed') AND ((tenant_id = ? AND username LIKE ?) OR (tenant_id = ? AND username LIKE ?))", [$tidA, '%' . strtolower(MARK_B) . '%', $tidB, '%' . strtolower(MARK_A) . '%']);

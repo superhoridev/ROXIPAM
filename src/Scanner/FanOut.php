@@ -485,6 +485,8 @@ final class FanOut
         $order = array_flip($resolved['ips']);
         uksort($byIp, static fn ($x, $y) => ($order[$x] ?? PHP_INT_MAX) <=> ($order[$y] ?? PHP_INT_MAX));
 
+        $customParams = Scanner::customParams($job);
+        $nodeRows = Nodes::byIds(array_map(static fn (array $a): int => (int) $a['node_id'], $assignments));
         $preScan = [];
         $hosts = [];
         $resetIps = [];
@@ -503,7 +505,12 @@ final class FanOut
                 $resetIps[] = $ip;
             }
             if ($listed) {
-                $hosts[] = Consensus::buildHost($ip, $byNode, $decision, $localId);
+                $views = [];
+                foreach ($byNode as $nodeId => $obs) {
+                    $views[$nodeId] = ServiceTracker::observationView($job['scan_type'], $customParams, $nodeRows[$nodeId] ?? [], $obs);
+                }
+                $hosts[] = Consensus::buildHost($ip, $byNode, $decision, $localId)
+                    + ['views' => $views, 'thorough' => in_array($job['scan_type'], ['standard', 'deep'], true)];
             }
             if (Consensus::disagrees($byNode)) {
                 $disagreements++;

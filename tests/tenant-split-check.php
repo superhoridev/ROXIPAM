@@ -219,7 +219,7 @@ $checkSplit = static function () use ($ok, $q, $totals, $baseTotals, $byTenant, 
 
     foreach ([
         'ip_addresses', 'subnets', 'ip_history', 'ip_tags', 'ip_groups', 'ip_group_members', 'ping_targets', 'ping_history',
-        'exposure_findings', 'exposure_ports', 'exposure_hosts', 'scan_jobs', 'scan_assignments', 'scan_observations',
+        'exposure_findings', 'exposure_ports', 'exposure_hosts', 'ip_services', 'ip_service_hosts', 'scan_jobs', 'scan_assignments', 'scan_observations',
         'scanner_deploys', 'scanner_perspectives', 'scanner_ip_perspectives', 'virtualizor_servers', 'virtualizor_vps',
         'notifications', 'notification_groups',
     ] as $t) {

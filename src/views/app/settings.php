@@ -6,4 +6,5 @@
     </div>
 </div>
 <div id="settings-body"><div class="loading"><span class="spinner"></span> Loading settings</div></div>
+<?= render('app/scan-alerts', ['canWrite' => \App\Support\Acl::can('settings', 'write')]) ?>
 <?= render('app/mail-relay', ['mailScope' => 'tenant', 'mailCanWrite' => \App\Support\Acl::can('settings', 'write')]) ?>

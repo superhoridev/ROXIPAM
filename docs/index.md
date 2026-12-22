@@ -18,6 +18,7 @@ How to use each part of the app.
 - [Scans and consensus](guides/scans-and-consensus.md): scan types, service details, how "in use" is decided, scans from several nodes.
 - [Scanner nodes and agents](guides/scanner-nodes.md): extra vantage points, deploying from the browser, privileged scans, tailnet, self-update.
 - [Exposure analysis](guides/exposure.md): what answers from outside that should not.
+- [Inventory, certificates and change alerts](guides/inventory.md): which service and version runs where, when certificates expire, and what changed since the last scan.
 - [Notifications and alerts](guides/notifications.md): what raises one, grouping, flapping, stopped guests.
 - [Ping monitor and network tools](guides/monitoring-and-tools.md)
 - [Health](guides/health.md): read-only system status, background services, queues, scanner nodes, disk and database.

@@ -95,6 +95,13 @@ $router->put('/api/subnets/(\d+)/perspective', 'ExposureController@setPerspectiv
 $router->get('/api/exposure/ip-perspective', 'ExposureController@ipPerspective');
 $router->put('/api/exposure/ip-perspective', 'ExposureController@setIpPerspective');
 
+$router->get('/api/inventory/services', 'InventoryController@services');
+$router->get('/api/inventory/services/export', 'InventoryController@exportServices');
+$router->get('/api/inventory/software', 'InventoryController@software');
+$router->get('/api/inventory/certificates', 'InventoryController@certificates');
+$router->get('/api/inventory/certificates/export', 'InventoryController@exportCertificates');
+$router->get('/api/inventory/filters', 'InventoryController@filters');
+
 $router->get('/api/scanners', 'ScannerController@index');
 $router->post('/api/scanners', 'ScannerController@store');
 $router->put('/api/scanners/(\d+)', 'ScannerController@update');
@@ -128,6 +135,8 @@ $router->put('/api/settings', 'SettingsController@update');
 $router->get('/api/settings/ignored-ranges', 'SettingsController@ignoredRanges');
 $router->put('/api/settings/ignored-ranges', 'SettingsController@saveIgnoredRanges');
 $router->delete('/api/settings/ignored-ranges', 'SettingsController@resetIgnoredRanges');
+$router->get('/api/settings/scan-alerts', 'InventoryController@alertSettings');
+$router->put('/api/settings/scan-alerts', 'InventoryController@saveAlertSettings');
 $router->get('/api/settings/mail', 'MailController@tenantSettings');
 $router->put('/api/settings/mail', 'MailController@tenantSave');
 $router->delete('/api/settings/mail', 'MailController@tenantClear');
@@ -293,6 +302,8 @@ $router->get('/mail/preview', 'FrontendController@mailPreview');
 $router->get('/mail/preview/([a-z0-9-]+)', 'MailController@preview');
 $router->get('/scanners', 'FrontendController@scanners');
 $router->get('/exposure', 'FrontendController@exposure');
+$router->get('/inventory', 'FrontendController@inventory');
+$router->get('/certificates', 'FrontendController@certificates');
 $router->get('/ip/detail', 'FrontendController@ipDetail');
 $router->get('/tenants', 'FrontendController@tenants');
 $router->get('/domains', 'FrontendController@domains');

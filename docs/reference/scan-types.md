@@ -65,6 +65,8 @@ When the node can run privileged nmap (the main server's worker with file capabi
 
 ### What a scan stores per port and per host
 
+The same data also feeds the tenant-wide [Inventory and Certificates pages](../guides/inventory.md), where a port stays listed until a scan that covers it finds it closed.
+
 Every open port keeps its service, product, version and extra info as before, and can now also carry (all optional, see [API](api.md#open-ports)):
 
 - `cpe` (up to 6 CPE names), `tunnel` (`ssl`), `ostype`, `devicetype`, `conf` (nmap's confidence 0-10), `detect` (`probed` or `table`: whether nmap identified the service or only guessed it from the port number);
