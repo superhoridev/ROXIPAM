@@ -2,6 +2,7 @@
 
 namespace App\Controllers;
 
+use App\Sso\SignIn;
 use App\Support\Audit;
 use App\Support\Auth;
 use App\Support\Branding;
@@ -82,6 +83,10 @@ final class FrontendController
         }
         Login::cancelPending();
         $next = Login::safeNext((string) ($_GET['next'] ?? '/'));
+        $sso = SsoController::takeNotice();
+        if ($sso !== null && !$sso['ok']) {
+            $this->renderLogin($sso['text'], '', null, 200, $next);
+        }
         $notice = isset($_GET['expired']) ? 'The sign-in expired. Enter your password again.' : (str_starts_with($next, '/verify-email') ? 'Sign in to confirm your email address.' : null);
         $this->renderLogin(null, '', $notice, 200, $next);
     }
@@ -258,11 +263,13 @@ final class FrontendController
         $branding = Branding::all();
         $payload = Branding::publicPayload();
         $payload['title'] = 'Sign In - ' . $branding['site_name'];
+        $sso = SignIn::options();
         http_response_code($status);
         header('Cache-Control: no-store');
         echo render('app/login', [
             'branding' => $branding, 'payload' => $payload, 'csrf' => Csrf::token(), 'error' => $error,
             'notice' => $notice, 'username' => $username, 'passkeys' => Passkeys::supportedHere(), 'next' => $next,
+            'ssoProviders' => $sso['providers'], 'passwordLogin' => $sso['password'],
         ]);
         exit;
     }

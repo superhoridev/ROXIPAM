@@ -4,10 +4,16 @@ declare(strict_types=1);
 
 namespace App\Support;
 
+use App\Sso\Accounts;
+use App\Sso\SsoSession;
+
 /**
  * Re-authentication before a sensitive change: the current password of the signed-in user (or of
  * an API key's user), throttled and locked like a sign-in and audited when wrong. A stolen session
  * or key alone therefore cannot change sign-in factors or mint credentials that would outlive it.
+ *
+ * For an account without a password, or a linked one where passwords do not sign in, a sign-in or
+ * confirmation at its provider within the last GRANT_TTL seconds, in this session, stands in for it.
  *
  * A change made in two requests (a passkey: options, then the browser's answer; an authenticator
  * app: setup, then the first code) asks for the password in the first and carries a grant to the
@@ -26,6 +32,12 @@ final class Reauth
         }
         $password = Http::input('password', '');
         $hash = Tenant::run($tid, static fn () => Database::scalar('SELECT password_hash FROM users WHERE id = ? AND tenant_id = @tenant', [$uid]));
+        if (is_string($hash) && ($password === '' || !Accounts::hasPassword($hash)) && SsoSession::confirmsHere($uid, $tid, $hash)) {
+            if (SsoSession::confirmed()) {
+                return;
+            }
+            Http::json(['error' => 'Confirm with your single sign-on first, on the Security page', 'confirm' => 'sso'], 403);
+        }
         if (!is_string($password) || $password === '' || !is_string($hash) || !password_verify($password, $hash)) {
             Login::recordPasswordFailure($username);
             Tenant::run($tid, static fn () => Audit::log($uid, $username, 'auth.reauth_failed', $username, ['ip' => Http::ip()]));

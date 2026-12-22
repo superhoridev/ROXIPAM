@@ -28,6 +28,7 @@ ROXIPAM has no unit-test framework. Its tests are end-to-end checks: each one bu
 | `scripts/check-virtualizor-console.sh` | The Virtualizor console through the relay: every refusal, the console over Virtualizor's noVNC websocket and over the VNC port, fresh VNC details per connection, hostile viewers and a hostile Virtualizor, re-checks, the button and the page, no credential or VNC password anywhere; nginx with the shipped block | same, plus nginx; needs 127.0.0.1:4085 free | about 20 s |
 | `scripts/check-mail.sh` | The Main SMTP and each organisation's own SMTP, the mailer and branded templates: the Main SMTP super-admin only, an organisation's relay its Settings write only and sealed to it, each tenant's mail through its own relay else the Main SMTP, the password sealed and never shown or logged, Test over STARTTLS and implicit TLS, every failure readable within `MAIL_TIMEOUT` and scrubbed, the rate limit, templates with no remote CSS, scripts or tracking, rendered in Chromium at desktop and phone width | same (plus the `openssl` command and PHP `pcntl`), plus Playwright from `scripts/docs` | about 30 s |
 | `scripts/check-email-auth.sh` | Email verification and email sign-in codes (through the organisation's own SMTP when set, the owner's too, else the Main SMTP, never a silent fallback): links only the signed-in owner can use, once, for the address they were sent to; codes mailed only after the password, single use, bound to the sign-in, expiring, burned after 5 tries, rate-limited; email codes refused or switched off with an authenticator app or passkey; no account enumeration; driven in Chromium | same as the mail check | about 40 s |
+| `scripts/check-oidc-sso.sh` | Single sign-on against a fake identity provider (never a real one): who may set it up, secrets sealed to their tenant, internal issuers refused; PKCE, state and nonce, forged, replayed and misaddressed answers refused; linking only by addresses verified on both sides, never a super-admin; provisioning, domains, second factor, single sign-on only, sessions ended with the link; driven in Chromium | same as the mail check, plus Playwright | about 50 s |
 | `php tests/xss-sink-lint.php` | No event handler attribute, `javascript:` URL or inline `<script>` in the page scripts or views, and every `data-action` has a handler | PHP | under 1 s |
 | `scripts/check-browser-security.sh` | CSRF on every state-changing route, session flags, ids, rotation, lifetime and invalidation, delegated privileges, API keys, redirects, security headers, the sign-in lock and email header injection; then stored and reflected payloads in every free-text column on every page, forged cross-site requests, framing, the service worker's caches and the emails, in Chromium (see [Browser and identity security](security.md)) | same as the mail check, plus Playwright from `scripts/docs` | 4-6 min |
 | `scripts/check-server-security.sh` | The server-side findings of ROX-103: the provisioning helper and its sudoers rule attacked as www-data (in a container with real nginx and sudo), hostile SVG uploads and the upload location, the scanner agent fed by a hostile panel, nmap temp files, the generated install command, no sudo for nmap, error answers and audit rows; then the branding image URLs in Chromium (see [Server-side security](security.md#server-side-security)) | Docker, PHP with `curl`, `composer install`, nmap (the real-nmap part is skipped without it), plus Playwright from `scripts/docs` | about 3 min (the first run builds a small Ubuntu image) |
@@ -166,6 +167,7 @@ Loads `tests/fixtures/v1-sample.sql`, a synthetic database at schema version 1 (
 |---|---|
 | up (1 -> 7) | Row counts and all original columns unchanged; every row now belongs to the one default tenant; settings split into install-wide keys and per-tenant `tenant_settings`; the fixture's `.env`-era Virtualizor server keeps its id without credentials, `env_slot` is gone, `source` only takes `'ui'`, and the UI-added server's sealed credentials still open |
 | re-run | Nothing changes at all |
+| `--down 11` | Only version 12 (single sign-on) is removed: the two tables and the password sign-in setting, saying how many accounts have no password; going up again equals the first up |
 | `--down 9` | Only version 10 (email sign-in) is removed: the two tables and the two `users` columns, saying how many users lose email codes; the address stays; going up again equals the first up |
 | `--down 8`, `--down 7` | Only versions 9 and 8 respectively are removed; going up again equals the first up |
 | `--down 6` | Only version 7 (guest features) is removed: the power and console switches and the notes and stats columns; going up again equals the first up, with both switches off |
@@ -498,6 +500,23 @@ Runs `tests/email-auth.php` against a throwaway MariaDB at schema 10, the real a
 
 **Time.** About 40 seconds. **Success** ends with `N render checks, 0 failed.` and `N checks, 0 failed`.
 
+## Single sign-on
+
+```bash
+scripts/check-oidc-sso.sh
+MARIADB_IMAGE=mariadb:11 scripts/check-oidc-sso.sh
+OIDC_SSO_NO_BROWSER=1 scripts/check-oidc-sso.sh           # without the Chromium step
+RENDER_SHOTS=/tmp/sso-shots scripts/check-oidc-sso.sh     # keep the screenshots
+```
+
+Runs `tests/oidc-sso.php` against a throwaway MariaDB, the real app (`php -S`, guard enforcing) and `tests/stubs/oidc-provider.php`, a fake identity provider over TLS on a random local port, with a CA the check creates. The app runs through `tests/stubs/oidc-hosts.php`, which sends Google's, Microsoft's and GitHub's host names to the fake one, so the presets run unchanged; the check stops if that redirection is not in effect.
+
+**What it proves.** Everything in the header of `tests/oidc-sso.php`: settings and their permissions, the request to the provider, 18 kinds of bad ID token, state, code and issuer mix-ups, two tenants with a provider of the same name, linking and provisioning rules, second factor, single sign-on only, and when sessions end. `tests/oidc-sso-render-check.mjs` then drives the sign-in buttons, **Settings > Single sign-on** and the Security page in Chromium at 1280 and 375 px, with markup in a provider's button text and a person's name.
+
+**What it cannot prove.** That a real Google, Microsoft, GitHub or Keycloak application is set up correctly: sign in once with a real one.
+
+**Time.** About 50 seconds, 30 without Chromium. **Success** ends with `N render checks, 0 failed` and `N checks, 0 failed`.
+
 ## Agent bundle
 
 ```bash
@@ -541,6 +560,7 @@ The lint reads `public/assets/` and `src/views/`. Neither may contain an event h
 | Notifications, the scanner's persist step, the ping monitor | Guest-aware alerting, tenant isolation suite |
 | `src/Mail/`, the mail settings or a template | Mail check, tenant isolation suite, SQL injection fuzz |
 | Sign-in, sessions, `Csrf`, `TwoFactor`, `EmailTwoFactor`, `EmailVerification`, the Security or Users page | Email sign-in check, browser security check, tenant isolation suite, SQL injection fuzz |
+| `src/Sso/`, `SsoController`, the sign-in page | Single sign-on check, email sign-in check, tenant isolation suite, SQL injection fuzz |
 | A page, a template, a route, `public/index.php` headers | Browser security check, `php tests/xss-sink-lint.php` |
 | `src/Support/IgnoredAddresses.php` or the settings page | `php tests/ignored-ranges.php`, Proxmox VE end to end, tenant isolation suite |
 | Anything in the agent bundle (`AgentController::bundle()`), `RemoteScript`, `Utf8` | `php tests/agent-bundle-check.php`, plus the rows below for the same files |
@@ -566,6 +586,7 @@ php tests/tenant-sql-lint.php \
   && scripts/check-scan-depth.sh \
   && scripts/check-mail.sh \
   && scripts/check-email-auth.sh \
+  && scripts/check-oidc-sso.sh \
   && php tests/xss-sink-lint.php \
   && scripts/check-browser-security.sh \
   && scripts/check-server-security.sh \

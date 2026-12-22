@@ -946,3 +946,35 @@ tr.is-suspended { opacity: .72; }
 .port-chip.udp { border-color: rgba(255,138,85,0.35); color: var(--amber); }
 .tag-ssl { font-family: var(--font-mono); font-size: 10px; color: var(--green); border: 1px solid rgba(69,245,176,0.35); border-radius: 3px; padding: 0 4px; margin-left: 4px; }
 @media (max-width: 900px) { .svc-grid { grid-template-columns: 1fr; } }
+
+/* Single sign-on: Settings and Security */
+.sso-card { border: 1px solid var(--line-2); background: var(--void-2); padding: 16px 18px; margin-bottom: 14px; }
+.sso-card-head { display: flex; align-items: center; gap: 12px; }
+.sso-card-head > i { font-size: 20px; width: 24px; text-align: center; }
+.sso-card-name { flex: 1; min-width: 0; }
+.sso-card-name b, .sso-card-name span { display: block; overflow-wrap: anywhere; }
+.sso-card-name span { font-size: 12px; }
+.sso-facts { list-style: none; margin: 12px 0; padding: 0; display: flex; flex-wrap: wrap; gap: 4px 20px; font-size: 13px; color: var(--paper-dim); }
+.sso-callbacks { font-size: 12px; margin-bottom: 14px; }
+.sso-uri { display: flex; align-items: center; gap: 8px; margin-top: 6px; }
+.sso-uri code { min-width: 0; overflow-wrap: anywhere; font-family: var(--font-mono); font-size: 12px; color: var(--cyan); }
+.sso-actions, #sso-add-buttons { display: flex; flex-wrap: wrap; gap: 8px; }
+.sso-add { margin: 18px 0; font-size: 13px; }
+.sso-add[hidden] { display: none; }
+#sso-add-buttons { margin-top: 8px; }
+.sso-switch { border-top: 1px solid var(--line-2); padding-top: 18px; }
+.sso-switch small { display: block; margin-top: 6px; font-size: 12px; }
+.sso-form-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 0 18px; }
+.sso-form-grid .sso-wide { grid-column: 1 / -1; }
+.sso-proof { font-size: 13px; line-height: 1.6; margin: 0 0 14px; }
+.sso-links { list-style: none; margin: 0; padding: 0; }
+.sso-links li { display: flex; align-items: center; justify-content: space-between; gap: 14px; padding: 12px 0; border-top: 1px solid var(--line-2); font-size: 13px; }
+.sso-links li > div { min-width: 0; overflow-wrap: anywhere; }
+.sso-links li .btn { flex: none; }
+.sso-enrol { margin: 0 0 16px; }
+@media (max-width: 640px) {
+    .sso-form-grid { grid-template-columns: 1fr; }
+    .sso-card { padding: 14px; }
+    #settings-body .form-row, #settings-body .grid-2 { grid-template-columns: minmax(0, 1fr); }
+    #settings-body .panel-head, #settings-body .panel-head > div { flex-wrap: wrap; }
+}

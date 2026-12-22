@@ -2,6 +2,9 @@
 
 namespace App\Support;
 
+use App\Sso\Providers;
+use App\Sso\SsoSession;
+
 /**
  * Who the request is and which tenant it acts in.
  *
@@ -141,8 +144,8 @@ final class Auth
     /**
      * Whether $user (a users row whose credential was just proven: a password, a passkey, or the
      * second factor of a pending sign-in) may sign in at the current host: null when yes, else
-     * 'invalid' (a non-super-admin at another tenant's domain, audited like attempt()) or
-     * 'suspended'.
+     * 'invalid' (a non-super-admin at another tenant's domain, audited like attempt(), or using a
+     * password or passkey where only single sign-on is allowed) or 'suspended'.
      */
     public static function gate(array $user, string $via): ?string
     {
@@ -157,6 +160,11 @@ final class Auth
         }
         if (!$super && Tenant::isSuspended((int) $user['tenant_id'])) {
             return 'suspended';
+        }
+        if (!$super && $via !== 'sso' && !Tenant::run((int) $user['tenant_id'], Providers::passwordLogin(...))) {
+            $details = ['host' => Branding::currentDomain(), 'via' => $via, 'ip' => Http::ip()];
+            Tenant::run((int) $user['tenant_id'], static fn () => Audit::log(null, $username, 'auth.login_sso_only', $username, $details));
+            return 'invalid';
         }
         return null;
     }
@@ -195,10 +203,22 @@ final class Auth
             $_SESSION = [];
             return;
         }
+        if (!SsoSession::stillLinked($user['id'], $user['tenant_id'])) {
+            $_SESSION = [];
+            return;
+        }
         self::$sessionUser = $user;
         $_SESSION['username'] = $user['username'];
         $_SESSION['role'] = $user['role'];
         $_SESSION['group_id'] = $user['group_id'];
+        if (SsoSession::mustEnrol($user['id'], $user['tenant_id'], $path)) {
+            if (str_starts_with($path, '/api/')) {
+                Http::error('Set up two-factor sign-in on your Security page first', 403);
+            }
+            header('Cache-Control: no-store');
+            header('Location: /security', true, 303);
+            exit;
+        }
 
         if ($user['is_super_admin']) {
             $acting = isset($_SESSION['acting_tenant_id']) ? Tenant::find((int) $_SESSION['acting_tenant_id']) : null;

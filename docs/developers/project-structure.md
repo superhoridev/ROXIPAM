@@ -34,6 +34,7 @@ roxipam/
 │   │   ├── SetupController.php     the /setup first-admin page
 │   │   └── ...                     Acl, ApiKey, Audit, Auth, Branding, Dashboard, Exposure, Group, History, Ip,
 │   │                               Notification, Ping, Port, Scan, Search, Settings, Subnet, Tag, Tool, User, Virtualizor
+│   ├── Sso/                        single sign-on: providers, the OpenID Connect and GitHub exchange, ID token checks, account links
 │   ├── Support/                    shared plumbing
 │   │   ├── Database.php            PDO wrapper; runs TenantGuard on every statement
 │   │   ├── Tenant.php              the current tenant and @tenant; run(), system(), boot()

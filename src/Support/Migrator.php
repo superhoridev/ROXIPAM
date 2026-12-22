@@ -15,7 +15,7 @@ use RuntimeException;
  */
 final class Migrator
 {
-    public const VERSION = 11;
+    public const VERSION = 12;
 
     /** Tables added by schema version 4 (sign-in factors), dropped by --down 3. */
     public const V4_TABLES = ['webauthn_credentials', 'user_recovery_codes', 'user_totp', 'auth_throttle'];
@@ -91,6 +91,9 @@ final class Migrator
         ['ip_addresses', 'host_details', 'TEXT NULL'],
         ['scan_observations', 'host_details', 'TEXT NULL'],
     ];
+
+    /** Tables added by schema version 12 (single sign-on), created from database/schema.sql and dropped by --down 11. */
+    public const V12_TABLES = ['user_identities', 'oidc_providers'];
 
     private const COLUMNS = [
         ['scan_jobs', 'scan_params', 'TEXT NULL'],
@@ -259,7 +262,7 @@ final class Migrator
     }
 
     /**
-     * Reverses the schema to $target: 11 -> 10 drops the OS provenance and scan host detail columns, 10 -> 9 drops the email sign-in code and address verification
+     * Reverses the schema to $target: 12 -> 11 drops the single sign-on providers and account links, 11 -> 10 drops the OS provenance and scan host detail columns, 10 -> 9 drops the email sign-in code and address verification
      * tables and the users columns (counting who loses emailed codes and verified addresses), 9 -> 8
      * drops the guest address cache timestamp, 8 -> 7 drops the guest-aware alert columns and the tenants'
      * stopped-guest alert setting (notifications keep their rows, without the guest they were about),
@@ -275,8 +278,8 @@ final class Migrator
      */
     public static function down(callable $say, int $target): void
     {
-        if (!in_array($target, [1, 2, 3, 4, 5, 6, 7, 8, 9, 10], true)) {
-            throw new RuntimeException("Only --down 10, --down 9, --down 8, --down 7, --down 6, --down 5, --down 4, --down 3, --down 2 or --down 1 is supported (schema version {$target} requested)");
+        if (!in_array($target, [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11], true)) {
+            throw new RuntimeException("Only --down 11, --down 10, --down 9, --down 8, --down 7, --down 6, --down 5, --down 4, --down 3, --down 2 or --down 1 is supported (schema version {$target} requested)");
         }
         Tenant::system(static function () use ($say, $target): void {
             if ($target <= 4 && self::columnExists('virtualizor_servers', 'provider')) {
@@ -284,6 +287,14 @@ final class Migrator
             }
             if ($target === 1 && Database::tableExists('tenants')) {
                 TenancyMigration::assertReversible($say);
+            }
+            if (self::downV12($say)) {
+                self::stamp(11);
+                $say('✓ Schema is at version 11.');
+            }
+            if ($target === 11) {
+                $say("Check out a release of schema version {$target} now.");
+                return;
             }
             if (self::downV11($say)) {
                 self::stamp(10);
@@ -388,6 +399,32 @@ final class Migrator
             )->changes);
         }
         $say("  OS provenance: {$scan} address(es) marked as scan-detected, {$hyper} as set by their hypervisor");
+    }
+
+    /**
+     * 12 -> 11: single sign-on. Every provider with its sealed secret, every account link and the
+     * tenants' password sign-in switch go; accounts created by a provider stay but have no password,
+     * so they are counted: an admin sets one before they can sign in. False when nothing to reverse.
+     */
+    private static function downV12(callable $say): bool
+    {
+        $tables = array_values(array_filter(self::V12_TABLES, static fn (string $t): bool => Database::tableExists($t)));
+        if (!$tables) {
+            return self::storedVersion() > 11;
+        }
+        $say('→ Reversing schema version 12 (single sign-on)...');
+        $stranded = (int) Tenant::system(static fn () => Database::scalar("SELECT COUNT(*) FROM users WHERE password_hash LIKE '!sso:%'"));
+        $say("  {$stranded} account(s) have no password and cannot sign in until an admin sets one");
+        $settings = Tenant::system(static fn () => Database::run("DELETE FROM tenant_settings WHERE `key` = 'sso_password_login'")->changes);
+        if ($settings) {
+            $say("  deleted {$settings} password sign-in setting(s): passwords and passkeys work everywhere again");
+        }
+        foreach ($tables as $table) {
+            $rows = (int) Tenant::system(static fn () => Database::scalar("SELECT COUNT(*) FROM `{$table}`"));
+            Database::exec("DROP TABLE `{$table}`");
+            $say("  dropped table {$table} ({$rows} row(s))");
+        }
+        return true;
     }
 
     /**

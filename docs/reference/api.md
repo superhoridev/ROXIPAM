@@ -159,6 +159,21 @@ These act on **your own** account (session only; API keys are refused). How they
 | DELETE | `/api/auth/passkeys/{id}` | logged in | Remove a passkey. |
 | POST | `/api/users/{id}/reset-2fa` | admin | Clear another user's authenticator, recovery codes and passkeys, and turn their email codes off. |
 
+### Single sign-on
+
+These act on **your own** account (session only). See [Single sign-on](../guides/single-sign-on.md).
+
+| Method | Path | Permission | Description |
+|---|---|---|---|
+| GET | `/api/auth/sso` | logged in | The providers you can link or have linked, `has_password`, `confirm_with` (`password` or `sso`: how sensitive changes are confirmed), `confirmed` (a sign-in at the provider in the last 5 minutes), `must_enrol` and a one-time `notice`. |
+| POST | `/api/auth/sso/{name}/link` | logged in | Start linking (`password`). Returns `url`, the provider's sign-in, to open in the same browser. |
+| POST | `/api/auth/sso/{name}/confirm` | logged in | Start confirming a sensitive change with a fresh sign-in at a linked provider. Returns `url`. |
+| DELETE | `/api/auth/sso/{name}` | logged in | Unlink (`password`). 409 when it is your only way to sign in. |
+
+Where an endpoint asks for your `password` and your account confirms with single sign-on instead, it answers 403 with `"confirm": "sso"` until you have confirmed.
+
+Pages: `GET /auth/oidc/{name}` (starts a sign-in) and `GET /auth/oidc/{name}/callback` (where the provider sends the browser back).
+
 Pages: `GET/POST /login`, `GET/POST /login/2fa`, `POST /login/2fa/resend` (email a new code), `GET/POST /verify-email` (the verification link: the GET shows a confirm button, only the signed-in owner's POST verifies), `GET /security` (your password, email, authenticator and passkeys), and `GET /.well-known/change-password` (redirects password managers to `/security`).
 
 ## Subnets and IP addresses
@@ -352,6 +367,14 @@ All need a logged-in user who is not a client (clients get 403). See [Notificati
 | PUT | `/api/settings/mail` | settings:write | Save the organisation's relay; same fields, validation and password rules as `PUT /api/system/mail`. Once it has a host and a from address, all of the organisation's mail goes through it. Audited as `settings_mail.update`. See [Mail](../operations/mail.md#an-organisations-own-smtp). | `host`, `port`, `encryption`, `verify_tls`, `username`, `password`, `clear_password`, `from_address`, `from_name` |
 | DELETE | `/api/settings/mail` | settings:write | Remove the organisation's relay and its password; its mail goes through the Main SMTP again. Audited as `settings_mail.remove`. | |
 | POST | `/api/settings/mail/test` | settings:write | Send one test message through the organisation's own relay (never the Main SMTP). Same answers as `POST /api/system/mail/test` (409 `not_configured` while it has none); same limit, shared with it. Audited as `settings_mail.test`. | `to` |
+| GET | `/api/settings/sso` | admin | The organisation's single sign-on: `providers` (never a secret, only `has_secret`), the callback addresses, `password_login` and `password_login_effective`. | |
+| PUT | `/api/settings/sso` | admin | Allow or refuse password and passkey sign-in. 409 while no provider is enabled or your own account is not linked. Audited as `settings_sso.update`. | `password_login`, `password` |
+| POST | `/api/settings/sso/providers` | admin | Add a provider. 400 with the reason for an invalid value. Audited as `settings_sso.provider_add`. | `type` (`google`, `microsoft`, `github`, `oidc`), `slug`, `label`, `issuer` (oidc), `directory_id` (microsoft), `client_id`, `client_secret`, `scopes`, `enabled`, `require_verified_email`, `trust_email`, `link_policy` (`verified`, `any`, `off`), `auto_provision`, `default_role`, `allowed_domains`, `require_2fa`, `password` |
+| PUT | `/api/settings/sso/providers/{id}` | admin | Change a provider. A missing key keeps its value, an empty `client_secret` the stored one; a new `issuer` or `client_id` needs the secret again and removes the links (`unlinked`). Audited as `settings_sso.provider_update`. | the same, without `type` and `slug` |
+| DELETE | `/api/settings/sso/providers/{id}` | admin | Delete a provider and its links; the accounts stay. Audited as `settings_sso.provider_delete`. | `password` |
+| POST | `/api/settings/sso/providers/{id}/test` | admin | Read the provider's discovery document and keys. 200 `{ok, keys, authorization_host}`, 502 with the reason, 429 past 20 in 5 minutes. | |
+| GET | `/api/settings/sso/providers/{id}/links` | admin | The accounts linked to the provider. | |
+| DELETE | `/api/settings/sso/providers/{id}/links/{linkId}` | admin | Unlink an account. Only a super-admin can unlink a super-admin. | |
 | GET | `/api/users` | users:read | Users of the tenant, with `email`, `email_verified` and `email_2fa`. | |
 | POST | `/api/users` | users:write | Create a user (password min 6). | `username`, `password`, `role` (`admin`, `operator`, `viewer`, `client`; default `viewer`), `group_id`, `email` (starts unverified; a verification link is sent) |
 | PUT | `/api/users/{id}` | users:write | Change role, group, password or address. A changed address is unverified, turns the user's email codes off and is sent a link. Only a super-admin can change a super-admin. | `role`, `group_id`, `password`, `email` |

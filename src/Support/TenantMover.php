@@ -452,6 +452,9 @@ final class TenantMover
             throw new RuntimeException("'{$username}' is the last super-admin; promote another user first");
         }
         $this->count('updated', 'users', Database::run('UPDATE users SET is_super_admin = ? WHERE id = ?', [$on ? 1 : 0, $user['id']])->changes);
+        if ($on) {
+            $this->count('deleted', 'user_identities', Database::run('DELETE FROM user_identities WHERE user_id = ?', [$user['id']])->changes);
+        }
         $this->audit(null, $on ? 'super_admin.add' : 'super_admin.remove', $username, ['tenant_id' => (int) $user['tenant_id']]);
         $this->auditIn((int) $user['tenant_id'], $on ? 'super_admin.add' : 'super_admin.remove', $username, []);
         ($this->out)(($on ? 'promoted' : 'demoted') . " '{$username}'");
@@ -755,6 +758,9 @@ final class TenantMover
         $this->move('api_keys', $S, $D, 'user_id', $U);
         foreach (['user_totp', 'user_recovery_codes', 'webauthn_credentials', 'email_verifications', 'email_login_codes'] as $table) {
             $this->move($table, $S, $D, 'user_id', $U);
+        }
+        foreach (array_chunk($U, 500) as $chunk) {
+            $this->count('deleted', 'user_identities', Database::run('DELETE FROM user_identities WHERE tenant_id = ? AND user_id IN (' . implode(',', array_fill(0, count($chunk), '?')) . ')', [$S, ...$chunk])->changes);
         }
         $this->move('audit_log', $S, $D, 'user_id', $U);
         $this->move('ip_groups', $S, $D, 'id', $G);

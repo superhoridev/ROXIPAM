@@ -84,6 +84,14 @@ The relay itself is set in the app (**System > Mail**, see [Mail](../operations/
 | `TENANT_SMTP_ALLOWED_NETWORKS` | empty (public mail servers only) | Comma-separated CIDRs where an organisation's own SMTP relay may be although they are loopback or private (RFC 1918, CGNAT/Tailscale, ULA), for example `10.20.0.25/32` for an internal relay all organisations share. Link-local and cloud metadata addresses are refused whatever this says. Leave it empty unless every organisation admin may use that relay: anything listed here can be reached by them. The Main SMTP is not limited. See [Mail](../operations/mail.md#where-an-organisations-relay-may-be). | web | next request |
 | `TENANT_SMTP_ALLOWED_PORTS` | `25,465,587,2525` | Ports an organisation's own SMTP relay may use; `*` allows any. | web | next request |
 
+## Single sign-on
+
+Providers are set up in the app (**Settings > Single sign-on**, see [Single sign-on](../guides/single-sign-on.md)); their client secrets need `DEPLOY_SECRET_KEY`.
+
+| Name | Default | What it does | Read by | Restart needed |
+|---|---|---|---|---|
+| `OIDC_ALLOWED_NETWORKS` | empty (public servers only) | Comma-separated CIDRs where an identity provider may be although they are loopback or private, for example `10.20.0.30/32` for an internal Keycloak. Every organisation's admins can then point a provider there. Link-local and cloud metadata addresses are refused whatever this says. | web | next request |
+
 ## Proxmox VE
 
 See [Proxmox VE guide](../guides/proxmox.md). Servers are added in the UI only (needs `DEPLOY_SECRET_KEY`); these settings tune every server.

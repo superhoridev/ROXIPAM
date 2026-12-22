@@ -82,6 +82,8 @@ A few things are not on the matrix at all:
 | Any signed-in user, in the browser | Their own **Security** page: password, passkeys, authenticator app, email address and codes. An API key cannot use it, or open a console. |
 | Any logged-in non-client | Dashboard, alerts and notifications |
 
+**Single sign-on** settings are not on the grid: only the `admin` role can see or change them, with its password (see [Single sign-on](../guides/single-sign-on.md)).
+
 Full per-endpoint detail is in the [API reference](api.md).
 
 ## The client role

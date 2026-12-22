@@ -49,6 +49,7 @@ It runs on one small Linux server, installs with one command, and is free to sel
 **Accounts and security**
 
 - [Passkeys, authenticator apps, emailed sign-in codes and recovery codes](docs/guides/account-security.md), with verified email addresses
+- [Single sign-on](docs/guides/single-sign-on.md) with Google, Microsoft, GitHub or any OpenID Connect provider, set up per organisation
 - [Permissions](docs/reference/permissions.md): read, write and execute per resource for the admin, operator, viewer and *client* roles, set per organisation; a client sees only its own group's addresses
 - Password check before adding a passkey, authenticator app or API key, sign-in throttling, and an [audit log](docs/guides/ip-addresses.md#audit-log)
 - SMTP, hypervisor and saved deploy credentials [encrypted at rest](docs/guides/virtualizor.md#how-the-credentials-are-stored); [browser and server hardening](docs/developers/security.md) with a strict Content-Security-Policy

@@ -83,10 +83,39 @@ final class Login
             self::complete($user, 'password', $via);
             return 'done';
         }
+        self::openPending($user, $method, $via, $next, 'password');
+        return 'pending';
+    }
+
+    /**
+     * After a verified single sign-on (App\Sso\SignIn): completes the sign-in, or opens the same
+     * pending second step as a password when $needSecond and the user has a code to give. $first
+     * names the provider in the audit log, $sso is what the session keeps ($_SESSION['sso']).
+     *
+     * @param array{link: int, enrol: bool} $sso
+     */
+    public static function afterSso(array $user, string $next, bool $needSecond, string $first, array $sso): string
+    {
+        $uid = (int) $user['id'];
+        $tid = (int) $user['tenant_id'];
+        $method = !$needSecond ? null : (TwoFactor::totpEnabled($uid, $tid) ? 'totp' : (EmailTwoFactor::active($uid, $tid) ? 'email' : null));
+        if ($method === null) {
+            self::complete($user, $first, 'sso', $sso);
+            return 'done';
+        }
+        self::openPending($user, $method, 'sso', $next, $first, $sso);
+        return 'pending';
+    }
+
+    /** Opens the pending second step ($_SESSION['mfa']) and mails a code when $method is 'email'. */
+    private static function openPending(array $user, string $method, string $via, string $next, string $first, ?array $sso = null): void
+    {
+        $uid = (int) $user['id'];
+        $tid = (int) $user['tenant_id'];
         if (session_status() === PHP_SESSION_ACTIVE && !headers_sent()) {
             session_regenerate_id(true);
         }
-        unset($_SESSION['userId'], $_SESSION['username'], $_SESSION['role'], $_SESSION['group_id'], $_SESSION['acting_tenant_id']);
+        unset($_SESSION['userId'], $_SESSION['username'], $_SESSION['role'], $_SESSION['group_id'], $_SESSION['acting_tenant_id'], $_SESSION['sso']);
         $_SESSION['mfa'] = [
             'user_id' => $uid,
             'tenant_id' => $tid,
@@ -95,13 +124,14 @@ final class Login
             'via' => $via,
             'next' => self::safeNext($next),
             'method' => $method,
+            'first' => $first,
+            'sso' => $sso,
             'expires' => time() + ($method === 'email' ? EmailTwoFactor::TTL : self::PENDING_TTL),
         ];
         if ($method === 'email') {
             $_SESSION['mfa']['binding'] = bin2hex(random_bytes(32));
             $_SESSION['mfa']['sent'] = EmailTwoFactor::issue($_SESSION['mfa']);
         }
-        return 'pending';
     }
 
     /** The pending second step of this session, or null (none, expired, or another domain). */
@@ -193,7 +223,7 @@ final class Login
             return ['status' => $refused];
         }
         Throttle::clear('2fa-user-ip', $pair);
-        self::complete($user, 'password+' . $kind, (string) $p['via']);
+        self::complete($user, ($p['first'] ?? 'password') . '+' . $kind, (string) $p['via'], $p['sso'] ?? null);
         if ($kind === 'recovery') {
             $left = TwoFactor::status($uid, $tid)['recovery_left'];
             Tenant::run($tid, static fn () => Audit::log($uid, (string) $user['username'], 'auth.recovery_code_used', (string) $user['username'], ['left' => $left, 'ip' => Http::ip()]));
@@ -201,11 +231,18 @@ final class Login
         return ['status' => 'ok', 'next' => (string) $p['next']];
     }
 
-    /** Starts the session for $user and records the sign-in. */
-    public static function complete(array $user, string $method, string $via): void
+    /**
+     * Starts the session for $user and records the sign-in.
+     *
+     * @param array{link: int, enrol: bool}|null $sso set for a single sign-on
+     */
+    public static function complete(array $user, string $method, string $via, ?array $sso = null): void
     {
-        unset($_SESSION['mfa']);
+        unset($_SESSION['mfa'], $_SESSION['sso']);
         Auth::login($user);
+        if ($sso !== null) {
+            $_SESSION['sso'] = $sso + ['at' => time()];
+        }
         Tenant::run((int) $user['tenant_id'], static fn () => Database::run('UPDATE users SET last_login_at = UTC_TIMESTAMP() WHERE id = ? AND tenant_id = @tenant', [$user['id']]));
         Audit::log((int) $user['id'], (string) $user['username'], 'auth.login', (string) $user['username'], ['ip' => Http::ip(), 'method' => $method, 'via' => $via]);
     }

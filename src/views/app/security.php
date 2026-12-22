@@ -15,6 +15,7 @@ $me = \App\Support\Auth::username() ?? '';
                 <div class="field"><label for="pw-confirm">Confirm new password</label><input class="input" type="password" id="pw-confirm" name="confirm-password" autocomplete="new-password" minlength="8" required></div>
                 <button class="btn btn-primary" type="submit" id="pw-save"><i class="fa-solid fa-floppy-disk"></i> Change password</button>
             </form>
+            <p id="pw-none" class="muted sec-lead" hidden>Your account signs in through your organisation's provider and has no password here. An administrator can set one on the Users page.</p>
             <div id="pw-done" class="sec-done" hidden><i class="fa-solid fa-circle-check"></i> Password changed. <button type="button" class="btn btn-sm btn-ghost" id="pw-again">Change it again</button></div>
         </div>
     </section>
@@ -33,6 +34,10 @@ $me = \App\Support\Auth::username() ?? '';
                 <div id="em-2fa"><div class="loading"><span class="spinner"></span> Loading</div></div>
             </div>
         </div>
+    </section>
+    <section class="panel sec-wide" id="sso" aria-labelledby="sso-title" hidden>
+        <div class="panel-head"><h2 class="panel-title" id="sso-title"><i class="fa-solid fa-right-to-bracket"></i> Single sign-on</h2></div>
+        <div class="panel-body"><div id="sso-body"></div></div>
     </section>
     <section class="panel sec-wide" id="passkeys" aria-labelledby="pk-title">
         <div class="panel-head"><h2 class="panel-title" id="pk-title"><i class="fa-solid fa-fingerprint"></i> Passkeys</h2><button class="btn btn-sm btn-primary" id="pk-add" type="button" hidden><i class="fa-solid fa-plus"></i> Add a passkey</button></div>

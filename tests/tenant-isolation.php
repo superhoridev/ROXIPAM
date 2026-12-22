@@ -197,6 +197,9 @@ $seed = static function (int $tid, string $mark, string $side) use ($ins, $q): a
         'tenant_id' => $tid, 'user_id' => $t['mfa_user'], 'credential_id' => $t['passkey_cred'], 'user_handle' => 'handle' . $low,
         'rp_id' => "ipam.{$low}.example.test", 'name' => "passkey {$mark}", 'public_key' => "-----BEGIN PUBLIC KEY-----\n{$mark}\n-----END PUBLIC KEY-----",
     ]);
+    $t['sso_slug'] = "sso-{$low}";
+    $t['sso'] = $ins('oidc_providers', ['tenant_id' => $tid, 'slug' => $t['sso_slug'], 'type' => 'oidc', 'label' => "SSO {$mark}", 'issuer' => "https://id-{$low}.invalid", 'client_id' => "client-{$low}", 'scopes' => 'openid email', 'enabled' => 1]);
+    $t['sso_link'] = $ins('user_identities', ['tenant_id' => $tid, 'provider_id' => $t['sso'], 'user_id' => $t['users']['viewer'], 'subject' => "subject-{$mark}", 'subject_hash' => hash('sha256', "subject-{$mark}"), 'email' => "{$low}@example.com", 'name' => "Person {$mark}"]);
 
     $t['subnet'] = $ins('subnets', ['tenant_id' => $tid, 'name' => "LAN {$mark}", 'cidr' => CIDR, 'description' => "shared cidr {$mark}"]);
     $t['pool'] = $ins('subnets', ['tenant_id' => $tid, 'name' => "Pool {$mark}", 'cidr' => POOL, 'description' => "pool {$mark}"]);
@@ -687,6 +690,10 @@ $cases = [
     'POST /api/agent/results' => 'agent',
     'GET /api/agent/bundle' => 'agent',
 
+    'GET /api/auth/sso' => [['GET', '/api/auth/sso', null, 'any']],
+    'POST /api/auth/sso/([a-z0-9-]+)/link' => [['POST', "/api/auth/sso/{$b['sso_slug']}/link", ['password' => PASSWORD], 'deny']],
+    'POST /api/auth/sso/([a-z0-9-]+)/confirm' => [['POST', "/api/auth/sso/{$b['sso_slug']}/confirm", null, 'deny']],
+    'DELETE /api/auth/sso/([a-z0-9-]+)' => [['DELETE', "/api/auth/sso/{$b['sso_slug']}", ['password' => PASSWORD], 'deny']],
     'GET /api/dashboard/client' => [['GET', '/api/dashboard/client', null, 'any']],
     'GET /api/dashboard/activity' => [['GET', '/api/dashboard/activity', null, 'any']],
     'GET /api/dashboard/trends' => [['GET', '/api/dashboard/trends', null, 'any']],
@@ -702,6 +709,17 @@ $cases = [
     'PUT /api/settings/mail' => [['PUT', '/api/settings/mail', ['from_name' => 'Hijack'], 'any'], ['PUT', '/api/settings/mail', ['host' => '', 'username' => '', 'clear_password' => true, 'from_address' => ''], 'any']],
     'DELETE /api/settings/mail' => [['DELETE', '/api/settings/mail', null, 'any']],
     'POST /api/settings/mail/test' => [['POST', '/api/settings/mail/test', ['to' => 'rcpt@example.com'], 'any']],
+    'GET /api/settings/sso' => [['GET', '/api/settings/sso', null, 'any']],
+    'PUT /api/settings/sso' => [['PUT', '/api/settings/sso', ['password_login' => false, 'password' => 'not-the-password'], 'any']],
+    'POST /api/settings/sso/providers' => [['POST', '/api/settings/sso/providers', ['type' => 'oidc', 'slug' => $b['sso_slug'], 'label' => 'Hijack', 'issuer' => 'https://id.example.com', 'client_id' => 'x', 'password' => 'not-the-password'], 'any']],
+    'PUT /api/settings/sso/providers/(\d+)' => [['PUT', "/api/settings/sso/providers/{$b['sso']}", ['label' => 'Hijack', 'password' => PASSWORD], 'deny']],
+    'DELETE /api/settings/sso/providers/(\d+)' => [['DELETE', "/api/settings/sso/providers/{$b['sso']}", ['password' => PASSWORD], 'deny']],
+    'POST /api/settings/sso/providers/(\d+)/test' => [['POST', "/api/settings/sso/providers/{$b['sso']}/test", null, 'deny']],
+    'GET /api/settings/sso/providers/(\d+)/links' => [['GET', "/api/settings/sso/providers/{$b['sso']}/links", null, 'deny']],
+    'DELETE /api/settings/sso/providers/(\d+)/links/(\d+)' => [
+        ['DELETE', "/api/settings/sso/providers/{$b['sso']}/links/{$b['sso_link']}", null, 'deny'],
+        ['DELETE', "/api/settings/sso/providers/{$a['sso']}/links/{$b['sso_link']}", null, 'deny'],
+    ],
 
     'GET /api/groups' => [['GET', '/api/groups', null, 'any']],
     'POST /api/groups' => [['POST', '/api/groups', ['name' => 'COLO-01'], 'any']],
@@ -842,6 +860,8 @@ $cases = [
     'GET /login/2fa' => [['GET', '/login/2fa', null, 'any']],
     'POST /login/2fa' => [['POST', '/login/2fa', ['__form' => ['code' => '123456']], 'any']],
     'POST /login/2fa/resend' => [['POST', '/login/2fa/resend', ['__form' => []], 'any']],
+    'GET /auth/oidc/([a-z0-9-]+)' => [['GET', "/auth/oidc/{$b['sso_slug']}", null, 'any']],
+    'GET /auth/oidc/([a-z0-9-]+)/callback' => [['GET', "/auth/oidc/{$b['sso_slug']}/callback?state=x&code=y", null, 'any']],
     'GET /verify-email' => [['GET', '/verify-email?token=' . str_repeat('A', 43), null, 'any']],
     'POST /verify-email' => [['POST', '/verify-email', ['__form' => ['token' => str_repeat('A', 43)]], 'any']],
     'GET /.well-known/change-password' => [['GET', '/.well-known/change-password', null, 'any']],
@@ -886,7 +906,7 @@ foreach ($order as $route) {
     $before = $write ? $checksum($tidB) : null;
     foreach ($list as [$method, $path, $body, $expect]) {
         foreach ($identities as $label => $who) {
-            if (in_array($route, ['POST /api/auth/login', 'POST /login'], true)) {
+            if (in_array($route, ['POST /api/auth/login', 'POST /login'], true) || str_contains($route, '/api/auth/sso/')) {
                 $q('DELETE FROM auth_throttle');
             }
             $stream = str_ends_with(parse_url($path, PHP_URL_PATH) ?: '', '/stream');
