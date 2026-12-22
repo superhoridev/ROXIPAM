@@ -4,7 +4,7 @@ namespace App\Scanner;
 
 final class NodeInfo
 {
-    public const VERSION = '1.4.1';
+    public const VERSION = '1.4.2';
 
     private const CACHE_TTL = 600;
     private const NETWORK_TTL = 120;

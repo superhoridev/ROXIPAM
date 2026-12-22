@@ -234,6 +234,19 @@ See [Scans and consensus](../guides/scans-and-consensus.md) and [Scan types](sca
 | GET | `/api/scans/{id}/stream` | scans:execute | Live progress as Server-Sent Events (`text/event-stream`). | |
 | GET | `/api/scans/{id}/comparison` | scans:read + scanners:read | Multi-node scan: IP x node comparison matrix. | |
 
+## Inventory and certificates
+
+What scans found, one row per open port. Client users get 403. See [Inventory](../guides/inventory.md).
+
+| Method | Path | Permission | Description | Notable params |
+|---|---|---|---|---|
+| GET | `/api/inventory/services` | ips:read | Open ports with service, product, version, title, banner and OS. `exposure` is filled, and the `exposure` filter applied, only with exposure:read. | query `search`, `service`, `product`, `version` (prefix), `exact` (`true`: service, product and version must equal the given values; a missing one means empty), `port`, `proto`, `os`, `subnet_id`, `tag` (tag id), `exposure` (`open`, `accepted`, `any`), `offline` (`true` includes addresses that do not answer), `sort`, `dir`, `page`, `limit` (max 200) |
+| GET | `/api/inventory/services/export` | ips:read | The same rows as a download. More than 50,000 rows is a 422. | the same filters, `format` (`csv` or `json`; default `csv`) |
+| GET | `/api/inventory/software` | ips:read | Service, product and version with the number of addresses (`hosts`) and open ports (`endpoints`). | the same filters |
+| GET | `/api/inventory/certificates` | ips:read | TLS certificates with validity (UTC), `days_left` and `self_signed`, totals in `counts`, and the alert settings. | query `search`, `state` (`expired`, `expiring`, `self_signed`), `days` (with `expiring`; default 30), `issuer`, `port`, `subnet_id`, `tag`, `offline`, `sort`, `dir`, `page`, `limit` |
+| GET | `/api/inventory/certificates/export` | ips:read | The same rows as a download. | the same filters, `format` |
+| GET | `/api/inventory/filters` | ips:read | The services, products, operating systems, issuers, subnets and tags to filter by. | |
+
 ## Exposure
 
 See [Exposure](../guides/exposure.md).
@@ -351,6 +364,8 @@ All need `alerts` read (`alerts` write to mark, dismiss or delete); clients get 
 | GET | `/api/settings/ignored-ranges` | settings:read | The tenant's ignored address ranges: the five built-in classes with their ranges and state, plus the custom CIDRs. | |
 | PUT | `/api/settings/ignored-ranges` | settings:write | Save the ignored address ranges. Anything that is not a CIDR is refused with `422` and the offending line. | `classes` (object of class to on/off), `custom` (text, one CIDR per line, or a list) |
 | DELETE | `/api/settings/ignored-ranges` | settings:write | Reset to the built-in defaults: every class on, no custom range (the tenant override is removed). | |
+| GET | `/api/settings/scan-alerts` | settings:read | Service change alerts (`changes`) and certificate expiry alerts (`certificates`), with the kinds, severities, defaults and limits. | |
+| PUT | `/api/settings/scan-alerts` | settings:write | Save them. What the body leaves out keeps its value; anything invalid refuses the whole save with 422. Audited as `settings.update`. | `changes` (`enabled`, `kinds`: `{kind: {on, severity}}`), `certificates` (`enabled`, `expired`, `days`) |
 | GET | `/api/settings/mail` | settings:read | The organisation's own SMTP relay: the same fields as `GET /api/system/mail` (the password only as `has_password`), plus `in_use` (`tenant` or `main`: which relay its mail goes through now) and `main_configured`. | |
 | PUT | `/api/settings/mail` | settings:write | Save the organisation's relay; same fields, validation and password rules as `PUT /api/system/mail`. Once it has a host and a from address, all of the organisation's mail goes through it. Audited as `settings_mail.update`. See [Mail](../operations/mail.md#an-organisations-own-smtp). | `host`, `port`, `encryption`, `verify_tls`, `username`, `password`, `clear_password`, `from_address`, `from_name` |
 | DELETE | `/api/settings/mail` | settings:write | Remove the organisation's relay and its password; its mail goes through the Main SMTP again. Audited as `settings_mail.remove`. | |

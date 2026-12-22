@@ -24,6 +24,7 @@ ROXIPAM has no unit-test framework. Its tests are end-to-end checks: each one bu
 | `scripts/check-pwa.sh` | The installable app: per-host manifest and icons, the service worker never caches `/api/` or a page, offline fallback, logout clears the caches, updates take over, two hosts never share a cache, safe areas | same, plus Playwright from `scripts/docs` | about 25 s |
 | `scripts/check-hypervisor-security.sh` | Hostile hypervisors cannot steer requests, leak credentials, inject markup, exhaust the worker or act past roles and rate limits; no credential-shaped strings in the tree | same, plus Playwright from `scripts/docs` | about 30 s |
 | `scripts/check-scan-depth.sh` | Deeper scans, OS provenance and the OS catalog: every OS key detected, hypervisor syncs never replace a scan-detected or manual OS (fake Proxmox and the Virtualizor stub), nmap scripts only from the fixed allowlist (and only safe or version scripts), Deep's top 1000 ports and privileged extras, fallbacks, a hostile nmap XML and a hostile agent cleaned and bounded, change history, exports, dashboard and the tenant switch, a real nmap scan of local services; the pages and every OS badge rendered in Chromium against Font Awesome 6.7.2 Free | same, plus nmap (the real-nmap part is skipped without it) and Playwright from `scripts/docs`; needs 127.0.0.1:4085, 2121, 2222 and 8080 free | about 2.5 min |
+| `scripts/check-scan-intelligence.sh` | Services inventory, service-change alerts and certificate expiry alerts: what counts as a change and what does not (first scans, uncovered ports, timeouts, other nodes), every switch, thresholds without repeats, the settings and inventory APIs, exports, roles, tenants; the pages in Chromium on desktop and phone with hostile scan results | same, plus Playwright from `scripts/docs` | about 1 min |
 | `scripts/check-console-relay.sh` | The Proxmox console relay: every refusal, the console itself, a fresh ticket per connection, hostile viewers and a hostile Proxmox, re-checks that end open consoles, no credential anywhere; nginx with the shipped block; the console page rendered in Chromium | same, plus nginx and Playwright from `scripts/docs` | about 25 s |
 | `scripts/check-virtualizor-console.sh` | The Virtualizor console through the relay: every refusal, the console over Virtualizor's noVNC websocket and over the VNC port, fresh VNC details per connection, hostile viewers and a hostile Virtualizor, re-checks, the button and the page, no credential or VNC password anywhere; nginx with the shipped block | same, plus nginx; needs 127.0.0.1:4085 free | about 20 s |
 | `scripts/check-mail.sh` | The Main SMTP and each organisation's own SMTP, the mailer and branded templates: the Main SMTP super-admin only, an organisation's relay its Settings write only and sealed to it, each tenant's mail through its own relay else the Main SMTP, the password sealed and never shown or logged, Test over STARTTLS and implicit TLS, every failure readable within `MAIL_TIMEOUT` and scrubbed, the rate limit, templates with no remote CSS, scripts or tracking, rendered in Chromium at desktop and phone width | same (plus the `openssl` command and PHP `pcntl`), plus Playwright from `scripts/docs` | about 30 s |
@@ -167,7 +168,8 @@ Loads `tests/fixtures/v1-sample.sql`, a synthetic database at schema version 1 (
 |---|---|
 | up (1 -> 7) | Row counts and all original columns unchanged; every row now belongs to the one default tenant; settings split into install-wide keys and per-tenant `tenant_settings`; the fixture's `.env`-era Virtualizor server keeps its id without credentials, `env_slot` is gone, `source` only takes `'ui'`, and the UI-added server's sealed credentials still open |
 | re-run | Nothing changes at all |
-| `--down 11` | Refused, changing nothing, while a user has a role name longer than 32 characters; then only version 12 (account and access) is removed: `user_sessions`, the revocation columns, revoked keys and the sign-in policy, live keys kept; going up again equals the first up |
+| `--down 12` | Refused, changing nothing, while a user has a role name longer than 32 characters; then only version 13 (account and access) is removed: `user_sessions`, the revocation columns, revoked keys and the sign-in policy, live keys kept; going up again equals the first up |
+| `--down 11` | Only version 12 (services inventory) is removed; going up again fills it from the open ports as the first up did |
 | `--down 10` | Only version 11 (scan depth, OS provenance) is removed; going up again equals the first up |
 | `--down 9` | Only version 10 (email sign-in) is removed: the two tables and the two `users` columns, saying how many users lose email codes; the address stays; going up again equals the first up |
 | `--down 8`, `--down 7` | Only versions 9 and 8 respectively are removed; going up again equals the first up |
@@ -482,6 +484,26 @@ Then `tests/scan-depth-render-check.mjs` opens the IP detail page (every port ro
 
 It needs a free `127.0.0.1:4085` for the Virtualizor stub and free 2121, 2222 and 8080 for the real nmap part. **Time.** About 2.5 minutes (most of it the real Deep scan), about 1.5 minutes without nmap. **Success** ends with `PASS: render check, N checks` and `PASS: scan depth, OS provenance and the OS catalog, N checks`.
 
+## Scan intelligence check
+
+```bash
+scripts/check-scan-intelligence.sh
+SCAN_INTELLIGENCE_NO_BROWSER=1 scripts/check-scan-intelligence.sh   # without the Chromium render step
+SCAN_INTELLIGENCE_SCREENSHOTS=/tmp/shots scripts/check-scan-intelligence.sh   # also save page screenshots
+```
+
+`tests/scan-intelligence.php` runs against a throwaway MariaDB and the real app:
+
+1. **Changes:** the first scan and unchanged scans are silent; opened, closed, service, version, certificate, title, banner and OS changes each get their history line, notification type and severity.
+2. **Coverage:** Quick after Deep, a port only Deep looks at, a host that timed out, a silent address, one lost UDP answer and another node's view never read as a change.
+3. **Switches:** all off, one kind off, another severity, and the cap of 20 alerts per address and scan.
+4. **Certificates:** thresholds, no repeats, the nearest threshold only, expired, a replaced certificate, offline addresses, four processes checking at once, two tenants.
+5. **The APIs:** settings validation, audit and roles; a two-node scan through the worker and the agent API with hostile values; inventory filters, sorting, paging, exports and their row limit; clients refused; tenants apart.
+
+Then `tests/scan-intelligence-render-check.mjs` opens Inventory, Certificates and the alert settings in Chromium at 1440 and 390 px wide: hostile values stay text, filters, sorting, tabs and saving work, and no page is wider than the screen.
+
+**Time.** About a minute. **Success** ends with `PASS: render check, N checks` and `PASS: scan intelligence (inventory, change alerts, certificate expiry), N checks`.
+
 ## Email sign-in and verification
 
 ```bash
@@ -558,6 +580,7 @@ The lint reads `public/assets/` and `src/views/`. Neither may contain an event h
 | `bin/tenant.php`, `TenantMover` | Tenant split check, tenant isolation suite |
 | `install.sh`, `bin/create-admin.php`, setup pages | Fresh-install check, `bash -n` and ShellCheck |
 | `src/Hypervisor/`, `src/Virtualizor/`, `src/Proxmox/`, their controllers or pages | Hypervisor security check, Proxmox VE end to end, guest-aware alerting, Virtualizor snapshot, tenant isolation suite |
+| `ServiceTracker`, `ServiceAlerts`, `InventoryController`, the scanner's persist step, `FanOut`, `UdpScanner` | Scan intelligence check, scan depth check, tenant isolation suite |
 | Notifications, the scanner's persist step, the ping monitor | Guest-aware alerting, tenant isolation suite |
 | `src/Mail/`, the mail settings or a template | Mail check, tenant isolation suite, SQL injection fuzz |
 | Sign-in, sessions, `Csrf`, `TwoFactor`, `EmailTwoFactor`, `EmailVerification`, the Security or Users page | Email sign-in check, browser security check, tenant isolation suite, SQL injection fuzz |
@@ -584,6 +607,7 @@ php tests/tenant-sql-lint.php \
   && scripts/check-guest-alerts.sh \
   && scripts/check-hypervisor-security.sh \
   && scripts/check-scan-depth.sh \
+  && scripts/check-scan-intelligence.sh \
   && scripts/check-mail.sh \
   && scripts/check-email-auth.sh \
   && scripts/check-account-access.sh \
