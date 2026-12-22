@@ -499,7 +499,9 @@ $step('Webhook: signature, formats, retries, order');
 $cfg(['webhook' => ['enabled' => true, 'retries' => 2, 'max_per_hour' => 600]]);
 $reset();
 $notify('ping_failed', '198.51.100.9 unreachable', 'web-01 failed ping', 'danger', '/ip/detail?id=9', 'ping:198.51.100.9', '198.51.100.9', 'down');
-$now = time() + 1;
+// Outbox rows carry the database's wall clock, so keep the simulated clock well ahead of it while
+// this section runs: a one-second margin let slow runs queue rows after $now and $run($now) saw nothing.
+$now = time() + 60;
 $ok($run($now) === 1, 'one request');
 [$p] = $posts();
 $body = json_decode($p['body'], true);
@@ -549,14 +551,15 @@ $notify('exposure', 'slow');
 $t0 = microtime(true);
 $run($now);
 $rows = $log('webhook');
-$ok(microtime(true) - $t0 < 4 && $rows[0]['status'] === 'pending' && $noSecret($rows[0]['error']), 'a receiver that never answers costs the timeout only: ' . $rows[0]['error']);
+$ok(microtime(true) - $t0 < 4 && count($rows) === 1 && $rows[0]['status'] === 'pending' && $noSecret($rows[0]['error']), 'a receiver that never answers costs the timeout only: ' . json_encode($rows));
 sleep(4);
 $reset();
 $answer('flood');
 $notify('exposure', 'flood');
-$now = time() + 5;
+$now = time() + 60;
 $run($now);
-$ok($log('webhook')[0]['status'] === 'sent', 'a huge answer is cut off and only its status counts: ' . json_encode($log('webhook')[0]));
+$rows = $log('webhook');
+$ok(count($rows) === 1 && $rows[0]['status'] === 'sent', 'a huge answer is cut off and only its status counts: ' . json_encode($rows));
 $reset();
 for ($i = 0; $i < 30; $i++) {
     $notify('exposure', "b{$i}");

@@ -36,7 +36,7 @@
           <div class="field"><label for="ra-pass">Current password</label><input class="input" type="password" id="ra-pass" name="password" autocomplete="current-password" required></div>
         </form>`,
         `<button class="btn btn-ghost" type="button" id="ra-no">Cancel</button><button class="btn ${danger ? 'btn-danger' : 'btn-primary'}" type="submit" form="ra-form" id="ra-yes">${esc(label)}</button>`);
-      setTimeout(() => g('ra-pass').focus(), 30);
+      g('ra-pass').focus();
       m.querySelector('#ra-no').onclick = () => { Modal.close(); resolve(null); };
       m.querySelector('#ra-form').onsubmit = (e) => { e.preventDefault(); const v = g('ra-pass').value; Modal.close(); resolve(v); };
     });
@@ -258,7 +258,8 @@
     return new Promise((resolve) => {
       const m = Modal.open(title, `<form id="pn-form" autocomplete="off"><div class="field"><label for="pn-name">Name</label><input class="input" id="pn-name" maxlength="100" value="${esc(value)}" required><small>So you can tell your passkeys apart, e.g. "Work laptop" or "YubiKey".</small></div></form>`,
         `<button class="btn btn-ghost" type="button" id="pn-no">Cancel</button><button class="btn btn-primary" type="submit" form="pn-form">${esc(label)}</button>`);
-      setTimeout(() => { g('pn-name').focus(); g('pn-name').select(); }, 30);
+      g('pn-name').focus();
+      g('pn-name').select();
       m.querySelector('#pn-no').onclick = () => { Modal.close(); resolve(null); };
       m.querySelector('#pn-form').onsubmit = (e) => { e.preventDefault(); const v = g('pn-name').value.trim(); Modal.close(); resolve(v); };
     });
@@ -356,7 +357,7 @@
           <div class="field"><label for="ak-pass">Current password</label><input class="input" type="password" id="ak-pass" name="password" autocomplete="current-password" required><small>The key can do everything your role can, without a second step.</small></div>`}
         </form>`,
         '<button class="btn btn-ghost" type="button" id="ak-no">Cancel</button><button class="btn btn-primary" type="submit" form="ak-form">Create key</button>');
-      setTimeout(() => g('ak-name').focus(), 30);
+      g('ak-name').focus();
       m.querySelector('#ak-no').onclick = () => { Modal.close(); resolve(null); };
       m.querySelector('#ak-form').onsubmit = (e) => { e.preventDefault(); const v = { name: g('ak-name').value.trim(), password: viaSso ? '' : g('ak-pass').value }; Modal.close(); resolve(v); };
     });
