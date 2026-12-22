@@ -499,6 +499,14 @@ final class Migrator
         return true;
     }
 
+    private static function indexExists(string $table, string $index): bool
+    {
+        return Database::get(
+            'SELECT INDEX_NAME FROM INFORMATION_SCHEMA.STATISTICS WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = ? AND INDEX_NAME = ?',
+            [$table, $index]
+        ) !== null;
+    }
+
     /**
      * 12 -> 11: the services inventory. Open ports stay on each address (open_ports); first and last
      * seen times and which certificate alerts were sent are lost. False when nothing to reverse.
