@@ -376,7 +376,7 @@ textarea.input { resize: vertical; min-height: 84px; font-family: var(--font-mon
     body.sidebar-open { overflow: hidden; }
     .main { margin-left: 0; }
     .menu-toggle { display: flex; }
-    .form-row, .grid-2, .grid-3 { grid-template-columns: 1fr; }
+    .form-row, .grid-2, .grid-3 { grid-template-columns: minmax(0, 1fr); }
     .search kbd { display: none; }
 }
 
