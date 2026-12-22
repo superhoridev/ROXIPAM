@@ -16,12 +16,15 @@ namespace App\Support;
  *               method, where to go next) that lasts PENDING_TTL seconds (EmailTwoFactor::TTL for
  *               email) on the same domain; with email a code is mailed right away, bound to this
  *               pending sign-in; the method's code or a recovery code completes it;
+ *               without either, a password alone is refused to a user who has a passkey when their
+ *               tenant requires two-factor sign-in (SignInPolicy);
  *   complete    a new session id and the session user (Auth::login), last_login_at, audit.
  *
  * A passkey completes the sign-in directly: it is both factors.
  */
 final class Login
 {
+    public const PASSKEY_NEEDED = 'Your organisation requires two-factor sign-in, so a password alone is not enough: sign in with your passkey, on the domain it was created on. If you no longer have it, ask an administrator to reset your two-factor sign-in.';
     public const PENDING_TTL = 300;
 
     /**
@@ -71,7 +74,8 @@ final class Login
 
     /**
      * After a correct password: completes the sign-in, or (TOTP on) opens the pending second step.
-     * Returns 'done' or 'pending'.
+     * Returns 'done' or 'pending', or 'passkey' when the user's tenant requires two-factor sign-in and
+     * their second step is a passkey: they must sign in with that (nothing is opened).
      */
     public static function afterPassword(array $user, string $via, string $next = '/'): string
     {
@@ -79,6 +83,10 @@ final class Login
         $uid = (int) $user['id'];
         $tid = (int) $user['tenant_id'];
         $method = TwoFactor::totpEnabled($uid, $tid) ? 'totp' : (EmailTwoFactor::active($uid, $tid) ? 'email' : null);
+        if ($method === null && SignInPolicy::state($user, false)['status'] === 'verify') {
+            Tenant::run($tid, static fn () => Audit::log($uid, (string) $user['username'], 'auth.2fa_required', (string) $user['username'], ['ip' => Http::ip(), 'reason' => 'password alone refused: the account has a passkey']));
+            return 'passkey';
+        }
         if ($method === null) {
             self::complete($user, 'password', $via);
             return 'done';
@@ -205,9 +213,13 @@ final class Login
     public static function complete(array $user, string $method, string $via): void
     {
         unset($_SESSION['mfa']);
-        Auth::login($user);
+        Auth::login($user, $method);
+        $setup = Auth::policyState()['status'] === 'setup';
+        if ($setup && str_starts_with($method, 'password')) {
+            Reauth::grant('second-step', (int) $user['id']);
+        }
         Tenant::run((int) $user['tenant_id'], static fn () => Database::run('UPDATE users SET last_login_at = UTC_TIMESTAMP() WHERE id = ? AND tenant_id = @tenant', [$user['id']]));
-        Audit::log((int) $user['id'], (string) $user['username'], 'auth.login', (string) $user['username'], ['ip' => Http::ip(), 'method' => $method, 'via' => $via]);
+        Audit::log((int) $user['id'], (string) $user['username'], 'auth.login', (string) $user['username'], ['ip' => Http::ip(), 'method' => $method, 'via' => $via] + ($setup ? ['two_factor_setup' => true] : []));
     }
 
     /** A same-site path to go to after sign-in; anything else becomes '/'. */

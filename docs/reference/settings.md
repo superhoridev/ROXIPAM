@@ -79,6 +79,19 @@ See [Notifications](../guides/notifications.md).
 | `service_change_alerts` | not seeded; code default | Settings > Service Changes and Certificates | worker | JSON: `enabled`, and per kind of change (`opened`, `closed`, `service`, `version`, `tls`, `title`, `banner`, `os`) `on` and `severity` (`info`, `warning`, `danger`). Saved through `PUT /api/settings/scan-alerts`. See [Service change alerts](../guides/inventory.md#service-change-alerts) for the defaults. |
 | `cert_expiry_alerts` | `{"enabled": true, "expired": true, "days": [30, 14, 7]}` (not seeded; code default) | Settings > Service Changes and Certificates | worker | When certificate expiry alerts are raised: up to 10 thresholds of 1 to 365 days, and whether to alert once more after expiry. Saved through `PUT /api/settings/scan-alerts`. See [Certificate expiry alerts](../guides/inventory.md#certificate-expiry-alerts). |
 
+### Sign-in policy
+
+Changed on **Settings > Sign-in Policy** (`GET` and `PUT /api/settings/sign-in-policy`). Reading needs `settings` read; changing needs the role `admin`, not just `settings` write. Read by the web app and the console relay on every request. See [Require two-factor sign-in](../guides/account-security.md#require-two-factor-sign-in).
+
+| Key | Default | What it does |
+|---|---|---|
+| `require_2fa` | `off` | `off`, `admins` (the admin role and this tenant's super-admins) or `all`. |
+| `require_2fa_clients` | `true` | With `all`: whether client accounts are covered. |
+| `require_2fa_email` | `true` | Whether emailed sign-in codes count as a second step. |
+| `require_2fa_grace_days` | `0` | Days (0 to 30) an account without a second step can still be used. |
+| `require_2fa_since` | (none) | Unix time from which the days count; set by the app when the policy starts to cover more accounts. |
+| `session_lifetime_hours` | `0` | How long a sign-in lasts; 0 for the server's `SESSION_LIFETIME`, which it can only shorten. |
+
 ### Virtualizor
 
 Changed on the **Virtualizor** page (`PUT /api/virtualizor/settings`, needs `virtualizor` write) or the **Proxmox VE** page (`PUT /api/proxmox/settings`, needs `proxmox` write). Both integrations use the same two keys. See [Virtualizor](../guides/virtualizor.md) and [Proxmox VE](../guides/proxmox.md).
