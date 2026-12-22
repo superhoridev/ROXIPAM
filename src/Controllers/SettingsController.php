@@ -11,7 +11,9 @@ use App\Support\Auth;
 use App\Support\Database;
 use App\Support\Http;
 use App\Support\IgnoredAddresses;
+use App\Support\IpRequests;
 use App\Support\Notifications;
+use App\Support\Reservations;
 use App\Support\Settings;
 
 final class SettingsController
@@ -23,6 +25,8 @@ final class SettingsController
         'ripe_atlas_enabled', 'ripe_atlas_api_key', 'ripe_atlas_probe_count',
         'ripe_atlas_min_confirm', 'ripe_atlas_use_for_ambiguous', 'scanner_consensus',
         'notify_group_window_hours', 'notify_dedupe_minutes', GuestAlerts::SETTING, Scanner::NSE_SETTING,
+        'reservation_default_days', 'reservation_reminders', 'reservation_reminder_days', 'reservation_expiry_action',
+        'reservation_notify_expired', 'ip_requests_enabled', 'ip_request_max_pending',
     ];
 
     /** Tenant secrets: write-only in the API, shown masked to their last 4 characters. */
@@ -114,6 +118,12 @@ final class SettingsController
                 }
             }
             $body['notify_dedupe_minutes'] = json_encode((object) $clean);
+        }
+        foreach ($body as $key => $value) {
+            $problem = Reservations::settingProblem((string) $key, $value) ?? IpRequests::settingProblem((string) $key, $value);
+            if ($problem !== null) {
+                Http::error($problem, 400);
+            }
         }
         foreach (self::SECRETS as $key) {
             if (array_key_exists($key, $body) && (string) $body[$key] !== '' && (string) $body[$key] === self::mask((string) Settings::get($key, ''))) {

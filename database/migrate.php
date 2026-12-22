@@ -8,7 +8,7 @@ use App\Support\Setup;
 
 if (in_array('--help', $argv, true) || in_array('-h', $argv, true)) {
     fwrite(STDOUT, <<<TXT
-    Usage: php database/migrate.php [--schema-only | --down 7 | --down 6 | --down 5 | --down 4 | --down 3 | --down 2 | --down 1]
+    Usage: php database/migrate.php [--schema-only | --down 11 | --down 10 | --down 9 | --down 8 | --down 7 | --down 6 | --down 5 | --down 4 | --down 3 | --down 2 | --down 1]
 
     Creates the database when it is missing (if the DB user may), applies
     database/schema.sql and every column/index change, then seeds the default
@@ -23,6 +23,11 @@ if (in_array('--help', $argv, true) || in_array('-h', $argv, true)) {
 
       --schema-only   apply the schema without seeding; the version is not
                       recorded, so the app still completes the seeding itself.
+      --down 11       reverse schema version 12 (reservation expiry, address
+                      requests, per-subnet scan schedules) back to version 11:
+                      reservations lose their end date, every address request
+                      is deleted and every subnet follows the organisation's
+                      scan schedule again.
       --down 7        reverse schema version 8 (guest-aware alerting) back to
                       version 7: drops each IP's last guest alert condition,
                       the guest and power state stored on notifications, and

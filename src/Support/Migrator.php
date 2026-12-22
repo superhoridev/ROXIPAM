@@ -15,7 +15,7 @@ use RuntimeException;
  */
 final class Migrator
 {
-    public const VERSION = 11;
+    public const VERSION = 12;
 
     /** Tables added by schema version 4 (sign-in factors), dropped by --down 3. */
     public const V4_TABLES = ['webauthn_credentials', 'user_recovery_codes', 'user_totp', 'auth_throttle'];
@@ -91,6 +91,23 @@ final class Migrator
         ['ip_addresses', 'host_details', 'TEXT NULL'],
         ['scan_observations', 'host_details', 'TEXT NULL'],
     ];
+
+    /**
+     * Schema version 12 (address lifecycle), dropped by --down 11: reservation expiry on addresses,
+     * the per-subnet scan schedule, the subnets clients may request from, and the client requests
+     * (the table is created from database/schema.sql).
+     */
+    public const V12_TABLES = ['ip_requests'];
+    public const V12_COLUMNS = [
+        ['ip_addresses', 'reserved_until', 'DATE NULL'],
+        ['ip_addresses', 'reservation_notice', 'VARCHAR(16) NULL'],
+        ['subnets', 'auto_scan_mode', "VARCHAR(16) NOT NULL DEFAULT 'inherit'"],
+        ['subnets', 'auto_scan_interval', 'VARCHAR(16) NULL'],
+        ['subnets', 'auto_scan_time', 'VARCHAR(5) NULL'],
+        ['subnets', 'auto_scan_type', 'VARCHAR(32) NULL'],
+        ['subnets', 'client_requests', 'TINYINT(1) NOT NULL DEFAULT 0'],
+    ];
+    private const V12_INDEX = 'idx_ip_reserved_until';
 
     private const COLUMNS = [
         ['scan_jobs', 'scan_params', 'TEXT NULL'],
@@ -223,6 +240,16 @@ final class Migrator
         if ($backfillOsSource) {
             self::backfillOsSource($say);
         }
+        foreach (self::V12_COLUMNS as [$table, $column, $definition]) {
+            if (!self::columnExists($table, $column)) {
+                Database::exec("ALTER TABLE {$table} ADD COLUMN {$column} {$definition}");
+                $say("  added column {$table}.{$column}");
+            }
+        }
+        if (!self::indexExists('ip_addresses', self::V12_INDEX)) {
+            Database::exec('ALTER TABLE ip_addresses ADD INDEX ' . self::V12_INDEX . ' (tenant_id, reserved_until)');
+            $say('  added index ip_addresses.' . self::V12_INDEX);
+        }
 
         if (!$seed) {
             $say('✓ Schema ready (seeding skipped).');
@@ -259,7 +286,8 @@ final class Migrator
     }
 
     /**
-     * Reverses the schema to $target: 11 -> 10 drops the OS provenance and scan host detail columns, 10 -> 9 drops the email sign-in code and address verification
+     * Reverses the schema to $target: 12 -> 11 drops reservation expiry dates, client address requests and
+     * per-subnet scan schedules (counted before they go), 11 -> 10 drops the OS provenance and scan host detail columns, 10 -> 9 drops the email sign-in code and address verification
      * tables and the users columns (counting who loses emailed codes and verified addresses), 9 -> 8
      * drops the guest address cache timestamp, 8 -> 7 drops the guest-aware alert columns and the tenants'
      * stopped-guest alert setting (notifications keep their rows, without the guest they were about),
@@ -275,8 +303,8 @@ final class Migrator
      */
     public static function down(callable $say, int $target): void
     {
-        if (!in_array($target, [1, 2, 3, 4, 5, 6, 7, 8, 9, 10], true)) {
-            throw new RuntimeException("Only --down 10, --down 9, --down 8, --down 7, --down 6, --down 5, --down 4, --down 3, --down 2 or --down 1 is supported (schema version {$target} requested)");
+        if (!in_array($target, [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11], true)) {
+            throw new RuntimeException("Only --down 11, --down 10, --down 9, --down 8, --down 7, --down 6, --down 5, --down 4, --down 3, --down 2 or --down 1 is supported (schema version {$target} requested)");
         }
         Tenant::system(static function () use ($say, $target): void {
             if ($target <= 4 && self::columnExists('virtualizor_servers', 'provider')) {
@@ -284,6 +312,14 @@ final class Migrator
             }
             if ($target === 1 && Database::tableExists('tenants')) {
                 TenancyMigration::assertReversible($say);
+            }
+            if (self::downV12($say)) {
+                self::stamp(11);
+                $say('✓ Schema is at version 11.');
+            }
+            if ($target === 11) {
+                $say("Check out a release of schema version {$target} now.");
+                return;
             }
             if (self::downV11($say)) {
                 self::stamp(10);
@@ -388,6 +424,51 @@ final class Migrator
             )->changes);
         }
         $say("  OS provenance: {$scan} address(es) marked as scan-detected, {$hyper} as set by their hypervisor");
+    }
+
+    /**
+     * 12 -> 11: address lifecycle. Reserved addresses stay reserved without an end date, addresses
+     * handed out to a client stay in the client's group, and every subnet follows the organisation's
+     * scan schedule again. False when nothing to reverse.
+     */
+    private static function downV12(callable $say): bool
+    {
+        $tables = array_values(array_filter(self::V12_TABLES, static fn (string $t): bool => Database::tableExists($t)));
+        $columns = array_values(array_filter(self::V12_COLUMNS, static fn (array $c): bool => self::columnExists($c[0], $c[1])));
+        if (!$tables && !$columns) {
+            return self::storedVersion() > 11;
+        }
+        $say('→ Reversing schema version 12 (reservation expiry, address requests, per-subnet scan schedules)...');
+        if (self::columnExists('ip_addresses', 'reserved_until')) {
+            $dated = (int) Tenant::system(static fn () => Database::scalar('SELECT COUNT(*) FROM ip_addresses WHERE reserved_until IS NOT NULL'));
+            $say("  {$dated} reservation(s) lose their end date (the addresses stay reserved)");
+        }
+        if (self::columnExists('subnets', 'auto_scan_mode')) {
+            $own = (int) Tenant::system(static fn () => Database::scalar("SELECT COUNT(*) FROM subnets WHERE auto_scan_mode <> 'inherit' OR auto_scan_type IS NOT NULL"));
+            $say("  {$own} subnet(s) lose their own scan schedule or type and follow the organisation's again");
+        }
+        $keys = [...array_keys(Reservations::DEFAULTS), ...array_keys(IpRequests::DEFAULTS)];
+        $settings = Tenant::system(static fn () => Database::run(
+            'DELETE FROM tenant_settings WHERE `key` IN (' . implode(',', array_fill(0, count($keys), '?')) . ')',
+            $keys
+        )->changes);
+        if ($settings) {
+            $say("  deleted {$settings} reservation and address request setting(s)");
+        }
+        foreach ($tables as $table) {
+            $rows = (int) Database::scalar("SELECT COUNT(*) FROM `{$table}`");
+            Database::exec("DROP TABLE `{$table}`");
+            $say("  dropped table {$table} ({$rows} row(s))");
+        }
+        if (self::indexExists('ip_addresses', self::V12_INDEX)) {
+            Database::exec('ALTER TABLE ip_addresses DROP INDEX ' . self::V12_INDEX);
+            $say('  dropped index ip_addresses.' . self::V12_INDEX);
+        }
+        foreach (array_reverse($columns) as [$table, $column]) {
+            Database::exec("ALTER TABLE {$table} DROP COLUMN {$column}");
+            $say("  dropped column {$table}.{$column}");
+        }
+        return true;
     }
 
     /**
@@ -673,6 +754,14 @@ final class Migrator
              WHERE CONSTRAINT_SCHEMA = DATABASE() AND TABLE_NAME = ? AND CONSTRAINT_NAME = ? AND CONSTRAINT_TYPE = 'FOREIGN KEY'",
             [$table, $name]
         );
+    }
+
+    private static function indexExists(string $table, string $index): bool
+    {
+        return Database::get(
+            'SELECT INDEX_NAME FROM INFORMATION_SCHEMA.STATISTICS WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = ? AND INDEX_NAME = ?',
+            [$table, $index]
+        ) !== null;
     }
 
     private static function columnExists(string $table, string $column): bool

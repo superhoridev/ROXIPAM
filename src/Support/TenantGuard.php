@@ -27,7 +27,7 @@ final class TenantGuard
         'scan_assignments', 'scan_jobs', 'scan_observations', 'scanner_deploys', 'scanner_ip_perspectives',
         'scanner_nodes', 'scanner_perspectives', 'subnets', 'tags', 'tenant_settings', 'virtualizor_servers',
         'virtualizor_vps', 'users', 'user_totp', 'user_recovery_codes', 'webauthn_credentials', 'email_verifications',
-        'email_login_codes',
+        'email_login_codes', 'ip_requests',
     ];
 
     public const LOG_FILE = 'storage/logs/tenant-guard.log';

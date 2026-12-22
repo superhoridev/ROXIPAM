@@ -129,7 +129,14 @@ const STATUS_BADGE = {
 function guestHeld(ip) { return !!ip && (ip.allocation === 'allocated' || ip.allocation === 'orphaned'); }
 function statusBadge(s, ip) {
   if (s === 'free' && guestHeld(ip)) return '<span class="badge badge-gray" title="Linked to a hypervisor guest and not answering: offline, not free"><span class="dot-status down"></span>Offline</span>';
-  return STATUS_BADGE[s] || `<span class="badge badge-gray">${esc(s)}</span>`;
+  return (STATUS_BADGE[s] || `<span class="badge badge-gray">${esc(s)}</span>`) + (s === 'reserved' && ip ? reservedUntil(ip) : '');
+}
+/** Today in UTC (YYYY-MM-DD), the calendar reservations end on. */
+function utcToday() { return new Date().toISOString().slice(0, 10); }
+function reservationOver(ip) { return ip.status === 'reserved' && !!ip.reserved_until && ip.reserved_until < utcToday(); }
+function reservedUntil(ip) {
+  if (!ip.reserved_until) return '';
+  return `<span class="res-until${reservationOver(ip) ? ' is-over' : ''}" title="Last day of the reservation (UTC)">${reservationOver(ip) ? 'ended' : 'until'} ${esc(ip.reserved_until)}</span>`;
 }
 
 const FREE_OUTCOME = {

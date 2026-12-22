@@ -22,11 +22,14 @@ $homeTenantId = \App\Support\Auth::homeTenantId();
 $homeTenant = $isSuperAdmin && $homeTenantId !== null && $actingTenant !== null && $homeTenantId !== $actingTenant['id'] ? \App\Support\Tenant::find($homeTenantId) : null;
 
 $can = fn($res, $act = 'read') => \App\Support\Acl::can($res, $act);
+$requestsPending = !$isClient && $can('ips', 'write') ? \App\Support\IpRequests::pendingCount() : 0;
+$showRequests = $requestsPending > 0 || (($isClient ? $can('ips') : $can('ips', 'write')) && \App\Support\IpRequests::enabled());
 $nav = [
     ['id' => 'dashboard', 'label' => 'Dashboard', 'icon' => 'fa-gauge-high', 'href' => '/', 'show' => true],
     ['id' => 'subnets', 'label' => 'Subnets', 'icon' => 'fa-sitemap', 'href' => '/subnets', 'show' => !$isClient && $can('subnets')],
     ['id' => 'scan', 'label' => 'Scan', 'icon' => 'fa-terminal', 'href' => '/scan', 'show' => !$isClient && $can('scans')],
     ['id' => 'groups', 'label' => 'Groups', 'icon' => 'fa-layer-group', 'href' => '/groups', 'show' => !$isClient && $can('groups')],
+    ['id' => 'ip-requests', 'label' => 'IP Requests', 'icon' => 'fa-inbox', 'href' => '/ip-requests', 'show' => $showRequests, 'count' => $requestsPending],
     ['id' => 'exposure', 'label' => 'Exposure', 'icon' => 'fa-shield-virus', 'href' => '/exposure', 'show' => !$isClient && $can('exposure')],
     ['id' => 'history', 'label' => 'History', 'icon' => 'fa-clock-rotate-left', 'href' => '/history', 'show' => !$isClient && $can('history')],
     ['id' => 'alerts', 'label' => 'Alerts', 'icon' => 'fa-bell', 'href' => '/alerts', 'show' => !$isClient],
@@ -94,7 +97,7 @@ foreach ($adminNav as $navItem) {
         <nav class="nav">
             <?php foreach ($nav as $item): if (!$item['show']) continue; ?>
                 <a href="<?= e($item['href']) ?>" class="nav-item <?= $activeNav === $item['id'] ? 'active' : '' ?>">
-                    <i class="fa-solid <?= e($item['icon']) ?>"></i><span><?= e($item['label']) ?></span>
+                    <i class="fa-solid <?= e($item['icon']) ?>"></i><span><?= e($item['label']) ?></span><?php if (!empty($item['count'])): ?><span class="nav-count" title="Waiting for a decision"><?= (int) $item['count'] ?></span><?php endif; ?>
                 </a>
             <?php endforeach; ?>
             <?php if ($hasAdminNav): ?>
@@ -173,6 +176,7 @@ foreach ($adminNav as $navItem) {
 <?php if (($pageScript ?? '') === 'security'): ?><script src="/assets/passkeys.js?v=<?= (int) @filemtime(__DIR__ . '/../../../public/assets/passkeys.js') ?>"></script><?php endif; ?>
 <?php if (in_array($pageScript ?? '', ['proxmox', 'virtualizor'], true)): ?><script src="/assets/hypervisor-guest.js?v=<?= (int) @filemtime(__DIR__ . '/../../../public/assets/hypervisor-guest.js') ?>"></script><?php endif; ?>
 <?php if (in_array($pageScript ?? '', ['system', 'settings'], true)): ?><script src="/assets/mail-relay.js?v=<?= (int) @filemtime(__DIR__ . '/../../../public/assets/mail-relay.js') ?>"></script><?php endif; ?>
+<?php if (in_array($pageScript ?? '', ['subnets', 'subnet-detail'], true)): ?><script src="/assets/scan-schedule.js?v=<?= (int) @filemtime(__DIR__ . '/../../../public/assets/scan-schedule.js') ?>"></script><?php endif; ?>
 <?php if (!empty($pageScript)): ?><script src="/assets/pages/<?= e($pageScript) ?>.js?v=<?= (int) @filemtime(__DIR__ . '/../../../public/assets/pages/' . basename((string) $pageScript) . '.js') ?>"></script><?php endif; ?>
 </body>
 </html>

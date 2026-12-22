@@ -292,6 +292,7 @@ final class FrontendController
     public function scan(): void { $this->requirePage('scans'); $this->shell('scan', 'Scan', 'scan', 'scan'); }
     public function scanners(): void { $this->requirePage('scanners'); $this->shell('scanners', 'Scanners', 'scanners', 'scanners'); }
     public function exposure(): void { $this->requirePage('exposure'); $this->shell('exposure', 'Exposure', 'exposure', 'exposure'); }
+    public function ipRequests(): void { if (!Scope::isClient() && !\App\Support\Acl::can('ips', 'write')) { $this->redirect('/'); } $this->shell('ip-requests', 'IP Requests', 'ip-requests', 'ip-requests'); }
     public function groups(): void { $this->requirePage('groups'); $this->shell('groups', 'Groups', 'groups', 'groups'); }
     public function groupDetail(): void { $this->requirePage('groups'); $this->shell('group-detail', 'Group', 'groups', 'group-detail'); }
     public function history(): void { $this->requirePage('history'); $this->shell('history', 'History', 'history', 'history'); }
