@@ -140,7 +140,7 @@ final class ScanController
 
         while (!connection_aborted() && (time() - $start) < $maxSeconds) {
             $scan = Scoped::find('scan_jobs', $id);
-            if (!$scan) {
+            if (!$scan || !Auth::stillValid()) {
                 break;
             }
             $progress = (int) $scan['progress'];

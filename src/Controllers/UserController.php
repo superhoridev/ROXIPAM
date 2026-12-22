@@ -9,12 +9,12 @@ use App\Support\Database;
 use App\Support\EmailVerification;
 use App\Support\Http;
 use App\Support\Scoped;
+use App\Support\Sessions;
+use App\Support\SignInPolicy;
 use App\Support\Tenant;
 
 final class UserController
 {
-    private const ROLES = ['admin', 'operator', 'viewer', 'client'];
-
     public function index(): void
     {
         Acl::require('users', 'read');
@@ -30,7 +30,13 @@ final class UserController
              ORDER BY u.id ASC'
         );
         $super = Auth::isSuperAdmin();
-        Http::json(array_map(static function (array $u) use ($super): array {
+        $policy = SignInPolicy::of(Tenant::id());
+        $accounts = SignInPolicy::accounts($policy);
+        $labels = array_column(Acl::roles(), 'label', 'name');
+        Http::json(array_map(static function (array $u) use ($super, $policy, $accounts, $labels): array {
+            $u['role_label'] = $labels[$u['role']] ?? $u['role'];
+            $u['two_factor_required'] = SignInPolicy::covers($policy, (string) $u['role'], (int) $u['is_super_admin'] === 1);
+            $u['two_factor_missing'] = $u['two_factor_required'] && !($accounts[(int) $u['id']]['has_factor'] ?? false);
             $u['totp'] = (int) $u['totp'] === 1;
             $u['passkeys'] = (int) $u['passkeys'];
             $u['email'] = ($u['email'] ?? '') === '' ? null : $u['email'];
@@ -51,7 +57,7 @@ final class UserController
         Acl::require('users', 'write');
         $username = Http::input('username');
         $password = Http::input('password');
-        $role = Http::input('role');
+        $role = self::roleInput();
         $groupId = Http::input('group_id');
 
         if (!$username || !$password) {
@@ -59,9 +65,6 @@ final class UserController
         }
         if (strlen($password) < 6) {
             Http::error('Password must be at least 6 characters', 400);
-        }
-        if ($role && !in_array($role, self::ROLES, true)) {
-            Http::error('Invalid role. Must be: admin, operator, viewer, or client', 400);
         }
         self::guardDelegated(null, $role ?: 'viewer');
         if (Tenant::system(static fn () => Database::scalar('SELECT 1 FROM users WHERE username = ?', [$username])) !== null) {
@@ -87,17 +90,17 @@ final class UserController
         Acl::require('users', 'write');
         $user = Scoped::findOr404('users', $id, 'User');
         self::guardSuperAdmin($user);
-        $role = Http::input('role');
+        $role = self::roleInput();
         $password = Http::input('password');
-        self::guardDelegated($user, $role ? (string) $role : null);
+        self::guardDelegated($user, $role);
         $groupId = Http::input('group_id');
         if ($groupId) {
             Scoped::findOr404('ip_groups', $groupId, 'Group', 'id');
         }
 
         if ($role) {
-            if (!in_array($role, self::ROLES, true)) {
-                Http::error('Invalid role', 400);
+            if ($user['role'] === 'admin' && $role !== 'admin' && (int) Database::scalar("SELECT COUNT(*) FROM users WHERE tenant_id = @tenant AND role = 'admin'", [], 0) <= 1) {
+                Http::error('This is the only admin of the organisation: make someone else an admin first', 400);
             }
             Database::run('UPDATE users SET role = ? WHERE id = ? AND tenant_id = @tenant', [$role, $id]);
         }
@@ -113,8 +116,9 @@ final class UserController
             if ((int) $id === Auth::id() && !Auth::viaApiKey()) {
                 Auth::passwordChanged($hash);
             }
+            Sessions::revokeOthers((int) $user['id'], Tenant::id());
         }
-        $details = ['role' => $role ?: $user['role'], 'passwordChanged' => (bool) $password];
+        $details = ['role' => $role ?: $user['role']] + ($role !== null && $role !== $user['role'] ? ['role_from' => $user['role']] : []) + ['passwordChanged' => (bool) $password];
         $verification = null;
         if (array_key_exists('email', Http::body())) {
             $email = self::emailInput();
@@ -149,6 +153,19 @@ final class UserController
         Http::json(['ok' => true]);
     }
 
+    /** The optional `role` of a create or update: one of the tenant's roles, built in or custom, null when absent, or a 400. */
+    private static function roleInput(): ?string
+    {
+        $role = Http::input('role');
+        if ($role === null || $role === '') {
+            return null;
+        }
+        if (!is_string($role) || !Acl::roleExists($role)) {
+            Http::error('Invalid role. It must be one of: ' . implode(', ', array_column(Acl::roles(), 'name')), 400);
+        }
+        return $role;
+    }
+
     /** The optional `email` of a create or update: '' for none, else a valid address, or a 400. */
     private static function emailInput(): string
     {
@@ -180,7 +197,9 @@ final class UserController
     /**
      * Users write can be granted to a role other than admin (Permissions). Such a user manages the
      * other non-admin accounts, but cannot make anyone an admin, change, reset or delete an admin's
-     * account, or change their own role: otherwise the grant would be a way to become admin.
+     * account, or change their own role: otherwise the grant would be a way to become admin. For the
+     * same reason a role that can do something theirs cannot is out of reach, to give out or to change
+     * an account of.
      */
     private static function guardDelegated(?array $target, ?string $newRole): void
     {
@@ -193,9 +212,21 @@ final class UserController
         if ($target !== null && ($target['role'] ?? '') === 'admin') {
             Http::error("Only an admin can change an admin's account", 403);
         }
+        if ($newRole !== null && !self::mayAssign($newRole)) {
+            Http::error("You cannot give the role '{$newRole}': it can do things your own role cannot", 403);
+        }
+        if ($target !== null && (int) $target['id'] !== Auth::id() && !Acl::covers((string) Auth::role(), (string) $target['role'])) {
+            Http::error("You cannot change this account: its role can do things your own role cannot", 403);
+        }
         if ($target !== null && $newRole !== null && (int) $target['id'] === Auth::id() && $newRole !== ($target['role'] ?? '')) {
             Http::error('You cannot change your own role', 403);
         }
+    }
+
+    /** Whether the current user may give out $role: never one that can do more than their own. */
+    public static function mayAssign(string $role): bool
+    {
+        return Acl::covers((string) Auth::role(), $role);
     }
 
     /** Only a super-admin may change, reset or delete a super-admin's account. */

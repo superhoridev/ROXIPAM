@@ -8,6 +8,7 @@ use App\Support\Database;
 use App\Support\Http;
 use App\Support\Login;
 use App\Support\Scoped;
+use App\Support\Sessions;
 use App\Support\Tenant;
 use App\Support\Throttle;
 
@@ -33,7 +34,11 @@ final class AuthController
             'suspended' => Http::error('This organisation is suspended', 403),
             default => Http::error('Invalid credentials', 401),
         };
-        if (Login::afterPassword($r['user'], 'app') === 'pending') {
+        $step = Login::afterPassword($r['user'], 'app');
+        if ($step === 'passkey') {
+            Http::json(['error' => Login::PASSKEY_NEEDED, 'passkey_required' => true], 403);
+        }
+        if ($step === 'pending') {
             $p = Login::pending();
             $method = (string) ($p['method'] ?? 'totp');
             Http::json(['two_factor_required' => true, 'methods' => [$method, 'recovery_code'], 'expires_in' => max(0, (int) ($p['expires'] ?? 0) - time())]
@@ -45,7 +50,7 @@ final class AuthController
             'username' => $r['user']['username'],
             'role'     => Auth::role(),
             'group_id' => Auth::groupId(),
-        ]);
+        ] + (Auth::policyState()['status'] === 'setup' ? ['two_factor_setup_required' => true] : []));
     }
 
     public function logout(): void
@@ -87,6 +92,7 @@ final class AuthController
         if (!Auth::viaApiKey()) {
             Auth::passwordChanged($hash);
         }
+        Sessions::revokeOthers((int) Auth::id(), $home);
         Audit::log(Auth::id(), Auth::username(), 'auth.password_change', Auth::username());
         Http::json(['ok' => true]);
     }
@@ -105,6 +111,7 @@ final class AuthController
         if ((int) $userId === Auth::id() && !Auth::viaApiKey()) {
             Auth::passwordChanged($hash);
         }
+        Sessions::revokeOthers((int) $target['id'], Tenant::id());
         Audit::log(Auth::id(), Auth::username(), 'auth.password_reset', $target['username'], ['admin' => Auth::username()]);
         Http::json(['ok' => true]);
     }
