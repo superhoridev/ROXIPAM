@@ -133,13 +133,32 @@ final class Dispatcher
         return gmdate('Y-m-d H:i:s', $time);
     }
 
+    /** The oldest delivery due at $now that quiet hours and the hourly webhook cap let through, retries included. */
     private static function nextDelivery(int $now): ?int
     {
+        $cfg = DeliveryConfig::load();
+        $zone = DeliveryConfig::timezone();
         $id = Database::scalar(
-            "SELECT id FROM notification_deliveries WHERE tenant_id = @tenant AND status IN ('pending', 'sending') AND next_attempt_at <= ? ORDER BY id LIMIT 1",
-            [self::at($now)]
+            "SELECT id FROM notification_deliveries WHERE tenant_id = @tenant AND status IN ('pending', 'sending') AND next_attempt_at <= ?
+             AND (kind <> 'alert' OR (channel = 'email' AND ? = 0) OR (channel = 'webhook' AND ? = 0) OR (? = 1 AND payload LIKE '%\"severity\":\"danger\"%'))
+             AND (channel <> 'webhook' OR kind = 'test' OR ? = 1) ORDER BY id LIMIT 1",
+            [
+                self::at($now), (int) self::quiet($cfg['quiet'], 'email', $zone, $now), (int) self::quiet($cfg['quiet'], 'webhook', $zone, $now),
+                (int) $cfg['quiet']['danger_bypass'], (int) (self::requests($now) < $cfg['webhook']['max_per_hour']),
+            ]
         );
         return $id === null ? null : (int) $id;
+    }
+
+    /** Webhook requests made in the hour before $now, each retry counted, tests not. */
+    private static function requests(int $now): int
+    {
+        $rows = Database::all(
+            "SELECT tries FROM notification_deliveries WHERE tenant_id = @tenant AND channel = 'webhook' AND kind <> 'test' AND tries IS NOT NULL AND (finished_at IS NULL OR finished_at > ?)",
+            [self::at($now - 3600)]
+        );
+        $times = array_merge(...array_map(static fn (array $r): array => explode(',', (string) $r['tries']), $rows));
+        return count(array_filter($times, static fn (string $t): bool => (int) $t > $now - 3600));
     }
 
     /**
@@ -173,11 +192,12 @@ final class Dispatcher
             return null;
         }
         if ($channel === 'webhook' && Database::scalar(
-            "SELECT 1 FROM notification_deliveries WHERE tenant_id = @tenant AND channel = 'webhook' AND status IN ('pending', 'sending') LIMIT 1"
+            "SELECT 1 FROM notification_deliveries WHERE tenant_id = @tenant AND channel = 'webhook' AND status IN ('pending', 'sending') AND (? = 0 OR payload LIKE '%\"severity\":\"danger\"%') LIMIT 1",
+            [$pick['danger']]
         ) !== null) {
             return null;
         }
-        $sent = (int) Database::scalar(
+        $sent = $channel === 'webhook' ? self::requests($now) : (int) Database::scalar(
             "SELECT COUNT(DISTINCT batch) FROM notification_deliveries WHERE tenant_id = @tenant AND channel = ? AND kind <> 'test' AND created_at > ?",
             [$channel, self::at($now - 3600)]
         );
@@ -238,7 +258,11 @@ final class Dispatcher
             }
             $batch = bin2hex(random_bytes(8));
             foreach ($targets ?: [''] as $target) {
-                self::insert($batch, $channel, $pick['kind'], $target, $events, $channel === 'webhook' ? $format : null, $payload, $now, $target === '' ? 'No recipient: no chosen user has a verified email address and the custom list is empty' : null);
+                $problem = $target === '' ? 'No recipient: no chosen user has a verified email address and the custom list is empty' : null;
+                $id = self::insert($batch, $channel, $pick['kind'], $target, $events, $channel === 'webhook' ? $format : null, $payload, $now, $problem);
+                if ($problem !== null) {
+                    self::warn(Database::get('SELECT * FROM notification_deliveries WHERE id = ? AND tenant_id = @tenant', [$id]), $problem);
+                }
             }
         });
         return true;
@@ -287,9 +311,9 @@ final class Dispatcher
     private static function attempt(int $id, int $now): void
     {
         $claimed = Database::run(
-            "UPDATE notification_deliveries SET status = 'sending', attempts = attempts + 1, next_attempt_at = ?
+            "UPDATE notification_deliveries SET status = 'sending', attempts = attempts + 1, tries = CONCAT_WS(',', tries, ?), next_attempt_at = ?
              WHERE id = ? AND tenant_id = @tenant AND status IN ('pending', 'sending')",
-            [self::at($now + self::LEASE), $id]
+            [(string) $now, self::at($now + self::LEASE), $id]
         )->changes === 1;
         $d = $claimed ? Database::get('SELECT * FROM notification_deliveries WHERE id = ? AND tenant_id = @tenant', [$id]) : null;
         if ($d === null) {
@@ -359,6 +383,12 @@ final class Dispatcher
         if ($status !== 'failed' || $d['kind'] === 'test') {
             return;
         }
+        self::warn($d, (string) $error);
+    }
+
+    /** Says in the app that $d failed, unless the channel's delivery before it failed too. */
+    private static function warn(array $d, string $error): void
+    {
         $before = Database::scalar(
             "SELECT status FROM notification_deliveries WHERE tenant_id = @tenant AND channel = ? AND kind <> 'test' AND status IN ('sent', 'failed') AND id < ? ORDER BY id DESC LIMIT 1",
             [$d['channel'], $d['id']]

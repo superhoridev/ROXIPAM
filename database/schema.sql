@@ -241,7 +241,8 @@ CREATE TABLE IF NOT EXISTS notification_outbox (
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
 -- The delivery log: one row per mail recipient or webhook request. The payload is kept only until
--- the delivery ends; the webhook's URL is never stored here, only its scheme and host.
+-- the delivery ends; the webhook's URL is never stored here, only its scheme and host. tries: the
+-- unix time of each attempt, comma-separated, for the hourly webhook cap.
 CREATE TABLE IF NOT EXISTS notification_deliveries (
     id              BIGINT AUTO_INCREMENT PRIMARY KEY,
     tenant_id       INT NOT NULL,
@@ -255,6 +256,7 @@ CREATE TABLE IF NOT EXISTS notification_deliveries (
     format          VARCHAR(16)  NULL,
     status          VARCHAR(16)  NOT NULL,
     attempts        INT NOT NULL DEFAULT 0,
+    tries           VARCHAR(255) NULL,
     http_status     INT NULL,
     error           VARCHAR(500) NULL,
     payload         MEDIUMTEXT NULL,

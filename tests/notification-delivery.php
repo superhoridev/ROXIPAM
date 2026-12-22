@@ -418,6 +418,10 @@ $notify('exposure', 'nobody');
 $run(time() + 61);
 $rows = $log('email');
 $ok(count($rows) === 1 && $rows[0]['status'] === 'failed' && str_contains($rows[0]['error'], 'No recipient'), 'no verified recipient: said in the log');
+$ok((int) $q('SELECT COUNT(*) FROM notifications WHERE type = ?', [DeliveryConfig::FAILED_TYPE])->fetchColumn() === 1, 'and once in the app');
+$notify('exposure', 'nobody again');
+$run(time() + 61);
+$ok(count($log('email')) === 2 && (int) $q('SELECT COUNT(*) FROM notifications WHERE type = ?', [DeliveryConfig::FAILED_TYPE])->fetchColumn() === 1, 'not again while nobody can be reached');
 $cfg(['email' => ['addresses' => ['noc@example.com'], 'users' => [], 'max_per_hour' => 60]]);
 
 // ---------------------------------------------------------------------------------------------
@@ -461,6 +465,21 @@ $stamp('held critical', '2026-12-22 23:40');
 $ok($run($utc('2026-12-23 06:59', 'Europe/Bucharest')) === 0, 'or none at all');
 $run($utc('2026-12-23 07:00', 'Europe/Bucharest'));
 $ok(count($mails->sent) === 2 && str_contains($mails->sent[1]->subject, '2 notifications'), 'and the rest together when they end');
+foreach (['info', 'danger'] as $sev) {
+    foreach ([false, true] as $bypass) {
+        $cfg(['quiet' => ['danger_bypass' => $bypass]]);
+        $reset();
+        $mails->fail = new MailError('connect', 'Could not connect to smtp.example.com:587');
+        $notify('exposure', 'retried', sev: $sev);
+        $stamp('retried', '2026-12-22 21:57');
+        $run($utc('2026-12-22 21:59', 'Europe/Bucharest'));
+        $mails->fail = null;
+        $goes = $sev === 'danger' && $bypass;
+        $ok($run($utc('2026-12-22 22:05', 'Europe/Bucharest')) === (int) $goes && count($mails->sent) === (int) $goes, "a {$sev} retry due in quiet hours " . ($goes ? 'goes' : 'waits') . ', critical ones ' . ($bypass ? 'let through' : 'held'));
+        $run($utc('2026-12-23 07:00', 'Europe/Bucharest'));
+        $ok(count($mails->sent) === 1, 'and is sent once by their end');
+    }
+}
 $cfg(['quiet' => ['enabled' => false], 'email' => ['enabled' => false]]);
 
 // ---------------------------------------------------------------------------------------------
@@ -532,13 +551,37 @@ for ($i = 0; $i < 30; $i++) {
 }
 $run($now);
 $ok(array_map(static fn (array $p): int => json_decode($p['body'], true)['count'], $posts()) === [25, 5], '30 notifications are two JSON requests');
-$cfg(['webhook' => ['max_per_hour' => 1]]);
+$cfg(['webhook' => ['max_per_hour' => 2]]);
+$reset();
+$answer('503');
+$notify('exposure', 'capped');
+$run($now);
+$run($now + 31);
+$ok(count($posts()) === 2 && $run($now + 1000) === 0 && $run($now + 3599) === 0 && count($posts()) === 2, 'retries count towards the hourly cap');
+$answer('204');
+$ok($run($now + 3601) === 1 && $log('webhook')[0]['status'] === 'sent', 'and go on when there is room again');
+$cfg(['webhook' => ['max_per_hour' => 600], 'quiet' => ['enabled' => true, 'start' => '22:00', 'end' => '07:00', 'webhook' => true, 'danger_bypass' => true]]);
+$reset();
+$answer('503');
+$notify('exposure', 'held retry');
+$stamp('held retry', '2026-12-22 21:58');
+$run($utc('2026-12-22 21:59:50', 'Europe/Bucharest'));
+$answer('204');
+$notify('exposure', 'critical', sev: 'danger');
+$stamp('critical', '2026-12-22 22:10');
+$run($utc('2026-12-22 22:11', 'Europe/Bucharest'));
+$titles = static fn (): array => array_map(static fn (array $p): string => json_decode($p['body'], true)['notifications'][0]['title'], $posts());
+$ok($titles() === ['held retry', 'critical'], 'a retry held by quiet hours does not hold back a critical one: ' . json_encode($titles()));
+$run($utc('2026-12-23 07:00', 'Europe/Bucharest'));
+$ok($titles() === ['held retry', 'critical', 'held retry'], 'and goes when they end');
+$cfg(['webhook' => ['max_per_hour' => 1], 'quiet' => ['enabled' => false]]);
 $reset();
 for ($i = 0; $i < 30; $i++) {
     $notify('exposure', "c{$i}");
 }
 $run($now);
 $ok(count($posts()) === 1 && count($waiting('webhook')) === 5, 'the hourly cap holds the rest');
+$cfg(['webhook' => ['max_per_hour' => 2]]);
 $q('UPDATE notification_deliveries SET status = ?, next_attempt_at = ?, payload = ?', ['sending', gmdate('Y-m-d H:i:s', $now + 600), json_encode(['events' => [['id' => 1, 'type' => 'x', 'severity' => 'info', 'title' => 'crashed', 'message' => '', 'target_url' => '', 'subject' => null, 'guest' => null, 'at' => '2026-01-01 00:00:00']]])]);
 $ok($run($now + 599) === 0 && $run($now + 601) === 1, 'a delivery cut off by a crash is taken up again when its lease ends');
 

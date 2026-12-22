@@ -94,14 +94,14 @@ ROXIPAM posts to one URL within seconds of an event.
 | **Severity** | Any | As for email. |
 | **Timeout** | 10 s | How long to wait for an answer. 1 to 30. |
 | **Retries after a failure** | 5 | After no answer, 408, 425, 429 or any 5xx: again after 30 s, 2 min, 10 min, 30 min, 1 h, 2 h, 4 h and 8 h, as many as you allow (0 to 8). `Retry-After` is honoured up to an hour. Any other answer, a redirect included, is final. |
-| **Requests per hour, at most** | 60 | Past it, notifications wait. 1 to 600. |
+| **Requests per hour, at most** | 60 | Every request counts, retries too. Past it, notifications and retries wait. 1 to 600. |
 
 While one request is being retried, later ones wait behind it, so they arrive in order.
 
 ### Events, quiet hours and time zone
 
 - **Events** has a switch per notification type and channel. **Any other event** decides about types nobody has chosen yet, such as those a later version adds; it is on. *Scan completed* starts off.
-- **Quiet hours** hold emails, the webhook or both from one time to another, also across midnight, then send what waited together. **Let critical ones through** (on by default) sends critical notifications anyway. The daily digest keeps its own time.
+- **Quiet hours** hold emails, the webhook or both from one time to another, also across midnight, then send what waited together. A retry that comes due in quiet hours waits too. **Let critical ones through** (on by default) sends critical notifications anyway. The daily digest keeps its own time.
 - **Time zone** applies to the digest time, quiet hours and the times in emails. Webhook times are always UTC.
 
 ### Tests and the delivery log
@@ -113,7 +113,7 @@ The **Delivery log** lists every email recipient and webhook request with its st
 | Status | Means |
 |---|---|
 | Sent | The mail server or the receiver accepted it. |
-| Waiting | It failed and will be tried again at the time shown. |
+| Waiting | It failed and will be tried again at the time shown, or later when quiet hours or the hourly limit hold it. |
 | Failed | Given up; the reason is beside it. The first failure after a success also raises a `delivery_failed` notification in the app. |
 | Cancelled | The channel was turned off while it waited. |
 | Dropped | More than 2,000 notifications were waiting for one channel, and the oldest were let go. They are still on Alerts. |
