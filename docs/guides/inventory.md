@@ -42,6 +42,7 @@ What does **not** count as a change:
 - **A port no earlier scan looked at.** The first Deep scan finds ports a Standard scan never checks; they are added quietly. This is tracked per scanner node.
 - **A port this scan did not check.** A Quick scan never closes a port only Deep covers, and a host that timed out closes nothing. A port only one node can reach is not closed because another node cannot. If the node that found it no longer scans the address, other nodes close it after 30 days.
 - **An address that went silent.** That is the `ip_offline` alert. Its services are compared again when it is back.
+- **Two nodes that get different answers** (a load balancer, NAT, split networks). Each node is compared with its own last answer, and the pages keep showing the first node's.
 - **One lost UDP answer.** A UDP port closes after two scans in a row miss it.
 - **Details a scan did not read**, and the parts of a greeting that differ every time, such as dates and message ids.
 
@@ -60,6 +61,6 @@ An address that does not answer raises no certificate alerts until it is back. T
 
 ## Advanced
 
-- **After an upgrade** the inventory is filled from the open ports already stored. The next scan of each address compares against that, but reports nothing as newly opened, because ROXIPAM does not know which ports the earlier scans covered. Certificates that already expired, or are past a threshold, raise their one alert within a minute of the upgrade.
+- **After an upgrade** the inventory is filled from the open ports already stored. The next scan of each address compares against that, but reports nothing as newly opened, because ROXIPAM does not know which ports the earlier scans covered. Ports last found by a scan from several nodes start with a new baseline. Certificates that already expired, or are past a threshold, raise their one alert within a minute of the upgrade.
 - **Permissions:** both pages need `ips` read and are not available to clients, who see their own addresses' ports on the IP page. The alert settings need `settings` read and write.
 - **API:** `GET /api/inventory/services`, `/software`, `/certificates`, `/filters`, the two exports, and `GET` and `PUT /api/settings/scan-alerts`. See the [API reference](../reference/api.md#inventory-and-certificates).

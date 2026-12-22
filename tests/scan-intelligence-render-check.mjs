@@ -86,6 +86,7 @@ for (const [size, viewport] of [['desktop', { width: 1440, height: 1000 }], ['ph
   await drill.click();
   await page.waitForTimeout(900);
   r = await rows(page);
+  ok(await page.isChecked('[name=exact]') && page.url().includes('exact=true'), `${size} software: the drill-down asks for exactly that software`);
   ok(n > 0 && new Set(r.map(c => c[0].split('\n')[0])).size === n && await page.getAttribute('[data-tab=services]', 'aria-selected') === 'true', `${size} software: the count opens its ${n} addresses (${r.length} rows)`);
 
   await visit(page, '/certificates');

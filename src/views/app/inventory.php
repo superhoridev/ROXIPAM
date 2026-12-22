@@ -19,6 +19,7 @@
     <select class="select" name="subnet_id" aria-label="Subnet"><option value="">All subnets</option></select>
     <select class="select" name="tag" aria-label="Tag"><option value="">All tags</option></select>
     <select class="select" name="exposure" aria-label="Exposure" hidden><option value="">Any exposure</option><option value="any">Reachable from outside</option><option value="open">Open finding</option><option value="accepted">Accepted as intended</option></select>
+    <label class="check-opt" id="inv-exact" hidden><input type="checkbox" name="exact" value="true"> Exactly this service, product and version</label>
     <label class="check-opt"><input type="checkbox" name="offline" value="true"> Include offline addresses</label>
     <button class="btn btn-sm btn-ghost" type="reset"><i class="fa-solid fa-filter-circle-xmark"></i> Clear</button>
 </form>

@@ -312,6 +312,34 @@ $ok($alerts($ip) === [], "a node's first look at an address is a discovery");
 $scan($ip, [$ssh, $db, $svc(3306, 'mysql', 'MySQL', '8.0')], $both([$ssh, $svc(3306, 'mysql', 'MySQL', '8.0')], [$ssh, $db]));
 $ok($brief($alerts($ip)) === ['port_opened/warning'], '... and only its next one can find a new port');
 
+$ip = '192.0.2.56';
+$edge = $svc(443, 'http', 'Apache httpd', '2.4.62', $cert('edge.example.com', 5, 'EDGE'));
+$inner = $svc(443, 'http', 'nginx', '1.24.0', $cert('inner.example.com', 5, 'INNER'));
+$from = static fn (int $node, array $port): array => ['views' => [$node => ['standard', false, true, [$port]]]];
+$certAlerts = static fn (): int => $in(static fn () => ServiceAlerts::checkCertificates());
+$scan($ip, [$inner], $from($localNode, $inner));
+$certAlerts();
+$alerts($ip);
+foreach ([[$agentNode, $edge], [$localNode, $inner], [$agentNode, $edge], [$localNode, $inner]] as [$node, $port]) {
+    $job = $scan($ip, [$port], $from($node, $port));
+    $ok($alerts($ip) === [] && $history($ip, $job) === '' && $certAlerts() === 0, 'two nodes answered by different servers: no change and no repeated certificate alert');
+}
+$product = static fn (string $ip) => $q('SELECT product FROM ip_services WHERE ip_id = ?', [$ipId($ip)])->fetchColumn();
+$ok($product($ip) === 'nginx', "the first node's answer stays on show");
+$edge2 = ['version' => '2.4.66'] + $edge;
+$scan($ip, [$edge2], $from($agentNode, $edge2));
+$a = $alerts($ip);
+$ok($brief($a) === ['version_changed/info'] && str_contains($a[0]['message'], 'Apache httpd 2.4.62 → http Apache httpd 2.4.66'), 'a node seeing something else than it saw before is a change: ' . json_encode($a));
+$scan($ip, [$edge2], ['views' => [$localNode => ['standard', false, true, []], $agentNode => ['standard', false, true, [$edge2]]]]);
+$ok($product($ip) === 'Apache httpd', 'once the first node no longer reaches the port, the other answer is shown');
+$scan($ip, [], ['down' => true]);
+
+$ip = '192.0.2.59';
+$scan($ip, [$svc(25, 'smtp', 'Postfix smtpd', '', ['info' => $cert('mail.example.com', 5, 'MAIL')['info']])]);
+$scan($ip, [$svc(25, 'ftp', 'vsftpd', '3.0.5')]);
+$ok($brief($alerts($ip)) === ['service_changed/warning'] && $q('SELECT cert_subject FROM ip_services WHERE ip_id = ?', [$ipId($ip)])->fetchColumn() === null && $certAlerts() === 0,
+    'a STARTTLS certificate goes with the service that offered it');
+
 // ---------------------------------------------------------------------------------------------
 $step('4. The switches');
 $ip = '192.0.2.57';
@@ -538,6 +566,11 @@ $ok(($get('services?search=192.0.2.57')['json']['services'] ?? null) === [] && c
 $soft = $get('software?product=OpenSSH&limit=200')['json']['software'] ?? [];
 $want = (int) $q("SELECT COUNT(DISTINCT s.ip_id) FROM ip_services s JOIN ip_addresses ia ON ia.id = s.ip_id WHERE s.tenant_id = ? AND ia.status <> 'free' AND s.product = 'OpenSSH' AND s.version = '9.6p1'", [$tA])->fetchColumn();
 $ok($want > 1 && (array_column($soft, 'hosts', 'version')['9.6p1'] ?? 0) === $want, "software: OpenSSH 9.6p1 on {$want} addresses");
+$scan('198.51.100.10', [$svc(80, 'http', 'Caddy', '1.2')]);
+$scan('198.51.100.11', [$svc(80, 'http', 'Caddy', '1.20')]);
+$scan('198.51.100.12', [$svc(80, 'http', 'Caddy')]);
+$caddy = static fn (string $query): array => array_column($get("services?service=http&product=Caddy{$query}")['json']['services'], 'ip');
+$ok($caddy('&version=1.2') === ['198.51.100.10', '198.51.100.11'] && $caddy('&version=1.2&exact=true') === ['198.51.100.10'] && $caddy('&exact=true') === ['198.51.100.12'], 'exact: one software row and nothing else, also without a version');
 $f = $get('filters')['json'];
 $ok(in_array('ssh', array_column($f['services'], 'value'), true) && !in_array('SecretOfB', array_column($f['products'], 'value'), true) && $f['exposure'] === true, 'the filter menus list only what this tenant has');
 

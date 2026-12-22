@@ -47,7 +47,12 @@
     },
   };
 
-  const list = InventoryList({ exportUrl: '/api/inventory/services/export', view: () => views[tab] });
+  const list = InventoryList({
+    exportUrl: '/api/inventory/services/export',
+    view: () => views[tab],
+    beforeLoad: form => { document.getElementById('inv-exact').hidden = !form.elements.exact.checked; },
+  });
+  list.form.addEventListener('input', e => { if (['service', 'product', 'version'].includes(e.target.name)) list.form.elements.exact.checked = false; });
   function show(next) {
     tab = next;
     tabs.querySelectorAll('.tab').forEach(b => { const on = b.dataset.tab === tab; b.classList.toggle('active', on); b.setAttribute('aria-selected', String(on)); });
@@ -58,6 +63,7 @@
     set('service', service);
     set('product', product);
     set('version', version);
+    list.form.elements.exact.checked = true;
     show('services');
     list.clearSort();
     list.reload();

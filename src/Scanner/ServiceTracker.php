@@ -16,7 +16,9 @@ use App\Support\Tenant;
  * A scan only counts for what it looked at. Each node's view of an address says which ports it
  * covered, so a Quick scan never closes a port only Deep covers, a host that timed out closes
  * nothing, a port no earlier scan covered is recorded as a discovery and not as newly opened, and a
- * port only one node can reach is not closed because another node cannot. Details a scan did not
+ * port only one node can reach is not closed because another node cannot. Each node's answer is
+ * compared with what the same node saw before, so two nodes that are answered differently (a load
+ * balancer, NAT, split networks) are not a change either. Details a scan did not
  * collect (a Quick scan runs no scripts) are kept, never read as removed. The first scan that
  * records an address only sets the baseline.
  *
@@ -29,6 +31,8 @@ final class ServiceTracker
     private const MISSES = ['tcp' => 1, 'udp' => 2];
     /** A port the node that found it no longer looks at closes once other nodes miss it and it is this old. */
     private const STALE_DAYS = 30;
+    private const IDENTITY = ['service', 'product', 'version', 'extrainfo', 'cpe', 'probed'];
+    private const CERT = ['cert_subject', 'cert_issuer', 'cert_san', 'cert_not_before', 'cert_not_after', 'cert_key', 'cert_sig', 'cert_fp'];
     /** Custom port lists remembered per node. */
     private const MAX_CUSTOM = 3;
 
@@ -40,7 +44,7 @@ final class ServiceTracker
      *
      * @param list<array> $ports the ports it reported
      * @param list<int> $wrapped TCP ports that accept a connection and say nothing
-     * @return array{covered: list<string>, seen: array<string, true>}
+     * @return array{covered: list<string>, seen: array<string, array|true>} seen: each port as this node reported it, true for a wrapped one
      */
     public static function view(string $scanType, ?array $params, bool $privileged, bool $scanned, array $ports, array $wrapped = []): array
     {
@@ -61,7 +65,7 @@ final class ServiceTracker
         }
         $seen = array_fill_keys(array_map(static fn (int $p): string => "tcp/{$p}", $wrapped), true);
         foreach ($ports as $p) {
-            $seen[self::key($p)] = true;
+            $seen[self::key($p)] ??= empty($p['wrapped']) ? $p : true;
         }
         return ['covered' => $covered, 'seen' => $seen];
     }
@@ -137,23 +141,51 @@ final class ServiceTracker
                 continue;
             }
             $open[$key] = true;
-            $new = self::columns($p, $now);
-            $nodes = array_keys(array_filter($views, static fn (array $v): bool => isset($v['seen'][$key])));
+            $answers = [];
+            foreach ($views as $node => $view) {
+                if (is_array($view['seen'][$key] ?? null)) {
+                    $answers[$node] = self::columns($view['seen'][$key], $now);
+                }
+            }
+            $answers = $answers ?: [0 => self::columns($p, $now)];
             $old = $rows[$key] ?? null;
             if ($old === null) {
-                self::insert($ipId, $new + ['nodes' => json_encode($nodes)]);
-                foreach ($first ? [] : $nodes as $node) {
-                    if (self::covers($before[$node] ?? [], $new['proto'], $new['port'])) {
-                        $changes[] = ['kind' => 'opened', 'key' => $key, 'to' => $new];
+                $row = self::shown($answers);
+                self::insert($ipId, ['nodes' => self::encodeNodes($answers), 'first_seen' => $now] + $row);
+                foreach ($first ? [] : array_keys($answers) as $node) {
+                    if (self::covers($before[$node] ?? [], $row['proto'], $row['port'])) {
+                        $changes[] = ['kind' => 'opened', 'key' => $key, 'to' => $row];
                         break;
                     }
                 }
                 continue;
             }
-            [$merged, $found] = self::merge($old, $new, $customPorts, (bool) ($host['thorough'] ?? false));
-            $merged['nodes'] = json_encode(array_values(array_unique([...self::nodes($old), ...$nodes])));
-            self::update((int) $old['id'], $merged);
-            array_push($changes, ...$found);
+            $known = self::nodes($old);
+            $found = [];
+            foreach ($answers as $node => $new) {
+                if (!isset($known[$node])) {
+                    $known[$node] = $new;
+                    continue;
+                }
+                [$known[$node], $differs] = self::merge($known[$node], $new, $customPorts, (bool) ($host['thorough'] ?? false));
+                foreach ($differs as $c) {
+                    $found[$c['kind']] ??= $c;
+                }
+            }
+            foreach ($known as $node => $answer) {
+                $missed = $old['proto'] === 'tcp' && isset($views[$node]) && self::covers($views[$node]['covered'], 'tcp', (int) $old['port']);
+                if (!isset($answers[$node]) && !isset($views[$node]['seen'][$key]) && ($missed || self::isStale($answer['last_seen'], $now))) {
+                    unset($known[$node]);
+                }
+            }
+            $row = self::shown($known);
+            self::update((int) $old['id'], [
+                'nodes' => self::encodeNodes($known),
+                'misses' => 0,
+                'last_seen' => $now,
+                'cert_alerted' => self::hasCert($old) && self::hasCert($row) && self::sameCert($old, $row) ? $old['cert_alerted'] : null,
+            ] + $row);
+            array_push($changes, ...array_values($found));
         }
 
         foreach ($rows as $key => $old) {
@@ -161,8 +193,8 @@ final class ServiceTracker
                 continue;
             }
             $looked = array_keys(array_filter($views, static fn (array $v): bool => self::covers($v['covered'], (string) $old['proto'], (int) $old['port'])));
-            $finders = self::nodes($old);
-            $stale = strtotime((string) $old['last_seen']) < strtotime($now) - self::STALE_DAYS * 86400;
+            $finders = array_keys(self::nodes($old));
+            $stale = self::isStale((string) $old['last_seen'], $now);
             if ($looked === [] || $finders !== [] && !array_intersect($finders, $looked) && !$stale) {
                 continue;
             }
@@ -187,7 +219,39 @@ final class ServiceTracker
     }
 
     /**
-     * The row to keep when a known port is seen again, and what changed on it. A value only counts as
+     * What the pages show of a port several nodes see: the first node's identification, title, banner
+     * and certificate, each from the next node when that one has none. The order is that of the first
+     * sighting, so nodes that are answered differently do not take turns.
+     *
+     * @param array<int, array> $answers node id => columns()
+     */
+    private static function shown(array $answers): array
+    {
+        $first = static function (callable $has) use ($answers): array {
+            foreach ($answers as $a) {
+                if ($has($a)) {
+                    return $a;
+                }
+            }
+            return reset($answers);
+        };
+        $row = $identity = $first(static fn (array $a): bool => (int) $a['probed'] === 1);
+        $row['title'] ??= $first(static fn (array $a): bool => $a['title'] !== null)['title'];
+        $row['banner'] ??= $first(static fn (array $a): bool => $a['banner'] !== null)['banner'];
+        $cert = self::hasCert($identity) ? $identity : $first(self::hasCert(...));
+        foreach (self::CERT as $k) {
+            $row[$k] = $cert[$k];
+        }
+        return $row;
+    }
+
+    private static function isStale(string $seen, string $now): bool
+    {
+        return strtotime($seen) < strtotime($now) - self::STALE_DAYS * 86400;
+    }
+
+    /**
+     * What to remember when the same node sees a known port again, and what changed on it. A value only counts as
      * changed when both scans really read it: a probed service against a probed service, a title
      * against a title.
      *
@@ -202,11 +266,10 @@ final class ServiceTracker
             $generic[] = (string) UdpScanner::product($new['port']);
         }
         $product = static fn (array $r): string => in_array($r['product'], $generic, true) && $r['version'] === '' ? '' : (string) $r['product'];
-        $identity = ['service', 'product', 'version', 'extrainfo', 'cpe', 'probed'];
         $row = $new;
         $replaced = false;
         if (!$new['probed'] && ((int) $old['probed'] === 1 || $new['product'] === '' && $old['product'] !== '')) {
-            foreach ($identity as $k) {
+            foreach (self::IDENTITY as $k) {
                 $row[$k] = $old[$k];
             }
         } elseif ($new['probed'] && (int) $old['probed'] === 1) {
@@ -217,7 +280,7 @@ final class ServiceTracker
             } elseif ($old['version'] !== '' && $new['version'] !== '' && $old['version'] !== $new['version']) {
                 $changes[] = ['kind' => 'version', 'key' => $key, 'from' => $old, 'to' => $new];
             } elseif ($is === '' && $was !== '' || $new['version'] === '' && $old['version'] !== '') {
-                foreach ($identity as $k) {
+                foreach (self::IDENTITY as $k) {
                     $row[$k] = $old[$k];
                 }
             }
@@ -239,22 +302,19 @@ final class ServiceTracker
         $tlsGone = $hadTls && !$new['tls'] && $new['probed'] && $thorough && $new['cert_not_after'] === null && $new['cert_subject'] === null;
         if ($tlsGone) {
             $changes[] = ['kind' => 'tls', 'key' => $key, 'from' => $old, 'to' => null];
-        } elseif (!$new['tls'] && $hadTls) {
+        } elseif (!$new['tls'] && $hadTls && !$replaced) {
             $row['tls'] = 1;
         }
         if (self::hasCert($new)) {
             $same = self::hasCert($old) ? self::sameCert($old, $new) : null;
-            $row['cert_alerted'] = $same === true ? $old['cert_alerted'] : null;
             if ($same === false) {
                 $changes[] = ['kind' => 'tls', 'key' => $key, 'from' => $old, 'to' => $new];
             }
-        } elseif (!$tlsGone) {
-            foreach (['cert_subject', 'cert_issuer', 'cert_san', 'cert_not_before', 'cert_not_after', 'cert_key', 'cert_sig', 'cert_fp', 'cert_alerted'] as $k) {
+        } elseif (!$tlsGone && ($new['tls'] || !$replaced)) {
+            foreach (self::CERT as $k) {
                 $row[$k] = $old[$k];
             }
         }
-        unset($row['first_seen']);
-        $row['misses'] = 0;
         return [$row, $changes];
     }
 
@@ -297,11 +357,30 @@ final class ServiceTracker
         return (($p['proto'] ?? 'tcp') === 'udp' ? 'udp' : 'tcp') . '/' . (int) ($p['port'] ?? 0);
     }
 
-    /** @return list<int> */
+    /**
+     * Each node's last answer on a stored port, node id => columns(). Ports taken over by backfill()
+     * from a scan of the main server alone are kept under 0.
+     *
+     * @return array<int, array>
+     */
     private static function nodes(array $row): array
     {
         $nodes = json_decode((string) $row['nodes'], true);
-        return is_array($nodes) ? array_map('intval', $nodes) : [];
+        $empty = ['service' => '', 'product' => '', 'version' => '', 'extrainfo' => '', 'probed' => 0, 'tls' => 0]
+            + array_fill_keys(['cpe', 'title', 'banner', ...self::CERT], null);
+        $out = [];
+        foreach (is_array($nodes) ? $nodes : [] as $node => $answer) {
+            $out[$node ?: (FanOut::localNodeId() ?? 0)] = ['proto' => $row['proto'], 'port' => (int) $row['port']] + $answer + $empty;
+        }
+        return $out;
+    }
+
+    /** @param array<int, array> $answers */
+    private static function encodeNodes(array $answers): string
+    {
+        $keep = array_flip([...self::IDENTITY, 'tls', 'title', 'banner', ...self::CERT, 'last_seen']);
+        $slim = static fn (array $a): array => array_filter(array_intersect_key($a, $keep), static fn (mixed $v): bool => $v !== null && $v !== '' && $v !== 0);
+        return (string) json_encode((object) array_map($slim, $answers), JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE | JSON_INVALID_UTF8_SUBSTITUTE);
     }
 
     /** @param list<string> $labels coverage labels of view() */
@@ -352,9 +431,6 @@ final class ServiceTracker
             'cert_key' => $text($info['tls_key'] ?? null, 64),
             'cert_sig' => $text($info['tls_sig'] ?? null, 128),
             'cert_fp' => $text($info['tls_fingerprint'] ?? null, 128),
-            'cert_alerted' => null,
-            'misses' => 0,
-            'first_seen' => $now,
             'last_seen' => $now,
         ];
     }
@@ -454,7 +530,8 @@ final class ServiceTracker
     /**
      * Fills an empty inventory from the open ports already stored, so the pages have content and the
      * next scan has something to compare with. No coverage is recorded, so that scan reports closed
-     * and changed services but nothing as newly opened.
+     * and changed services but nothing as newly opened. A port merged from several nodes' answers has
+     * no baseline per node, so the next answer of each node sets one.
      */
     public static function backfill(callable $say): void
     {
@@ -478,7 +555,8 @@ final class ServiceTracker
                     Database::run('INSERT IGNORE INTO ip_service_hosts (ip_id, tenant_id, covered, first_at, last_at) VALUES (?, @tenant, NULL, ?, ?)', [$after, $at, $at]);
                     foreach (is_array($ports) ? $ports : [] as $p) {
                         if (is_array($p) && empty($p['wrapped']) && (int) ($p['port'] ?? 0) > 0) {
-                            self::insert($after, self::columns($p, $at) + ['nodes' => null]);
+                            $answer = self::columns($p, $at);
+                            self::insert($after, $answer + ['nodes' => isset($p['seen_by']) ? null : self::encodeNodes([0 => $answer]), 'first_seen' => $at]);
                             $count++;
                         }
                     }

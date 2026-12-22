@@ -236,15 +236,20 @@ final class InventoryController
     private static function serviceFilter(): array
     {
         [$where, $params] = self::hostFilter();
-        if (($service = self::text('service')) !== '') {
+        $exact = self::text('exact') === 'true';
+        if (($service = self::text('service')) !== '' || $exact) {
             $where .= ' AND s.service = ?';
             $params[] = $service;
         }
-        if (($product = self::text('product')) !== '') {
+        if (($product = self::text('product')) !== '' || $exact) {
             $where .= ' AND s.product = ?';
             $params[] = $product;
         }
-        if (($version = self::text('version')) !== '') {
+        $version = self::text('version');
+        if ($exact) {
+            $where .= ' AND s.version = ?';
+            $params[] = $version;
+        } elseif ($version !== '') {
             $where .= " AND s.version LIKE ? ESCAPE '!'";
             $params[] = Sql::likeLiteral($version) . '%';
         }

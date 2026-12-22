@@ -712,7 +712,7 @@ CREATE TABLE IF NOT EXISTS ip_services (
     cert_sig        VARCHAR(128) NULL,
     cert_fp         VARCHAR(128) NULL,
     cert_alerted    SMALLINT     NULL,
-    nodes           TEXT         NULL,
+    nodes           MEDIUMTEXT   NULL,
     misses          TINYINT      NOT NULL DEFAULT 0,
     first_seen      DATETIME     NOT NULL,
     last_seen       DATETIME     NOT NULL,
