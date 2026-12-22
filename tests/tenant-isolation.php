@@ -744,6 +744,10 @@ $cases = [
     'PUT /api/settings/mail' => [['PUT', '/api/settings/mail', ['from_name' => 'Hijack'], 'any'], ['PUT', '/api/settings/mail', ['host' => '', 'username' => '', 'clear_password' => true, 'from_address' => ''], 'any']],
     'DELETE /api/settings/mail' => [['DELETE', '/api/settings/mail', null, 'any']],
     'POST /api/settings/mail/test' => [['POST', '/api/settings/mail/test', ['to' => 'rcpt@example.com'], 'any']],
+    'GET /api/settings/notification-delivery' => [['GET', '/api/settings/notification-delivery', null, 'any']],
+    'PUT /api/settings/notification-delivery' => [['PUT', '/api/settings/notification-delivery', ['log_days' => 7], 'any'], ['PUT', '/api/settings/notification-delivery', ['email' => ['users' => [$b['users']['admin']]]], 'denyBody']],
+    'POST /api/settings/notification-delivery/test' => [['POST', '/api/settings/notification-delivery/test', ['channel' => 'webhook'], 'any']],
+    'GET /api/settings/notification-delivery/log' => [['GET', '/api/settings/notification-delivery/log', null, 'any']],
 
     'GET /api/groups' => [['GET', '/api/groups', null, 'any']],
     'POST /api/groups' => [['POST', '/api/groups', ['name' => 'COLO-01'], 'any']],

@@ -288,7 +288,8 @@ Creates or upgrades the database schema. The app does the same automatically on 
 ```bash
 php database/migrate.php                 # create database if allowed, apply schema, seed defaults
 php database/migrate.php --schema-only   # schema without seeding
-php database/migrate.php --down 13       # reverse schema version 14 -> 12 (reservation expiry, IP requests, subnet scan schedules)
+php database/migrate.php --down 14       # reverse schema version 15 -> 13 (notification delivery)
+php database/migrate.php --down 13       # reverse schema version 14 -> 13 (reservation expiry, IP requests, subnet scan schedules)
 php database/migrate.php --down 12       # reverse schema version 13 -> 12 (sessions, API key revocation, sign-in policy)
 php database/migrate.php --down 11       # reverse schema version 12 -> 11 (services inventory)
 php database/migrate.php --down 10       # reverse schema version 11 -> 10 (scan depth, OS provenance)
@@ -308,6 +309,7 @@ php database/migrate.php --help
 |---|---|
 | (none) | Creates the database if it is missing and the database user may, applies `database/schema.sql` and every column/index change, seeds default settings, tags and sensitive-port rules, records the schema version. Safe to re-run. It never creates a user. |
 | `--schema-only` | Applies the schema without seeding. The version is not recorded, so the app finishes the seeding itself later. |
+| `--down 14` | Reverses schema version 15 (notification delivery): drops what still waits to go out, the delivery log and every tenant's delivery settings. Notifications stay in the app. |
 | `--down 13` | Reverses schema version 14: reservations lose their end date (the addresses stay reserved), every IP request is deleted (addresses already handed out stay in the client's group), and every subnet follows the organisation's scan schedule again. |
 | `--down 12` | Reverses schema version 13 (account and access): drops the list of sessions and the sign-in policy, and deletes revoked API keys (live keys stay). Refuses while a user has a role name longer than 32 characters. |
 | `--down 11` | Reverses schema version 12 (services inventory): drops the Inventory and Certificates data and the change and certificate alert settings. The open ports on each address stay, and upgrading again fills the inventory from them. |
@@ -320,7 +322,7 @@ php database/migrate.php --help
 | `--down 1` | Reverses to version 1 (also undoes version 2, tenants). **Refused while any tenant other than the default owns rows.** |
 | `-h`, `--help` | Usage. |
 
-The current schema version is **14**. `--down 13` to `--down 1` are accepted ([what each one removes](../developers/migrations.md#going-back-down---down-n)); a lower target also reverses every version above it. Before a downgrade:
+The current schema version is **15**. `--down 14` to `--down 1` are accepted ([what each one removes](../developers/migrations.md#going-back-down---down-n)); a lower target also reverses every version above it. Before a downgrade:
 
 1. Stop the web server, the worker and the ping monitor (otherwise the next request or daemon start migrates up again).
 2. Take a backup (see [Backups](../operations/backups.md)).

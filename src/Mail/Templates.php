@@ -4,6 +4,8 @@ declare(strict_types=1);
 
 namespace App\Mail;
 
+use App\Mail\Templates\NotificationAlert;
+use App\Mail\Templates\NotificationDigest;
 use App\Mail\Templates\SmtpTest;
 use App\Mail\Templates\TwoFactorCode;
 use App\Mail\Templates\VerifyEmail;
@@ -16,6 +18,8 @@ final class Templates
         'two-factor-code' => TwoFactorCode::class,
         'verify-email' => VerifyEmail::class,
         'smtp-test' => SmtpTest::class,
+        'notification-alert' => NotificationAlert::class,
+        'notification-digest' => NotificationDigest::class,
     ];
 
     public static function exists(string $name): bool

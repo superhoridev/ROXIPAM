@@ -14,6 +14,8 @@ declare(strict_types=1);
  *           the .env-era Virtualizor server (env_slot 1) becomes a server without credentials and
  *           env_slot is gone, while the UI-added one keeps credentials that still open
  *   re-run  no change at all
+ *   down 14 (`--down 14`) drops only the version 15 tables (notification delivery) and its settings and
+ *           up again equals the first up
  *   down 13 (`--down 13`) drops only the version 14 table, columns, index and settings (reservation end
  *           dates, address requests, per-subnet scan schedules), counting them, keeping every address
  *           reserved; up again equals the first up
@@ -413,6 +415,24 @@ echo "\n== 2. re-run: php database/migrate.php\n";
 $rc !== 0 ? $fail("re-run exited with {$rc}:\n{$out}") : null;
 $compare('re-run vs first up', $s1, $snapshot());
 
+echo "\n== 2---------. down to version 14 (notification delivery), then up\n";
+$q("INSERT INTO notification_outbox (tenant_id, channel, type, severity, title, created_at) VALUES ({$defaultId}, 'email', 'exposure', 'info', 'x', '2026-01-01 00:00:00')");
+$q("INSERT INTO tenant_settings (tenant_id, `key`, value) VALUES ({$defaultId}, 'notify_delivery', '{}')");
+$s15 = $snapshot();
+[$rc, $out] = $migrate($db, '--down 14');
+$v15Left = array_filter(Migrator::V15_TABLES, static fn (string $t) => (int) $q('SELECT COUNT(*) FROM information_schema.TABLES WHERE TABLE_SCHEMA = ? AND TABLE_NAME = ?', [$db, $t])->fetchColumn() > 0);
+if ($rc !== 0 || $v15Left || (int) $q("SELECT value FROM schema_meta WHERE name = 'version'")->fetchColumn() !== 14
+    || !str_contains($out, 'dropped table notification_outbox (1 row(s))') || !str_contains($out, 'deleted 1 notification delivery setting(s)')) {
+    $fail("--down 14 (exit {$rc}) did not drop exactly the version 15 tables and settings at version 14:\n{$out}");
+} else {
+    echo '  ok   --down 14 dropped ' . count(Migrator::V15_TABLES) . " version 15 tables and the settings, version 14\n";
+}
+$diff14 = array_keys(array_filter($snapshot(), static fn (array $x, string $t) => $x['sum'] !== ($s15[$t]['sum'] ?? '') && $t !== 'schema_meta', ARRAY_FILTER_USE_BOTH));
+array_diff($diff14, ['tenant_settings']) ? $fail('--down 14 changed other tables: ' . implode(', ', $diff14)) : print("  ok   --down 14 changed no other table\n");
+[$rc, $out] = $migrate($db);
+$rc !== 0 ? $fail("up after --down 14 exited with {$rc}:\n{$out}") : null;
+$compare('down 14 + up vs first up', $s1, $snapshot());
+
 echo "\n== 2--------. down to version 13 (reservation expiry, address requests, per-subnet scan schedules), then up\n";
 $ip14 = $q('SELECT id, tenant_id, subnet_id, status FROM ip_addresses ORDER BY id LIMIT 1')->fetch();
 $sub14 = $q('SELECT * FROM subnets WHERE id = ?', [$ip14['subnet_id']])->fetch();
@@ -780,4 +800,4 @@ if ($failures) {
     echo 'FAIL: ' . count($failures) . " check(s) failed\n";
     exit(1);
 }
-echo "PASS: v1 -> v14 -> re-run -> v13 -> v14 -> v12 -> v14 -> v11 -> v14 -> v10 -> v14 -> v9 -> v14 -> v8 -> v14 -> v7 -> v14 -> v6 -> v14 -> v5 -> v14 -> v4 -> v14 -> v3 -> v14 -> v2 -> v14 -> v1 -> v14 on MariaDB {$v1Version}" . ($scaleLive ? ' (live-size fixture)' : '') . "\n";
+echo "PASS: v1 -> v15 -> re-run -> v14 -> v15 -> v13 -> v15 -> v12 -> v15 -> v11 -> v15 -> v10 -> v15 -> v9 -> v15 -> v8 -> v15 -> v7 -> v15 -> v6 -> v15 -> v5 -> v15 -> v4 -> v15 -> v3 -> v15 -> v2 -> v15 -> v1 -> v15 on MariaDB {$v1Version}" . ($scaleLive ? ' (live-size fixture)' : '') . "\n";

@@ -17,7 +17,6 @@ final class Settings
         'theme' => 'dark',
         'alert_subnet_threshold' => '80',
         'alert_offline_critical' => 'true',
-        'discord_webhook' => '',
         'ping_monitor_enabled' => 'false',
         'ripe_atlas_enabled' => 'false',
         'ripe_atlas_api_key' => '',
