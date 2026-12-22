@@ -233,7 +233,7 @@ CREATE TABLE IF NOT EXISTS notification_outbox (
     message         TEXT,
     target_url      VARCHAR(512) NOT NULL DEFAULT '',
     subject         VARCHAR(191) NULL,
-    guest           VARCHAR(191) NULL,
+    guest_name      VARCHAR(191) NULL,
     created_at      DATETIME NOT NULL,
     KEY idx_notif_outbox_t_due (tenant_id, channel, created_at),
     CONSTRAINT fk_notif_outbox_tenant FOREIGN KEY (tenant_id)

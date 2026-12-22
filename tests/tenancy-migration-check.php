@@ -686,4 +686,4 @@ if ($failures) {
     echo 'FAIL: ' . count($failures) . " check(s) failed\n";
     exit(1);
 }
-echo "PASS: v1 -> v11 -> re-run -> v10 -> v11 -> v9 -> v11 -> v8 -> v11 -> v7 -> v11 -> v6 -> v11 -> v5 -> v11 -> v4 -> v11 -> v3 -> v11 -> v2 -> v11 -> v1 -> v11 on MariaDB {$v1Version}" . ($scaleLive ? ' (live-size fixture)' : '') . "\n";
+echo "PASS: v1 -> v12 -> re-run -> v11 -> v12 -> v10 -> v12 -> v9 -> v12 -> v8 -> v12 -> v7 -> v12 -> v6 -> v12 -> v5 -> v12 -> v4 -> v12 -> v3 -> v12 -> v2 -> v12 -> v1 -> v12 on MariaDB {$v1Version}" . ($scaleLive ? ' (live-size fixture)' : '') . "\n";

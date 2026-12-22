@@ -133,7 +133,7 @@ final class DeliveryConfig
         return new \DateTimeZone(self::validTimezone($name) ? $name : 'UTC');
     }
 
-    private static function validTimezone(string $name): bool
+    public static function validTimezone(string $name): bool
     {
         return $name === 'UTC' || in_array($name, \DateTimeZone::listIdentifiers(), true);
     }

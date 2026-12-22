@@ -75,13 +75,14 @@ final class NotificationAlert implements Template
     {
         $events = $data['events'];
         $more = max(0, (int) ($data['total'] ?? 0) - count($events));
-        $zone = new \DateTimeZone((string) ($data['timezone'] ?? 'UTC'));
+        $zone = new \DateTimeZone(DeliveryConfig::validTimezone((string) ($data['timezone'] ?? '')) ? (string) $data['timezone'] : 'UTC');
         $site = $brand->siteName();
         $linked = $brand->domain !== '';
         $rows = '';
         $text = $leadText;
         foreach ($events as $e) {
-            $when = (new \DateTimeImmutable((string) $e['at'], new \DateTimeZone('UTC')))->setTimezone($zone)->format('Y-m-d H:i T');
+            $at = \DateTimeImmutable::createFromFormat('!Y-m-d H:i:s', (string) $e['at'], new \DateTimeZone('UTC'));
+            $when = $at !== false ? $at->setTimezone($zone)->format('Y-m-d H:i T') : 'time unknown';
             $word = self::WORDS[$e['severity']] ?? 'Info';
             $label = DeliveryConfig::label((string) $e['type']);
             $url = $linked && str_starts_with((string) $e['target_url'], '/') ? $brand->url((string) $e['target_url']) : '';

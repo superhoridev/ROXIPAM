@@ -26,7 +26,7 @@ final class Outbox
                     continue;
                 }
                 Database::run(
-                    'INSERT INTO notification_outbox (tenant_id, channel, notification_id, type, severity, title, message, target_url, subject, guest, created_at)
+                    'INSERT INTO notification_outbox (tenant_id, channel, notification_id, type, severity, title, message, target_url, subject, guest_name, created_at)
                      VALUES (@tenant, ?, ?, ?, ?, ?, ?, ?, ?, ?, UTC_TIMESTAMP())',
                     [$channel, $notificationId, $type, $severity, $title, mb_strcut($message, 0, 4000), $targetUrl, $subject, $guest]
                 );
@@ -47,7 +47,7 @@ final class Outbox
             'message' => (string) $row['message'],
             'target_url' => (string) $row['target_url'],
             'subject' => $row['subject'],
-            'guest' => $row['guest'],
+            'guest' => $row['guest_name'],
             'at' => (string) $row['created_at'],
         ];
     }
