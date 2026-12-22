@@ -28,6 +28,7 @@ How to use each part of the app.
 - [Tenants and super-admins](guides/tenants.md): several organisations on one install.
 - [Users, roles and permissions](guides/users-roles-acl.md)
 - [Account security](guides/account-security.md): passkeys, authenticator apps, email codes, recovery codes, password managers, required two-factor sign-in, sessions, API keys.
+- [Single sign-on](guides/single-sign-on.md): Google, Microsoft, GitHub or any OpenID Connect provider, per organisation.
 
 ## Operations
 

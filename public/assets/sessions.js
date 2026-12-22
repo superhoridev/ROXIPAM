@@ -7,13 +7,19 @@ function SessionList(box, opts) {
     password: 'password', 'password+totp': 'password and app code', 'password+email': 'password and email code',
     'password+recovery': 'password and recovery code', passkey: 'passkey',
   };
+  const STEPS = { totp: 'app code', email: 'email code', recovery: 'recovery code', passkey: 'passkey' };
+  function method(m) {
+    if (!m || !m.startsWith('sso:')) return METHODS[m] || '';
+    const [slug, step] = m.slice(4).split('+');
+    return `single sign-on (${slug})${STEPS[step] ? ` and ${STEPS[step]}` : ''}`;
+  }
   const ask = (title, text, label) => (opts.ask === false ? Promise.resolve(true) : confirmAction(title, text, label));
   async function load() {
     let list;
     try { list = (await API.get(opts.path)).sessions; } catch (e) { box.innerHTML = `<div class="empty">${esc(e.message)}</div>`; return; }
     box.innerHTML = list.length ? `<div class="table-wrap"><table class="grid pk-table"><thead><tr><th>Device</th><th>Address</th><th>Signed in</th><th>Last seen</th><th style="text-align:right">Actions</th></tr></thead><tbody>${list.map(s => `
       <tr>
-        <td class="pk-c-name" title="${esc(s.user_agent || '')}"><div class="pk-name">${esc(s.device)}</div>${METHODS[s.method] ? `<div class="pk-sub">${esc(METHODS[s.method])}</div>` : ''}</td>
+        <td class="pk-c-name" title="${esc(s.user_agent || '')}"><div class="pk-name">${esc(s.device)}</div>${method(s.method) ? `<div class="pk-sub">${esc(method(s.method))}</div>` : ''}</td>
         <td class="pk-c-domain mono" style="overflow-wrap:anywhere">${esc(s.ip || '-')}</td>
         <td class="pk-c-created muted mono" data-label="signed in" style="font-size:12px">${fmtDate(s.created_at)}</td>
         <td class="pk-c-used muted mono" data-label="last seen" style="font-size:12px">${s.current ? 'now' : fmtRel(s.last_seen_at)}</td>

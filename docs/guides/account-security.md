@@ -7,6 +7,7 @@ This guide covers how you sign in to ROXIPAM and how to protect your account:
 - [Recovery codes](#recovery-codes): get back in if you lose your phone.
 - [Passkeys](#passkeys): sign in with your fingerprint, face, device PIN or security key, without a password.
 - [Email address and email codes](#email-address-and-email-codes): confirm your address, and get a 6-digit code by email after your password when you have no authenticator app or passkey.
+- [Single sign-on](single-sign-on.md#your-own-account): sign in with Google, Microsoft, GitHub or your organisation's own provider, when an administrator has set one up.
 - [Signed-in sessions](#signed-in-sessions): see where you are signed in and sign out the rest.
 - [API keys](#api-keys): let a script use the API as you.
 - [Require two-factor sign-in](#require-two-factor-sign-in): make a second step mandatory for your organisation.
@@ -231,6 +232,7 @@ The panel shows how many accounts have no second step yet, and the **2FA** colum
 - **No second step yet:** after their password they land on **Add a second step** and can use nothing else until they have set up an authenticator app, a passkey, or (when allowed and the server can send mail) email codes. Setting it up takes them on to the page they wanted. The API answers `403` with `two_factor_setup_required` meanwhile.
 - **Has a second step, but this session was opened with the password alone:** they are signed out and sign in again with it.
 - **Has only a passkey:** the password alone is refused; they sign in with the passkey, on the domain it was created on.
+- **Signs in with [single sign-on](single-sign-on.md#second-step):** that counts as one step, like a password, so the same applies. A provider can also be set to ask for a second step on its own, for everyone who uses it; the **2FA** column shows only this policy.
 - **Turns the last second step off:** they are taken to **Add a second step** again.
 
 API keys are not affected, so scripts keep working. A guest console does not open for someone who still has to set up a second step.
@@ -289,7 +291,7 @@ The address is the connection's own address. If ROXIPAM runs behind another reve
 
 ### What gets logged
 
-The audit log records every sign-in with its method (`password`, `password+totp`, `password+email`, `password+recovery`, `passkey`), along with:
+The audit log records every sign-in with its method (`password`, `password+totp`, `password+email`, `password+recovery`, `passkey`, `sso:<name>`), along with:
 
 - wrong codes (`auth.2fa_failed`), lockouts (`auth.2fa_locked`, `auth.login_locked`) and repeated failures for one account from any address (`auth.login_suspicious`, `auth.2fa_suspicious`, `auth.passkey_suspicious`);
 - sessions signed out from a list (`auth.session_revoked`, `auth.sessions_revoked`);
@@ -299,3 +301,4 @@ The audit log records every sign-in with its method (`password`, `password+totp`
 - authenticator apps turned on and off (`auth.totp_enabled`, `auth.totp_disabled`);
 - email: address changes (`auth.email_changed`), links sent or not sent (`auth.email_verification_sent`, `auth.email_verification_failed`), addresses verified (`auth.email_verified`) and links that did not work (`auth.email_verify_failed`), codes sent or not sent (`auth.email_code_sent`, `auth.email_code_failed`), and email codes turned on and off (`auth.email_2fa_enabled`, `auth.email_2fa_disabled`);
 - passkeys added, used, renamed, deleted or refused (`auth.passkey_*`).
+- [single sign-on](single-sign-on.md#how-it-is-protected): links, refusals and accounts created (`auth.sso_*`).

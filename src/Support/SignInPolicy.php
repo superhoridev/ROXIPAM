@@ -22,6 +22,8 @@ use App\Mail\SmtpConfig;
  * It applies to browser sessions, by the user's home tenant, on every request (Auth decides with
  * state()). A second step is an authenticator app, a passkey or (when allowed) emailed codes. A
  * session counts as two-factor when it was opened with one, or set one up. API keys are not covered.
+ * Single sign-on is one step, like a password. A provider set to ask for a second step
+ * (oidc_providers.require_2fa) covers everyone who signs in through it, whatever the mode, at once.
  */
 final class SignInPolicy
 {
@@ -71,21 +73,22 @@ final class SignInPolicy
      *   'grace'   no second step yet, still allowed until 'deadline';
      *   'setup'   no second step and no grace left: set one up before anything else;
      *   'verify'  a second step is set up but this session did not use it: sign in again with it.
+     * $forced: the session was opened through a provider that asks for a second step.
      *
      * @return array{status: string, required: bool, deadline: ?int}
      */
-    public static function state(array $user, bool $twoFactorSession, ?array $policy = null): array
+    public static function state(array $user, bool $twoFactorSession, ?array $policy = null, bool $forced = false): array
     {
         $tenantId = (int) $user['tenant_id'];
         $p = $policy ?? self::of($tenantId);
-        if (!self::covers($p, (string) $user['role'], (int) ($user['is_super_admin'] ?? 0) === 1)) {
+        if (!$forced && !self::covers($p, (string) $user['role'], (int) ($user['is_super_admin'] ?? 0) === 1)) {
             return ['status' => 'ok', 'required' => false, 'deadline' => null];
         }
         $has = self::hasFactor((int) $user['id'], $tenantId, $p);
         $deadline = max($p['since'], (int) strtotime(($user['created_at'] ?? '1970-01-01 00:00:00') . ' UTC')) + $p['grace_days'] * 86400;
         $status = match (true) {
             $has && $twoFactorSession => 'ok',
-            !$has && $p['grace_days'] > 0 && $deadline > time() => 'grace',
+            !$has && !$forced && $p['grace_days'] > 0 && $deadline > time() => 'grace',
             $has => 'verify',
             default => 'setup',
         };

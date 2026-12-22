@@ -36,6 +36,7 @@ roxipam/
 │   │                               Notification, NotificationDelivery, Ping, Port, Scan, Search, Settings, Subnet, Tag, Tool, User, Virtualizor
 │   ├── Notify/                     sending notifications out: DeliveryConfig (settings), Outbox (capture), Dispatcher (worker),
 │   │                               Webhook (body, signature, request), WebhookTarget (URL policy)
+│   ├── Sso/                        single sign-on: providers, the OpenID Connect and GitHub exchange, ID token checks, account links
 │   ├── Support/                    shared plumbing
 │   │   ├── Database.php            PDO wrapper; runs TenantGuard on every statement
 │   │   ├── Tenant.php              the current tenant and @tenant; run(), system(), boot()

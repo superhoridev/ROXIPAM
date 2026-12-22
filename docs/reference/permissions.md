@@ -85,6 +85,8 @@ A few things are not on the matrix at all:
 | Any logged-in non-client | Dashboard: the address and subnet totals. Its panels follow the permissions: subnet utilisation needs `subnets` read, OS and services `ips` read, exposure `exposure` read, the last scan `scans` read, Recent Activity `history` or `audit` read |
 | Role `admin` or `operator` (or super-admin acting as admin) | The read-only **Health** page (`/health`) and `GET /api/health`. There is no ACL switch for it: viewers and clients are refused, and nothing on it can be changed. Settings write is still needed to prune ping history. |
 
+**Single sign-on** settings are not on the grid: only the `admin` role can see or change them, with its password (see [Single sign-on](../guides/single-sign-on.md)).
+
 Full per-endpoint detail is in the [API reference](api.md).
 
 ## The client role

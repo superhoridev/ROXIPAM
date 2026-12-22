@@ -189,6 +189,7 @@ foreach ($adminNav as $navItem) {
 <?php if (in_array($pageScript ?? '', ['subnets', 'subnet-detail'], true)): ?><script src="/assets/scan-schedule.js?v=<?= (int) @filemtime(__DIR__ . '/../../../public/assets/scan-schedule.js') ?>"></script><?php endif; ?>
 <?php if (($pageScript ?? '') === 'settings'): ?><script src="/assets/scan-alerts.js?v=<?= (int) @filemtime(__DIR__ . '/../../../public/assets/scan-alerts.js') ?>"></script><?php endif; ?>
 <?php if (in_array($pageScript ?? '', ['inventory', 'certificates'], true)): ?><script src="/assets/inventory-list.js?v=<?= (int) @filemtime(__DIR__ . '/../../../public/assets/inventory-list.js') ?>"></script><?php endif; ?>
+<?php if (($pageScript ?? '') === 'settings' && $isAdmin): ?><script src="/assets/sso-settings.js?v=<?= (int) @filemtime(__DIR__ . '/../../../public/assets/sso-settings.js') ?>"></script><?php endif; ?>
 <?php if (!empty($pageScript)): ?><script src="/assets/pages/<?= e($pageScript) ?>.js?v=<?= (int) @filemtime(__DIR__ . '/../../../public/assets/pages/' . basename((string) $pageScript) . '.js') ?>"></script><?php endif; ?>
 </body>
 </html>

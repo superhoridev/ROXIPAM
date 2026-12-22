@@ -3,6 +3,7 @@
   const g = (id) => document.getElementById(id);
   const me = g('pw-username').value;
   let status = null;
+  let sso = null;
 
   /* ---------- password ---------- */
   g('pw-form').addEventListener('submit', async (e) => {
@@ -23,8 +24,10 @@
   });
   g('pw-again').onclick = () => { g('pw-done').hidden = true; g('pw-form').hidden = false; g('pw-current').focus(); };
 
-  /* Asks for the current password (re-authentication) and resolves with it, or null. */
+  /* Asks for the current password (re-authentication) and resolves with it, or null. An account that
+     confirms with single sign-on instead gets '' once confirmed, or is sent to its provider. */
   function askPassword(title, why, label, danger) {
+    if (sso && sso.confirm_with === 'sso') return askSso(title, why, label, danger);
     return new Promise((resolve) => {
       const m = Modal.open(title, `
         <form id="ra-form" autocomplete="on">
@@ -37,6 +40,48 @@
       m.querySelector('#ra-no').onclick = () => { Modal.close(); resolve(null); };
       m.querySelector('#ra-form').onsubmit = (e) => { e.preventDefault(); const v = g('ra-pass').value; Modal.close(); resolve(v); };
     });
+  }
+
+  /* ---------- single sign-on ---------- */
+  const SSO_ICON = { google: 'fa-brands fa-google', microsoft: 'fa-brands fa-microsoft', github: 'fa-brands fa-github', oidc: 'fa-solid fa-id-badge' };
+
+  async function askSso(title, why, label, danger) {
+    try { sso = await API.get('/api/auth/sso'); } catch (e) { toast(e.message, 'err'); return null; }
+    const text = why.replace(/ ?(Confirm with your password\.|Continue with your password\.)/, '');
+    if (sso.confirmed) return await confirmAction(title, text, label, danger) ? '' : null;
+    const p = sso.providers.find(x => x.linked && x.usable_here);
+    if (!p) { toast("Sign in again on your organisation's own domain to confirm this", 'warn'); return null; }
+    if (await confirmAction(title, `First confirm it is you: you go to your provider ("${p.label}") and come back here, then repeat this step within 5 minutes.`, 'Continue', false)) goSso(p.slug, 'confirm', {});
+    return null;
+  }
+
+  async function goSso(slug, step, body) {
+    try { window.location.assign((await API.post(`/api/auth/sso/${encodeURIComponent(slug)}/${step}`, body)).url); } catch (e) { toast(e.message, 'err'); }
+  }
+
+  async function loadSso() {
+    try { sso = await API.get('/api/auth/sso'); } catch (e) { toast(e.message, 'err'); return; }
+    if (sso.notice) toast(sso.notice.text, sso.notice.ok ? 'ok' : 'err');
+    if (!sso.has_password) {
+      g('pw-form').hidden = true;
+      g('pw-none').hidden = false;
+    }
+    g('sso').hidden = !sso.providers.length;
+    g('sso-body').innerHTML = `<p class="muted sec-lead">Sign in through your organisation's provider. Link it here once, then use its button on the sign-in page.${sso.confirm_with === 'sso' ? ' Sensitive changes on this page are confirmed there too.' : ''}</p>
+      <ul class="sso-links">${sso.providers.map(p => `<li><div><i class="${SSO_ICON[p.type] || SSO_ICON.oidc}" aria-hidden="true"></i> <b>${esc(p.label)}</b>${p.enabled ? '' : ' <span class="badge badge-gray">off</span>'}
+        <div class="muted">${p.linked ? esc([p.linked.name, p.linked.email].filter(Boolean).join(' · ') || 'Linked') + ' · linked ' + esc(fmtDate(p.linked.created_at)) : 'Not linked'}${p.linked || p.usable_here ? '' : ". Open your organisation's own domain to link it"}</div></div>
+        ${p.linked ? `<button class="btn btn-sm btn-danger" type="button" data-sso-unlink="${esc(p.slug)}" data-label="${esc(p.label)}">Unlink</button>`
+          : p.usable_here ? `<button class="btn btn-sm btn-primary" type="button" data-sso-link="${esc(p.slug)}" data-label="${esc(p.label)}">Link</button>` : ''}</li>`).join('')}</ul>`;
+    g('sso-body').querySelectorAll('[data-sso-link]').forEach(b => { b.onclick = async () => {
+      const pw = await askPassword('Link ' + b.dataset.label, 'You go to the provider to sign in and come back here. Linking adds a way into your account, so it needs your current password.', 'Continue', false);
+      if (pw !== null) goSso(b.dataset.ssoLink, 'link', { password: pw });
+    }; });
+    g('sso-body').querySelectorAll('[data-sso-unlink]').forEach(b => { b.onclick = async () => {
+      const pw = await askPassword('Unlink ' + b.dataset.label, 'You can no longer sign in to this account through it, and sessions opened that way end. Confirm with your password.', 'Unlink', true);
+      if (pw === null) return;
+      try { await API.del('/api/auth/sso/' + encodeURIComponent(b.dataset.ssoUnlink), { password: pw }); toast('Unlinked', 'ok'); loadSso(); } catch (e) { toast(e.message, 'err'); }
+    }; });
+    if (location.hash === '#sso') g('sso').scrollIntoView();
   }
 
   function showCodes(codes, title) {
@@ -300,18 +345,20 @@
     if (!await confirmAction('Revoke API key', `Revoke "${name}"? Scripts that use it stop working at once. This cannot be undone.`, 'Revoke')) return;
     try { await API.del('/api/apikeys/' + id); toast('API key revoked', 'ok'); loadKeys(); } catch (e) { toast(e.message, 'err'); }
   });
-  function askKey() {
+  async function askKey() {
+    const viaSso = sso && sso.confirm_with === 'sso';
+    if (viaSso && await askSso('New API key', 'The key can do everything your role can, without a second step.', 'Continue', false) === null) return null;
     return new Promise((resolve) => {
       const m = Modal.open('New API key', `
         <form id="ak-form" autocomplete="on">
           <div class="field"><label for="ak-name">Name</label><input class="input" id="ak-name" maxlength="191" autocomplete="off" required placeholder="e.g. inventory sync"><small>What uses it, so you know which one to revoke later.</small></div>
-          <input type="text" class="sr-only" name="username" value="${esc(me)}" autocomplete="username" readonly tabindex="-1" aria-hidden="true">
-          <div class="field"><label for="ak-pass">Current password</label><input class="input" type="password" id="ak-pass" name="password" autocomplete="current-password" required><small>The key can do everything your role can, without a second step.</small></div>
+          ${viaSso ? '' : `<input type="text" class="sr-only" name="username" value="${esc(me)}" autocomplete="username" readonly tabindex="-1" aria-hidden="true">
+          <div class="field"><label for="ak-pass">Current password</label><input class="input" type="password" id="ak-pass" name="password" autocomplete="current-password" required><small>The key can do everything your role can, without a second step.</small></div>`}
         </form>`,
         '<button class="btn btn-ghost" type="button" id="ak-no">Cancel</button><button class="btn btn-primary" type="submit" form="ak-form">Create key</button>');
       setTimeout(() => g('ak-name').focus(), 30);
       m.querySelector('#ak-no').onclick = () => { Modal.close(); resolve(null); };
-      m.querySelector('#ak-form').onsubmit = (e) => { e.preventDefault(); const v = { name: g('ak-name').value.trim(), password: g('ak-pass').value }; Modal.close(); resolve(v); };
+      m.querySelector('#ak-form').onsubmit = (e) => { e.preventDefault(); const v = { name: g('ak-name').value.trim(), password: viaSso ? '' : g('ak-pass').value }; Modal.close(); resolve(v); };
     });
   }
   if (g('ak-list')) {
@@ -335,6 +382,7 @@
 
   loadStatus();
   loadPasskeys();
+  loadSso();
   if (location.hash === '#password') setTimeout(() => g('pw-current').focus(), 100);
   if (['#email', '#totp', '#sessions', '#apikeys'].includes(location.hash)) setTimeout(() => { const el = document.querySelector(location.hash); if (el) el.scrollIntoView(); }, 100);
 })();

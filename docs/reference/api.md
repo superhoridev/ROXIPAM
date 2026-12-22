@@ -144,7 +144,7 @@ These act on **your own** account (session only; API keys are refused). How they
 |---|---|---|---|
 | POST | `/api/auth/2fa` | pending sign-in | Second step after `/api/auth/login`: a TOTP code, the emailed code, or a recovery code. |
 | POST | `/api/auth/2fa/resend` | pending sign-in | Email a new code (email codes only). 200 sent, 429 with `retry` (seconds) inside the one-minute cooldown or past 5 codes in 15 minutes, 502 when the relay refused it. |
-| GET | `/api/auth/2fa` | logged in | Your sign-in factors: TOTP on/off, recovery codes left, passkeys, and `email` (address, `verified`, `active`, and `refusal`: why email codes cannot be turned on, or null). |
+| GET | `/api/auth/2fa` | logged in | Your sign-in factors: TOTP on/off, recovery codes left, passkeys, and `email` (address, `verified`, `active`, and `refusal`: why email codes cannot be turned on, or null). While a second step must be set up, `password_needed` says whether doing so asks for the password, and `sso_session` whether to sign in again instead. |
 | PUT | `/api/auth/email` | logged in | Set or change your address (`email`, empty to remove; `password`). A new address is unverified, turns email codes off and is sent a verification link. |
 | POST | `/api/auth/email/verify` | logged in | Send the verification link again. 200 sent, 409 when already verified or no address, 429 in the cooldown (1 a minute, 5 an hour), 502 when the relay refused it. |
 | POST | `/api/auth/email-2fa/enable` | logged in | Turn email codes on (`password`); returns recovery codes. 409 with the reason when the address is unverified, an authenticator app or passkey exists, or mail is not set up. |
@@ -154,13 +154,28 @@ These act on **your own** account (session only; API keys are refused). How they
 | POST | `/api/auth/totp/disable` | logged in | Turn the authenticator off. |
 | POST | `/api/auth/recovery-codes` | logged in | New set of recovery codes (old ones stop working). |
 | POST | `/api/auth/passkey/options` | public | Options for signing in with a passkey. |
-| POST | `/api/auth/passkey/login` | public | Sign in with a passkey. |
+| POST | `/api/auth/passkey/login` | public | Sign in with a passkey, or finish a [single sign-on](../guides/single-sign-on.md#second-step) whose second step is the passkey. |
 | GET | `/api/auth/passkeys` | logged in | List your passkeys. |
 | POST | `/api/auth/passkeys/options` | logged in | Options for registering a passkey on this domain, with your current `password`. |
 | POST | `/api/auth/passkeys` | logged in | Register a passkey, in the session that asked for the options within 5 minutes (403 otherwise). |
 | PUT | `/api/auth/passkeys/{id}` | logged in | Rename a passkey. |
 | DELETE | `/api/auth/passkeys/{id}` | logged in | Remove a passkey. |
 | POST | `/api/users/{id}/reset-2fa` | admin | Clear another user's authenticator, recovery codes and passkeys, and turn their email codes off. |
+
+### Single sign-on
+
+These act on **your own** account (session only). See [Single sign-on](../guides/single-sign-on.md).
+
+| Method | Path | Permission | Description |
+|---|---|---|---|
+| GET | `/api/auth/sso` | logged in | The providers you can link or have linked, `has_password`, `confirm_with` (`password` or `sso`: how sensitive changes are confirmed), `confirmed` (a sign-in at the provider in the last 5 minutes) and a one-time `notice`. |
+| POST | `/api/auth/sso/{name}/link` | logged in | Start linking (`password`). Returns `url`, the provider's sign-in, to open in the same browser. |
+| POST | `/api/auth/sso/{name}/confirm` | logged in | Start confirming a sensitive change with a fresh sign-in at a linked provider. Returns `url`. |
+| DELETE | `/api/auth/sso/{name}` | logged in | Unlink (`password`). 409 when it is your only way to sign in. |
+
+Where an endpoint asks for your `password` and your account confirms with single sign-on instead, it answers 403 with `"confirm": "sso"` until you have confirmed.
+
+Pages: `GET /auth/oidc/{name}` (starts a sign-in) and `GET /auth/oidc/{name}/callback` (where the provider sends the browser back).
 
 Pages: `GET/POST /login`, `GET/POST /login/2fa`, `POST /login/2fa/resend` (email a new code), `GET/POST /verify-email` (the verification link: the GET shows a confirm button, only the signed-in owner's POST verifies), `GET /security` (your password, email, authenticator and passkeys), and `GET /.well-known/change-password` (redirects password managers to `/security`).
 
@@ -394,6 +409,14 @@ All need `alerts` read (`alerts` write to mark, dismiss or delete); clients get 
 | PUT | `/api/settings/mail` | settings:write | Save the organisation's relay; same fields, validation and password rules as `PUT /api/system/mail`. Once it has a host and a from address, all of the organisation's mail goes through it. Audited as `settings_mail.update`. See [Mail](../operations/mail.md#an-organisations-own-smtp). | `host`, `port`, `encryption`, `verify_tls`, `username`, `password`, `clear_password`, `from_address`, `from_name` |
 | DELETE | `/api/settings/mail` | settings:write | Remove the organisation's relay and its password; its mail goes through the Main SMTP again. Audited as `settings_mail.remove`. | |
 | POST | `/api/settings/mail/test` | settings:write | Send one test message through the organisation's own relay (never the Main SMTP). Same answers as `POST /api/system/mail/test` (409 `not_configured` while it has none); same limit, shared with it. Audited as `settings_mail.test`. | `to` |
+| GET | `/api/settings/sso` | admin | The organisation's single sign-on: `providers` (never a secret, only `has_secret`), the callback addresses, `password_login` and `password_login_effective`. | |
+| PUT | `/api/settings/sso` | admin | Allow or refuse password and passkey sign-in. 409 while no provider is enabled or your own account is not linked. Audited as `settings_sso.update`. | `password_login`, `password` |
+| POST | `/api/settings/sso/providers` | admin | Add a provider. 400 with the reason for an invalid value. Audited as `settings_sso.provider_add`. | `type` (`google`, `microsoft`, `github`, `oidc`), `slug`, `label`, `issuer` (oidc), `directory_id` (microsoft), `client_id`, `client_secret`, `scopes`, `enabled`, `require_verified_email`, `trust_email`, `link_policy` (`verified`, `any`, `off`), `auto_provision`, `default_role`, `allowed_domains`, `require_2fa`, `password` |
+| PUT | `/api/settings/sso/providers/{id}` | admin | Change a provider. A missing key keeps its value, an empty `client_secret` the stored one; a new `issuer` or `client_id` needs the secret again and removes the links (`unlinked`). Audited as `settings_sso.provider_update`. | the same, without `type` and `slug` |
+| DELETE | `/api/settings/sso/providers/{id}` | admin | Delete a provider and its links; the accounts stay. Audited as `settings_sso.provider_delete`. | `password` |
+| POST | `/api/settings/sso/providers/{id}/test` | admin | Read the provider's discovery document and keys. 200 `{ok, keys, authorization_host}`, 502 with the reason, 429 past 20 in 5 minutes. | |
+| GET | `/api/settings/sso/providers/{id}/links` | admin | The accounts linked to the provider. | |
+| DELETE | `/api/settings/sso/providers/{id}/links/{linkId}` | admin | Unlink an account. Only a super-admin can unlink a super-admin. | |
 | GET | `/api/settings/notification-delivery` | settings:read | How notifications leave the app: `email`, `webhook` (the URL and secret only as `has_url`, `url_hint` and `has_secret`), `quiet`, `scan_alerts`, `log_days`, `timezone`, every notification `types` entry with its two switches, and the `users` who may be chosen. Addresses are masked without settings:write. | |
 | PUT | `/api/settings/notification-delivery` | settings:write | Save any part of it; what is left out keeps its value, and an invalid value refuses the whole save with 400. A blank `url` or `secret` keeps the stored one. Audited as `notification_delivery.update`, without the URL or the secret. Fields and limits: [Settings](settings.md#notification-delivery). | `email`, `webhook` (also `url`, `secret`, `clear_url`, `clear_secret`), `quiet`, `types`, `scan_alerts`, `log_days`, `timezone` |
 | POST | `/api/settings/notification-delivery/test` | settings:write | Send one test message now with the saved settings, also while the channel is off. 409 without a webhook URL, 502 with `error` when it was not accepted, 429 after 10 per user in 15 minutes. Audited as `notification_delivery.test`. | `channel` (`email`, `webhook`), `to` (email) |

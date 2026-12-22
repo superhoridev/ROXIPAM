@@ -173,6 +173,14 @@ Changed on **Settings > Sign-in Policy** (`GET` and `PUT /api/settings/sign-in-p
 | `require_2fa_since` | (none) | Unix time from which the days count; set by the app when the policy starts to cover more accounts. |
 | `session_lifetime_hours` | `0` | How long a sign-in lasts; 0 for the server's `SESSION_LIFETIME`, which it can only shorten. |
 
+### Single sign-on
+
+Changed on **Settings > Single sign-on** (`PUT /api/settings/sso`; the admin role and your password, not Settings write). The providers and their switches are rows of `oidc_providers`, not settings. See [Single sign-on](../guides/single-sign-on.md).
+
+| Key | Default | Read by | What it does |
+|---|---|---|---|
+| `sso_password_login` | `true` (not seeded; code default) | web | `false`: only super-admins may sign in with a password or passkey. Has no effect while no provider is enabled. Not returned by `GET /api/settings` and not accepted by `PUT /api/settings`. |
+
 ### Virtualizor
 
 Changed on the **Virtualizor** page (`PUT /api/virtualizor/settings`, needs `virtualizor` write) or the **Proxmox VE** page (`PUT /api/proxmox/settings`, needs `proxmox` write). Both integrations use the same two keys. See [Virtualizor](../guides/virtualizor.md) and [Proxmox VE](../guides/proxmox.md).

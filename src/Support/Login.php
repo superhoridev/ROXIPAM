@@ -4,6 +4,9 @@ declare(strict_types=1);
 
 namespace App\Support;
 
+use App\Sso\SignIn;
+use App\Sso\SsoSession;
+
 /**
  * The sign-in sequence shared by /login, /api/auth/login and passkeys:
  *
@@ -19,6 +22,9 @@ namespace App\Support;
  *               without either, a password alone is refused to a user who has a passkey when their
  *               tenant requires two-factor sign-in (SignInPolicy);
  *   complete    a new session id and the session user (Auth::login), last_login_at, audit.
+ *
+ * A single sign-on takes the place of the password (afterSso()). Its second step can also be a
+ * passkey, when that is the user's only one.
  *
  * A passkey completes the sign-in directly: it is both factors.
  */
@@ -82,7 +88,7 @@ final class Login
         Throttle::clear('login-user-ip', Throttle::pair((string) $user['username'], Throttle::address(Http::ip())));
         $uid = (int) $user['id'];
         $tid = (int) $user['tenant_id'];
-        $method = TwoFactor::totpEnabled($uid, $tid) ? 'totp' : (EmailTwoFactor::active($uid, $tid) ? 'email' : null);
+        $method = self::codeMethod($uid, $tid);
         if ($method === null && SignInPolicy::state($user, false)['status'] === 'verify') {
             Tenant::run($tid, static fn () => Audit::log($uid, (string) $user['username'], 'auth.2fa_required', (string) $user['username'], ['ip' => Http::ip(), 'reason' => 'password alone refused: the account has a passkey']));
             return 'passkey';
@@ -91,10 +97,57 @@ final class Login
             self::complete($user, 'password', $via);
             return 'done';
         }
+        self::openPending($user, $method, $via, $next, 'password');
+        return 'pending';
+    }
+
+    /**
+     * What a verified single sign-on must still ask of $user: 'totp', 'email' or 'passkey', or null.
+     * The provider's own two-factor check is enough unless $ask (a code when the user has one) or a
+     * sign-in policy that covers them ($forced: the provider's own switch) says otherwise. A passkey is
+     * asked for only when the policy wants a second step and it is the only one they have.
+     */
+    public static function stepAfterSso(array $user, bool $ask, bool $forced): ?string
+    {
+        $verify = SignInPolicy::state($user, false, null, $forced)['status'] === 'verify';
+        if (!$ask && !$verify) {
+            return null;
+        }
+        return self::codeMethod((int) $user['id'], (int) $user['tenant_id']) ?? ($verify ? 'passkey' : null);
+    }
+
+    /** The code a second step asks this user for: 'totp', 'email', or null when they have neither. */
+    private static function codeMethod(int $uid, int $tid): ?string
+    {
+        return TwoFactor::totpEnabled($uid, $tid) ? 'totp' : (EmailTwoFactor::active($uid, $tid) ? 'email' : null);
+    }
+
+    /**
+     * After a verified single sign-on (App\Sso\SignIn): completes the sign-in, or opens the same
+     * pending second step as a password when $step (stepAfterSso()) names one. $first names the
+     * provider in the audit log, $sso is what the session keeps ($_SESSION['sso']).
+     *
+     * @param array{link: int, adopt?: array<string, mixed>} $sso
+     */
+    public static function afterSso(array $user, string $next, ?string $step, string $first, array $sso): string
+    {
+        if ($step === null) {
+            self::complete($user, $first, 'sso', $sso);
+            return 'done';
+        }
+        self::openPending($user, $step, 'sso', $next, $first, $sso);
+        return 'pending';
+    }
+
+    /** Opens the pending second step ($_SESSION['mfa']) and mails a code when $method is 'email'. */
+    private static function openPending(array $user, string $method, string $via, string $next, string $first, ?array $sso = null): void
+    {
+        $uid = (int) $user['id'];
+        $tid = (int) $user['tenant_id'];
         if (session_status() === PHP_SESSION_ACTIVE && !headers_sent()) {
             session_regenerate_id(true);
         }
-        unset($_SESSION['userId'], $_SESSION['username'], $_SESSION['role'], $_SESSION['group_id'], $_SESSION['acting_tenant_id']);
+        unset($_SESSION['userId'], $_SESSION['username'], $_SESSION['role'], $_SESSION['group_id'], $_SESSION['acting_tenant_id'], $_SESSION['sso']);
         $_SESSION['mfa'] = [
             'user_id' => $uid,
             'tenant_id' => $tid,
@@ -103,13 +156,14 @@ final class Login
             'via' => $via,
             'next' => self::safeNext($next),
             'method' => $method,
+            'first' => $first,
+            'sso' => $sso,
             'expires' => time() + ($method === 'email' ? EmailTwoFactor::TTL : self::PENDING_TTL),
         ];
         if ($method === 'email') {
             $_SESSION['mfa']['binding'] = bin2hex(random_bytes(32));
             $_SESSION['mfa']['sent'] = EmailTwoFactor::issue($_SESSION['mfa']);
         }
-        return 'pending';
     }
 
     /** The pending second step of this session, or null (none, expired, or another domain). */
@@ -133,7 +187,8 @@ final class Login
 
     /**
      * Completes the pending sign-in with a recovery code ($kind 'recovery') or else the code of the
-     * pending method (an authenticator code, or the emailed code when the method is 'email').
+     * pending method (an authenticator code, or the emailed code when the method is 'email'). No code
+     * completes one that waits for a passkey.
      * Status: 'ok' (with 'next'), 'wrong', 'code_expired' (no valid emailed code: send a new one), 'unreadable' (the TOTP secret cannot be decrypted),
      * 'locked' (with 'retry'), 'expired', 'invalid' or 'suspended'. Failures are throttled per user
      * and per address and audited in the user's tenant.
@@ -156,13 +211,14 @@ final class Login
             return ['status' => 'locked', 'retry' => $retry];
         }
 
-        if ($kind !== 'recovery') {
-            $kind = ($p['method'] ?? 'totp') === 'email' ? 'email' : 'totp';
+        if ($kind !== 'recovery' || ($p['method'] ?? '') === 'passkey') {
+            $kind = (string) ($p['method'] ?? 'totp');
         }
         $result = match ($kind) {
             'recovery' => TwoFactor::useRecoveryCode($uid, $tid, $code) ? 'ok' : 'wrong',
             'email' => EmailTwoFactor::active($uid, $tid) ? str_replace('expired', 'code_expired', EmailTwoFactor::verify($p, $code)) : 'wrong',
-            default => TwoFactor::verifyTotp($uid, $tid, $code),
+            'totp' => TwoFactor::verifyTotp($uid, $tid, $code),
+            default => 'wrong',
         };
         if ($result !== 'ok') {
             $pairLocked = Throttle::fail('2fa-user-ip', $pair);
@@ -195,13 +251,11 @@ final class Login
             self::cancelPending();
             return ['status' => 'expired'];
         }
-        $refused = Auth::gate($user, (string) $p['via']);
-        if ($refused !== null) {
-            self::cancelPending();
-            return ['status' => $refused];
+        $status = self::completePending($p, $user, $kind);
+        if ($status !== 'ok') {
+            return ['status' => $status];
         }
         Throttle::clear('2fa-user-ip', $pair);
-        self::complete($user, 'password+' . $kind, (string) $p['via']);
         if ($kind === 'recovery') {
             $left = TwoFactor::status($uid, $tid)['recovery_left'];
             Tenant::run($tid, static fn () => Audit::log($uid, (string) $user['username'], 'auth.recovery_code_used', (string) $user['username'], ['left' => $left, 'ip' => Http::ip()]));
@@ -209,14 +263,41 @@ final class Login
         return ['status' => 'ok', 'next' => (string) $p['next']];
     }
 
-    /** Starts the session for $user and records the sign-in. */
-    public static function complete(array $user, string $method, string $via): void
+    /**
+     * Completes the pending sign-in $p of $user, whose second step ($kind) was just proven. Returns
+     * 'ok', or 'invalid' or 'suspended' when the account may no longer sign in; either way it is over.
+     */
+    public static function completePending(array $p, array $user, string $kind): string
     {
-        unset($_SESSION['mfa']);
-        Auth::login($user, $method);
+        self::cancelPending();
+        $refused = Auth::gate($user, (string) $p['via']);
+        if ($refused !== null) {
+            return $refused;
+        }
+        $sso = $p['sso'] ?? null;
+        if ($sso !== null && ($sso = SignIn::adoptPending($sso, (int) $user['id'], (int) $user['tenant_id'])) === null) {
+            return 'invalid';
+        }
+        self::complete($user, ($p['first'] ?? 'password') . '+' . $kind, (string) $p['via'], $sso);
+        return 'ok';
+    }
+
+    /**
+     * Starts the session for $user and records the sign-in.
+     *
+     * @param array{link: int}|null $sso set for a single sign-on
+     */
+    public static function complete(array $user, string $method, string $via, ?array $sso = null): void
+    {
+        unset($_SESSION['mfa'], $_SESSION['sso']);
+        [$uid, $tid] = [(int) $user['id'], (int) $user['tenant_id']];
+        if ($sso !== null) {
+            $_SESSION['sso'] = $sso + ['at' => time()];
+        }
+        Auth::login($user, $method, SsoSession::provider($uid, $tid)['require_2fa'] ?? false);
         $setup = Auth::policyState()['status'] === 'setup';
-        if ($setup && str_starts_with($method, 'password')) {
-            Reauth::grant('second-step', (int) $user['id']);
+        if ($setup && (str_starts_with($method, 'password') || $sso !== null)) {
+            Reauth::grant('second-step', $uid);
         }
         Tenant::run((int) $user['tenant_id'], static fn () => Database::run('UPDATE users SET last_login_at = UTC_TIMESTAMP() WHERE id = ? AND tenant_id = @tenant', [$user['id']]));
         Audit::log((int) $user['id'], (string) $user['username'], 'auth.login', (string) $user['username'], ['ip' => Http::ip(), 'method' => $method, 'via' => $via] + ($setup ? ['two_factor_setup' => true] : []));

@@ -14,6 +14,8 @@ declare(strict_types=1);
  *           the .env-era Virtualizor server (env_slot 1) becomes a server without credentials and
  *           env_slot is gone, while the UI-added one keeps credentials that still open
  *   re-run  no change at all
+ *   down 16 (`--down 16`) drops only the version 17 tables (single sign-on) and the password sign-in
+ *           setting, saying how many accounts have no password; up again equals the first up
  *   down 15 (`--down 15`) drops only the version 16 table (daemon heartbeats), the ping history
  *           retention index and the retention and health threshold settings, keeping the version 15,
  *           14, 13 and 12 objects; up again equals the first up
@@ -417,6 +419,31 @@ echo "\n== 2. re-run: php database/migrate.php\n";
 [$rc, $out] = $migrate($db);
 $rc !== 0 ? $fail("re-run exited with {$rc}:\n{$out}") : null;
 $compare('re-run vs first up', $s1, $snapshot());
+
+echo "\n== 2----------. down to version 16 (single sign-on), then up\n";
+$uid17 = (int) $q('SELECT id FROM users ORDER BY id LIMIT 1')->fetchColumn();
+$hash17 = $q('SELECT password_hash FROM users WHERE id = ?', [$uid17])->fetchColumn();
+$s17 = $snapshot();
+$q("INSERT INTO oidc_providers (tenant_id, slug, type, label, issuer, client_id, scopes) VALUES (?, 'corp', 'oidc', 'Corp', 'https://id.example.com', 'c', 'openid')", [$defaultId]);
+$q("INSERT INTO user_identities (tenant_id, provider_id, user_id, subject, subject_hash) VALUES (?, ?, ?, 's', REPEAT('a', 64))", [$defaultId, (int) $pdo->lastInsertId(), $uid17]);
+$q("INSERT INTO tenant_settings (tenant_id, `key`, value) VALUES (?, 'sso_password_login', 'false')", [$defaultId]);
+$q("UPDATE users SET password_hash = '!sso:x' WHERE id = ?", [$uid17]);
+[$rc, $out] = $migrate($db, '--down 16');
+if ($rc !== 0 || array_intersect(Migrator::V17_TABLES, $tables($db)) || (int) $q("SELECT value FROM schema_meta WHERE name = 'version'")->fetchColumn() !== 16
+    || !str_contains($out, '1 account(s) have no password') || !str_contains($out, 'deleted 1 password sign-in setting(s)')
+    || !str_contains($out, 'dropped table user_identities (1 row(s))') || !str_contains($out, 'dropped table oidc_providers (1 row(s))')) {
+    $fail("--down 16 (exit {$rc}) did not drop exactly the version 17 tables and setting at version 16, counting what goes:\n{$out}");
+} else {
+    echo '  ok   --down 16 dropped ' . implode(', ', Migrator::V17_TABLES) . " and the setting, version 16, said what was lost\n";
+}
+$q('UPDATE users SET password_hash = ? WHERE id = ?', [$hash17, $uid17]);
+$diff16 = array_keys(array_filter($snapshot(), static fn (array $x, string $t) => $x['sum'] !== ($s17[$t]['sum'] ?? '') && $t !== 'schema_meta', ARRAY_FILTER_USE_BOTH));
+$diff16 ? $fail('--down 16 changed other tables: ' . implode(', ', $diff16)) : print("  ok   --down 16 changed no other table\n");
+[$rc, $out] = $migrate($db, '--down 16');
+($rc !== 0 || str_contains($out, 'Reversing schema version 17')) ? $fail("a second --down 16 was not a no-op (exit {$rc}):\n{$out}") : print("  ok   a further --down 16 changes nothing\n");
+[$rc, $out] = $migrate($db);
+$rc !== 0 ? $fail("up after --down 16 exited with {$rc}:\n{$out}") : null;
+$compare('down 16 + up vs first up', $s1, $snapshot());
 
 echo "\n== 2---------. down to version 15 (daemon heartbeats, ping history index and settings), then up\n";
 $q("INSERT INTO daemon_heartbeats (daemon, last_run_at, details) VALUES ('worker', UTC_TIMESTAMP(), '{\"pid\":1}')");
@@ -837,4 +864,4 @@ if ($failures) {
     echo 'FAIL: ' . count($failures) . " check(s) failed\n";
     exit(1);
 }
-echo "PASS: v1 -> v16 -> re-run -> v15 -> v16 -> v14 -> v16 -> v13 -> v16 -> v12 -> v16 -> v11 -> v16 -> v10 -> v16 -> v9 -> v16 -> v8 -> v16 -> v7 -> v16 -> v6 -> v16 -> v5 -> v16 -> v4 -> v16 -> v3 -> v16 -> v2 -> v16 -> v1 -> v16 on MariaDB {$v1Version}" . ($scaleLive ? ' (live-size fixture)' : '') . "\n";
+echo "PASS: v1 -> v17 -> re-run -> v16 -> v17 -> v15 -> v17 -> v14 -> v17 -> v13 -> v17 -> v12 -> v17 -> v11 -> v17 -> v10 -> v17 -> v9 -> v17 -> v8 -> v17 -> v7 -> v17 -> v6 -> v17 -> v5 -> v17 -> v4 -> v17 -> v3 -> v17 -> v2 -> v17 -> v1 -> v17 on MariaDB {$v1Version}" . ($scaleLive ? ' (live-size fixture)' : '') . "\n";

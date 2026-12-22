@@ -1,7 +1,7 @@
 <?php
 /**
  * @var string $csrf @var ?string $error @var string $username @var bool $recovery @var int $expiresIn
- * @var string $method 'totp' or 'email' @var ?array $sent the last send's result @var string $maskedTo @var int $resendIn
+ * @var string $method 'totp', 'email' or 'passkey' @var ?array $sent the last send's result @var string $maskedTo @var int $resendIn
  */
 $email = $method === 'email';
 $sentStatus = (string) ($sent['status'] ?? '');
@@ -21,10 +21,14 @@ require __DIR__ . '/login-head.php';
         <span class="login-corner lc-tl"></span><span class="login-corner lc-br"></span>
         <img src="<?= e($logoUrl) ?>" alt="" class="login-logo">
         <h1 class="login-title">Two-factor check</h1>
-        <div class="login-sub"><?= $email ? 'Enter the 6-digit code we emailed you.' : 'Enter the 6-digit code from your authenticator app.' ?></div>
+        <div class="login-sub"><?= ['email' => 'Enter the 6-digit code we emailed you.', 'passkey' => 'Your organisation asks for a second step: confirm with your passkey.'][$method] ?? 'Enter the 6-digit code from your authenticator app.' ?></div>
         <div class="login-who">Signing in as <b><?= e($username) ?></b></div>
         <?php if ($email): ?><div class="login-note<?= in_array($sentStatus, ['sent', 'cooldown'], true) ? '' : ' warn' ?>" role="status" id="mail-note"><?= e($sentNote) ?></div><?php endif; ?>
         <div class="login-err<?= !empty($error) ? ' show' : '' ?>" id="login-err" role="alert"><?= e($error ?? '') ?></div>
+        <?php if ($method === 'passkey'): ?>
+        <button class="btn btn-primary login-alt" type="button" id="step-passkey" autofocus><i class="fa-solid fa-fingerprint" aria-hidden="true"></i> Use your passkey</button>
+        <p class="login-hint">It works on the domain it was created on. If you no longer have it, ask an administrator to reset your two-factor sign-in.</p>
+        <?php else: ?>
         <form id="totp-form" method="post" action="/login/2fa">
             <input type="hidden" name="csrf" value="<?= e($csrf) ?>">
             <input type="text" class="sr-only" name="username" value="<?= e($username) ?>" autocomplete="username" tabindex="-1" aria-hidden="true" readonly>
@@ -53,9 +57,13 @@ require __DIR__ . '/login-head.php';
                 <button class="btn btn-ghost login-alt" type="submit">Use recovery code</button>
             </form>
         </details>
+        <?php endif; ?>
         <div class="login-links"><a href="/login">Cancel and start over</a> &middot; <span id="mfa-ttl" data-ttl="<?= (int) $expiresIn ?>">expires in <?= (int) ceil($expiresIn / 60) ?> min</span></div>
     </main>
 </div>
+<?php if ($method === 'passkey'): ?>
+<script src="/assets/passkeys.js?v=<?= (int) @filemtime(__DIR__ . '/../../../public/assets/passkeys.js') ?>"></script>
+<?php endif; ?>
 <script src="/assets/login-2fa.js?v=<?= (int) @filemtime(__DIR__ . '/../../../public/assets/login-2fa.js') ?>"></script>
 </body>
 </html>

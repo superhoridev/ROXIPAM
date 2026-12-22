@@ -40,6 +40,10 @@ final class Throttle
         'email-verify-tenant' => [30, 3600, true],
         'email-verify-address' => [3, 3600, true],
         'smtp-tenant-fail' => [10, 900, true],
+        'sso-ip'          => [20, 900, true],
+        'sso-state-ip'    => [10, 900, false],
+        'sso-start-ip'    => [300, 900, true],
+        'sso-test-user'   => [20, 300, true],
     ];
 
     /** Delay before answering a failure once a soft bucket has reached its limit. */

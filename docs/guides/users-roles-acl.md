@@ -15,7 +15,7 @@ Administration → **Users** (needs `users` read to see, write to change; admins
 - **Delete:** removes the account. The last admin of a tenant and the last super-admin on the install cannot be deleted, and the only admin of a tenant cannot be given another role.
 - Users belong to the tenant you are in. To add someone to another tenant, a super-admin switches to it first (see [Tenants](tenants.md)).
 
-Passkeys, two-factor codes and password managers are covered in [Account security](account-security.md).
+Passkeys, two-factor codes and password managers are covered in [Account security](account-security.md), signing in with Google, Microsoft, GitHub or an OpenID Connect provider in [Single sign-on](single-sign-on.md).
 
 **Granting Users write to another role.** An admin can tick Users write for another role on the Permissions page. Such a user can add, edit and delete accounts, but only ones whose role can do **no more than their own**: they cannot give out a role with a permission they lack (admin included), cannot change or delete an account that has one, and cannot change their own role. Otherwise the grant would be a way to gain permissions. Only an admin can do those things.
 

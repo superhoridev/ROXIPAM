@@ -2,6 +2,9 @@
 
 namespace App\Support;
 
+use App\Sso\Providers;
+use App\Sso\SsoSession;
+
 /**
  * Who the request is and which tenant it acts in.
  *
@@ -72,10 +75,10 @@ final class Auth
     /**
      * Starts a session for $user (a users row) with a fresh session id, which closes session
      * fixation. A super-admin starts in the host tenant; anyone else in their own. $method is how
-     * they signed in ('password', 'password+totp', 'passkey', ...): anything but the password alone
-     * counts as two-factor.
+     * they signed in ('password', 'password+totp', 'passkey', 'sso:google', ...): a passkey or a
+     * method with a second step counts as two-factor. $forced: see SignInPolicy::state().
      */
-    public static function login(array $user, string $method = 'password'): void
+    public static function login(array $user, string $method = 'password', bool $forced = false): void
     {
         if (session_status() === PHP_SESSION_ACTIVE && !headers_sent()) {
             session_regenerate_id(true);
@@ -86,11 +89,11 @@ final class Auth
         $_SESSION['group_id'] = $user['group_id'] !== null ? (int) $user['group_id'] : null;
         $_SESSION['auth_at'] = time();
         $_SESSION['auth_fp'] = self::fingerprint((string) ($user['password_hash'] ?? ''));
-        $_SESSION['two_factor'] = $method !== 'password';
+        $_SESSION['two_factor'] = $method === 'passkey' || str_contains($method, '+');
         unset($_SESSION['acting_tenant_id']);
         Sessions::start((int) $user['id'], (int) $user['tenant_id'], $method);
         self::$sessionUser = self::identity($user);
-        self::$policyState = SignInPolicy::state($user, $_SESSION['two_factor']);
+        self::$policyState = SignInPolicy::state($user, $_SESSION['two_factor'], null, $forced);
         $acting = self::$sessionUser['is_super_admin'] ? (Tenant::hostId() ?? self::$sessionUser['tenant_id']) : self::$sessionUser['tenant_id'];
         Tenant::set($acting);
     }
@@ -148,7 +151,7 @@ final class Auth
             return Tenant::system(static fn () => Database::scalar('SELECT 1 FROM api_keys WHERE id = ? AND revoked_at IS NULL', [self::$apiKeyId])) !== null;
         }
         $user = Tenant::system(static fn () => Database::get('SELECT id, tenant_id, sessions_revoked_at FROM users WHERE id = ?', [(int) ($_SESSION['userId'] ?? 0)]));
-        return $user !== null && Sessions::alive($user);
+        return $user !== null && Sessions::alive($user) && SsoSession::provider((int) $user['id'], (int) $user['tenant_id']) !== null;
     }
 
     /** What a session remembers of the password it signed in with: enough to notice a change, nothing to attack. */
@@ -208,8 +211,8 @@ final class Auth
     /**
      * Whether $user (a users row whose credential was just proven: a password, a passkey, or the
      * second factor of a pending sign-in) may sign in at the current host: null when yes, else
-     * 'invalid' (a non-super-admin at another tenant's domain, audited like attempt()) or
-     * 'suspended'.
+     * 'invalid' (a non-super-admin at another tenant's domain, audited like attempt(), or using a
+     * password or passkey where only single sign-on is allowed) or 'suspended'.
      */
     public static function gate(array $user, string $via): ?string
     {
@@ -224,6 +227,11 @@ final class Auth
         }
         if (!$super && Tenant::isSuspended((int) $user['tenant_id'])) {
             return 'suspended';
+        }
+        if (!$super && $via !== 'sso' && !Tenant::run((int) $user['tenant_id'], Providers::passwordLogin(...))) {
+            $details = ['host' => Branding::currentDomain(), 'via' => $via, 'ip' => Http::ip()];
+            Tenant::run((int) $user['tenant_id'], static fn () => Audit::log(null, $username, 'auth.login_sso_only', $username, $details));
+            return 'invalid';
         }
         return null;
     }
@@ -264,7 +272,13 @@ final class Auth
             $_SESSION = [];
             return;
         }
-        self::$policyState = SignInPolicy::state($row, ($_SESSION['two_factor'] ?? false) === true, $policy);
+        $provider = SsoSession::provider($user['id'], $user['tenant_id']);
+        if ($provider === null) {
+            Sessions::endCurrent();
+            $_SESSION = [];
+            return;
+        }
+        self::$policyState = SignInPolicy::state($row, ($_SESSION['two_factor'] ?? false) === true, $policy, $provider['require_2fa']);
         if (self::$policyState['status'] === 'verify') {
             Sessions::endCurrent();
             $_SESSION = ['second_step_notice' => true];

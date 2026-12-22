@@ -184,6 +184,9 @@ $seed = static function (int $tid, string $mark) use ($ins, $q): array {
         'user_handle' => 'handle' . $low, 'rp_id' => '127.0.0.1', 'name' => "passkey {$mark}", 'public_key' => "-----BEGIN PUBLIC KEY-----\n{$mark}\n-----END PUBLIC KEY-----",
     ]);
     $t['user_session'] = $ins('user_sessions', ['tenant_id' => $tid, 'user_id' => $t['users']['viewer'], 'key_hash' => hash('sha256', random_bytes(16)), 'method' => 'password', 'ip' => '192.0.2.50', 'user_agent' => "agent {$mark}"]);
+    $t['sso_slug'] = "sso-{$low}";
+    $t['sso'] = $ins('oidc_providers', ['tenant_id' => $tid, 'slug' => $t['sso_slug'], 'type' => 'oidc', 'label' => "SSO {$mark}", 'issuer' => "https://id-{$low}.invalid", 'client_id' => "client-{$low}", 'scopes' => 'openid email', 'enabled' => 1]);
+    $t['sso_link'] = $ins('user_identities', ['tenant_id' => $tid, 'provider_id' => $t['sso'], 'user_id' => $t['users']['viewer'], 'subject' => "subject-{$mark}", 'subject_hash' => hash('sha256', "subject-{$mark}"), 'email' => "{$low}@example.com", 'name' => "Person {$mark}"]);
     $t['subnet'] = $ins('subnets', ['tenant_id' => $tid, 'name' => "LAN {$mark}", 'cidr' => CIDR, 'description' => "subnet {$mark}"]);
     $t['subnet_spare'] = $ins('subnets', ['tenant_id' => $tid, 'name' => "Spare {$mark}", 'cidr' => '198.51.100.0/28', 'description' => "spare {$mark}"]);
     $t['ip_request'] = $ins('ip_requests', ['tenant_id' => $tid, 'user_id' => $t['users']['client'], 'subnet_id' => $t['subnet'], 'hostname' => "wanted-{$low}", 'note' => "request {$mark}"]);
@@ -475,6 +478,10 @@ $cases = [
     'DELETE /api/users/(\d+)/sessions/(\d+)' => ['DELETE', "/api/users/{$a['users']['viewer']}/sessions/{$a['user_session']}", null, 'admin', ['last' => true]],
     'DELETE /api/users/(\d+)/sessions' => ['DELETE', "/api/users/{$a['users']['viewer']}/sessions", null, 'admin', ['last' => true]],
     'POST /api/users/(\d+)/reset-2fa' => ['POST', "/api/users/{$a['mfa_user']}/reset-2fa", null, 'admin', ['last' => true]],
+    'GET /api/auth/sso' => ['GET', '/api/auth/sso', null, 'admin', []],
+    'POST /api/auth/sso/([a-z0-9-]+)/link' => ['POST', "/api/auth/sso/{$a['sso_slug']}/link", ['password' => PASSWORD], 'admin', ['reset' => static fn () => $q('DELETE FROM auth_throttle'), 'slots' => ['password'], 'noTiming' => true, 'expect' => [502]]],
+    'POST /api/auth/sso/([a-z0-9-]+)/confirm' => ['POST', "/api/auth/sso/{$a['sso_slug']}/confirm", null, 'admin', ['reset' => static fn () => $q('DELETE FROM auth_throttle'), 'noTiming' => true, 'expect' => [502]]],
+    'DELETE /api/auth/sso/([a-z0-9-]+)' => ['DELETE', "/api/auth/sso/{$a['sso_slug']}", ['password' => PASSWORD], 'admin', ['reset' => static fn () => $q('DELETE FROM auth_throttle'), 'slots' => ['password'], 'expect' => [404]]],
     'GET /api/tenants' => ['GET', '/api/tenants', null, 'admin', []],
     'POST /api/tenants/switch' => ['POST', '/api/tenants/switch', ['tenant_id' => $tidA], 'freshadmin', ['slots' => ['slug']]],
     'POST /api/tenants' => ['POST', '/api/tenants', ['name' => 'Fuzz tenant', 'slug' => 'fuzz-tenant'], 'admin', []],
@@ -600,6 +607,17 @@ $cases = [
     'PUT /api/settings/mail' => ['PUT', '/api/settings/mail', ['host' => 'smtp.example.com', 'port' => 587, 'encryption' => 'starttls', 'from_address' => 'ipam@example.com', 'from_name' => 'ROXIPAM'], 'admin', ['slots' => ['host', 'port', 'encryption', 'verify_tls', 'username', 'password', 'clear_password', 'from_address', 'from_name']]],
     'DELETE /api/settings/mail' => ['DELETE', '/api/settings/mail', null, 'admin', []],
     'POST /api/settings/mail/test' => ['POST', '/api/settings/mail/test', ['to' => 'rcpt@example.com'], 'admin', ['slots' => ['to'], 'expect' => [409], 'before' => static fn () => $q("DELETE FROM tenant_settings WHERE `key` LIKE 'tenant\\_smtp\\_%'")]],
+    'GET /api/settings/sso' => ['GET', '/api/settings/sso', null, 'admin', []],
+    'PUT /api/settings/sso' => ['PUT', '/api/settings/sso', ['password_login' => true, 'password' => PASSWORD], 'admin', ['reset' => static fn () => $q('DELETE FROM auth_throttle'), 'slots' => ['password_login', 'password']]],
+    'POST /api/settings/sso/providers' => ['POST', '/api/settings/sso/providers', ['type' => 'oidc', 'slug' => 'fuzz-new', 'label' => 'Fuzz', 'issuer' => 'https://id.example.com', 'client_id' => 'fuzz', 'client_secret' => 'fuzz-secret', 'password' => PASSWORD], 'admin', ['reset' => static function () use ($q): void {
+        $q('DELETE FROM auth_throttle');
+        $q("DELETE FROM oidc_providers WHERE slug NOT LIKE 'sso-%'");
+    }, 'slots' => ['type', 'slug', 'label', 'issuer', 'directory_id', 'client_id', 'client_secret', 'scopes', 'enabled', 'require_verified_email', 'trust_email', 'link_policy', 'auto_provision', 'default_role', 'allowed_domains', 'require_2fa', 'password']]],
+    'PUT /api/settings/sso/providers/(\d+)' => ['PUT', "/api/settings/sso/providers/{$a['sso']}", ['label' => 'Fuzz', 'password' => PASSWORD], 'admin', ['reset' => static fn () => $q('DELETE FROM auth_throttle'), 'slots' => ['label', 'issuer', 'directory_id', 'client_id', 'client_secret', 'scopes', 'enabled', 'require_verified_email', 'trust_email', 'link_policy', 'auto_provision', 'default_role', 'allowed_domains', 'require_2fa', 'password']]],
+    'POST /api/settings/sso/providers/(\d+)/test' => ['POST', "/api/settings/sso/providers/{$a['sso']}/test", null, 'admin', ['reset' => static fn () => $q('DELETE FROM auth_throttle'), 'noTiming' => true, 'expect' => [502]]],
+    'GET /api/settings/sso/providers/(\d+)/links' => ['GET', "/api/settings/sso/providers/{$a['sso']}/links", null, 'admin', []],
+    'DELETE /api/settings/sso/providers/(\d+)/links/(\d+)' => ['DELETE', "/api/settings/sso/providers/{$a['sso']}/links/{$a['sso_link']}", null, 'admin', ['last' => true, 'before' => static fn () => $q("INSERT IGNORE INTO user_identities (id, tenant_id, provider_id, user_id, subject, subject_hash) VALUES (?, ?, ?, ?, 's', REPEAT('a', 64))", [$a['sso_link'], $tidA, $a['sso'], $a['users']['viewer']])]],
+    'DELETE /api/settings/sso/providers/(\d+)' => ['DELETE', "/api/settings/sso/providers/{$a['sso']}", ['password' => PASSWORD], 'admin', ['last' => true, 'reset' => static fn () => $q('DELETE FROM auth_throttle')]],
     'GET /api/settings/notification-delivery' => ['GET', '/api/settings/notification-delivery', null, 'admin', []],
     'PUT /api/settings/notification-delivery' => ['PUT', '/api/settings/notification-delivery', ['email' => ['addresses' => ['rcpt@example.com']], 'webhook' => ['format' => 'json'], 'quiet' => ['enabled' => false], 'types' => ['exposure' => ['email' => true]], 'scan_alerts' => 'off', 'timezone' => 'UTC', 'log_days' => 30], 'admin', []],
     'POST /api/settings/notification-delivery/test' => ['POST', '/api/settings/notification-delivery/test', ['channel' => 'webhook', 'to' => 'rcpt@example.com'], 'admin', ['slots' => ['channel', 'to'], 'expect' => [409]]],
@@ -734,6 +752,8 @@ $cases = [
     'GET /login/2fa' => ['GET', '/login/2fa', null, 'anon', []],
     'POST /login/2fa' => ['POST', '/login/2fa', ['__form' => ['code' => '123456']], 'mfaform', ['slots' => ['code', 'recovery_code'], 'expect' => [401], 'reset' => static fn () => $q('DELETE FROM auth_throttle')]],
     'POST /login/2fa/resend' => ['POST', '/login/2fa/resend', ['__form' => []], 'mfaform', ['expect' => [303]]],
+    'GET /auth/oidc/([a-z0-9-]+)' => ['GET', "/auth/oidc/{$a['sso_slug']}?next=/subnets", null, 'anon', ['reset' => static fn () => $q('DELETE FROM auth_throttle'), 'slots' => ['next'], 'noTiming' => true, 'expect' => [303]]],
+    'GET /auth/oidc/([a-z0-9-]+)/callback' => ['GET', "/auth/oidc/{$a['sso_slug']}/callback?state=" . str_repeat('A', 43) . '&code=x', null, 'anon', ['reset' => static fn () => $q('DELETE FROM auth_throttle'), 'slots' => ['state', 'code', 'error', 'iss'], 'noTiming' => true, 'expect' => [303]]],
     'GET /two-factor-setup' => ['GET', '/two-factor-setup', null, 'admin', ['slots' => ['next'], 'expect' => [302]]],
     'GET /verify-email' => ['GET', '/verify-email?token=' . str_repeat('A', 43), null, 'admin', ['slots' => ['token'], 'expect' => [404]]],
     'POST /verify-email' => ['POST', '/verify-email', ['__form' => ['token' => str_repeat('A', 43)]], 'csrf:/login', ['slots' => ['token']]],

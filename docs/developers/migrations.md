@@ -9,7 +9,7 @@ If you are upgrading an install rather than writing code, see [Upgrading](../ope
 ROXIPAM sets up and maintains its own database. There is no import step and, in normal operation, no manual migration step.
 
 - **The database.** If the database named in `DB_DATABASE` does not exist and the database user may create it, it is created (`utf8mb4`, `utf8mb4_unicode_ci`). If the user may not, or the login is refused, every page shows a setup page with the exact SQL to run as the MySQL root user (`CREATE DATABASE`, `CREATE USER`, `GRANT`), and API routes answer `503` with the same SQL in JSON. The password is never shown.
-- **The schema version.** The code carries a schema version, `App\Support\Migrator::VERSION` (currently **16**). The database stores the version it was last migrated to in the `schema_meta` table (row `name = 'version'`). A missing table counts as version 0.
+- **The schema version.** The code carries a schema version, `App\Support\Migrator::VERSION` (currently **17**). The database stores the version it was last migrated to in the `schema_meta` table (row `name = 'version'`). A missing table counts as version 0.
 - **Who migrates.** When the stored version is missing or lower than the code's, the first web request, or `bin/worker.php` or `bin/ping-monitor.php` starting up, runs the same idempotent steps as `php database/migrate.php` (listed [below](#what-a-migration-run-does)). When the version is current, this costs one small query per request.
 - **Only one at a time.** A MySQL named lock (`GET_LOCK`) makes sure exactly one process migrates. The others wait up to **10 seconds** (web requests) or **5 minutes** (daemons and `migrate.php`). A web request still waiting after that gets a `503` "upgrading" page, or JSON on `/api/*`, with a `Retry-After: 5` header. A daemon that gives up exits with status 1 and is restarted by systemd or Docker. Once a process gets the lock it checks the version again, so the processes that waited do not migrate a second time.
 - **The log.** Every run is written to `storage/logs/schema.log`, one timestamped line per step:
@@ -54,6 +54,7 @@ ROXIPAM sets up and maintains its own database. There is no import step and, in 
 | 14 | Address lifecycle: `ip_addresses.reserved_until` and `reservation_notice` (what was last announced about the reservation) with `idx_ip_reserved_until`; the per-subnet schedule `subnets.auto_scan_mode` (default `inherit`), `auto_scan_interval`, `auto_scan_time` and `auto_scan_type`; `subnets.client_requests` (default 0); table `ip_requests`; `ip_group_members.from_request` (the membership came from an approved request); `virtualizor_vps.ip_complete` (the stored addresses are all the Proxmox guest has; 0 until the next sync). Existing reservations get no end date and existing subnets keep following the tenant's schedule | `Migrator::V14_TABLES`, `Migrator::V14_COLUMNS` | `--down 13` |
 | 15 | Notification delivery: `notification_outbox` (notifications waiting to go out, one row per channel) and `notification_deliveries` (the delivery log). A `discord_webhook` value that is an allowed URL becomes the sealed webhook URL, turned off | `Migrator::V15_TABLES`, `Notify\DeliveryConfig::adoptDiscordWebhook()` | `--down 14` |
 | 16 | Health daemon heartbeats (`daemon_heartbeats` global table) and the `ping_history (tenant_id, checked_at)` index for retention pruning; adds the retention and health threshold settings as code defaults (not seeded) | `Migrator::V16_TABLES`, index in `Migrator::apply()` | `--down 15` |
+| 17 | Single sign-on: tables `oidc_providers` (an organisation's providers, client secret sealed) and `user_identities` (which account a provider's subject signs in to) | `Migrator::V17_TABLES` (tables in `database/schema.sql`) | `--down 16` |
 
 Smaller column and index additions listed in `Migrator::COLUMNS` and `Migrator::INDEXES` have no version number of their own: every run applies whichever are missing (see below).
 
@@ -99,6 +100,7 @@ New tenant tables also need everything on the [tenant guard checklist](tenant-gu
 ```bash
 php database/migrate.php                # create the database if allowed, migrate, seed
 php database/migrate.php --schema-only  # migrate without seeding; the version is not stamped
+php database/migrate.php --down 16      # reverse version 17 (single sign-on)
 php database/migrate.php --down 15      # reverse version 16 (daemon heartbeats, retention index and settings)
 php database/migrate.php --down 14      # reverse version 15 (notification delivery)
 php database/migrate.php --down 13      # reverse version 14 (reservation expiry, IP requests, subnet scan schedules)
@@ -132,6 +134,7 @@ How to use it:
 
 What exists today:
 
+- **`--down 16`** removes version 17 (single sign-on): the `user_identities` and `oidc_providers` tables with their sealed secrets, and every tenant's `sso_password_login` setting, so passwords and passkeys work everywhere again. It prints how many accounts have no password: they stay, but cannot sign in until an admin sets one.
 - **`--down 15`** removes version 16: the `daemon_heartbeats` table, the `ping_history (tenant_id, checked_at)` index and every tenant's ping history retention and health threshold settings (the code defaults apply again). A version 15 release then keeps its old fixed 7-day pruning in the ping monitor.
 - **`--down 14`** removes version 15 (notification delivery), after version 16 if present: the `notification_outbox` and `notification_deliveries` tables (what still waited to go out, and the delivery log) and every tenant's `notify_delivery*` settings. A webhook URL in Discord format goes back to `discord_webhook`, in clear, as it was before. Notifications themselves stay.
 - **`--down 13`** removes version 14 (address lifecycle), after versions 16 and 15 if present: the `ip_requests` table, the `Migrator::V14_COLUMNS`, the index, and every tenant's reservation and IP request settings. It prints how many reservations lose their end date and how many subnets lose their own schedule. Reserved addresses stay reserved, addresses handed out to a client stay in the client's group, and every subnet follows its tenant's schedule again.
@@ -176,7 +179,7 @@ MARIADB_IMAGE=mariadb:11 scripts/check-tenancy-migration.sh
 scripts/check-tenancy-migration.sh --scale=live    # production-sized data, with timings
 ```
 
-It loads a synthetic version 1 database (`tests/fixtures/v1-sample.sql`) and runs up, re-run, `--down 15`, up, `--down 14`, up, `--down 13`, up, `--down 12`, up, `--down 11`, up, `--down 10`, up, `--down 2`, up, a refused `--down 1`, `--down 1`, up, comparing structure and row checksums at every step, then compares a fresh `schema.sql` install with the migrated database. Run the [fresh-install check](testing.md#fresh-install-check) too, and the [tenant isolation suite](testing.md#tenant-isolation-suite) if you added a tenant table.
+It loads a synthetic version 1 database (`tests/fixtures/v1-sample.sql`) and runs up, re-run, `--down 16`, up, `--down 15`, up, `--down 14`, up, `--down 13`, up, `--down 12`, up, `--down 11`, up, `--down 10`, up, `--down 2`, up, a refused `--down 1`, `--down 1`, up, comparing structure and row checksums at every step, then compares a fresh `schema.sql` install with the migrated database. Run the [fresh-install check](testing.md#fresh-install-check) too, and the [tenant isolation suite](testing.md#tenant-isolation-suite) if you added a tenant table.
 
 Use `--scale=live` when your change touches large tables (`ping_history`, `scan_jobs`, `ip_history`, `audit_log`): the web request that happens to run the upgrade holds every other request for up to 10 seconds, so a slow `ALTER TABLE` turns into 503 pages. The current migrations take under two seconds at that size.
 

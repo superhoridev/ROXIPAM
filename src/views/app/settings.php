@@ -10,3 +10,6 @@
 <?= render('app/scan-alerts', ['canWrite' => \App\Support\Acl::can('settings', 'write')]) ?>
 <?= render('app/notification-delivery', ['ndCanWrite' => \App\Support\Acl::can('settings', 'write')]) ?>
 <?= render('app/mail-relay', ['mailScope' => 'tenant', 'mailCanWrite' => \App\Support\Acl::can('settings', 'write')]) ?>
+<?php if (\App\Support\Auth::role() === 'admin'): ?>
+<?= render('app/sso-settings') ?>
+<?php endif; ?>

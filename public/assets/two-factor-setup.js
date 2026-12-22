@@ -40,6 +40,7 @@
       await step();
     } catch (e) {
       if (e.status !== 403) { fail(e.message); return; }
+      if (status.sso_session) { show('tfs-choose'); fail('To confirm it is you, sign out and sign in again, then choose within 5 minutes.'); return; }
       show('tfs-password');
       if (password) fail(e.message);
       password = '';

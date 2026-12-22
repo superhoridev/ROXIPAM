@@ -46,7 +46,7 @@ final class SecurityController
     /**
      * Re-authentication for sensitive changes: the current password, throttled like a sign-in. A
      * session that must set up its second step before anything else and typed the password moments ago
-     * (Login::complete) is not asked again.
+     * or came from their provider (Login::complete) is not asked again.
      */
     private function reauth(int $uid, int $tid, string $username): void
     {
@@ -76,7 +76,7 @@ final class SecurityController
             'policy' => ['required' => Auth::policyState()['required'], 'setup_required' => Auth::policyState()['status'] === 'setup',
                 'deadline' => Auth::policyState()['deadline'] === null ? null : gmdate('Y-m-d H:i:s', Auth::policyState()['deadline']),
                 'email_allowed' => SignInPolicy::of($tid)['email']],
-            'password_needed' => !self::freshSetup($uid)]);
+            'password_needed' => !self::freshSetup($uid), 'sso_session' => isset($_SESSION['sso'])]);
     }
 
     /**
@@ -311,7 +311,8 @@ final class SecurityController
     /**
      * Anonymous: a passwordless sign-in. Every refusal (unknown passkey, a passkey of another
      * domain, a user of another tenant, a bad signature) gets the same 'Invalid credentials' as a
-     * wrong password; the reason goes to the audit log only.
+     * wrong password; the reason goes to the audit log only. It is also the second step of a pending
+     * single sign-on of the same user (Login::stepAfterSso), which then counts as the sign-in.
      */
     public function passkeyLogin(): void
     {
@@ -330,10 +331,12 @@ final class SecurityController
                 Http::error('Too many attempts. Try again in ' . Throttle::minutes($retry) . ' minute(s).', 429);
             }
         }
+        $pending = Login::pending();
+        $second = $owner !== null && ($pending['method'] ?? '') === 'passkey' && (int) $pending['user_id'] === (int) $owner;
         $user = null;
         if ($reason === null) {
             $user = Tenant::system(static fn () => Database::get('SELECT * FROM users WHERE id = ?', [$cred['user_id']]));
-            $reason = $user === null || (int) $user['tenant_id'] !== (int) $cred['tenant_id'] ? 'unknown' : Auth::gate($user, 'passkey');
+            $reason = $user === null || (int) $user['tenant_id'] !== (int) $cred['tenant_id'] ? 'unknown' : Auth::gate($user, $second ? 'sso' : 'passkey');
         }
         if ($reason !== null) {
             $ipLocked = Throttle::fail('passkey-ip', $net);
@@ -362,9 +365,13 @@ final class SecurityController
             Http::error('Invalid credentials', 401);
         }
         Throttle::clear('passkey-user-ip', Throttle::pair($owner, $net));
-        Login::complete($user, 'passkey', 'passkey');
+        if (!$second) {
+            Login::complete($user, 'passkey', 'passkey');
+        } elseif (Login::completePending($pending, $user, 'passkey') !== 'ok') {
+            Http::error('Invalid credentials', 401);
+        }
         Audit::log((int) $user['id'], (string) $user['username'], 'auth.passkey_used', (string) $cred['name'], ['passkey' => (int) $cred['id'], 'domain' => $cred['rp_id']]);
-        Http::json(['ok' => true, 'next' => '/']);
+        Http::json(['ok' => true, 'next' => $second ? $pending['next'] : '/']);
     }
 
     /** Anonymous with a pending sign-in: the second step as JSON ({code} or {recovery_code}). */

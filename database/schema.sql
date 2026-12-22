@@ -894,6 +894,52 @@ CREATE TABLE IF NOT EXISTS webauthn_credentials (
         REFERENCES users(tenant_id, id) ON DELETE CASCADE ON UPDATE CASCADE
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
+-- Single sign-on: a tenant's identity providers (client_secret sealed with DEPLOY_SECRET_KEY), and
+-- which user signs in with which of a provider's subjects (subject_hash: SHA-256 of issuer and subject).
+CREATE TABLE IF NOT EXISTS oidc_providers (
+    id             INT AUTO_INCREMENT PRIMARY KEY,
+    tenant_id      INT NOT NULL,
+    slug           VARCHAR(32)  NOT NULL,
+    type           VARCHAR(16)  NOT NULL,
+    label          VARCHAR(60)  NOT NULL,
+    issuer         VARCHAR(255) NOT NULL,
+    client_id      VARCHAR(255) NOT NULL,
+    client_secret  TEXT NULL,
+    scopes         VARCHAR(255) NOT NULL,
+    enabled        TINYINT(1) NOT NULL DEFAULT 0,
+    require_verified_email TINYINT(1) NOT NULL DEFAULT 1,
+    trust_email    TINYINT(1) NOT NULL DEFAULT 0,
+    link_policy    VARCHAR(16) NOT NULL DEFAULT 'verified',
+    auto_provision TINYINT(1) NOT NULL DEFAULT 0,
+    default_role   VARCHAR(32) NOT NULL DEFAULT 'viewer',
+    allowed_domains TEXT NULL,
+    require_2fa    TINYINT(1) NOT NULL DEFAULT 0,
+    created_at     DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    UNIQUE KEY uniq_oidc_provider_slug (tenant_id, slug),
+    UNIQUE KEY uniq_oidc_provider_t (tenant_id, id),
+    CONSTRAINT fk_oidc_provider_tenant FOREIGN KEY (tenant_id)
+        REFERENCES tenants(id) ON DELETE CASCADE
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+CREATE TABLE IF NOT EXISTS user_identities (
+    id            INT AUTO_INCREMENT PRIMARY KEY,
+    tenant_id     INT NOT NULL,
+    provider_id   INT NOT NULL,
+    user_id       INT NOT NULL,
+    subject       VARCHAR(255) NOT NULL,
+    subject_hash  CHAR(64) NOT NULL,
+    email         VARCHAR(191) NULL,
+    name          VARCHAR(191) NOT NULL DEFAULT '',
+    created_at    DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    last_login_at DATETIME NULL,
+    UNIQUE KEY uniq_identity_subject (tenant_id, provider_id, subject_hash),
+    UNIQUE KEY uniq_identity_user (tenant_id, user_id, provider_id),
+    CONSTRAINT fk_identity_provider_t FOREIGN KEY (tenant_id, provider_id)
+        REFERENCES oidc_providers(tenant_id, id) ON DELETE CASCADE ON UPDATE CASCADE,
+    CONSTRAINT fk_identity_user_t FOREIGN KEY (tenant_id, user_id)
+        REFERENCES users(tenant_id, id) ON DELETE CASCADE ON UPDATE CASCADE
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
 -- Failed sign-in attempts per bucket (a username, a user's second factor, a client address).
 -- Global: it is consulted before anyone is signed in, and an address is not tied to a tenant.
 -- The bucket is a SHA-256 of "kind:value", so no username or address is stored in clear.
