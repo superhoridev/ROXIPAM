@@ -422,6 +422,7 @@ final class FanOut
                         ['Reconciliation failed: ' . $e->getMessage(), $row['id']]
                     );
                 }
+                ScanAlerts::finished((int) $row['id']);
             });
         }
     }

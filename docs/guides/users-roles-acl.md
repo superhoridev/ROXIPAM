@@ -32,13 +32,15 @@ Every user has one role: one of the four built in, or a custom role your organis
 | **admin** | owners of the tenant | Everything, including users, permissions, branding and settings. Cannot be restricted. |
 | **operator** | the people doing the network work | Manage subnets, IPs, scans, groups, tags, exposure; scan on several nodes. No users, API keys, branding, settings, Virtualizor or Proxmox VE. |
 | **viewer** | read-only colleagues, auditors | Look at subnets, IPs, scans, history, scanners and exposure. Change nothing. |
-| **client** | your customers | See **only the addresses of their group**, and edit hostnames and notes on them. |
+| **client** | your customers | See **only the addresses of their group**, and edit hostnames and notes on them. Can ask for an address when you allow it. |
 
 The full default matrix is in the [permissions reference](../reference/permissions.md).
 
 ### The client role
 
 A client user is tied to one **group** (Groups page). They get a reduced dashboard and IP pages that only show the addresses in that group (no alerts or notifications), and they can edit only the hostname and notes of those addresses. The rest of the sidebar is hidden. Because that narrowing exists only for IP addresses, a client can only be given IP permissions: saving any other permission for the client role is refused.
+
+When [IP requests](subnets-and-pools.md#ip-requests-from-clients) are on, clients also get an **IP Requests** page where they ask for an address in the subnets you opened, and see their own requests.
 
 ## Permissions
 

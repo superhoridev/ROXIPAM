@@ -22,7 +22,7 @@ ROXIPAM leaves out the network and broadcast addresses (the first and last of th
 ### Add, edit, delete
 
 - **Subnets → Add Subnet**: a **Name**, the **CIDR**, and an optional **Description**. ROXIPAM creates one row per usable address, all **Free**.
-- **Pencil:** change the name or description. The CIDR cannot be changed after creation; make a new subnet instead.
+- **Pencil:** change the name or description, open the subnet for [IP requests](#ip-requests-from-clients), and choose its [automatic scans](scans-and-consensus.md#automatic-scans). The CIDR cannot be changed after creation; make a new subnet instead.
 - **Bin:** deletes the subnet **and every IP record, history entry and ping target in it**. This cannot be undone.
 - The same CIDR cannot be added twice in one tenant. Two different [tenants](tenants.md) may hold the same CIDR.
 
@@ -39,8 +39,9 @@ ROXIPAM leaves out the network and broadcast addresses (the first and last of th
 | **Reserved** | Addresses you marked as taken. Scans never touch them. |
 | **Offline** | Addresses linked to a [Virtualizor](virtualizor.md) VPS or [Proxmox VE](proxmox.md) guest that are not in use: held by the guest, so they do not answer, but they are **not free**. |
 | **Free** | Free addresses that no hypervisor guest holds. |
+| **Auto scan** | The automatic scan schedule in effect for this subnet, its own or the one from Settings. |
 
-The four state columns add up to the subnet's total addresses: In Use + Reserved + Offline + Free = total (Tracked IPs). The same split appears on the Dashboard cards and per-subnet breakdown, on the subnet page stats and in the API (`used_ips`, `reserved_ips`, `offline_ips`, `free_ips`), and the status filter offers both **Offline (guest's address)** and **Free** with the same meaning.
+The four state columns add up to the subnet's total addresses: In Use + Reserved + Offline + Free = total (Tracked IPs). The same split appears on the Dashboard cards and per-subnet breakdown, on the subnet page stats and in the API (`used_ips`, `reserved_ips`, `offline_ips`, `free_ips`), and the status filter offers both **Offline (held by a guest)** and **Free** with the same meaning.
 
 Click a row to open the subnet.
 
@@ -51,8 +52,8 @@ Click a row to open the subnet.
 - **Filter** by status, search, and page through the addresses.
 - **Scan** starts a Standard scan of the whole subnet.
 - **Add IP** adds a single address (useful for pools, below).
-- **Pencil on a row:** set the hostname, status (In Use, Free, Reserved), OS and notes. A guest-held address shown as **Offline** keeps its guest link; see [Setting an address free](ip-addresses.md#setting-an-address-free).
-- **Scanning nodes and perspective:** which scanner nodes run this subnet's *scheduled* scans, and whether each node sees the subnet from inside or outside. See [Exposure analysis](exposure.md#continuous-coverage).
+- **Pencil on a row:** set the hostname, status (In Use, Free, Reserved), a reservation's [end date](ip-addresses.md#reservations-and-end-dates), OS and notes. A guest-held address shown as **Offline** keeps its guest link; see [Setting an address free](ip-addresses.md#setting-an-address-free).
+- **Automatic scans, nodes and perspective:** when this subnet is scanned and with which scan type (see [Automatic scans](scans-and-consensus.md#automatic-scans)), which scanner nodes run those scans, and whether each node sees the subnet from inside or outside. See [Exposure analysis](exposure.md#continuous-coverage).
 
 ## Pools: addresses that are not one range
 
@@ -62,6 +63,22 @@ Sometimes the addresses you care about are scattered: a handful of floating IPs 
 2. Open the new pool and use **Add IP** for each address.
 
 A pool behaves like a subnet everywhere: you can scan it (from the Scan page, pick it as the target), group it, auto-scan it and run exposure analysis on it. Because it has no CIDR, exposure works out whether each scanner node is inside or outside **per address** instead of per range.
+
+## IP requests from clients
+
+[Client users](users-roles-acl.md#the-client-role) can ask for an address, and your staff approve or reject each request. It is off until you switch it on:
+
+1. **Settings → IP Requests:** tick **Let client users request addresses**. **Open requests per client user** (default 3, 1 to 50) limits how many can wait at once; a user can also send at most 20 requests a day.
+2. **Subnets → pencil:** tick **Clients may request addresses** on each subnet or pool they may pick from. Clients see the names of those subnets, and no others.
+3. Give the client user an IP group (Users page). An approved address is added to that group, which is how the client gets to see it.
+
+The client opens **IP Requests**, picks a subnet, and can add a hostname and say what it is for. Staff who may edit IPs get an [alert](notifications.md) and see the number of waiting requests beside **IP Requests** in the sidebar.
+
+- **Approve** takes the lowest free address of the subnet, or the one you type. Addresses that are in an IP group, linked to a guest or listed by one are skipped. The address becomes Reserved, with the **Reserved until** date you choose (your default from **Settings → Reservations** is filled in), and gets the request's hostname and note in place of its old ones.
+- **Reject** needs a reason, which the client sees.
+- The client can **Cancel** a request while it is waiting.
+
+Clients see the outcome on their IP Requests page; they are not sent a message. Requests that are still waiting when you switch the feature off can still be decided. Every request and decision is in the audit log.
 
 ## Scanning limits per tenant
 

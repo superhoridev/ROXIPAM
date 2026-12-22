@@ -147,7 +147,8 @@ On every loop the worker also:
 
 - fails single-node scans that have run longer than `STUCK_SCAN_TIMEOUT_MIN`, and times out assignments that were never claimed or stopped sending progress (`FanOut::timeoutStale()`);
 - heartbeats the `local` scanner node so it shows as online;
-- queues subnets whose auto-scan interval has passed (`AutoScan::plan()` picks the nodes);
+- queues subnets whose automatic scan is due (`AutoScan::schedule()` combines the subnet's own schedule with the tenant's settings, `AutoScan::plan()` picks the nodes);
+- once a minute, sends reservation reminders and handles ended reservations for every active tenant (`Reservations`, which frees through `FreeGuard::apply` and never frees an address `Hypervisor\HeldAddresses` says a guest holds or may hold);
 - runs `Deployer::sweepStale()` for deploys that never finished;
 - starts due Virtualizor and Proxmox VE syncs (`Hypervisor\Scheduler::tick()`, one forked child per provider and tenant).
 
@@ -194,6 +195,7 @@ Notes:
 - `ExposurePolicy` reads `exposure_rules`. Default sensitive ports (SSH, databases, RDP and so on) are seeded for every new tenant.
 - A finding is one row per (IP, port, kind). Repeat scans update `last_seen` and the evidence but send nothing; only the transition to open (new, reopened, or a changed service on an accepted finding) notifies.
 - Notifications are grouped (`Notifications`, `notification_groups`), so a burst of events for the same IP and port shows as one entry.
+- Every new notification, whatever its type, is also captured for the channels the tenant turned on (`Notify\Outbox`); the scan worker sends them by email or webhook (`Notify\Dispatcher`). See [Notifications](../guides/notifications.md#sending-notifications-by-email-or-webhook).
 
 See [Exposure](../guides/exposure.md) for the user-facing side.
 

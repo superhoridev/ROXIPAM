@@ -10,11 +10,13 @@ use App\Scanner\FanOut;
 use App\Scanner\NodeInfo;
 use App\Scanner\Nodes;
 use App\Scanner\PingHistory;
+use App\Scanner\ScanAlerts;
 use App\Scanner\Scanner;
 use App\Support\DaemonHeartbeat;
 use App\Support\Database;
 use App\Support\IpUtils;
 use App\Support\Migrator;
+use App\Support\Reservations;
 use App\Support\Settings;
 use App\Support\Setup;
 use App\Support\SystemSettings;
@@ -36,9 +38,13 @@ echo "================================================\n";
 Setup::cli('worker');
 Tenant::clear();
 
+$interrupted = Tenant::system(static fn () => Database::all("SELECT id, tenant_id FROM scan_jobs WHERE status = 'running' AND multi_node = 0"));
 Tenant::system(static fn () => Database::run(
     "UPDATE scan_jobs SET status = 'failed', error_message = 'Scan interrupted (worker restarted)', completed_at = UTC_TIMESTAMP() WHERE status = 'running' AND multi_node = 0"
 ));
+foreach ($interrupted as $job) {
+    Tenant::run((int) $job['tenant_id'], static fn () => ScanAlerts::finished((int) $job['id']));
+}
 FanOut::failLocalRunning('Local scan interrupted (worker restarted)');
 Tenant::system(static fn () => Database::run("UPDATE scan_jobs SET status = 'running' WHERE status = 'reconciling' AND multi_node = 1"));
 $localCapabilities = json_encode(NodeInfo::capabilities(), JSON_UNESCAPED_SLASHES);
@@ -73,9 +79,11 @@ while ($running) {
             $lastPrune = $now;
         }
         enqueueAutoScans();
+        expireReservations($once);
         processQueue($children, $canFork);
         \App\Scanner\ServiceAlerts::tick();
         \App\Hypervisor\Scheduler::tick($canFork);
+        \App\Notify\Dispatcher::tick($canFork);
     } catch (\Throwable $e) {
         echo '[Worker] Loop error: ' . $e->getMessage() . "\n";
     }
@@ -126,6 +134,7 @@ function recoverStuckScans(int $timeoutMin, array $children): void
                 "UPDATE scan_jobs SET status = 'failed', completed_at = UTC_TIMESTAMP(), progress = 100, error_message = ? WHERE id = ? AND tenant_id = @tenant",
                 ['Scan timed out after ' . round($elapsedMin) . ' minutes (auto-recovered)', $job['id']]
             ));
+            Tenant::run((int) $job['tenant_id'], static fn () => ScanAlerts::finished((int) $job['id']));
         }
     }
 }
@@ -170,40 +179,31 @@ function enqueueAutoScans(): void
     }
 }
 
+/** Reservation reminders and expiry of every active tenant, at most once a minute. */
+function expireReservations(bool $now): void
+{
+    static $last = 0;
+    if (!$now && time() - $last < 60) {
+        return;
+    }
+    $last = time();
+    foreach (Tenant::activeIds() as $tenantId) {
+        try {
+            Tenant::run($tenantId, static fn () => Reservations::tick());
+        } catch (\Throwable $e) {
+            echo "[Worker] Reservation expiry of tenant #{$tenantId} failed: {$e->getMessage()}\n";
+        }
+    }
+}
+
 function enqueueTenantAutoScans(): void
 {
     $settings = Settings::all();
-    if (($settings['auto_scan_enabled'] ?? '') !== 'true') {
-        return;
-    }
-    $intervalStr = $settings['auto_scan_interval'] ?? 'disabled';
-    if ($intervalStr === 'disabled') {
-        return;
-    }
-    $hours = (int) str_replace('h', '', $intervalStr);
-    if ($hours <= 0) {
-        return;
-    }
-    $intervalSec = $hours * 3600;
     $now = time();
 
     foreach (Database::all('SELECT * FROM subnets WHERE tenant_id = @tenant') as $subnet) {
-        $shouldScan = false;
-        if (empty($subnet['last_scan_at'])) {
-            $shouldScan = true;
-        } else {
-            $last = strtotime($subnet['last_scan_at'] . ' UTC');
-            if ($intervalStr === '24h') {
-                [$h, $m] = array_map('intval', explode(':', $settings['auto_scan_time'] ?? '03:00'));
-                $isTime = (int) gmdate('G') === $h && (int) gmdate('i') === $m;
-                if ($isTime && ($now - $last) >= 23 * 3600) {
-                    $shouldScan = true;
-                }
-            } elseif (($now - $last) >= $intervalSec) {
-                $shouldScan = true;
-            }
-        }
-        if (!$shouldScan) {
+        $schedule = AutoScan::schedule($subnet, $settings);
+        if (!AutoScan::due($subnet, $schedule, $now)) {
             continue;
         }
         $exists = Database::get("SELECT id FROM scan_jobs WHERE tenant_id = @tenant AND target = ? AND status IN ('pending','running','reconciling')", [$subnet['cidr']]);
@@ -219,7 +219,7 @@ function enqueueTenantAutoScans(): void
             }
             continue;
         }
-        $scanType = $settings['default_scan_type'] ?? 'quick';
+        $scanType = $schedule['type'];
         $plan = AutoScan::plan($subnet);
         foreach ($plan['skipped'] as $why) {
             echo "[Worker] Auto-scan of {$subnet['cidr']}: skipping {$why}\n";
@@ -330,6 +330,7 @@ function claimNextPending(): ?array
                 "UPDATE scan_jobs SET status = 'failed', completed_at = UTC_TIMESTAMP(), progress = 100, error_message = ?, progress_text = ? WHERE id = ? AND tenant_id = @tenant AND status = 'pending'",
                 [Nodes::NO_SCANNER, 'Scan failed: ' . Nodes::NO_SCANNER, $job['id']]
             ));
+            Tenant::run((int) $job['tenant_id'], static fn () => ScanAlerts::finished((int) $job['id']));
             continue;
         }
         $claimed = Tenant::system(static fn () => Database::run(
@@ -358,6 +359,7 @@ function runScanSafely(array $job): void
                 "UPDATE scan_jobs SET status = 'failed', completed_at = UTC_TIMESTAMP(), error_message = ? WHERE id = ? AND tenant_id = @tenant",
                 [$e->getMessage(), $jobId]
             );
+            ScanAlerts::finished($jobId);
         }
     });
 }

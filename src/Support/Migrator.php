@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace App\Support;
 
+use App\Notify\DeliveryConfig;
 use App\Scanner\Nodes;
 use App\Scanner\ServiceAlerts;
 use App\Scanner\ServiceTracker;
@@ -17,7 +18,7 @@ use RuntimeException;
  */
 final class Migrator
 {
-    public const VERSION = 14;
+    public const VERSION = 16;
 
     /** Tables added by schema version 4 (sign-in factors), dropped by --down 3. */
     public const V4_TABLES = ['webauthn_credentials', 'user_recovery_codes', 'user_totp', 'auth_throttle'];
@@ -115,11 +116,38 @@ final class Migrator
     private const V13_ROLE = "ALTER TABLE users MODIFY COLUMN role VARCHAR(64) NOT NULL DEFAULT 'viewer'";
 
     /**
-     * Schema version 14 adds daemon_heartbeats (the scan worker's and ping monitor's last run for
-     * the Health page) and the ping_history (tenant_id, checked_at) index used by retention pruning,
-     * dropped by --down 13.
+     * Schema version 14 (address lifecycle), dropped by --down 13: reservation expiry on addresses,
+     * the per-subnet scan schedule, the subnets clients may request from, the client requests and the
+     * group memberships they gave, and whether a guest's stored address set is all it has
+     * (the table is created from database/schema.sql).
      */
-    public const V14_TABLES = ['daemon_heartbeats'];
+    public const V14_TABLES = ['ip_requests'];
+    public const V14_COLUMNS = [
+        ['ip_addresses', 'reserved_until', 'DATE NULL'],
+        ['ip_addresses', 'reservation_notice', 'VARCHAR(16) NULL'],
+        ['subnets', 'auto_scan_mode', "VARCHAR(16) NOT NULL DEFAULT 'inherit'"],
+        ['subnets', 'auto_scan_interval', 'VARCHAR(16) NULL'],
+        ['subnets', 'auto_scan_time', 'VARCHAR(5) NULL'],
+        ['subnets', 'auto_scan_type', 'VARCHAR(32) NULL'],
+        ['subnets', 'client_requests', 'TINYINT(1) NOT NULL DEFAULT 0'],
+        ['ip_group_members', 'from_request', 'TINYINT(1) NOT NULL DEFAULT 0'],
+        ['virtualizor_vps', 'ip_complete', 'TINYINT(1) NOT NULL DEFAULT 0'],
+    ];
+    private const V14_INDEX = 'idx_ip_reserved_until';
+
+    /**
+     * Schema version 15 (notification delivery by email and webhook): the tables, created from
+     * database/schema.sql, dropped by --down 14. The never-used `discord_webhook` setting becomes the
+     * sealed webhook URL (Notify\DeliveryConfig::adoptDiscordWebhook()).
+     */
+    public const V15_TABLES = ['notification_outbox', 'notification_deliveries'];
+
+    /**
+     * Schema version 16 adds daemon_heartbeats (the scan worker's and ping monitor's last run for
+     * the Health page) and the ping_history (tenant_id, checked_at) index used by retention pruning,
+     * dropped by --down 15.
+     */
+    public const V16_TABLES = ['daemon_heartbeats'];
 
     private const COLUMNS = [
         ['scan_jobs', 'scan_params', 'TEXT NULL'],
@@ -258,6 +286,17 @@ final class Migrator
         if ($backfillOsSource) {
             self::backfillOsSource($say);
         }
+        foreach (self::V14_COLUMNS as [$table, $column, $definition]) {
+            if (!self::columnExists($table, $column)) {
+                Database::exec("ALTER TABLE {$table} ADD COLUMN {$column} {$definition}");
+                $say("  added column {$table}.{$column}");
+            }
+        }
+        if (!self::indexExists('ip_addresses', self::V14_INDEX)) {
+            Database::exec('ALTER TABLE ip_addresses ADD INDEX ' . self::V14_INDEX . ' (tenant_id, reserved_until)');
+            $say('  added index ip_addresses.' . self::V14_INDEX);
+        }
+        self::adoptDiscordWebhooks($say);
         if (self::storedVersion() < 12) {
             ServiceTracker::backfill($say);
         }
@@ -307,12 +346,15 @@ final class Migrator
     }
 
     /**
-     * Reverses the schema to $target: 14 -> 13 drops daemon heartbeats, the ping history retention
-     * index and its settings, 13 -> 12 drops the session list, deletes revoked API keys (older code
-     * would accept them again) and the sign-in policy settings, and refuses while a role name on a
-     * user is longer than version 12 can hold, 12 -> 11 drops the services inventory and the alert
-     * settings of its changes and certificates (the next scans rebuild it), 11 -> 10 drops the OS
-     * provenance and scan host detail columns, 10 -> 9 drops the email sign-in code and address verification
+     * Reverses the schema to $target: 16 -> 15 drops daemon heartbeats, the ping history retention
+     * index and its settings, 15 -> 14 drops notification delivery (what still waits, the delivery log
+     * and the tenants' delivery settings), 14 -> 13 drops reservation expiry dates, client address
+     * requests and per-subnet scan schedules (counted before they go), 13 -> 12 drops the session
+     * list, deletes revoked API keys (older code would accept them again) and the sign-in policy
+     * settings, and refuses while a role name on a user is longer than version 12 can hold,
+     * 12 -> 11 drops the services inventory and the alert settings of its changes and certificates
+     * (the next scans rebuild it), 11 -> 10 drops the OS provenance and scan host detail columns,
+     * 10 -> 9 drops the email sign-in code and address verification
      * tables and the users columns (counting who loses emailed codes and verified addresses), 9 -> 8
      * drops the guest address cache timestamp, 8 -> 7 drops the guest-aware alert columns and the tenants'
      * stopped-guest alert setting (notifications keep their rows, without the guest they were about),
@@ -328,8 +370,8 @@ final class Migrator
      */
     public static function down(callable $say, int $target): void
     {
-        if (!in_array($target, [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13], true)) {
-            throw new RuntimeException("Only --down 13, --down 12, --down 11, --down 10, --down 9, --down 8, --down 7, --down 6, --down 5, --down 4, --down 3, --down 2 or --down 1 is supported (schema version {$target} requested)");
+        if (!in_array($target, [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15], true)) {
+            throw new RuntimeException("Only --down 15, --down 14, --down 13, --down 12, --down 11, --down 10, --down 9, --down 8, --down 7, --down 6, --down 5, --down 4, --down 3, --down 2 or --down 1 is supported (schema version {$target} requested)");
         }
         Tenant::system(static function () use ($say, $target): void {
             if ($target <= 4 && self::columnExists('virtualizor_servers', 'provider')) {
@@ -340,6 +382,22 @@ final class Migrator
             }
             if ($target <= 12) {
                 self::assertV13Reversible();
+            }
+            if (self::downV16($say)) {
+                self::stamp(15);
+                $say('✓ Schema is at version 15.');
+            }
+            if ($target === 15) {
+                $say("Check out a release of schema version {$target} now.");
+                return;
+            }
+            if (self::downV15($say)) {
+                self::stamp(14);
+                $say('✓ Schema is at version 14.');
+            }
+            if ($target === 14) {
+                $say("Check out a release of schema version {$target} now.");
+                return;
             }
             if (self::downV14($say)) {
                 self::stamp(13);
@@ -470,6 +528,50 @@ final class Migrator
         $say("  OS provenance: {$scan} address(es) marked as scan-detected, {$hyper} as set by their hypervisor");
     }
 
+    /** Moves each tenant's `discord_webhook` into notification delivery (switched off), or keeps a value that cannot be. */
+    private static function adoptDiscordWebhooks(callable $say): void
+    {
+        foreach (Tenant::system(static fn () => Database::all("SELECT tenant_id, value FROM tenant_settings WHERE `key` = 'discord_webhook' AND value <> ''")) as $row) {
+            $tenant = (int) $row['tenant_id'];
+            $url = trim((string) $row['value']);
+            if (!Tenant::run($tenant, static fn (): bool => DeliveryConfig::adoptDiscordWebhook($url))) {
+                $say("  tenant {$tenant}: discord_webhook left as is (not an allowed https URL, no DEPLOY_SECRET_KEY, or a webhook is already set)");
+                continue;
+            }
+            Tenant::run($tenant, static fn () => Settings::delete('discord_webhook'));
+            $say("  tenant {$tenant}: discord_webhook moved to Settings > Notification delivery, turned off");
+        }
+    }
+
+    /**
+     * 15 -> 14: notification delivery. A webhook URL in Discord format that still opens goes back to
+     * `discord_webhook`. False when nothing to reverse.
+     */
+    private static function downV15(callable $say): bool
+    {
+        $tables = array_values(array_filter(self::V15_TABLES, static fn (string $t): bool => Database::tableExists($t)));
+        if (!$tables) {
+            return self::storedVersion() > 14;
+        }
+        $say('→ Reversing schema version 15 (notification delivery by email and webhook)...');
+        foreach (array_map('intval', array_column(Database::all('SELECT id FROM tenants ORDER BY id'), 'id')) as $tenant) {
+            $url = Tenant::run($tenant, static fn (): string => DeliveryConfig::load()['webhook']['format'] === 'discord' ? (string) DeliveryConfig::url() : '');
+            if ($url !== '') {
+                Tenant::run($tenant, static fn () => Settings::set('discord_webhook', $url));
+            }
+        }
+        $settings = Tenant::system(static fn () => Database::run("DELETE FROM tenant_settings WHERE `key` IN ('notify_delivery', 'notify_delivery_url', 'notify_delivery_secret')")->changes);
+        if ($settings) {
+            $say("  deleted {$settings} notification delivery setting(s): notifications are shown in the app only again");
+        }
+        foreach ($tables as $table) {
+            $rows = (int) Database::scalar("SELECT COUNT(*) FROM `{$table}`");
+            Database::exec("DROP TABLE `{$table}`");
+            $say("  dropped table {$table} ({$rows} row(s))");
+        }
+        return true;
+    }
+
     private static function roleLength(): int
     {
         return (int) Database::scalar(
@@ -483,6 +585,63 @@ final class Migrator
         if ($long > 0) {
             throw new RuntimeException("Refusing to reverse schema version 13: {$long} user(s) have a custom role whose name is longer than 32 characters. Give them another role on the Users page and run again.");
         }
+    }
+
+    /**
+     * 14 -> 13: address lifecycle. Reserved addresses stay reserved without an end date, addresses
+     * handed out to a client stay in the client's group, and every subnet follows the organisation's
+     * scan schedule again. False when nothing to reverse.
+     */
+    private static function downV14(callable $say): bool
+    {
+        $tables = array_values(array_filter(self::V14_TABLES, static fn (string $t): bool => Database::tableExists($t)));
+        $columns = array_values(array_filter(self::V14_COLUMNS, static fn (array $c): bool => self::columnExists($c[0], $c[1])));
+        if (!$tables && !$columns) {
+            return self::storedVersion() > 13;
+        }
+        $say('→ Reversing schema version 14 (reservation expiry, address requests, per-subnet scan schedules)...');
+        if (self::columnExists('ip_addresses', 'reserved_until')) {
+            $dated = (int) Tenant::system(static fn () => Database::scalar('SELECT COUNT(*) FROM ip_addresses WHERE reserved_until IS NOT NULL'));
+            $say("  {$dated} reservation(s) lose their end date (the addresses stay reserved)");
+        }
+        if (self::columnExists('subnets', 'auto_scan_type')) {
+            $own = (int) Tenant::system(static fn () => Database::scalar("SELECT COUNT(*) FROM subnets WHERE auto_scan_mode <> 'inherit' OR auto_scan_type IS NOT NULL"));
+            $say("  {$own} subnet(s) lose their own scan schedule or type and follow the organisation's again");
+        }
+        $keys = [...array_keys(Reservations::DEFAULTS), ...array_keys(IpRequests::DEFAULTS)];
+        $settings = Tenant::system(static fn () => Database::run(
+            'DELETE FROM tenant_settings WHERE `key` IN (' . implode(',', array_fill(0, count($keys), '?')) . ')',
+            $keys
+        )->changes);
+        if ($settings) {
+            $say("  deleted {$settings} reservation and address request setting(s)");
+        }
+        foreach ($tables as $table) {
+            $rows = (int) Database::scalar("SELECT COUNT(*) FROM `{$table}`");
+            Database::exec("DROP TABLE `{$table}`");
+            $say("  dropped table {$table} ({$rows} row(s))");
+        }
+        if (self::indexExists('ip_addresses', self::V14_INDEX)) {
+            Database::exec('ALTER TABLE ip_addresses DROP INDEX ' . self::V14_INDEX);
+            $say('  dropped index ip_addresses.' . self::V14_INDEX);
+        }
+        foreach (array_reverse($columns) as [$table, $column]) {
+            Database::exec("ALTER TABLE {$table} DROP COLUMN {$column}");
+            $say("  dropped column {$table}.{$column}");
+        }
+        foreach (array_unique(array_column($columns, 0)) as $table) {
+            // An instantly dropped column keeps counting towards MariaDB's row size limit until the table is rebuilt.
+            Database::exec("ALTER TABLE {$table} FORCE");
+        }
+        return true;
+    }
+
+    private static function indexExists(string $table, string $index): bool
+    {
+        return Database::get(
+            'SELECT INDEX_NAME FROM INFORMATION_SCHEMA.STATISTICS WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = ? AND INDEX_NAME = ?',
+            [$table, $index]
+        ) !== null;
     }
 
     /**
@@ -521,9 +680,9 @@ final class Migrator
      * 14 -> 13: daemon heartbeats and the ping history retention index and settings. Heartbeats are
      * rewritten by the daemons on their next loop. False when nothing to reverse.
      */
-    private static function downV14(callable $say): bool
+    private static function downV16(callable $say): bool
     {
-        $tables = array_values(array_filter(self::V14_TABLES, static fn (string $t): bool => Database::tableExists($t)));
+        $tables = array_values(array_filter(self::V16_TABLES, static fn (string $t): bool => Database::tableExists($t)));
         $hasIndex = (bool) Database::get(
             "SELECT INDEX_NAME FROM INFORMATION_SCHEMA.STATISTICS WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'ping_history' AND INDEX_NAME = 'idx_pinghist_tenant_time'"
         );
@@ -533,9 +692,9 @@ final class Migrator
             0
         ));
         if (!$tables && !$hasIndex && $settings === 0) {
-            return self::storedVersion() > 13;
+            return self::storedVersion() > 15;
         }
-        $say('→ Reversing schema version 14 (daemon heartbeats, ping history retention index and settings)...');
+        $say('→ Reversing schema version 16 (daemon heartbeats, ping history retention index and settings)...');
         foreach ($tables as $table) {
             $rows = (int) Database::scalar("SELECT COUNT(*) FROM `{$table}`");
             Database::exec("DROP TABLE `{$table}`");

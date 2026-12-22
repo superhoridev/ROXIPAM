@@ -8,7 +8,7 @@ use App\Support\Setup;
 
 if (in_array('--help', $argv, true) || in_array('-h', $argv, true)) {
     fwrite(STDOUT, <<<TXT
-    Usage: php database/migrate.php [--schema-only | --down 13 | --down 12 | --down 11 | --down 10 | --down 9 | --down 8 | --down 7 | --down 6 | --down 5 | --down 4 | --down 3 | --down 2 | --down 1]
+    Usage: php database/migrate.php [--schema-only | --down 15 | --down 14 | --down 13 | --down 12 | --down 11 | --down 10 | --down 9 | --down 8 | --down 7 | --down 6 | --down 5 | --down 4 | --down 3 | --down 2 | --down 1]
 
     Creates the database when it is missing (if the DB user may), applies
     database/schema.sql and every column/index change, then seeds the default
@@ -23,8 +23,16 @@ if (in_array('--help', $argv, true) || in_array('-h', $argv, true)) {
 
       --schema-only   apply the schema without seeding; the version is not
                       recorded, so the app still completes the seeding itself.
-      --down 13       reverse schema version 14 (daemon heartbeats, ping
-                      history retention index and settings) back to version 13
+      --down 15       reverse schema version 16 (daemon heartbeats, ping
+                      history retention index and settings) back to version 15
+      --down 14       reverse schema version 15 (notification delivery) back
+                      to version 14: drops what still waits to go out, the
+                      delivery log and the tenants' delivery settings.
+      --down 13       reverse schema version 14 (reservation expiry, address
+                      requests, per-subnet scan schedules) back to version 13:
+                      reservations lose their end date, every address request
+                      is deleted and every subnet follows the organisation's
+                      scan schedule again.
       --down 12       reverse schema version 13 (account and access) back to
                       version 12: drops the list of sessions and the sign-in
                       policy and deletes revoked API keys (live keys stay)

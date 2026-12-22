@@ -32,6 +32,7 @@ final class Throttle
         'hv-stats-user'   => [30, 60, true],
         'hv-check-user'   => [30, 60, true],
         'mail-test-user'  => [5, 900, true],
+        'notify-test-user' => [10, 900, true],
         'email-code-user' => [5, 900, true],
         'email-code-ip'   => [20, 900, true],
         'email-verify-user' => [5, 3600, true],

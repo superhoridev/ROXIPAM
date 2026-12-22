@@ -186,6 +186,7 @@ $seed = static function (int $tid, string $mark) use ($ins, $q): array {
     $t['user_session'] = $ins('user_sessions', ['tenant_id' => $tid, 'user_id' => $t['users']['viewer'], 'key_hash' => hash('sha256', random_bytes(16)), 'method' => 'password', 'ip' => '192.0.2.50', 'user_agent' => "agent {$mark}"]);
     $t['subnet'] = $ins('subnets', ['tenant_id' => $tid, 'name' => "LAN {$mark}", 'cidr' => CIDR, 'description' => "subnet {$mark}"]);
     $t['subnet_spare'] = $ins('subnets', ['tenant_id' => $tid, 'name' => "Spare {$mark}", 'cidr' => '198.51.100.0/28', 'description' => "spare {$mark}"]);
+    $t['ip_request'] = $ins('ip_requests', ['tenant_id' => $tid, 'user_id' => $t['users']['client'], 'subnet_id' => $t['subnet'], 'hostname' => "wanted-{$low}", 'note' => "request {$mark}"]);
     $hosts = [1 => "host1-{$low}", 2 => "lit-pct%x-{$low}", 3 => "lit-under_x-{$low}", 4 => "lit-bang!x-{$low}", 5 => "lit-bslash\\x-{$low}", 6 => "litxplainx-{$low}", 7 => "spare-{$low}"];
     foreach ($hosts as $n => $host) {
         $t['ips'][$n] = $ins('ip_addresses', [
@@ -435,6 +436,14 @@ $q('UPDATE virtualizor_servers SET power_enabled = 1, console_enabled = 1 WHERE 
  * whose time depends on the fake APIs.
  */
 $a = $A;
+$requestReset = static function () use ($q, $A, $tidA): void {
+    $q('DELETE FROM ip_requests WHERE tenant_id = ? AND id <> ?', [$tidA, $A['ip_request']]);
+    $q("UPDATE ip_requests SET status = 'pending', ip = NULL WHERE id = ?", [$A['ip_request']]);
+    $q('DELETE FROM ip_group_members WHERE ip_id = ?', [$A['ips'][7]]);
+    $q("UPDATE ip_addresses SET status = 'free' WHERE id = ?", [$A['ips'][7]]);
+    $q('UPDATE subnets SET client_requests = 1 WHERE id = ?', [$A['subnet']]);
+    $q("INSERT INTO tenant_settings (tenant_id, `key`, value) VALUES (?, 'ip_requests_enabled', 'true') ON DUPLICATE KEY UPDATE value = VALUES(value)", [$tidA]);
+};
 $cases = [
     'POST /api/auth/login' => ['POST', '/api/auth/login', ['username' => $a['usernames']['viewer'], 'password' => PASSWORD], 'anon', ['reset' => static fn () => $q('DELETE FROM auth_throttle')]],
     'POST /api/auth/logout' => ['POST', '/api/auth/logout', null, 'pw', []],
@@ -533,6 +542,12 @@ $cases = [
     'GET /api/exposure/coverage' => ['GET', '/api/exposure/coverage', null, 'admin', []],
     'GET /api/subnets/(\d+)/scanning' => ['GET', "/api/subnets/{$a['subnet']}/scanning", null, 'admin', []],
     'PUT /api/subnets/(\d+)/auto-scan' => ['PUT', "/api/subnets/{$a['subnet']}/auto-scan", ['nodes' => [$a['node']], 'include_external' => false], 'admin', []],
+    'PUT /api/subnets/(\d+)/schedule' => ['PUT', "/api/subnets/{$a['subnet']}/schedule", ['mode' => 'custom', 'interval' => '24h', 'time' => '03:00', 'type' => 'quick'], 'admin', []],
+    'GET /api/ip-requests' => ['GET', '/api/ip-requests', null, 'admin', ['slots' => ['status', 'page', 'limit']]],
+    'POST /api/ip-requests' => ['POST', '/api/ip-requests', ['subnet_id' => $a['subnet'], 'hostname' => 'fuzz.example.com', 'note' => 'fuzz'], 'client', ['reset' => $requestReset]],
+    'POST /api/ip-requests/(\d+)/cancel' => ['POST', "/api/ip-requests/{$a['ip_request']}/cancel", null, 'client', ['reset' => $requestReset]],
+    'POST /api/ip-requests/(\d+)/approve' => ['POST', "/api/ip-requests/{$a['ip_request']}/approve", ['ip' => '192.0.2.7', 'reserved_until' => null], 'admin', ['slots' => ['ip', 'reserved_until'], 'reset' => $requestReset]],
+    'POST /api/ip-requests/(\d+)/reject' => ['POST', "/api/ip-requests/{$a['ip_request']}/reject", ['reason' => 'no'], 'admin', ['reset' => $requestReset]],
     'PUT /api/subnets/(\d+)/perspective' => ['PUT', "/api/subnets/{$a['subnet']}/perspective", ['node_id' => $a['node'], 'perspective' => 'internal'], 'admin', []],
     'GET /api/exposure/ip-perspective' => ['GET', '/api/exposure/ip-perspective?ip=192.0.2.1', null, 'admin', []],
     'PUT /api/exposure/ip-perspective' => ['PUT', '/api/exposure/ip-perspective', ['ip' => '192.0.2.1', 'node_id' => $a['node'], 'perspective' => 'internal'], 'admin', []],
@@ -585,6 +600,10 @@ $cases = [
     'PUT /api/settings/mail' => ['PUT', '/api/settings/mail', ['host' => 'smtp.example.com', 'port' => 587, 'encryption' => 'starttls', 'from_address' => 'ipam@example.com', 'from_name' => 'ROXIPAM'], 'admin', ['slots' => ['host', 'port', 'encryption', 'verify_tls', 'username', 'password', 'clear_password', 'from_address', 'from_name']]],
     'DELETE /api/settings/mail' => ['DELETE', '/api/settings/mail', null, 'admin', []],
     'POST /api/settings/mail/test' => ['POST', '/api/settings/mail/test', ['to' => 'rcpt@example.com'], 'admin', ['slots' => ['to'], 'expect' => [409], 'before' => static fn () => $q("DELETE FROM tenant_settings WHERE `key` LIKE 'tenant\\_smtp\\_%'")]],
+    'GET /api/settings/notification-delivery' => ['GET', '/api/settings/notification-delivery', null, 'admin', []],
+    'PUT /api/settings/notification-delivery' => ['PUT', '/api/settings/notification-delivery', ['email' => ['addresses' => ['rcpt@example.com']], 'webhook' => ['format' => 'json'], 'quiet' => ['enabled' => false], 'types' => ['exposure' => ['email' => true]], 'scan_alerts' => 'off', 'timezone' => 'UTC', 'log_days' => 30], 'admin', []],
+    'POST /api/settings/notification-delivery/test' => ['POST', '/api/settings/notification-delivery/test', ['channel' => 'webhook', 'to' => 'rcpt@example.com'], 'admin', ['slots' => ['channel', 'to'], 'expect' => [409]]],
+    'GET /api/settings/notification-delivery/log' => ['GET', '/api/settings/notification-delivery/log?page=1&limit=20&channel=email&status=sent', null, 'admin', []],
 
     'GET /api/groups' => ['GET', '/api/groups', null, 'admin', []],
     'POST /api/groups' => ['POST', '/api/groups', ['name' => 'grp-new'], 'admin', []],
@@ -726,7 +745,7 @@ $cases = [
     'GET /help/search-index.json' => ['GET', '/help/search-index.json', null, 'admin', []],
     'GET /help/assets/(.+)' => ['GET', '/help/assets/account-security/admin-reset-2fa.png', null, 'admin', []],
 ];
-foreach (['/login', '/', '/subnets', '/scan', '/groups', '/history', '/alerts', '/settings', '/health', '/users', '/permissions', '/tags', '/audit', '/virtualizor', '/proxmox', '/branding', '/mail/preview', '/scanners', '/exposure', '/inventory', '/certificates', '/tenants', '/domains', '/super-admins', '/system', '/security', '/help'] as $page) {
+foreach (['/login', '/', '/subnets', '/scan', '/ip-requests', '/groups', '/history', '/alerts', '/settings', '/health', '/users', '/permissions', '/tags', '/audit', '/virtualizor', '/proxmox', '/branding', '/mail/preview', '/scanners', '/exposure', '/inventory', '/certificates', '/tenants', '/domains', '/super-admins', '/system', '/security', '/help'] as $page) {
     $cases["GET {$page}"] ??= ['GET', $page, null, $page === '/login' ? 'anon' : 'admin', []];
 }
 

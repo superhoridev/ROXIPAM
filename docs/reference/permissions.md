@@ -53,8 +53,8 @@ Actions not listed for a resource are not checked anywhere, so switching them on
 
 | Resource | Read | Write | Execute |
 |---|---|---|---|
-| `subnets` | Subnets pages and list, a subnet's scanning setup | Create, edit, delete subnets and pools; choose the nodes automatic scans use | - |
-| `ips` | IP lists and IP detail, Inventory and Certificates with their exports (not for clients) | Add, edit, bulk-edit, import, delete IPs | - |
+| `subnets` | Subnets pages and list, a subnet's scanning setup | Create, edit, delete subnets and pools; choose the nodes automatic scans use, and (with `scans` execute) a subnet's own scan schedule; open a subnet for IP requests | - |
+| `ips` | IP lists and IP detail; clients: their own IP requests; Inventory and Certificates with their exports (not for clients) | Add, edit, bulk-edit, import, delete IPs; approve and reject IP requests (never a client) | - |
 | `scans` | Scan page, scan list and results | - | Start scans, live progress stream, see custom nmap parameters and raw nmap output |
 | `groups` | Groups pages | Create, edit, delete groups and their members | - |
 | `tags` | Tags page, tags on an IP | Create and delete tags, tag IPs | - |
@@ -66,7 +66,7 @@ Actions not listed for a resource are not checked anywhere, so switching them on
 | `ports` | Custom port labels | Add and delete custom port labels | - |
 | `virtualizor` | Virtualizor page, servers, VPS list and detail panel, links | Add/edit/delete servers and their power and console switches, sync settings, VPS notes and tags, resolve orphans | Sync now, test a server, power actions, console, **Login** on a server's row, Admin SSO on an address |
 | `proxmox` | Proxmox page, servers, nodes, guests and detail panel, links, an IP's guest panel | Add/edit/delete servers and their power and console switches, sync settings, guest notes, tags and IP overrides, resolve orphans | Sync now, test a server, power actions, console |
-| `settings` | Settings page, the organisation's Mail settings (never the password), ignored address ranges, service change and certificate alerts | Change them: scan defaults, **Collect service metadata**, service change and certificate alerts, schedules, ping interval, ping history retention, health stale thresholds, RIPE Atlas, notification grouping, ignored ranges; set up, test and remove the organisation's own SMTP; prune ping history (`POST /api/ping/history/prune`) | - |
+| `settings` | Settings page, the organisation's Mail settings (never the password), notification delivery and its log (addresses masked, never the webhook URL or secret), ignored address ranges, service change and certificate alerts | Change them: scan defaults, **Collect service metadata**, service change and certificate alerts, schedules, reservations, IP requests, ping interval, ping history retention, health stale thresholds, RIPE Atlas, notification grouping, ignored ranges; set up, test and remove the organisation's own SMTP; set up and test notification emails and the webhook; prune ping history (`POST /api/ping/history/prune`) | - |
 | `branding` | Branding page, email preview, the tenant's domain list | Change branding, logos, colours | - |
 | `users` | Users page, with each user's email and 2FA state | Create, edit, delete users and set their email address (a role other than admin: only roles and accounts that can do no more than its own, and never its own role) | - |
 | `apikeys` | The API keys panel on Security, API key list | Create your own and revoke any API key of the tenant | - |
@@ -93,7 +93,8 @@ A client user is linked to one IP **group** (set on the Users page). On top of t
 
 - It gets its own client dashboard (`/api/dashboard/client`) instead of the normal one; the normal dashboard, alerts and notifications are refused (403).
 - It can see its IPs and edit their **hostname and notes**, even without `ips` write. Other IP fields stay read-only.
-- A client without a group sees nothing.
+- When [IP requests](../guides/subnets-and-pools.md#ip-requests-from-clients) are on, it can ask for an address in the subnets opened for that, and see and cancel its own requests. It can never approve one, whatever the matrix says.
+- A client without a group sees nothing, and cannot send requests.
 
 Because the group narrowing only exists for IP addresses, the client role can be granted **`ips` permissions only**. Saving any other grant for `client` is refused with an error, and a stored one is ignored. (The code also lists `dashboard` and `notifications` as client-narrowed areas, but those are not ACL resources and cannot be switched on the matrix.)
 

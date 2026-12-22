@@ -504,6 +504,9 @@ final class TenantMover
             if (str_starts_with($key, \App\Mail\SmtpConfig::TENANT_PREFIX . 'smtp_')) {
                 throw new RuntimeException("copy-settings does not copy a tenant's SMTP ('{$key}'): its password is sealed to that tenant; enter it under Settings > Mail");
             }
+            if (str_starts_with($key, \App\Notify\DeliveryConfig::KEY)) {
+                throw new RuntimeException("copy-settings does not copy notification delivery ('{$key}'): its recipients are that tenant's users and its webhook is sealed to it; enter it under Settings > Notification delivery");
+            }
             $value = Database::scalar('SELECT value FROM tenant_settings WHERE tenant_id = ? AND `key` = ?', [$from['id'], $key]);
             if ($value === null) {
                 $this->notes[] = "copy-settings: '{$from['slug']}' has no '{$key}', left as is";
@@ -761,6 +764,25 @@ final class TenantMover
         $this->move('ip_group_members', $S, $D, 'id', $members);
         $this->move('subnets', $S, $D, 'id', $SB);
         $this->move('ip_addresses', $S, $D, 'id', $I);
+        if ($U || $SB) {
+            $requests = Database::all('SELECT id, user_id, subnet_id FROM ip_requests WHERE tenant_id = ?', [$S]);
+            $together = $split = [];
+            foreach ($requests as $r) {
+                $userMoves = in_array((int) $r['user_id'], $U, true);
+                if ($userMoves && in_array((int) $r['subnet_id'], $SB, true)) {
+                    $together[] = (int) $r['id'];
+                } elseif ($userMoves || in_array((int) $r['subnet_id'], $SB, true)) {
+                    $split[] = (int) $r['id'];
+                }
+            }
+            $this->move('ip_requests', $S, $D, 'id', $together);
+            foreach (array_chunk($split, 500) as $chunk) {
+                $this->count('deleted', 'ip_requests', Database::run('DELETE FROM ip_requests WHERE id IN (' . implode(',', array_fill(0, count($chunk), '?')) . ')', $chunk)->changes);
+            }
+            if ($split) {
+                $this->notes[] = count($split) . " address request(s) deleted: their user and subnet end up in different tenants";
+            }
+        }
         foreach (['ip_history', 'ping_targets', 'ping_history', 'ip_services', 'ip_service_hosts'] as $table) {
             $this->move($table, $S, $D, 'ip_id', $I);
         }

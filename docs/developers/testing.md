@@ -22,6 +22,7 @@ ROXIPAM has no unit-test framework. Its tests are end-to-end checks: each one bu
 | `scripts/check-small-finishes.sh` | Guest-held free addresses are counted as Offline (not Free) with totals that add up across subnet list/detail, dashboard and API; per-tenant ping history retention (settings validation and audit, age and row caps, ties, isolation, worker pruning, manual prune endpoint and audit, history views); worker and ping monitor heartbeats; Health permissions, tenant isolation, stale warnings, queues and no secrets; then the pages rendered in Chromium at desktop and phone widths | same, plus Playwright from `scripts/docs` | about 45 s |
 | `scripts/check-guest-alerts.sh` | Alerts follow guest power state: stopped guests raise no outage, flapping folds into one group, per-tenant setting and isolation hold | same | about 15 s |
 | `scripts/check-free-guard.sh` | Setting an address free asks its hypervisor first: running refuses, stopped keeps it as offline, gone frees, unknown never frees; bulk is all or nothing; no route around it | same (uses port 4085 for the Virtualizor stub) | about 15 s |
+| `scripts/check-ip-lifecycle.sh` | Reservation end dates, reminders and auto-free (never an address a guest holds or may hold), client IP requests, per-subnet scan schedules, their settings, and the pages on a phone and a desktop | same (uses port 4085 for the Virtualizor stub), plus Playwright from `scripts/docs` | about 40 s |
 | `scripts/check-pwa.sh` | The installable app: per-host manifest and icons, the service worker never caches `/api/` or a page, offline fallback, logout clears the caches, updates take over, two hosts never share a cache, safe areas | same, plus Playwright from `scripts/docs` | about 25 s |
 | `scripts/check-hypervisor-security.sh` | Hostile hypervisors cannot steer requests, leak credentials, inject markup, exhaust the worker or act past roles and rate limits; no credential-shaped strings in the tree | same, plus Playwright from `scripts/docs` | about 30 s |
 | `scripts/check-scan-depth.sh` | Deeper scans, OS provenance and the OS catalog: every OS key detected, hypervisor syncs never replace a scan-detected or manual OS (fake Proxmox and the Virtualizor stub), nmap scripts only from the fixed allowlist (and only safe or version scripts), Deep's top 1000 ports and privileged extras, fallbacks, a hostile nmap XML and a hostile agent cleaned and bounded, change history, exports, dashboard and the tenant switch, a real nmap scan of local services; the pages and every OS badge rendered in Chromium against Font Awesome 6.7.2 Free | same, plus nmap (the real-nmap part is skipped without it) and Playwright from `scripts/docs`; needs 127.0.0.1:4085, 2121, 2222 and 8080 free | about 2.5 min |
@@ -29,6 +30,7 @@ ROXIPAM has no unit-test framework. Its tests are end-to-end checks: each one bu
 | `scripts/check-console-relay.sh` | The Proxmox console relay: every refusal, the console itself, a fresh ticket per connection, hostile viewers and a hostile Proxmox, re-checks that end open consoles, no credential anywhere; nginx with the shipped block; the console page rendered in Chromium | same, plus nginx and Playwright from `scripts/docs` | about 25 s |
 | `scripts/check-virtualizor-console.sh` | The Virtualizor console through the relay: every refusal, the console over Virtualizor's noVNC websocket and over the VNC port, fresh VNC details per connection, hostile viewers and a hostile Virtualizor, re-checks, the button and the page, no credential or VNC password anywhere; nginx with the shipped block | same, plus nginx; needs 127.0.0.1:4085 free | about 20 s |
 | `scripts/check-mail.sh` | The Main SMTP and each organisation's own SMTP, the mailer and branded templates: the Main SMTP super-admin only, an organisation's relay its Settings write only and sealed to it, each tenant's mail through its own relay else the Main SMTP, the password sealed and never shown or logged, Test over STARTTLS and implicit TLS, every failure readable within `MAIL_TIMEOUT` and scrubbed, the rate limit, templates with no remote CSS, scripts or tracking, rendered in Chromium at desktop and phone width | same (plus the `openssl` command and PHP `pcntl`), plus Playwright from `scripts/docs` | about 30 s |
+| `scripts/check-notification-delivery.sh` | Notifications by email and webhook: hostile webhook URLs and addresses refused, signature, formats and escaping, settings permissions and sealing, any notification type flows through, bursts, caps, digest time, quiet hours, retries, tests, the log and the worker itself; the panel driven in Chromium at desktop and phone width | same as the mail check, plus PHP `curl` | about 25 s |
 | `scripts/check-email-auth.sh` | Email verification and email sign-in codes (through the organisation's own SMTP when set, the owner's too, else the Main SMTP, never a silent fallback): links only the signed-in owner can use, once, for the address they were sent to; codes mailed only after the password, single use, bound to the sign-in, expiring, burned after 5 tries, rate-limited; email codes refused or switched off with an authenticator app or passkey; no account enumeration; driven in Chromium | same as the mail check | about 40 s |
 | `scripts/check-account-access.sh` | Custom roles on accounts, API keys, the sign-in policy and the session list, over HTTP and in Chromium (see [Account and access](#account-and-access)) | same as the mail check | about 1.5 min |
 | `php tests/xss-sink-lint.php` | No event handler attribute, `javascript:` URL or inline `<script>` in the page scripts or views, and every `data-action` has a handler | PHP | under 1 s |
@@ -167,12 +169,14 @@ Loads `tests/fixtures/v1-sample.sql`, a synthetic database at schema version 1 (
 
 | Step | Expectation |
 |---|---|
-| up (1 -> 14) | Row counts and all original columns unchanged; every row now belongs to the one default tenant; settings split into install-wide keys and per-tenant `tenant_settings`; the fixture's `.env`-era Virtualizor server keeps its id without credentials, `env_slot` is gone, `source` only takes `'ui'`, and the UI-added server's sealed credentials still open |
+| up (1 -> 16) | Row counts and all original columns unchanged; every row now belongs to the one default tenant; settings split into install-wide keys and per-tenant `tenant_settings`; the fixture's `.env`-era Virtualizor server keeps its id without credentials, `env_slot` is gone, `source` only takes `'ui'`, and the UI-added server's sealed credentials still open |
 | re-run | Nothing changes at all |
-| `--down 13` | Only version 14 is removed: `daemon_heartbeats`, the `ping_history (tenant_id, checked_at)` index and the retention and health threshold settings; the version 13 account objects and version 12 services inventory stay; going up again equals the first up |
-| `--down 12` | Refused, changing nothing, while a user has a role name longer than 32 characters; then version 14 is removed first if present, then version 13 (account and access): `user_sessions`, the revocation columns, revoked keys and the sign-in policy, live keys kept; going up again equals the first up |
-| `--down 11` | Versions 14 and 13 are removed first if present, then version 12 (services inventory) and the change and certificate alert settings; going up again fills it from the open ports as the first up did |
-| `--down 10` | Version 14 and 13 objects are removed first if present, then version 11 (scan depth, OS provenance) and its setting; going up again equals the first up |
+| `--down 15` | Only version 16 is removed: `daemon_heartbeats`, the `ping_history (tenant_id, checked_at)` index and the retention and health threshold settings; the version 15, 14, 13 and 12 objects stay; going up again equals the first up |
+| `--down 14` | Version 16 objects are removed first if present, then only version 15 (notification delivery) tables and settings; going up again equals the first up |
+| `--down 13` | Versions 16 and 15 objects are removed first if present, then only version 14 (reservation end dates, address requests, per-subnet scan schedules), counted, keeping every address reserved; going up again equals the first up; also proves an interrupted `--down 13` finishes when re-run |
+| `--down 12` | Refused, changing nothing, while a user has a role name longer than 32 characters; then versions 16, 15 and 14 objects are removed first if present, then version 13 (account and access): `user_sessions`, the revocation columns, revoked keys and the sign-in policy, live keys kept; going up again equals the first up |
+| `--down 11` | Versions 16, 15, 14 and 13 objects are removed first if present, then version 12 (services inventory) and the change and certificate alert settings; going up again fills it from the open ports as the first up did |
+| `--down 10` | Versions 16 to 13 objects are removed first if present, then version 11 (scan depth, OS provenance) and its setting; going up again equals the first up |
 | `--down 9` | Only version 10 (email sign-in) is removed: the two tables and the two `users` columns, saying how many users lose email codes; the address stays; going up again equals the first up |
 | `--down 8`, `--down 7` | Only versions 9 and 8 respectively are removed; going up again equals the first up |
 | `--down 6` | Only version 7 (guest features) is removed: the power and console switches and the notes and stats columns; going up again equals the first up, with both switches off |
@@ -192,7 +196,7 @@ It also checks that a fresh install from `database/schema.sql` ends with exactly
 **Success** ends with a line like:
 
 ```text
-PASS: v1 -> v14 -> re-run -> v13 -> v14 -> v12 -> v14 -> v11 -> v14 -> v10 -> v14 -> v9 -> v14 -> v8 -> v14 -> v7 -> v14 -> v6 -> v14 -> v5 -> v14 -> v4 -> v14 -> v3 -> v14 -> v2 -> v14 -> v1 -> v14 on MariaDB 10.6.28-MariaDB-ubu2204
+PASS: v1 -> v16 -> re-run -> v15 -> v16 -> v14 -> v16 -> v13 -> v16 -> v12 -> v16 -> v11 -> v16 -> v10 -> v16 -> v9 -> v16 -> v8 -> v16 -> v7 -> v16 -> v6 -> v16 -> v5 -> v16 -> v4 -> v16 -> v3 -> v16 -> v2 -> v16 -> v1 -> v16 on MariaDB 10.6.28-MariaDB-ubu2204
 ```
 
 **Failure** prints `FAIL <what>` lines as it goes (for example a table whose checksum changed, or a key present in `schema.sql` but not in the migrated database), then `FAIL: N check(s) failed`, and exits 1.
@@ -258,6 +262,20 @@ Runs `tests/free-guard.php` against a throwaway MariaDB, the real app (`php -S`,
 **What it proves.** Setting an address free ([Setting an address free](../guides/ip-addresses.md#setting-an-address-free)) through `PUT /api/ips/{id}`, `PUT /api/ips/bulk`, both orphan reviews and an API key: no guest link frees without a request; a running Proxmox guest and a running Virtualizor VPS answer 409 naming server, guest and state, change nothing and leave an audit entry with the hypervisor's answer; stopped and suspended (a paused VM, a suspended VPS) keep the address allocated and mark it offline, raise no notification, and a later scan holds while a start swallows the recovery; a guest gone (live) is freed and unlinked, through the orphan review too; a link to a server no longer configured is freed without a request; HTTP 500, connection refused, a 403, a Virtualizor API error and a server whose credentials no longer open are refused when the sync state is stale, while a fresh sync state stands in and the answer says so; a token that cannot see every guest never turns a missing guest into a gone one; unknown states are refused; a bulk update with two running guests changes nothing (not even the notes) and lists both; import never overwrites a linked row; a source scan pins every writer of `ip_addresses.status`, so a new writer fails the run until it goes through `FreeGuard`; another tenant's IPs are 404 and a link carrying another tenant's server id never uses that server's token; past 30 checks a minute the answer is 429.
 
 **Time.** About 15 seconds. **Success** ends with `N checks, 0 failed.` **Failure** prints `FAIL <what>` lines with the HTTP answer.
+
+## Address lifecycle
+
+```bash
+scripts/check-ip-lifecycle.sh
+IL_NO_BROWSER=1 scripts/check-ip-lifecycle.sh     # without the render check
+IL_SHOTS=/tmp/shots scripts/check-ip-lifecycle.sh # keep the screenshots
+```
+
+Runs `tests/ip-lifecycle.php` against a throwaway MariaDB, the real app, the real worker (`--once`) and the Virtualizor stub (TLS on `127.0.0.1:4085`, so never beside another suite that starts the stub), then `tests/ip-lifecycle-render-check.mjs` in Chromium at phone and desktop size.
+
+**What it proves.** The last day of a reservation is inclusive in UTC; reminders and ended alerts are raised once, per subnet, and follow the tenant's settings; auto-free frees through `FreeGuard`, and keeps an address that is linked to a guest, listed by a stopped one, behind a failing or stale server, or in an ignored range while a Proxmox server exists, until the reason is gone; clients see only opened subnets and their own requests and can never decide one; approval takes only a truly free address, once; a subnet's own schedule and scan type win over Settings, and the rest keep following it; invalid values are refused; tenants stay apart.
+
+**Success** ends with `N checks, 0 failed.` **Failure** prints `FAIL <what>` lines.
 
 ## Installable app
 
@@ -390,6 +408,18 @@ For an organisation's own SMTP (`/api/settings/mail`): 401 signed out, 403 to a 
 **What it cannot prove.** A real provider: its TLS setup, whether it accepts the sign-in, whether its SPF/DKIM/DMARC let the mail into an inbox, and how Gmail, Outlook and Apple Mail draw the HTML (Chromium is not a mail client; the structure follows what those clients support). Pressing **Send test** after deploying with real details covers the first three.
 
 **Time.** About 30 seconds. **Success** ends with `N render checks, 0 failed.` and `N checks, 0 failed`.
+
+## Notification delivery
+
+```bash
+scripts/check-notification-delivery.sh
+MARIADB_IMAGE=mariadb:11 scripts/check-notification-delivery.sh
+NOTIFY_NO_BROWSER=1 scripts/check-notification-delivery.sh    # without the Chromium part
+```
+
+Runs `tests/notification-delivery.php` against a throwaway MariaDB, the real app on `php -S`, a fake webhook receiver (`tests/stubs/webhook-sink.php`) and the fake SMTP server, all on random local ports, then `tests/notification-delivery-render-check.mjs` in Chromium.
+
+**What it proves.** About 40 hostile webhook URLs (schemes, credentials, disguised loopback, private, metadata, names that resolve inside) are refused, and metadata stays refused whatever the allowlist says. Settings need Settings read or write; about 35 invalid saves store nothing; the URL and secret are sealed to their tenant and appear in no answer, log row, audit entry or app log. A notification type the code has never seen goes out by both channels and appears in the settings; toggles, severities, repeats and flapping decide what leaves. A burst is one mail per verified recipient, the hourly cap holds the rest, a hostile title is escaped in the mail, Discord and Slack; the digest is due at the right moment across time zones and daylight saving; quiet hours span midnight. The HMAC verifies; 5xx, 429 with `Retry-After`, timeouts, final 4xx, redirects and huge answers each do what the guide says; a delivery cut off by a crash is resumed. `bin/worker.php` sends both for real, and `discord_webhook` migrates up and down.
 
 ## Virtualizor behaviour snapshot
 
@@ -602,7 +632,9 @@ The lint reads `public/assets/` and `src/views/`. Neither may contain an event h
 | `install.sh`, `bin/create-admin.php`, setup pages | Fresh-install check, `bash -n` and ShellCheck |
 | `src/Hypervisor/`, `src/Virtualizor/`, `src/Proxmox/`, their controllers or pages | Hypervisor security check, Proxmox VE end to end, guest-aware alerting, Virtualizor snapshot, tenant isolation suite |
 | `ServiceTracker`, `ServiceAlerts`, `InventoryController`, the scanner's persist step, `FanOut`, `UdpScanner` | Scan intelligence check, scan depth check, tenant isolation suite |
-| Notifications, the scanner's persist step, the ping monitor | Guest-aware alerting, tenant isolation suite |
+| Notifications, the scanner's persist step, the ping monitor | Guest-aware alerting, notification delivery check, tenant isolation suite |
+| `src/Notify/`, its controller, page or templates | Notification delivery check, mail check, tenant isolation suite, SQL injection fuzz |
+| `Reservations`, `IpRequests`, `HeldAddresses`, `FreeGuard`, `AutoScan`, their settings or pages | Address lifecycle check, free guard, tenant isolation suite |
 | `src/Mail/`, the mail settings or a template | Mail check, tenant isolation suite, SQL injection fuzz |
 | Sign-in, sessions, `Csrf`, `TwoFactor`, `EmailTwoFactor`, `EmailVerification`, the Security or Users page | Email sign-in check, browser security check, tenant isolation suite, SQL injection fuzz |
 | A page, a template, a route, `public/index.php` headers | Browser security check, `php tests/xss-sink-lint.php` |
@@ -626,6 +658,7 @@ php tests/tenant-sql-lint.php \
   && scripts/check-tenant-isolation.sh \
   && scripts/check-proxmox.sh \
   && scripts/check-guest-alerts.sh \
+  && scripts/check-ip-lifecycle.sh \
   && scripts/check-hypervisor-security.sh \
   && scripts/check-scan-depth.sh \
   && scripts/check-scan-intelligence.sh \

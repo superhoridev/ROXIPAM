@@ -1,7 +1,7 @@
 'use strict';
 (function () {
   const id = new URLSearchParams(location.search).get('id');
-  let allIps = [], subnet = null, shown = [];
+  let allIps = [], subnet = null, shown = [], defaultUntil = '';
   const selected = new Set();
   if (!id) { document.getElementById('ip-table').innerHTML = '<div class="empty">No subnet specified</div>'; return; }
 
@@ -29,6 +29,7 @@
     const rows = allIps.filter(ip => {
       if (st === 'offline') { if (!(ip.status === 'free' && guestHeld(ip))) return false; }
       else if (st === 'free') { if (ip.status !== 'free' || guestHeld(ip)) return false; }
+      else if (st === 'expired') { if (!reservationOver(ip)) return false; }
       else if (st && ip.status !== st) return false;
       if (!f) return true;
       return ip.ip.includes(f)
@@ -114,15 +115,16 @@
     const lede = status === 'free'
       ? `Set <b>${ids.length}</b> ${ids.length === 1 ? 'address' : 'addresses'} free?` + (guests ? ` ${guests} belong to hypervisor guests: their servers are asked first. A running guest blocks the whole change, and a stopped guest keeps its address as offline.` : '')
       : `Reserve <b>${ids.length}</b> ${ids.length === 1 ? 'address' : 'addresses'}?`;
+    let until = '';
     const ok = await new Promise(resolve => {
-      const m = Modal.open(status === 'free' ? 'Set free' : 'Reserve', `<p class="bulk-lede">${lede}</p>`,
+      const m = Modal.open(status === 'free' ? 'Set free' : 'Reserve', `<p class="bulk-lede">${lede}</p>${status === 'reserved' ? untilField('bk-until', defaultUntil) : ''}`,
         `<button class="btn btn-ghost" id="bk-no">Cancel</button><button class="btn btn-primary" id="bk-yes">${status === 'free' ? 'Ask and set free' : 'Reserve'}</button>`);
       m.querySelector('#bk-no').onclick = () => { Modal.close(); resolve(false); };
-      m.querySelector('#bk-yes').onclick = () => { Modal.close(); resolve(true); };
+      m.querySelector('#bk-yes').onclick = () => { if (status === 'reserved') until = m.querySelector('#bk-until').value; Modal.close(); resolve(true); };
     });
     if (!ok) return;
     try {
-      const r = await API.put('/api/ips/bulk', { ids, status });
+      const r = await API.put('/api/ips/bulk', status === 'reserved' ? { ids, status, reserved_until: until || null } : { ids, status });
       selected.clear();
       if (r.offline && r.offline.length) {
         showFreeChecks('Set free: done, with exceptions', `${r.updated - r.offline.length} freed. <b>${r.offline.length}</b> stay allocated to stopped guests and are marked offline instead.`, r.offline);
@@ -138,7 +140,7 @@
   async function load() {
     try {
       const d = await API.get('/api/subnets/' + id + '/ips?limit=1000');
-      subnet = d.subnet; allIps = d.ips;
+      subnet = d.subnet; allIps = d.ips; defaultUntil = d.reservation_default_until || '';
       document.getElementById('sd-title').textContent = subnet.name;
       document.getElementById('sd-sub').textContent = subnet.cidr + (subnet.description ? ' - ' + subnet.description : '');
       const c = d.counts || {
@@ -161,6 +163,16 @@
   document.getElementById('sd-filter').oninput = render;
   document.getElementById('sd-status').onchange = render;
 
+  function untilField(fieldId, value) {
+    return `<div class="field"><label for="${fieldId}">Reserved until</label><input class="input" type="date" id="${fieldId}" value="${esc(value || '')}"><small>Last day of the reservation (UTC). Empty for no end date.</small></div>`;
+  }
+  function bindUntil(ip) {
+    const status = document.getElementById('ip-status'), box = document.getElementById('ip-until-box');
+    const sync = () => { box.hidden = status.value !== 'reserved'; };
+    status.onchange = sync;
+    sync();
+    if (ip.status !== 'reserved') document.getElementById('ip-until').value = defaultUntil;
+  }
   function ipForm(ip) {
     const g = ip && ip.guest;
     const held = guestHeld(ip);
@@ -179,6 +191,7 @@
         <div class="field"><label>OS</label><input class="input" id="ip-os" value="${esc(ip?.os && ip.os !== 'unknown' ? ip.os : '')}" placeholder="linux, windows..."></div>
       </div>
       ${note}
+      ${ip ? `<div id="ip-until-box">${untilField('ip-until', ip.reserved_until)}</div>` : ''}
       <div class="field"><label>Notes</label><textarea class="input" id="ip-notes">${esc(ip?.notes || '')}</textarea></div>`;
   }
   window.newIp = function () {
@@ -187,6 +200,7 @@
   };
   window.editIp = function (ip) {
     Modal.open('Edit ' + ip.ip, ipForm(ip), `<button class="btn btn-ghost" data-action="closeModal">Cancel</button><button class="btn btn-primary" id="ip-save">Save</button>`);
+    bindUntil(ip);
     document.getElementById('ip-save').onclick = () => saveIp(ip.id, ip);
   };
   async function saveIp(ipId, ip) {
@@ -197,6 +211,7 @@
       notes: document.getElementById('ip-notes').value.trim(),
     };
     if (status && (!ip || status !== ip.status || (status === 'free' && ip.vmid))) body.status = status;
+    if (ip && status === 'reserved') body.reserved_until = document.getElementById('ip-until').value || null;
     try {
       if (ipId) {
         const r = await API.put('/api/ips/' + ipId, body);
@@ -233,6 +248,8 @@
         <option value="">Derive</option><option value="internal" ${n.override === 'internal' ? 'selected' : ''}>Internal</option><option value="external" ${n.override === 'external' ? 'selected' : ''}>External</option></select></td>
     </tr>`).join('');
     box.innerHTML = `
+      <div style="max-width:720px;margin-bottom:18px">${ScanSchedule.form(s, !d.can_schedule)}
+        ${d.can_schedule ? '<button class="btn btn-sm btn-primary" id="sd-save-schedule" style="margin-top:12px"><i class="fa-solid fa-floppy-disk"></i> Save schedule</button>' : ''}</div>
       <div class="flex-between" style="flex-wrap:wrap;gap:12px;margin-bottom:12px">
         <div class="muted" style="font-size:13px">Scheduled scans run ${plan}.${d.per_ip ? `<br>This pool has no CIDR, so each node's view is derived per IP over its ${d.ip_count} addresses. Per-IP overrides are on each IP's page.` : ''}</div>
         <div class="flex" style="gap:12px;align-items:center">
@@ -242,6 +259,11 @@
       </div>
       <div class="table-wrap"><table class="grid"><thead><tr><th title="Runs this subnet's scheduled scan">Run</th><th>Node</th><th>Perspective</th><th>Why</th><th>Override</th></tr></thead><tbody>${rows}</tbody></table></div>
       <div class="cell-meta" style="margin-top:10px">"Include external nodes" adds every enabled, online node whose perspective on this subnet${d.per_ip ? ' (on at least one of its IPs)' : ''} is external at the time the scan is due. Nothing selected and the switch off is the local worker alone, as before.</div>`;
+    ScanSchedule.bind(box);
+    const saveSchedule = box.querySelector('#sd-save-schedule');
+    if (saveSchedule) saveSchedule.onclick = async () => {
+      try { await ScanSchedule.save(id, ScanSchedule.value(box)); toast('Scan schedule saved', 'ok'); loadScanning(); } catch (e) { toast(e.message, 'err'); }
+    };
     const save = box.querySelector('#sd-save-nodes');
     if (save) save.onclick = async () => {
       const nodes = [...box.querySelectorAll('.sd-node:checked')].map(c => +c.value);
@@ -254,6 +276,8 @@
     });
   }
 
+  const wanted = new URLSearchParams(location.search).get('status');
+  if (['reserved', 'expired'].includes(wanted)) document.getElementById('sd-status').value = wanted;
   load();
   loadScanning();
   onAction('delIp', (...a) => window.delIp(...a));

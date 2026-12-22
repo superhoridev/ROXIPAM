@@ -68,6 +68,11 @@ CREATE TABLE IF NOT EXISTS subnets (
     auto_scan_nodes       TEXT NULL,
     auto_scan_external    TINYINT(1) NOT NULL DEFAULT 0,
     last_external_scan_at DATETIME NULL,
+    auto_scan_mode        VARCHAR(16) NOT NULL DEFAULT 'inherit',
+    auto_scan_interval    VARCHAR(16) NULL,
+    auto_scan_time        VARCHAR(5) NULL,
+    auto_scan_type        VARCHAR(32) NULL,
+    client_requests       TINYINT(1) NOT NULL DEFAULT 0,
     UNIQUE KEY uniq_subnet_tenant_cidr (tenant_id, cidr),
     UNIQUE KEY uniq_subnets_tenant_id (tenant_id, id),
     CONSTRAINT fk_subnets_tenant FOREIGN KEY (tenant_id)
@@ -131,6 +136,7 @@ CREATE TABLE IF NOT EXISTS ip_group_members (
     tenant_id INT NOT NULL,
     group_id INT NOT NULL,
     ip_id    INT NOT NULL,
+    from_request TINYINT(1) NOT NULL DEFAULT 0,
     UNIQUE KEY uniq_group_ip (group_id, ip_id),
     KEY idx_igm_t_group (tenant_id, group_id),
     KEY idx_igm_t_ip (tenant_id, ip_id),
@@ -219,6 +225,54 @@ CREATE TABLE IF NOT EXISTS notification_groups (
     KEY idx_ngroups_tenant_last (tenant_id, last_at, head_id),
     KEY idx_ngroups_tenant_unread (tenant_id, unread, unread_rank),
     CONSTRAINT fk_notification_groups_tenant FOREIGN KEY (tenant_id)
+        REFERENCES tenants(id)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+-- Notifications waiting to leave the app, one row per channel (App\Notify\Outbox).
+CREATE TABLE IF NOT EXISTS notification_outbox (
+    id              BIGINT AUTO_INCREMENT PRIMARY KEY,
+    tenant_id       INT NOT NULL,
+    channel         VARCHAR(16)  NOT NULL,
+    notification_id INT NULL,
+    type            VARCHAR(64)  NOT NULL,
+    severity        VARCHAR(32)  NOT NULL,
+    title           VARCHAR(255) NOT NULL,
+    message         TEXT,
+    target_url      VARCHAR(512) NOT NULL DEFAULT '',
+    subject         VARCHAR(191) NULL,
+    guest_name      VARCHAR(191) NULL,
+    created_at      DATETIME NOT NULL,
+    KEY idx_notif_outbox_t_due (tenant_id, channel, created_at),
+    CONSTRAINT fk_notif_outbox_tenant FOREIGN KEY (tenant_id)
+        REFERENCES tenants(id)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+-- The delivery log: one row per mail recipient or webhook request. The payload is kept only until
+-- the delivery ends; the webhook's URL is never stored here, only its scheme and host. tries: the
+-- unix time of each attempt, comma-separated, for the hourly webhook cap.
+CREATE TABLE IF NOT EXISTS notification_deliveries (
+    id              BIGINT AUTO_INCREMENT PRIMARY KEY,
+    tenant_id       INT NOT NULL,
+    batch           CHAR(16)     NOT NULL,
+    channel         VARCHAR(16)  NOT NULL,
+    kind            VARCHAR(16)  NOT NULL,
+    target          VARCHAR(255) NOT NULL,
+    summary         VARCHAR(255) NOT NULL,
+    events          INT NOT NULL,
+    types           VARCHAR(255) NOT NULL,
+    format          VARCHAR(16)  NULL,
+    status          VARCHAR(16)  NOT NULL,
+    attempts        INT NOT NULL DEFAULT 0,
+    tries           VARCHAR(255) NULL,
+    http_status     INT NULL,
+    error           VARCHAR(500) NULL,
+    payload         MEDIUMTEXT NULL,
+    next_attempt_at DATETIME NULL,
+    created_at      DATETIME NOT NULL,
+    finished_at     DATETIME NULL,
+    KEY idx_notif_deliv_t_status (tenant_id, status, next_attempt_at),
+    KEY idx_notif_deliv_t_channel (tenant_id, channel, created_at),
+    CONSTRAINT fk_notif_deliv_tenant FOREIGN KEY (tenant_id)
         REFERENCES tenants(id)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
@@ -373,6 +427,7 @@ CREATE TABLE IF NOT EXISTS virtualizor_vps (
     stats_cache        MEDIUMTEXT   NULL,
     stats_at           DATETIME     NULL,
     ip_read_at         DATETIME     NULL,
+    ip_complete        TINYINT(1)   NOT NULL DEFAULT 0,
     UNIQUE KEY uniq_virt_vps (server_id, vpsid),
     KEY idx_virt_vps_state (state),
     KEY idx_virt_vps_t_server (tenant_id, server_id),
@@ -855,6 +910,30 @@ CREATE TABLE IF NOT EXISTS daemon_heartbeats (
     daemon      VARCHAR(32) NOT NULL PRIMARY KEY,
     last_run_at DATETIME    NOT NULL,
     details     TEXT        NULL
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+-- Address requests of client users (schema version 12). The address handed out is kept as text, so
+-- the record outlives the ip_addresses row; staff names are kept as text for the same reason.
+CREATE TABLE IF NOT EXISTS ip_requests (
+    id              INT AUTO_INCREMENT PRIMARY KEY,
+    tenant_id       INT NOT NULL,
+    user_id         INT NOT NULL,
+    subnet_id       INT NOT NULL,
+    hostname        VARCHAR(255) NOT NULL DEFAULT '',
+    note            TEXT NULL,
+    status          VARCHAR(16)  NOT NULL DEFAULT 'pending',
+    ip              VARCHAR(45)  NULL,
+    decided_by      VARCHAR(191) NULL,
+    decided_at      DATETIME NULL,
+    decision_reason TEXT NULL,
+    created_at      DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    KEY idx_ip_requests_t_status (tenant_id, status, id),
+    KEY idx_ip_requests_t_user (tenant_id, user_id),
+    KEY idx_ip_requests_t_subnet (tenant_id, subnet_id),
+    CONSTRAINT fk_ip_requests_user_t FOREIGN KEY (tenant_id, user_id)
+        REFERENCES users(tenant_id, id) ON DELETE CASCADE ON UPDATE CASCADE,
+    CONSTRAINT fk_ip_requests_subnet_t FOREIGN KEY (tenant_id, subnet_id)
+        REFERENCES subnets(tenant_id, id) ON DELETE CASCADE ON UPDATE CASCADE
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
 CREATE TABLE IF NOT EXISTS schema_meta (

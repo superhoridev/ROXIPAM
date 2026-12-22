@@ -71,7 +71,7 @@ You can add rules at three levels: **global**, **subnet** and **single IP**. Eac
 
 A node is not "inside" or "outside" in general. It is inside one network and outside another. ROXIPAM works it out for every node and every target (the subnet when it has a CIDR; each address for pools and loose IPs), in this order:
 
-1. An **IP override** (IP page → Scanner Perspective, or a finding's *Node perspectives* button) wins, then a **subnet override** (subnet page → Scanning nodes and perspective).
+1. An **IP override** (IP page → Scanner Perspective, or a finding's *Node perspectives* button) wins, then a **subnet override** (subnet page → Automatic scans, nodes and perspective).
 2. **Inside** when one of the node's own addresses is in the subnet (or is the IP). Its own addresses are its network-card addresses, the address the server sees it connect from, its configured **public addresses**, and for `local` the address `APP_URL` resolves to.
 3. **Inside** when the node sits on a link that overlaps the target (for example a hypervisor bridged into its VPS's /24).
 4. **Inside** when the node reaches the target through a specific route rather than its default route: a VPN or VPC route, a Tailscale subnet route, a routed hypervisor's per-VPS routes. Routes wider than a /8 do not count. A tailnet address is inside for a node on the tailnet.
@@ -86,13 +86,13 @@ Clouds with 1:1 NAT (Oracle, AWS, GCP and others) do not put the public IP on th
 
 ## Continuous coverage
 
-Exposure is only as fresh as the last scan with an outside node. Each subnet chooses which nodes run its **scheduled** scan (subnet page → *Scanning nodes and perspective*):
+Exposure is only as fresh as the last scan with an outside node. Each subnet chooses which nodes run its **scheduled** scan (subnet page → *Automatic scans, nodes and perspective*):
 
 - **Nothing ticked and *Include external nodes* off:** the local worker alone (the default, no exposure analysis).
 - **Tick nodes** to run the scheduled scan on them. Anything other than "local only" becomes a multi-node scan, so exposure runs on schedule.
 - ***Include external nodes*** adds every enabled, online node (heartbeat in the last 10 minutes) that is outside for that subnet when the scan is due (for a pool: outside for at least one of its addresses). Offline, disabled and not-allowed nodes are skipped and logged by the worker. If none are left, the scan falls back to the local worker.
 
-The schedule itself (*when*) is in Settings → Automation; this only decides *where*. The **Coverage** tab and the subnet page show each subnet's **last external check**.
+The schedule itself (*when*, and which scan type) is in Settings → Automation, or [the subnet's own](scans-and-consensus.md#automatic-scans) in the same panel. The **Coverage** tab and the subnet page show each subnet's **last external check**.
 
 ### Getting real outside coverage
 

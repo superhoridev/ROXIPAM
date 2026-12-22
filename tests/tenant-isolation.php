@@ -203,6 +203,8 @@ $seed = static function (int $tid, string $mark, string $side) use ($ins, $q): a
     $t['pool'] = $ins('subnets', ['tenant_id' => $tid, 'name' => "Pool {$mark}", 'cidr' => POOL, 'description' => "pool {$mark}"]);
     $t['only_cidr'] = $tid === 1 ? '10.98.0.0/24' : '10.99.0.0/24';
     $t['only_subnet'] = $ins('subnets', ['tenant_id' => $tid, 'name' => "Only {$mark}", 'cidr' => $t['only_cidr']]);
+    $q('UPDATE subnets SET client_requests = 1 WHERE id = ?', [$t['subnet']]);
+    $t['ip_request'] = $ins('ip_requests', ['tenant_id' => $tid, 'user_id' => $t['users']['client'], 'subnet_id' => $t['subnet'], 'hostname' => "wanted-{$low}", 'note' => "request {$mark}"]);
     $t['ips'] = [];
     foreach ([1, 2, 3, 4, 5, 6] as $n) {
         $t['ips'][$n] = $ins('ip_addresses', [
@@ -482,7 +484,7 @@ $leak = static function (string $body): ?string {
 
 // ---------------------------------------------------------------------------------------------
 $step('Positive controls: each tenant sees its own rows, never the other\'s');
-$positive = ['/api/subnets', '/api/ips/all?limit=200', '/api/groups', '/api/tags', '/api/users', '/api/scanners', '/api/exposure/findings',
+$positive = ['/api/subnets', '/api/ip-requests', '/api/ips/all?limit=200', '/api/groups', '/api/tags', '/api/users', '/api/scanners', '/api/exposure/findings',
     '/api/exposure/policy', '/api/audit', '/api/history/recent', '/api/notifications', '/api/ping/targets', '/api/ports',
     '/api/virtualizor/servers', '/api/search?q=host1', '/api/acl', '/api/apikeys', '/api/domains', '/api/history/export/all?format=csv',
     '/api/dashboard', '/api/scans', '/api/virtualizor/vps', '/api/exposure/coverage', '/api/proxmox/servers', '/api/proxmox/guests',
@@ -674,6 +676,12 @@ $cases = [
         ['PUT', "/api/subnets/{$b['subnet']}/auto-scan", ['nodes' => [], 'include_external' => false], 'deny'],
         ['PUT', "/api/subnets/{$a['subnet']}/auto-scan", ['nodes' => [$b['node']], 'include_external' => false], 'denyBody'],
     ],
+    'PUT /api/subnets/(\d+)/schedule' => [['PUT', "/api/subnets/{$b['subnet']}/schedule", ['mode' => 'off'], 'deny']],
+    'GET /api/ip-requests' => [['GET', '/api/ip-requests', null, 'any']],
+    'POST /api/ip-requests' => [['POST', '/api/ip-requests', ['subnet_id' => $b['only_subnet'], 'note' => 'hijack'], 'denyBody']],
+    'POST /api/ip-requests/(\d+)/cancel' => [['POST', "/api/ip-requests/{$b['ip_request']}/cancel", null, 'deny']],
+    'POST /api/ip-requests/(\d+)/approve' => [['POST', "/api/ip-requests/{$b['ip_request']}/approve", [], 'deny']],
+    'POST /api/ip-requests/(\d+)/reject' => [['POST', "/api/ip-requests/{$b['ip_request']}/reject", ['reason' => 'hijack'], 'deny']],
     'PUT /api/subnets/(\d+)/perspective' => [
         ['PUT', "/api/subnets/{$b['subnet']}/perspective", ['node_id' => $a['node'], 'perspective' => 'internal'], 'deny'],
         ['PUT', "/api/subnets/{$a['subnet']}/perspective", ['node_id' => $b['node'], 'perspective' => 'internal'], 'denyBody'],
@@ -737,6 +745,10 @@ $cases = [
     'PUT /api/settings/mail' => [['PUT', '/api/settings/mail', ['from_name' => 'Hijack'], 'any'], ['PUT', '/api/settings/mail', ['host' => '', 'username' => '', 'clear_password' => true, 'from_address' => ''], 'any']],
     'DELETE /api/settings/mail' => [['DELETE', '/api/settings/mail', null, 'any']],
     'POST /api/settings/mail/test' => [['POST', '/api/settings/mail/test', ['to' => 'rcpt@example.com'], 'any']],
+    'GET /api/settings/notification-delivery' => [['GET', '/api/settings/notification-delivery', null, 'any']],
+    'PUT /api/settings/notification-delivery' => [['PUT', '/api/settings/notification-delivery', ['log_days' => 7], 'any'], ['PUT', '/api/settings/notification-delivery', ['email' => ['users' => [$b['users']['admin']]]], 'denyBody']],
+    'POST /api/settings/notification-delivery/test' => [['POST', '/api/settings/notification-delivery/test', ['channel' => 'webhook'], 'any']],
+    'GET /api/settings/notification-delivery/log' => [['GET', '/api/settings/notification-delivery/log', null, 'any']],
 
     'GET /api/groups' => [['GET', '/api/groups', null, 'any']],
     'POST /api/groups' => [['POST', '/api/groups', ['name' => 'COLO-01'], 'any']],
@@ -887,7 +899,7 @@ $cases = [
     'GET /setup' => [['GET', '/setup', null, 'any']],
     'POST /setup' => [['POST', '/setup', ['__form' => ['username' => 'intruder', 'password' => 'long-enough-1', 'password_confirm' => 'long-enough-1']], 'any']],
 ];
-foreach (['/login', '/', '/subnets', '/scan', '/groups', '/history', '/alerts', '/settings', '/health', '/users', '/permissions', '/tags', '/audit', '/virtualizor', '/proxmox', '/branding', '/scanners', '/exposure', '/inventory', '/certificates', '/tenants', '/domains', '/super-admins', '/system', '/security', '/help'] as $page) {
+foreach (['/login', '/', '/subnets', '/scan', '/ip-requests', '/groups', '/history', '/alerts', '/settings', '/health', '/users', '/permissions', '/tags', '/audit', '/virtualizor', '/proxmox', '/branding', '/scanners', '/exposure', '/inventory', '/certificates', '/tenants', '/domains', '/super-admins', '/system', '/security', '/help'] as $page) {
     $cases["GET {$page}"] = [['GET', $page, null, 'any']];
 }
 $cases['GET /subnets/detail'] = [['GET', "/subnets/detail?id={$b['subnet']}", null, 'any']];

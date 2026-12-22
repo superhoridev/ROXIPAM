@@ -2,6 +2,7 @@
 
 namespace App\Controllers;
 
+use App\Scanner\AutoScan;
 use App\Support\AddressCounts;
 use App\Support\Audit;
 use App\Support\Acl;
@@ -10,6 +11,7 @@ use App\Support\Database;
 use App\Support\Http;
 use App\Support\IpUtils;
 use App\Support\Scoped;
+use App\Support\Settings;
 
 final class SubnetController
 {
@@ -17,10 +19,12 @@ final class SubnetController
     {
         Acl::require('subnets', 'read');
         $subnets = Database::all('SELECT * FROM subnets WHERE tenant_id = @tenant ORDER BY name');
+        $settings = Settings::all();
+        $now = time();
         $counts = AddressCounts::forSubnets($subnets);
         $result = [];
         foreach ($subnets as $s) {
-            $result[] = $s + $counts[(int) $s['id']];
+            $result[] = $s + $counts[(int) $s['id']] + ['auto_scan' => AutoScan::describe($s, $settings, $now)];
         }
         Http::json($result);
     }
@@ -97,16 +101,22 @@ final class SubnetController
             self::checkName($name);
         }
 
+        $requests = Http::input('client_requests');
+        if ($requests !== null && !is_bool($requests)) {
+            Http::error('client_requests must be true or false', 400);
+        }
+
         Database::run(
-            'UPDATE subnets SET name = ?, description = ?, vlan_id = ? WHERE id = ? AND tenant_id = @tenant',
+            'UPDATE subnets SET name = ?, description = ?, vlan_id = ?, client_requests = ? WHERE id = ? AND tenant_id = @tenant',
             [
                 $name ?: $subnet['name'],
                 $description !== null ? $description : $subnet['description'],
                 $vlanId,
+                $requests === null ? (int) $subnet['client_requests'] : (int) $requests,
                 $id,
             ]
         );
-        Audit::log(Auth::id(), Auth::username(), 'subnet.update', $name ?: $subnet['name']);
+        Audit::log(Auth::id(), Auth::username(), 'subnet.update', $name ?: $subnet['name'], $requests === null ? '' : ['client_requests' => $requests]);
         Http::json(Scoped::find('subnets', $id));
     }
 

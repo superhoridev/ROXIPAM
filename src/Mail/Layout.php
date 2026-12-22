@@ -198,6 +198,40 @@ HTML;
         return "<tr><td bgcolor=\"{$surface}\" style=\"padding:16px 36px 6px 36px;background-color:{$surface};\"><table role=\"presentation\" width=\"100%\" cellpadding=\"0\" cellspacing=\"0\" border=\"0\" style=\"border-collapse:collapse;\">{$rows}</table></td></tr>\n";
     }
 
+    /**
+     * One event as a card: a bar in the severity's colour, a line of context, the title (a link when
+     * $url is not empty) and the message. Every value is escaped here. Only http(s) URLs.
+     */
+    public static function notice(MailBrand $brand, string $color, string $context, string $title, string $message, string $url): string
+    {
+        $surface = $brand->color('color_surface');
+        $well = $brand->color('color_bg');
+        $text = $brand->color('color_text');
+        $dim = $brand->color('color_text_dim');
+        $body = self::BODY;
+        $mono = self::MONO;
+        $ctx = self::e($context);
+        $t = self::e($title);
+        if ($url !== '') {
+            if (preg_match('~^https?://[^\s/?#]~i', $url) !== 1) {
+                throw new \InvalidArgumentException('A mail notice links only to an http(s) URL');
+            }
+            $t = '<a href="' . self::e($url) . "\" style=\"color:{$text};text-decoration:underline;\">{$t}</a>";
+        }
+        $m = $message === '' ? '' : "<div style=\"font-family:{$body};font-size:15px;line-height:21px;color:{$dim};padding-top:4px;word-break:break-word;\">" . self::e($message) . '</div>';
+        return <<<HTML
+<tr><td bgcolor="{$surface}" style="padding:10px 36px 2px 36px;background-color:{$surface};">
+<table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" style="border-collapse:collapse;"><tr>
+<td width="4" bgcolor="{$color}" style="width:4px;font-size:1px;line-height:1px;background-color:{$color};">&nbsp;</td>
+<td bgcolor="{$well}" style="padding:10px 14px 12px 14px;background-color:{$well};">
+<div style="font-family:{$mono};font-size:11px;line-height:16px;color:{$dim};word-break:break-word;">{$ctx}</div>
+<div style="font-family:{$body};font-size:17px;line-height:23px;font-weight:700;color:{$text};padding-top:3px;word-break:break-word;">{$t}</div>{$m}
+</td></tr></table>
+</td></tr>
+
+HTML;
+    }
+
     /** Space at the end of the panel body. */
     public static function end(MailBrand $brand): string
     {

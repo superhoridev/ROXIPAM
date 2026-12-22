@@ -7,7 +7,7 @@ ROXIPAM sends a small number of emails: a test message when someone checks a rel
 
 Every email an organisation sends goes through **its own SMTP when it has one**, and through the Main SMTP when it has none. There are no exceptions by account: the organisation's owner, its admins and every other user get their verification links and sign-in codes through the same relay. Each organisation's mail carries its own name, logo and colours whichever relay sends it.
 
-Nothing is sent until a relay is set up: an organisation without its own SMTP sends nothing while the Main SMTP is not set up either. Mail is never queued: each message is sent while the request that needs it waits, and gives up after `MAIL_TIMEOUT` seconds (15 by default).
+Nothing is sent until a relay is set up: an organisation without its own SMTP sends nothing while the Main SMTP is not set up either. Sign-in codes, verification links and tests are never queued: each is sent while the request that needs it waits, and gives up after `MAIL_TIMEOUT` seconds (15 by default). Notification emails are sent by the scan worker and tried again when the relay does not answer.
 
 ## What is sent
 
@@ -16,6 +16,8 @@ Nothing is sent until a relay is set up: an organisation without its own SMTP se
 | Mail test | A super-admin presses **Send test** under **System > Main SMTP** (always the Main SMTP), or an organisation admin under **Settings > Mail** (always that organisation's own SMTP) | The address typed next to the button | `smtp-test` |
 | Sign-in code | A user who chose email as their second factor signs in | The user's own verified address | `two-factor-code` |
 | Verify your email address | An address is set or changed | The new address | `verify-email` |
+| Notifications | An organisation turned on [notification emails](../guides/notifications.md#email), as they happen | Its verified admins and chosen users, and the addresses entered there | `notification-alert` |
+| Daily notification digest | The same, with one digest a day | The same | `notification-digest` |
 
 Templates live in `src/Mail/Templates/`, one class each, listed in `App\Mail\Templates::ALL`. Every one shares the frame in `src/Mail/Layout.php`.
 
@@ -102,5 +104,5 @@ Verification links are also limited, whichever relay sends them: one a minute an
 
 - The password is sealed with XChaCha20-Poly1305 under `DEPLOY_SECRET_KEY` together with the username, bound to the host and to its owner (the Main SMTP, or one organisation by id), and never returned by any endpoint, page, audit entry or log line. A sealed value copied into another organisation, or between an organisation and the Main SMTP, does not open; `bin/tenant.php copy-settings` refuses the `tenant_smtp_*` keys.
 - TLS certificates are checked against the system CA store and the host name unless you turn verification off.
-- Mail is only sent to addresses typed by someone who can change that relay (the test) or stored on a user account; there is no endpoint that sends to an arbitrary address for anyone else.
+- Mail is only sent to addresses typed by someone who can change that relay or the notification settings (tests and up to 20 notification recipients) or stored on a user account; there is no endpoint that sends to an arbitrary address for anyone else.
 - PHPMailer's debug transcript is never enabled.
