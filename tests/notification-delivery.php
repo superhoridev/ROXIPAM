@@ -322,12 +322,13 @@ $reset = static function () use ($q, $mails, $forget, $answer): void {
 $run = static fn (int $now, ?int $t = null): int => Tenant::run($t ?? $tA, static fn (): int => Dispatcher::run($now));
 $log = static fn (?string $ch = null): array => $q('SELECT * FROM notification_deliveries WHERE (? IS NULL OR channel = ?) ORDER BY id', [$ch, $ch])->fetchAll();
 
-$notify('cert_expiry', 'Certificate of www.example.com expires in 7 days');
-$ok($waiting('email') === ['Certificate of www.example.com expires in 7 days'] && $waiting('webhook') === $waiting('email'), 'a type this layer has never heard of goes out by both channels');
+$notify('reservation_expiry', 'Reservation of 198.51.100.7 expires in 7 days');
+$ok($waiting('email') === ['Reservation of 198.51.100.7 expires in 7 days'] && $waiting('webhook') === $waiting('email'), 'a type this layer has never heard of goes out by both channels');
 $r = $http('GET', $api, null, $admin);
-$ok(($typesOf($r['json'])['cert_expiry'] ?? null) === ['type' => 'cert_expiry', 'label' => 'Cert expiry', 'email' => true, 'webhook' => true], 'and appears in the settings with a readable name');
-$cfg(['types' => ['cert_expiry' => ['email' => false]]]);
-$notify('cert_expiry', 'second');
+$ok(($typesOf($r['json'])['reservation_expiry'] ?? null) === ['type' => 'reservation_expiry', 'label' => 'Reservation expiry', 'email' => true, 'webhook' => true], 'and appears in the settings with a readable name');
+$ok(($typesOf($r['json'])['cert_expiry'] ?? null) === ['type' => 'cert_expiry', 'label' => 'Certificate expiring or expired', 'email' => true, 'webhook' => true], 'certificate alerts are listed before the first one is raised');
+$cfg(['types' => ['reservation_expiry' => ['email' => false]]]);
+$notify('reservation_expiry', 'second');
 $ok(count($waiting('email')) === 1 && count($waiting('webhook')) === 2, 'turned off for email only');
 $cfg(['email' => ['new_types' => false]]);
 $notify('brand_new', 'third');
