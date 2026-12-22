@@ -27,6 +27,7 @@ It runs on one small Linux server, installs with one command, and is free to sel
 - [Subnets and pools](docs/guides/subnets-and-pools.md) with utilisation, reserved addresses, hostnames, notes, groups, tags and bulk edits
 - [Change history](docs/guides/ip-addresses.md#history) for every address, global search (`Ctrl K`), and a [dashboard](docs/guides/ip-addresses.md#dashboard) with subnet use, operating systems and **Services Found**
 - [Ping monitor](docs/guides/monitoring-and-tools.md) with an interval per organisation, traceroute, and [in-app alerts](docs/guides/notifications.md) that group repeats and spot flapping hosts
+- [Notifications by email, webhook, Discord or Slack](docs/guides/notifications.md#sending-notifications-by-email-or-webhook), as they happen or as a daily digest, with a switch per event, quiet hours and a delivery log
 
 **Scanning**
 

@@ -14,6 +14,8 @@ declare(strict_types=1);
  *           the .env-era Virtualizor server (env_slot 1) becomes a server without credentials and
  *           env_slot is gone, while the UI-added one keeps credentials that still open
  *   re-run  no change at all
+ *   down 11 (`--down 11`) drops only the version 12 tables (notification delivery) and its settings and
+ *           up again equals the first up
  *   down 10 (`--down 10`) drops only the version 11 columns (OS provenance and scan host details)
  *           and the service-metadata setting, saying what goes, keeping every OS value and open
  *           ports; up again equals the first up (the OS provenance is backfilled the same way)
@@ -402,6 +404,24 @@ echo "\n== 2. re-run: php database/migrate.php\n";
 [$rc, $out] = $migrate($db);
 $rc !== 0 ? $fail("re-run exited with {$rc}:\n{$out}") : null;
 $compare('re-run vs first up', $s1, $snapshot());
+
+echo "\n== 2------. down to version 11 (notification delivery), then up\n";
+$q("INSERT INTO notification_outbox (tenant_id, channel, type, severity, title, created_at) VALUES ({$defaultId}, 'email', 'exposure', 'info', 'x', '2026-01-01 00:00:00')");
+$q("INSERT INTO tenant_settings (tenant_id, `key`, value) VALUES ({$defaultId}, 'notify_delivery', '{}')");
+$s12 = $snapshot();
+[$rc, $out] = $migrate($db, '--down 11');
+$v12Left = array_filter(Migrator::V12_TABLES, static fn (string $t) => (int) $q('SELECT COUNT(*) FROM information_schema.TABLES WHERE TABLE_SCHEMA = ? AND TABLE_NAME = ?', [$db, $t])->fetchColumn() > 0);
+if ($rc !== 0 || $v12Left || (int) $q("SELECT value FROM schema_meta WHERE name = 'version'")->fetchColumn() !== 11
+    || !str_contains($out, 'dropped table notification_outbox (1 row(s))') || !str_contains($out, 'deleted 1 notification delivery setting(s)')) {
+    $fail("--down 11 (exit {$rc}) did not drop exactly the version 12 tables and settings at version 11:\n{$out}");
+} else {
+    echo '  ok   --down 11 dropped ' . count(Migrator::V12_TABLES) . " version 12 tables and the settings, version 11\n";
+}
+$diff11 = array_keys(array_filter($snapshot(), static fn (array $x, string $t) => $x['sum'] !== ($s12[$t]['sum'] ?? '') && $t !== 'schema_meta', ARRAY_FILTER_USE_BOTH));
+array_diff($diff11, ['tenant_settings']) ? $fail('--down 11 changed other tables: ' . implode(', ', $diff11)) : print("  ok   --down 11 changed no other table\n");
+[$rc, $out] = $migrate($db);
+$rc !== 0 ? $fail("up after --down 11 exited with {$rc}:\n{$out}") : null;
+$compare('down 11 + up vs first up', $s1, $snapshot());
 
 echo "\n== 2-----. down to version 10 (OS provenance and scan host details), then up\n";
 $ip11 = (int) $q('SELECT id FROM ip_addresses ORDER BY id LIMIT 1')->fetchColumn();

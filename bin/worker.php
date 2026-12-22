@@ -9,6 +9,7 @@ use App\Scanner\AutoScan;
 use App\Scanner\FanOut;
 use App\Scanner\NodeInfo;
 use App\Scanner\Nodes;
+use App\Scanner\ScanAlerts;
 use App\Scanner\Scanner;
 use App\Support\Database;
 use App\Support\IpUtils;
@@ -33,9 +34,13 @@ echo "================================================\n";
 Setup::cli('worker');
 Tenant::clear();
 
+$interrupted = Tenant::system(static fn () => Database::all("SELECT id, tenant_id FROM scan_jobs WHERE status = 'running' AND multi_node = 0"));
 Tenant::system(static fn () => Database::run(
     "UPDATE scan_jobs SET status = 'failed', error_message = 'Scan interrupted (worker restarted)', completed_at = UTC_TIMESTAMP() WHERE status = 'running' AND multi_node = 0"
 ));
+foreach ($interrupted as $job) {
+    Tenant::run((int) $job['tenant_id'], static fn () => ScanAlerts::finished((int) $job['id']));
+}
 FanOut::failLocalRunning('Local scan interrupted (worker restarted)');
 Tenant::system(static fn () => Database::run("UPDATE scan_jobs SET status = 'running' WHERE status = 'reconciling' AND multi_node = 1"));
 $localCapabilities = json_encode(NodeInfo::capabilities(), JSON_UNESCAPED_SLASHES);
@@ -66,6 +71,7 @@ while ($running) {
         enqueueAutoScans();
         processQueue($children, $canFork);
         \App\Hypervisor\Scheduler::tick($canFork);
+        \App\Notify\Dispatcher::tick($canFork);
     } catch (\Throwable $e) {
         echo '[Worker] Loop error: ' . $e->getMessage() . "\n";
     }
@@ -116,6 +122,7 @@ function recoverStuckScans(int $timeoutMin, array $children): void
                 "UPDATE scan_jobs SET status = 'failed', completed_at = UTC_TIMESTAMP(), progress = 100, error_message = ? WHERE id = ? AND tenant_id = @tenant",
                 ['Scan timed out after ' . round($elapsedMin) . ' minutes (auto-recovered)', $job['id']]
             ));
+            Tenant::run((int) $job['tenant_id'], static fn () => ScanAlerts::finished((int) $job['id']));
         }
     }
 }
@@ -300,6 +307,7 @@ function claimNextPending(): ?array
                 "UPDATE scan_jobs SET status = 'failed', completed_at = UTC_TIMESTAMP(), progress = 100, error_message = ?, progress_text = ? WHERE id = ? AND tenant_id = @tenant AND status = 'pending'",
                 [Nodes::NO_SCANNER, 'Scan failed: ' . Nodes::NO_SCANNER, $job['id']]
             ));
+            Tenant::run((int) $job['tenant_id'], static fn () => ScanAlerts::finished((int) $job['id']));
             continue;
         }
         $claimed = Tenant::system(static fn () => Database::run(
@@ -328,6 +336,7 @@ function runScanSafely(array $job): void
                 "UPDATE scan_jobs SET status = 'failed', completed_at = UTC_TIMESTAMP(), error_message = ? WHERE id = ? AND tenant_id = @tenant",
                 [$e->getMessage(), $jobId]
             );
+            ScanAlerts::finished($jobId);
         }
     });
 }

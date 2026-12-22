@@ -84,6 +84,15 @@ The relay itself is set in the app (**System > Mail**, see [Mail](../operations/
 | `TENANT_SMTP_ALLOWED_NETWORKS` | empty (public mail servers only) | Comma-separated CIDRs where an organisation's own SMTP relay may be although they are loopback or private (RFC 1918, CGNAT/Tailscale, ULA), for example `10.20.0.25/32` for an internal relay all organisations share. Link-local and cloud metadata addresses are refused whatever this says. Leave it empty unless every organisation admin may use that relay: anything listed here can be reached by them. The Main SMTP is not limited. See [Mail](../operations/mail.md#where-an-organisations-relay-may-be). | web | next request |
 | `TENANT_SMTP_ALLOWED_PORTS` | `25,465,587,2525` | Ports an organisation's own SMTP relay may use; `*` allows any. | web | next request |
 
+## Notification webhooks
+
+Where an organisation's [notification webhook](../guides/notifications.md#webhook) may point. The URL itself is set in the app; storing it needs `DEPLOY_SECRET_KEY`.
+
+| Name | Default | What it does | Read by | Restart needed |
+|---|---|---|---|---|
+| `NOTIFY_WEBHOOK_ALLOWED_NETWORKS` | empty (public HTTPS hosts only) | Comma-separated CIDRs a webhook may reach although they are loopback or private (RFC 1918, CGNAT/Tailscale, ULA), for example `10.20.0.30/32` for an internal chat server. Private addresses listed here also accept `http://`. Link-local and cloud metadata addresses are refused whatever this says. Every organisation's admins can post to anything listed here. | web, worker | next request; restart the worker |
+| `NOTIFY_WEBHOOK_ALLOWED_PORTS` | `443,8443` | Ports a webhook may use; `*` allows any. | web, worker | next request; restart the worker |
+
 ## Proxmox VE
 
 See [Proxmox VE guide](../guides/proxmox.md). Servers are added in the UI only (needs `DEPLOY_SECRET_KEY`); these settings tune every server.

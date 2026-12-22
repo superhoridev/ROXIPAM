@@ -18,7 +18,7 @@ How to use each part of the app.
 - [Scans and consensus](guides/scans-and-consensus.md): scan types, service details, how "in use" is decided, scans from several nodes.
 - [Scanner nodes and agents](guides/scanner-nodes.md): extra vantage points, deploying from the browser, privileged scans, tailnet, self-update.
 - [Exposure analysis](guides/exposure.md): what answers from outside that should not.
-- [Notifications and alerts](guides/notifications.md): what raises one, grouping, flapping, stopped guests.
+- [Notifications and alerts](guides/notifications.md): what raises one, grouping, flapping, stopped guests, sending them by email or to a webhook, Discord or Slack.
 - [Ping monitor and network tools](guides/monitoring-and-tools.md)
 - [Virtualizor integration](guides/virtualizor.md): VPS addresses, power actions, console and a signed-in admin panel.
 - [Proxmox VE integration](guides/proxmox.md): VMs and containers from any Proxmox VE node or cluster, with their addresses, power actions and console.

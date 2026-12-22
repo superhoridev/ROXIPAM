@@ -131,6 +131,10 @@ $router->get('/api/settings/mail', 'MailController@tenantSettings');
 $router->put('/api/settings/mail', 'MailController@tenantSave');
 $router->delete('/api/settings/mail', 'MailController@tenantClear');
 $router->post('/api/settings/mail/test', 'MailController@tenantTest');
+$router->get('/api/settings/notification-delivery', 'NotificationDeliveryController@show');
+$router->put('/api/settings/notification-delivery', 'NotificationDeliveryController@save');
+$router->post('/api/settings/notification-delivery/test', 'NotificationDeliveryController@test');
+$router->get('/api/settings/notification-delivery/log', 'NotificationDeliveryController@log');
 
 $router->get('/api/groups', 'GroupController@index');
 $router->post('/api/groups', 'GroupController@store');

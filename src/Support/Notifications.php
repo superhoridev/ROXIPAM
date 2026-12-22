@@ -2,6 +2,8 @@
 
 namespace App\Support;
 
+use App\Notify\Outbox;
+
 /**
  * Notification rows stay individual; grouping is a view over them.
  *
@@ -24,7 +26,7 @@ final class Notifications
     public const MAX_DEDUPE_MINUTES = 1440;
     /** The ping monitor checks every 30 s and notifies on every transition, so a flapping host emits up to 120 rows an hour. */
     public const DEFAULT_DEDUPE = ['ping_failed' => 10, 'ping_recovered' => 10];
-    public const KNOWN_TYPES = ['ping_failed', 'ping_recovered', 'ip_offline', 'guest_anomaly', 'guest_stopped', 'virtualizor', 'proxmox', 'exposure'];
+    public const KNOWN_TYPES = ['ping_failed', 'ping_recovered', 'ip_offline', 'guest_anomaly', 'guest_stopped', 'virtualizor', 'proxmox', 'exposure', 'scan_completed', 'scan_failed'];
     /** State changes an occurrence takes one item each before further changes fold into its flapping item. */
     public const COALESCE_AFTER = 1;
     public const ITEMS_LIMIT = 200;
@@ -60,7 +62,7 @@ final class Notifications
             $guest = $guest === null || $guest === '' ? null : mb_strcut($guest, 0, 191);
 
             if ($flap === 1 && $subject !== null && filter_var($subject, FILTER_VALIDATE_IP) !== false) {
-                $folded = self::coalesce((int) $occurrence, $type, $key, $subject, $state, $now, $guest, $guestPower);
+                $folded = self::coalesce((int) $occurrence, $type, $key, $subject, $state, $now, $targetUrl, $guest, $guestPower);
                 if ($folded !== null) {
                     return $folded;
                 }
@@ -97,6 +99,7 @@ final class Notifications
             };
             $id = self::write($insert);
             self::refresh($occurrence ?? $id);
+            Outbox::capture($id, $type, $title, $message, $severity, $targetUrl, $subject, $guest);
             return $id;
         } finally {
             Database::scalar('SELECT RELEASE_LOCK(?)', [$lock]);
@@ -112,7 +115,7 @@ final class Notifications
      * Folds a state change into the occurrence's flapping item once the occurrence has already changed
      * state COALESCE_AFTER times; creates that item on the first fold. Null when it is too early to fold.
      */
-    private static function coalesce(int $occurrence, string $type, string $key, ?string $subject, string $state, string $now, ?string $guest, ?string $guestPower): ?int
+    private static function coalesce(int $occurrence, string $type, string $key, ?string $subject, string $state, string $now, string $targetUrl, ?string $guest, ?string $guestPower): ?int
     {
         $flaps = (int) Database::scalar('SELECT COALESCE(SUM(flaps), 0) FROM notifications WHERE tenant_id = @tenant AND occurrence_id = ?', [$occurrence], 0);
         if ($flaps < self::COALESCE_AFTER) {
@@ -141,6 +144,7 @@ final class Notifications
             [$type, $title, $message, $state, $now, $now, $guest, $guestPower, $occurrence]
         )->lastInsertRowid);
         self::refresh($occurrence);
+        Outbox::capture($id, $type, $title, $message, 'warning', $targetUrl, $subject, $guest);
         return $id;
     }
 

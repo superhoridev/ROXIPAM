@@ -46,6 +46,10 @@ diff <(grep -o '^[A-Z_0-9]*=' .env.example | sort) <(grep -o '^[A-Z_0-9]*=' .env
 
 See the [configuration reference](../reference/configuration.md) for what each one does.
 
+## Notification delivery after upgrading to schema version 12
+
+Schema version 12 adds two empty tables for [sending notifications by email or webhook](../guides/notifications.md#sending-notifications-by-email-or-webhook). Both channels start off in every organisation, so nothing is sent until an admin turns one on. If someone had put a Discord URL into the old, unused `discord_webhook` setting with SQL, it is now the (encrypted) webhook URL, also turned off. The worker does the sending, so restart it with the upgrade as usual.
+
 ## Guest addresses after upgrading to schema version 9
 
 Schema version 9 adds one column, `virtualizor_vps.ip_read_at`, so Proxmox guests can keep their last known addresses (see [Proxmox VE: when Proxmox cannot read a guest](../guides/proxmox.md#when-proxmox-cannot-read-a-guest)). Nothing to do: the first sync after the upgrade stamps every guest it can read, and a guest it cannot read keeps what it already had with an unknown age until a read succeeds. To change how old a set may get before it is marked stale, open the **Proxmox VE** page and set **Addresses older than (hours)** (default 24, `0` never marks one stale).

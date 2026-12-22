@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace App\Support;
 
+use App\Notify\DeliveryConfig;
 use App\Scanner\Nodes;
 use App\Virtualizor\Migration as VirtualizorMigration;
 use RuntimeException;
@@ -15,7 +16,7 @@ use RuntimeException;
  */
 final class Migrator
 {
-    public const VERSION = 11;
+    public const VERSION = 12;
 
     /** Tables added by schema version 4 (sign-in factors), dropped by --down 3. */
     public const V4_TABLES = ['webauthn_credentials', 'user_recovery_codes', 'user_totp', 'auth_throttle'];
@@ -91,6 +92,13 @@ final class Migrator
         ['ip_addresses', 'host_details', 'TEXT NULL'],
         ['scan_observations', 'host_details', 'TEXT NULL'],
     ];
+
+    /**
+     * Schema version 12 (notification delivery by email and webhook): the tables, created from
+     * database/schema.sql, dropped by --down 11. The never-used `discord_webhook` setting becomes the
+     * sealed webhook URL (Notify\DeliveryConfig::adoptDiscordWebhook()).
+     */
+    public const V12_TABLES = ['notification_outbox', 'notification_deliveries'];
 
     private const COLUMNS = [
         ['scan_jobs', 'scan_params', 'TEXT NULL'],
@@ -223,6 +231,7 @@ final class Migrator
         if ($backfillOsSource) {
             self::backfillOsSource($say);
         }
+        self::adoptDiscordWebhooks($say);
 
         if (!$seed) {
             $say('✓ Schema ready (seeding skipped).');
@@ -259,7 +268,8 @@ final class Migrator
     }
 
     /**
-     * Reverses the schema to $target: 11 -> 10 drops the OS provenance and scan host detail columns, 10 -> 9 drops the email sign-in code and address verification
+     * Reverses the schema to $target: 12 -> 11 drops notification delivery (what still waits, the delivery log
+     * and the tenants' delivery settings), 11 -> 10 drops the OS provenance and scan host detail columns, 10 -> 9 drops the email sign-in code and address verification
      * tables and the users columns (counting who loses emailed codes and verified addresses), 9 -> 8
      * drops the guest address cache timestamp, 8 -> 7 drops the guest-aware alert columns and the tenants'
      * stopped-guest alert setting (notifications keep their rows, without the guest they were about),
@@ -275,8 +285,8 @@ final class Migrator
      */
     public static function down(callable $say, int $target): void
     {
-        if (!in_array($target, [1, 2, 3, 4, 5, 6, 7, 8, 9, 10], true)) {
-            throw new RuntimeException("Only --down 10, --down 9, --down 8, --down 7, --down 6, --down 5, --down 4, --down 3, --down 2 or --down 1 is supported (schema version {$target} requested)");
+        if (!in_array($target, [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11], true)) {
+            throw new RuntimeException("Only --down 11, --down 10, --down 9, --down 8, --down 7, --down 6, --down 5, --down 4, --down 3, --down 2 or --down 1 is supported (schema version {$target} requested)");
         }
         Tenant::system(static function () use ($say, $target): void {
             if ($target <= 4 && self::columnExists('virtualizor_servers', 'provider')) {
@@ -284,6 +294,14 @@ final class Migrator
             }
             if ($target === 1 && Database::tableExists('tenants')) {
                 TenancyMigration::assertReversible($say);
+            }
+            if (self::downV12($say)) {
+                self::stamp(11);
+                $say('✓ Schema is at version 11.');
+            }
+            if ($target === 11) {
+                $say("Check out a release of schema version {$target} now.");
+                return;
             }
             if (self::downV11($say)) {
                 self::stamp(10);
@@ -388,6 +406,50 @@ final class Migrator
             )->changes);
         }
         $say("  OS provenance: {$scan} address(es) marked as scan-detected, {$hyper} as set by their hypervisor");
+    }
+
+    /** Moves each tenant's `discord_webhook` into notification delivery (switched off), or keeps a value that cannot be. */
+    private static function adoptDiscordWebhooks(callable $say): void
+    {
+        foreach (Tenant::system(static fn () => Database::all("SELECT tenant_id, value FROM tenant_settings WHERE `key` = 'discord_webhook' AND value <> ''")) as $row) {
+            $tenant = (int) $row['tenant_id'];
+            $url = trim((string) $row['value']);
+            if (!Tenant::run($tenant, static fn (): bool => DeliveryConfig::adoptDiscordWebhook($url))) {
+                $say("  tenant {$tenant}: discord_webhook left as is (not an allowed https URL, no DEPLOY_SECRET_KEY, or a webhook is already set)");
+                continue;
+            }
+            Tenant::run($tenant, static fn () => Settings::delete('discord_webhook'));
+            $say("  tenant {$tenant}: discord_webhook moved to Settings > Notification delivery, turned off");
+        }
+    }
+
+    /**
+     * 12 -> 11: notification delivery. A webhook URL in Discord format that still opens goes back to
+     * `discord_webhook`. False when nothing to reverse.
+     */
+    private static function downV12(callable $say): bool
+    {
+        $tables = array_values(array_filter(self::V12_TABLES, static fn (string $t): bool => Database::tableExists($t)));
+        if (!$tables) {
+            return self::storedVersion() > 11;
+        }
+        $say('→ Reversing schema version 12 (notification delivery by email and webhook)...');
+        foreach (array_map('intval', array_column(Database::all('SELECT id FROM tenants ORDER BY id'), 'id')) as $tenant) {
+            $url = Tenant::run($tenant, static fn (): string => DeliveryConfig::load()['webhook']['format'] === 'discord' ? (string) DeliveryConfig::url() : '');
+            if ($url !== '') {
+                Tenant::run($tenant, static fn () => Settings::set('discord_webhook', $url));
+            }
+        }
+        $settings = Tenant::system(static fn () => Database::run("DELETE FROM tenant_settings WHERE `key` IN ('notify_delivery', 'notify_delivery_url', 'notify_delivery_secret')")->changes);
+        if ($settings) {
+            $say("  deleted {$settings} notification delivery setting(s): notifications are shown in the app only again");
+        }
+        foreach ($tables as $table) {
+            $rows = (int) Database::scalar("SELECT COUNT(*) FROM `{$table}`");
+            Database::exec("DROP TABLE `{$table}`");
+            $say("  dropped table {$table} ({$rows} row(s))");
+        }
+        return true;
     }
 
     /**

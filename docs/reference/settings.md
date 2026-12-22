@@ -74,8 +74,45 @@ See [Notifications](../guides/notifications.md).
 | Key | Default | UI location | Read by | What it does |
 |---|---|---|---|---|
 | `notify_group_window_hours` | `24` (not seeded; code default) | Settings > Notification Grouping > Burst Window | web, worker, ping monitor | A new notification joins its group's current entry when the group's last event is within this many hours; later it starts a new entry. 1 to 720. |
-| `notify_dedupe_minutes` | `{"ping_failed": 10, "ping_recovered": 10}` (not seeded; code default) | Settings > Notification Grouping > Repeat Suppression | web, worker, ping monitor | JSON object of notification type to minutes (0 to 1440; 0 = off) during which a repeat of the same event is suppressed. Types: `ping_failed`, `ping_recovered`, `ip_offline`, `guest_anomaly`, `guest_stopped`, `virtualizor`, `proxmox`, `exposure`. |
+| `notify_dedupe_minutes` | `{"ping_failed": 10, "ping_recovered": 10}` (not seeded; code default) | Settings > Notification Grouping > Repeat Suppression | web, worker, ping monitor | JSON object of notification type to minutes (0 to 1440; 0 = off) during which a repeat of the same event is suppressed. Types: `ping_failed`, `ping_recovered`, `ip_offline`, `guest_anomaly`, `guest_stopped`, `virtualizor`, `proxmox`, `exposure`, `scan_completed`, `scan_failed`, and any other type the organisation has had. |
 | `guest_stopped_alerts` | `suppress` (not seeded; code default) | Settings > Stopped Guests | web, worker, ping monitor | What an unreachable address of a stopped hypervisor guest does. `suppress`: nothing is raised and the address is marked expected offline. `notify`: also one `guest_stopped` info notification per transition into expected offline. Any other value is refused with 400. An address that answers while its guest is stopped always raises one `guest_anomaly` warning per transition. See [Stopped guests](../guides/notifications.md#stopped-guests-and-guest-power). |
+
+### Notification delivery
+
+Edited on **Settings > Notification Delivery** or with `PUT /api/settings/notification-delivery` (Settings write). Not seeded, not returned by `GET /api/settings`, not accepted by `PUT /api/settings`, and refused by `bin/tenant.php copy-settings`. See [Sending notifications by email or webhook](../guides/notifications.md#sending-notifications-by-email-or-webhook).
+
+| Key | Default | Read by | What it does |
+|---|---|---|---|
+| `notify_delivery` | absent: both channels off | web, worker, ping monitor | One JSON object with the fields below. A field that is missing or of the wrong type counts as its default. |
+| `notify_delivery_url` | empty | web, worker | The webhook URL, sealed for this organisation under `DEPLOY_SECRET_KEY`. Never returned; set it through the page or the API, never with SQL. |
+| `notify_delivery_secret` | empty | web, worker | The webhook signing secret, sealed the same way. |
+| `timezone` | `UTC` | web, worker | The time zone of the digest time, quiet hours and the times in notification emails, such as `Europe/Bucharest`. An unknown name counts as UTC. Everything else in the app stays in UTC or the browser's zone. |
+
+The fields of `notify_delivery`:
+
+| Field | Default | Values |
+|---|---|---|
+| `email.enabled` | `false` | `true`, `false` |
+| `email.mode` | `immediate` | `immediate`, `digest` |
+| `email.digest_time` | `08:00` | `HH:MM` in `timezone` |
+| `email.min_severity`, `webhook.min_severity` | `any` | `any`, `warning` (and danger), `danger` |
+| `email.new_types`, `webhook.new_types` | `true` | Whether types without their own choice go out |
+| `email.max_per_hour` | `10` | 1 to 60 emails (one to several recipients counts once) |
+| `email.admins` | `true` | Send to every admin with a verified address |
+| `email.users` | `[]` | Up to 50 user ids; a client user is refused |
+| `email.addresses` | `[]` | Up to 20 other addresses |
+| `webhook.enabled` | `false` | `true`, `false` |
+| `webhook.format` | `json` | `json`, `discord`, `slack` |
+| `webhook.timeout` | `10` | 1 to 30 seconds |
+| `webhook.retries` | `5` | 0 to 8 |
+| `webhook.max_per_hour` | `60` | 1 to 600 requests |
+| `quiet.enabled` | `false` | `true`, `false` |
+| `quiet.start`, `quiet.end` | `22:00`, `07:00` | `HH:MM` in `timezone`; may span midnight |
+| `quiet.email`, `quiet.webhook` | `true` | Which channels quiet hours hold |
+| `quiet.danger_bypass` | `true` | Send critical notifications anyway |
+| `types` | `{}` | Type to `{"email": true, "webhook": false}`, for each type someone chose about. Known types are on, except `scan_completed`. |
+| `scan_alerts` | `off` | `off`, `failed`, `all`: whether a finished scan raises a notification at all |
+| `log_days` | `30` | 1 to 365 days the delivery log is kept |
 
 ### Virtualizor
 
@@ -93,12 +130,11 @@ These are created for every tenant (or accepted by the API) but nothing in the c
 
 | Key | Default | Notes |
 |---|---|---|
-| `timezone` | `UTC` | Accepted by `PUT /api/settings`, no UI field, not read. All times are UTC. |
 | `date_format` | `YYYY-MM-DD HH:mm` | Accepted by the API, no UI field, not read. |
 | `site_url` | not seeded | Accepted by the API, no UI field, not read (`APP_URL` in `.env` is what is used). |
 | `theme` | `dark` | Seeded only; not writable through the API, not read. |
 | `alert_offline_critical` | `true` | Seeded only; not writable, not read. |
-| `discord_webhook` | empty | Seeded only; not writable, not read. There is no Discord integration. |
+| `discord_webhook` | empty | Only on installs older than schema version 12, and not read. A webhook URL someone had put there by hand was moved to [Notification delivery](#notification-delivery), turned off. |
 
 ### Internal keys
 

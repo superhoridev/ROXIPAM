@@ -48,7 +48,7 @@ For passkeys, two-factor codes and password managers, see [Account security](../
   - **Exposure:** what answers from the internet that should not.
   - **History:** what changed on which IP and when.
   - **Alerts:** notifications.
-  - **Settings:** scanning, automation, ping monitor, RIPE Atlas, notification grouping, custom port names.
+  - **Settings:** scanning, automation, ping monitor, RIPE Atlas, notification grouping and delivery (email, webhook), custom port names.
   - **Administration:** Users, Permissions, Tags, Audit Log, Scanners, Virtualizor, Branding.
   - **Platform** (super-admins only): Tenants, Domains, Super-admins, System.
   - **Help:** this documentation, inside the app.

@@ -194,6 +194,7 @@ Notes:
 - `ExposurePolicy` reads `exposure_rules`. Default sensitive ports (SSH, databases, RDP and so on) are seeded for every new tenant.
 - A finding is one row per (IP, port, kind). Repeat scans update `last_seen` and the evidence but send nothing; only the transition to open (new, reopened, or a changed service on an accepted finding) notifies.
 - Notifications are grouped (`Notifications`, `notification_groups`), so a burst of events for the same IP and port shows as one entry.
+- Every new notification, whatever its type, is also captured for the channels the tenant turned on (`Notify\Outbox`); the scan worker sends them by email or webhook (`Notify\Dispatcher`). See [Notifications](../guides/notifications.md#sending-notifications-by-email-or-webhook).
 
 See [Exposure](../guides/exposure.md) for the user-facing side.
 
