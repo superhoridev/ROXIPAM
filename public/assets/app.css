@@ -961,6 +961,7 @@ tr.is-suspended { opacity: .72; }
     .ipr-table td { display: block; padding: 0 0 8px; border: 0; }
     .ipr-table td:first-child .cell-meta { display: inline; margin-left: 8px; }
     .ipr-table td .cell-actions { justify-content: flex-start; }
+}
 
 /* ===== inventory, certificates and scan alert settings ===== */
 .inv-filters .input[name="search"] { flex: 1 1 260px; }
