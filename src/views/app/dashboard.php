@@ -36,6 +36,7 @@
                 <option value="">All statuses</option>
                 <option value="in_use">In Use</option>
                 <option value="reserved">Reserved</option>
+                <option value="offline">Offline (guest's address)</option>
                 <option value="free">Free</option>
             </select>
             <select class="select" id="aip-os" style="width:170px;padding-top:6px;padding-bottom:6px;line-height:1.4">

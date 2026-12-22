@@ -167,13 +167,13 @@ See [Subnets and pools](../guides/subnets-and-pools.md) and [IP addresses](../gu
 
 | Method | Path | Permission | Description | Notable params |
 |---|---|---|---|---|
-| GET | `/api/subnets` | subnets:read | List subnets with usage counts. | |
+| GET | `/api/subnets` | subnets:read | List subnets with usage counts: `total_ips`, `used_ips`, `reserved_ips`, `offline_ips` (free and linked to a hypervisor guest) and `free_ips` (free and not linked); this adds up to `total_ips`. | |
 | POST | `/api/subnets` | subnets:write | Create a subnet or custom pool. A CIDR with more addresses than `MAX_SUBNET_HOSTS` (default 65,536) is a 400. | `name`, `cidr`, `description`, `vlan_id` |
-| GET | `/api/subnets/{id}` | subnets:read | One subnet. | |
+| GET | `/api/subnets/{id}` | subnets:read | One subnet with the same `total_ips`, `used_ips`, `reserved_ips`, `offline_ips` and `free_ips` counts. | |
 | PUT | `/api/subnets/{id}` | subnets:write | Edit name, description, VLAN. | `name`, `description`, `vlan_id` |
 | DELETE | `/api/subnets/{id}` | subnets:write | Delete a subnet. | |
-| GET | `/api/subnets/{id}/ips` | ips:read | IPs of a subnet, paginated, with `allocation`, `power` and `guest` as in `/api/ips/all`. | query `page`, `limit`, `status`, `os`, `tag`, `search` |
-| GET | `/api/ips/all` | ips:read | All IPs, paginated. Each carries `allocation` (`free`, `allocated`, `orphaned`), `power` (`running`, `stopped`, `unknown`, or null without a guest) and `guest` (name, vmid, server, provider, raw state, synced at, why power is unknown). | query `page`, `limit`, `status`, `os`, `search` |
+| GET | `/api/subnets/{id}/ips` | ips:read | IPs of a subnet, paginated, with `allocation`, `power` and `guest` as in `/api/ips/all`, plus `subnet`, `counts` (the same five usage counts) and `pagination`. Status `offline` lists guest-held free addresses and `free` lists unheld free addresses. | query `page`, `limit`, `status`, `os`, `tag`, `search` |
+| GET | `/api/ips/all` | ips:read | All IPs, paginated; `status=offline` selects guest-held free addresses and `status=free` selects unheld free addresses. Each carries `allocation` (`free`, `allocated`, `orphaned`), `power` (`running`, `stopped`, `unknown`, or null without a guest) and `guest` (name, vmid, server, provider, raw state, synced at, why power is unknown). | query `page`, `limit`, `status`, `os`, `search` |
 | GET | `/api/ips/{id}` | ips:read | One IP with detail, with `allocation`, `power` and `guest` as above, and `flapping` (the address's flapping alert group, or null; not for clients). Clients only for IPs in their group. | |
 | POST | `/api/ips` | ips:write | Add one IP. | `ip`, `subnet_id`, `hostname`, `notes` |
 | PUT | `/api/ips/{id}` | ips:write (clients: own IPs, hostname and notes only) | Edit an IP. `status` is `free`, `in_use` or `reserved` (anything else is 422). Asking for `free` on an address a guest holds asks its hypervisor first ([Setting an address free](../guides/ip-addresses.md#setting-an-address-free)): refused with 409 (429 past the check limit) and `{error, code, free_check}`, where `code` is `guest_running`, `unreachable`, `permission_refused`, `state_unknown` or `rate_limited`; otherwise the IP is returned with `free_check` (`outcome` `free` or `offline`, `code`, `reason`, `source` `live`/`sync`/`none`, `server`, `guest`, `error`). Send `status` only when you mean to change it. Changing `os` sets `os_source` to `manual`, so hypervisor syncs leave it alone. | `status`, `hostname`, `notes`, `os` |
@@ -291,10 +291,10 @@ Used only by `bin/agent.php` on scanner nodes ([CLI](cli.md#binagentphp)). Authe
 
 | Method | Path | Permission | Description | Notable params |
 |---|---|---|---|---|
-| GET | `/api/dashboard` | logged in, not client | Dashboard numbers, with `os_distribution` (every OS key, zero when absent) and `services`: `hosts`, `open_ports`, `udp_ports`, `distinct` and `top` (up to 12 services, each `service`, `hosts`, `ports` and its 3 most common `products` with `count`). | |
+| GET | `/api/dashboard` | logged in, not client | Dashboard numbers `total_ips`, `used_ips`, `reserved_ips`, `offline_ips`, `free_ips` and `subnet_usage` (each subnet's `total`, `used`, `reserved`, `offline`, `free`), with `os_distribution` (every OS key, zero when absent) and `services`: `hosts`, `open_ports`, `udp_ports`, `distinct` and `top` (up to 12 services, each `service`, `hosts`, `ports` and its 3 most common `products` with `count`). | |
 | GET | `/api/dashboard/client` | client role with a group | The client dashboard: the client's IPs. | |
 | GET | `/api/dashboard/activity` | logged in, not client | Recent activity. | query `limit` |
-| GET | `/api/dashboard/trends` | logged in, not client | Usage trends. | query `days` |
+| GET | `/api/dashboard/trends` | logged in, not client | Usage trends; `current` splits `used`, `reserved`, `offline` and `free` the same way as the Dashboard counts. | query `days` |
 | GET | `/api/dashboard/health` | logged in, not client | Database size, scan queue, last scan, ping monitor state. | |
 | GET | `/api/history/ip/{ipId}` | history:read | Change history of one IP. | query `limit` |
 | GET | `/api/history/recent` | history:read | Recent changes, filtered, paginated. | query `page`, `limit`, `subnet_id`, `change_type`, `changed_by`, `search`, `from`, `to` |
@@ -318,7 +318,18 @@ See [Monitoring and tools](../guides/monitoring-and-tools.md).
 | POST | `/api/ping/targets` | ping:write | Start monitoring an IP. | `ip_id` |
 | DELETE | `/api/ping/targets/{id}` | ping:write | Stop monitoring. | |
 | GET | `/api/ping/history/{ipId}` | ping:read | Ping results of an IP. | query `hours` |
+| POST | `/api/ping/history/prune` | settings:write | Prune the current organisation's ping history now using its retention settings; returns `deleted`, `deleted_by_age`, `deleted_by_max_rows`, `remaining`, `keep_days`, `max_rows`, `cutoff`, `oldest_at` and `newest_at`. Audited as `ping_history.prune`. | none |
 | GET | `/api/tools/traceroute` | tools:execute | Run `mtr` to an IPv4 address and stream the plain-text report. | query `ip` |
+
+## Health
+
+See [Health](../guides/health.md) and [Settings](settings.md#ping-monitor).
+
+| Method | Path | Permission | Description | Notable params |
+|---|---|---|---|---|
+| GET | `/api/health` | admin, operator or super-admin | Read-only system status for the current organisation plus install-wide daemons, database size and disk usage. Viewers, clients and client-narrowed keys get `403`; anonymous requests get `401`. No secrets, tokens, credentials, host names or IP addresses are returned. | none |
+
+The answer carries `checked_at`, `status` (`ok` or `warning`), `app` (`version`, `agent_version`, `schema_version`, `schema_db_version`, `php_version`, `uptime_seconds`, `uptime_human`), `database` (`connected`, `latency_ms`, `size_bytes`, `size_human`), `disk` (`storage_*`, `logs_*`, `db_*`, `free_*`, `total_*`, `free_percent`), `worker` and `ping_monitor` (`last_run_at`, `age_seconds`, `stale`, `never`, `stale_after_seconds`, `status` `ok`/`stale`/`never`, safe `details`; ping monitor also `enabled_for_tenant`, `active_targets`), `queues` (`scan`, `agent`, `deploys`: `pending`, `running`, `failed_24h`, plus oldest pending/active age where tracked and the last deploy's status, node and time), `nodes` (name, kind, owner, online, last seen, active assignments; version only for owned nodes), `ping_history` (`rows`, `oldest_at`, `newest_at`, `retention`) and `warnings` (`code`, `level`, `message`). Warning codes: `worker_never`, `worker_stale`, `ping_monitor_never`, `ping_monitor_stale`, `node_offline`, `agent_queue_stuck`, `deploy_stuck`, `disk_low`, `schema_mismatch`. The scan queue has no oldest-pending time because scan jobs do not store a creation time; its `oldest_pending_at` is `null`.
 
 ## Notifications
 
@@ -344,7 +355,7 @@ All need a logged-in user who is not a client (clients get 403). See [Notificati
 | Method | Path | Permission | Description | Notable params |
 |---|---|---|---|---|
 | GET | `/api/settings` | settings:read | The tenant's settings (secrets masked). | |
-| PUT | `/api/settings` | settings:write | Change tenant settings. Unknown keys are ignored; an invalid value of a validated key (for example `ping_monitor_interval` outside 10 to 3600 whole seconds) refuses the whole save with 400. See [Settings](settings.md). | any allowed key |
+| PUT | `/api/settings` | settings:write | Change tenant settings. Unknown keys are ignored; an invalid value of a validated key (for example `ping_monitor_interval` outside 10 to 3600 whole seconds, `ping_history_keep_days` outside 1 to 3650, or a health threshold outside 10 to 3600) refuses the whole save with 400. See [Settings](settings.md). | any allowed key |
 | GET | `/api/settings/ignored-ranges` | settings:read | The tenant's ignored address ranges: the five built-in classes with their ranges and state, plus the custom CIDRs. | |
 | PUT | `/api/settings/ignored-ranges` | settings:write | Save the ignored address ranges. Anything that is not a CIDR is refused with `422` and the offending line. | `classes` (object of class to on/off), `custom` (text, one CIDR per line, or a list) |
 | DELETE | `/api/settings/ignored-ranges` | settings:write | Reset to the built-in defaults: every class on, no custom range (the tenant override is removed). | |
@@ -476,6 +487,7 @@ These return HTML, not JSON. Pages redirect to `/login` when logged out and to `
 | `/history` | history:read |
 | `/alerts` | logged in, not client |
 | `/settings` | settings:read |
+| `/health` | admin or operator (super-admins act as admin); others redirect to `/` |
 | `/users` | users:read |
 | `/permissions` | admin |
 | `/tags` | tags:read |

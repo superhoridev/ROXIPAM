@@ -3,7 +3,7 @@
 declare(strict_types=1);
 
 /*
- * Tenancy migration check (schema version 1 -> 11 -> 10 -> 11 -> 9 -> 11 -> 8 -> 11 -> ... -> 1 -> 11) on the synthetic v1 fixture.
+ * Tenancy migration check (schema version 1 -> 12 -> 11 -> 12 -> 10 -> 12 -> 9 -> 12 -> ... -> 1 -> 12) on the synthetic v1 fixture.
  *
  * DB_DATABASE must already hold tests/fixtures/v1-sample.sql (scripts/check-tenancy-migration.sh
  * loads it into a throwaway MariaDB). The check snapshots every table (SHOW CREATE TABLE, row
@@ -14,6 +14,8 @@ declare(strict_types=1);
  *           the .env-era Virtualizor server (env_slot 1) becomes a server without credentials and
  *           env_slot is gone, while the UI-added one keeps credentials that still open
  *   re-run  no change at all
+ *   down 11 (`--down 11`) drops only the version 12 table (daemon heartbeats), the ping history
+ *           retention index and the retention and health threshold settings; up again equals the first up
  *   down 10 (`--down 10`) drops only the version 11 columns (OS provenance and scan host details)
  *           and the service-metadata setting, saying what goes, keeping every OS value and open
  *           ports; up again equals the first up (the OS provenance is backfilled the same way)
@@ -403,6 +405,30 @@ echo "\n== 2. re-run: php database/migrate.php\n";
 $rc !== 0 ? $fail("re-run exited with {$rc}:\n{$out}") : null;
 $compare('re-run vs first up', $s1, $snapshot());
 
+echo "\n== 2------. down to version 11 (daemon heartbeats, ping history index and settings), then up\n";
+$q("INSERT INTO daemon_heartbeats (daemon, last_run_at, details) VALUES ('worker', UTC_TIMESTAMP(), '{\"pid\":1}')");
+$q("INSERT INTO tenant_settings (tenant_id, `key`, value) VALUES ({$defaultId}, 'ping_history_keep_days', '30'), ({$defaultId}, 'health_worker_stale_seconds', '60')");
+[$rc, $out] = $migrate($db, '--down 11');
+$v12Table = (int) $q("SELECT COUNT(*) FROM information_schema.TABLES WHERE TABLE_SCHEMA = ? AND TABLE_NAME = 'daemon_heartbeats'", [$db])->fetchColumn();
+$v12Index = (int) $q("SELECT COUNT(*) FROM information_schema.STATISTICS WHERE TABLE_SCHEMA = ? AND TABLE_NAME = 'ping_history' AND INDEX_NAME = 'idx_pinghist_tenant_time'", [$db])->fetchColumn();
+$v12Settings = (int) $q("SELECT COUNT(*) FROM tenant_settings WHERE `key` IN ('ping_history_keep_days', 'health_worker_stale_seconds')")->fetchColumn();
+if ($rc !== 0 || $v12Table || $v12Index || $v12Settings !== 0 || (int) $q("SELECT value FROM schema_meta WHERE name = 'version'")->fetchColumn() !== 11
+    || !str_contains($out, 'Reversing schema version 12') || !str_contains($out, 'dropped table daemon_heartbeats (1 row(s))')
+    || !str_contains($out, 'dropped index ping_history.idx_pinghist_tenant_time')
+    || !str_contains($out, 'deleted 2 ping history retention and health threshold setting(s)')) {
+    $fail("--down 11 (exit {$rc}) did not drop exactly the version 12 table, index and settings at version 11:\n{$out}");
+} else {
+    echo "  ok   --down 11 dropped daemon_heartbeats, the ping history index and 2 settings, version 11\n";
+}
+[$rc, $out] = $migrate($db, '--down 11');
+($rc !== 0 || str_contains($out, 'Reversing schema version 12')) ? $fail("a second --down 11 was not a no-op (exit {$rc}):\n{$out}") : print("  ok   a further --down 11 changes nothing\n");
+[$rc, $out] = $migrate($db);
+$rc !== 0 ? $fail("up after --down 11 exited with {$rc}:\n{$out}") : null;
+$compare('down 11 + up vs first up', $s1, $snapshot());
+$restored = (int) $q("SELECT COUNT(*) FROM information_schema.TABLES WHERE TABLE_SCHEMA = ? AND TABLE_NAME = 'daemon_heartbeats'", [$db])->fetchColumn() === 1
+    && (int) $q("SELECT COUNT(DISTINCT INDEX_NAME) FROM information_schema.STATISTICS WHERE TABLE_SCHEMA = ? AND TABLE_NAME = 'ping_history' AND INDEX_NAME = 'idx_pinghist_tenant_time'", [$db])->fetchColumn() === 1;
+$restored ? print("  ok   up after --down 11 restored the daemon_heartbeats table and the ping history index\n") : $fail('up after --down 11 did not restore the version 12 table and index');
+
 echo "\n== 2-----. down to version 10 (OS provenance and scan host details), then up\n";
 $ip11 = (int) $q('SELECT id FROM ip_addresses ORDER BY id LIMIT 1')->fetchColumn();
 $ip11Before = $q('SELECT os, os_source, open_ports, host_details FROM ip_addresses WHERE id = ?', [$ip11])->fetch();
@@ -666,4 +692,4 @@ if ($failures) {
     echo 'FAIL: ' . count($failures) . " check(s) failed\n";
     exit(1);
 }
-echo "PASS: v1 -> v11 -> re-run -> v10 -> v11 -> v9 -> v11 -> v8 -> v11 -> v7 -> v11 -> v6 -> v11 -> v5 -> v11 -> v4 -> v11 -> v3 -> v11 -> v2 -> v11 -> v1 -> v11 on MariaDB {$v1Version}" . ($scaleLive ? ' (live-size fixture)' : '') . "\n";
+echo "PASS: v1 -> v12 -> v11 -> v12 -> v10 -> v12 -> v9 -> v12 -> v8 -> v12 -> v7 -> v12 -> v6 -> v12 -> v5 -> v12 -> v4 -> v12 -> v3 -> v12 -> v2 -> v12 -> v1 -> v12 on MariaDB {$v1Version}" . ($scaleLive ? ' (live-size fixture)' : '') . "\n";

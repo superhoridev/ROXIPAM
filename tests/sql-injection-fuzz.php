@@ -556,6 +556,7 @@ $cases = [
     'GET /api/dashboard/trends' => ['GET', '/api/dashboard/trends', null, 'admin', []],
     'GET /api/dashboard/health' => ['GET', '/api/dashboard/health', null, 'admin', []],
     'GET /api/dashboard' => ['GET', '/api/dashboard', null, 'admin', []],
+    'GET /api/health' => ['GET', '/api/health', null, 'admin', []],
 
     'GET /api/settings' => ['GET', '/api/settings', null, 'admin', []],
     'PUT /api/settings' => ['PUT', '/api/settings', ['alert_subnet_threshold' => '82'], 'admin', ['slots' => ['alert_subnet_threshold', 'ripe_atlas_api_key', 'ping_monitor_enabled', 'ping_monitor_interval', 'guest_stopped_alerts', 'scan_nse_metadata']]],
@@ -620,6 +621,7 @@ $cases = [
     'POST /api/ping/targets' => ['POST', '/api/ping/targets', ['ip_id' => $a['ips'][2]], 'admin', []],
     'DELETE /api/ping/targets/(\d+)' => ['DELETE', "/api/ping/targets/{$a['ips'][2]}", null, 'admin', []],
     'GET /api/ping/history/(\d+)' => ['GET', "/api/ping/history/{$a['ips'][1]}", null, 'admin', []],
+    'POST /api/ping/history/prune' => ['POST', '/api/ping/history/prune', [], 'admin', []],
 
     'GET /api/notifications/preview' => ['GET', '/api/notifications/preview', null, 'admin', []],
     'PUT /api/notifications/read-all' => ['PUT', '/api/notifications/read-all', null, 'admin', []],
@@ -704,7 +706,7 @@ $cases = [
     'GET /help/search-index.json' => ['GET', '/help/search-index.json', null, 'admin', []],
     'GET /help/assets/(.+)' => ['GET', '/help/assets/account-security/admin-reset-2fa.png', null, 'admin', []],
 ];
-foreach (['/login', '/', '/subnets', '/scan', '/groups', '/history', '/alerts', '/settings', '/users', '/permissions', '/tags', '/audit', '/virtualizor', '/proxmox', '/branding', '/mail/preview', '/scanners', '/exposure', '/tenants', '/domains', '/super-admins', '/system', '/security', '/help'] as $page) {
+foreach (['/login', '/', '/subnets', '/scan', '/groups', '/history', '/alerts', '/settings', '/health', '/users', '/permissions', '/tags', '/audit', '/virtualizor', '/proxmox', '/branding', '/mail/preview', '/scanners', '/exposure', '/tenants', '/domains', '/super-admins', '/system', '/security', '/help'] as $page) {
     $cases["GET {$page}"] ??= ['GET', $page, null, $page === '/login' ? 'anon' : 'admin', []];
 }
 

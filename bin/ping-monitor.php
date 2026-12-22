@@ -5,6 +5,7 @@ declare(strict_types=1);
 require dirname(__DIR__) . '/bootstrap.php';
 
 use App\Scanner\PingMonitor;
+use App\Support\DaemonHeartbeat;
 use App\Support\Migrator;
 use App\Support\Setup;
 use App\Support\Tenant;
@@ -34,10 +35,18 @@ while ($running) {
         break;
     }
     $sleep = (float) PingMonitor::MAX_SLEEP;
+    $pinged = 0;
     try {
-        $sleep = $monitor->tick()['sleep'];
+        $tick = $monitor->tick();
+        $sleep = $tick['sleep'];
+        $pinged = count($tick['pinged']);
     } catch (\Throwable $e) {
         echo '[PingMonitor] Error: ' . $e->getMessage() . "\n";
+    }
+    try {
+        DaemonHeartbeat::beat(DaemonHeartbeat::PING_MONITOR, ['pid' => getmypid(), 'pinged' => $pinged]);
+    } catch (\Throwable $e) {
+        echo '[PingMonitor] Heartbeat error: ' . $e->getMessage() . "\n";
     }
 
     if ($once) {

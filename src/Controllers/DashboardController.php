@@ -2,6 +2,7 @@
 
 namespace App\Controllers;
 
+use App\Support\AddressCounts;
 use App\Support\Auth;
 use App\Support\Database;
 use App\Support\Http;
@@ -70,23 +71,24 @@ final class DashboardController
         $totalIps = 0;
         $usedIps = 0;
         $reservedIps = 0;
+        $offlineIps = 0;
+        $freeIps = 0;
         $subnetUsage = [];
         $osDistribution = ['windows' => 0, 'linux' => 0, 'ubuntu' => 0, 'debian' => 0, 'centos' => 0, 'almalinux' => 0, 'rocky' => 0, 'fedora' => 0, 'alpine' => 0, 'freebsd' => 0, 'proxmox' => 0, 'other' => 0, 'unknown' => 0];
         $osDistribution += array_fill_keys(array_keys(\App\Scanner\OsCatalog::KEYS), 0);
+        $counts = AddressCounts::forSubnets($subnets);
 
         foreach ($subnets as $s) {
-            $total = IpUtils::getHostCount($s['cidr']);
-            $used = (int) Database::scalar("SELECT COUNT(*) FROM ip_addresses WHERE tenant_id = @tenant AND subnet_id = ? AND status = 'in_use'", [$s['id']], 0);
-            $reserved = (int) Database::scalar("SELECT COUNT(*) FROM ip_addresses WHERE tenant_id = @tenant AND subnet_id = ? AND status = 'reserved'", [$s['id']], 0);
-            if (str_starts_with($s['cidr'], 'custom:')) {
-                $total = (int) Database::scalar('SELECT COUNT(*) FROM ip_addresses WHERE tenant_id = @tenant AND subnet_id = ?', [$s['id']], 0);
-            }
-            $totalIps += $total;
-            $usedIps += $used;
-            $reservedIps += $reserved;
+            $c = $counts[(int) $s['id']];
+            $totalIps += $c['total_ips'];
+            $usedIps += $c['used_ips'];
+            $reservedIps += $c['reserved_ips'];
+            $offlineIps += $c['offline_ips'];
+            $freeIps += $c['free_ips'];
             $subnetUsage[] = [
-                'name' => $s['name'], 'cidr' => $s['cidr'], 'total' => $total,
-                'used' => $used, 'reserved' => $reserved, 'free' => $total - $used - $reserved,
+                'name' => $s['name'], 'cidr' => $s['cidr'], 'total' => $c['total_ips'],
+                'used' => $c['used_ips'], 'reserved' => $c['reserved_ips'],
+                'offline' => $c['offline_ips'], 'free' => $c['free_ips'],
             ];
         }
 
@@ -105,7 +107,8 @@ final class DashboardController
             'total_ips' => $totalIps,
             'used_ips' => $usedIps,
             'reserved_ips' => $reservedIps,
-            'free_ips' => $totalIps - $usedIps - $reservedIps,
+            'offline_ips' => $offlineIps,
+            'free_ips' => $freeIps,
             'subnet_usage' => $subnetUsage,
             'os_distribution' => $osDistribution,
             'services' => self::services(),
@@ -242,7 +245,8 @@ final class DashboardController
             'current' => [
                 'used' => (int) Database::scalar("SELECT COUNT(*) FROM ip_addresses WHERE tenant_id = @tenant AND status = 'in_use'", [], 0),
                 'reserved' => (int) Database::scalar("SELECT COUNT(*) FROM ip_addresses WHERE tenant_id = @tenant AND status = 'reserved'", [], 0),
-                'free' => (int) Database::scalar("SELECT COUNT(*) FROM ip_addresses WHERE tenant_id = @tenant AND status = 'free'", [], 0),
+                'offline' => (int) Database::scalar("SELECT COUNT(*) FROM ip_addresses WHERE tenant_id = @tenant AND status = 'free' AND vmid IS NOT NULL AND vmid <> ''", [], 0),
+                'free' => (int) Database::scalar("SELECT COUNT(*) FROM ip_addresses WHERE tenant_id = @tenant AND status = 'free' AND (vmid IS NULL OR vmid = '')", [], 0),
             ],
         ]);
     }

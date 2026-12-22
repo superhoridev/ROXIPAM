@@ -137,6 +137,7 @@ These tables belong to the whole install, not to a tenant, and are not in `Tenan
 | `settings` | Install-wide settings (`App\Support\SystemSettings`) | Per-tenant settings live in `tenant_settings`, which *is* a tenant table (`App\Support\Settings`) |
 | `schema_meta` | The schema version | Only the migrator writes it |
 | `domains` | Host name to tenant mapping | Has a `tenant_id`, but every request must look up its host across all tenants (`Tenant::boot()`), so it is not guarded. Tenant-side code still filters `WHERE tenant_id = @tenant` by hand, and the isolation suite checksums it with the tenant tables |
+| `daemon_heartbeats` | Last run and safe numeric details of the install-wide scan worker and ping monitor | No `tenant_id`: the daemons run for every tenant, and the Health page reads them for the acting tenant. Written only by `DaemonHeartbeat::beat()` in the daemons, never with tenant data |
 
 `audit_log` is a tenant table whose `tenant_id` may be `NULL`: an audit entry written inside `Tenant::system()` (for example a login at the wrong domain) has no tenant and shows only in the super-admin's platform audit.
 

@@ -141,15 +141,19 @@
       subnet = d.subnet; allIps = d.ips;
       document.getElementById('sd-title').textContent = subnet.name;
       document.getElementById('sd-sub').textContent = subnet.cidr + (subnet.description ? ' - ' + subnet.description : '');
-      const used = allIps.filter(i => i.status === 'in_use').length;
-      const res = allIps.filter(i => i.status === 'reserved').length;
-      const alloc = allIps.filter(i => i.allocation === 'allocated').length;
-      const stopped = allIps.filter(i => i.power === 'stopped').length;
+      const c = d.counts || {
+        total_ips: allIps.length,
+        used_ips: allIps.filter(i => i.status === 'in_use').length,
+        reserved_ips: allIps.filter(i => i.status === 'reserved').length,
+        offline_ips: allIps.filter(i => i.status === 'free' && guestHeld(i)).length,
+        free_ips: allIps.filter(i => i.status === 'free' && !guestHeld(i)).length,
+      };
       document.getElementById('sd-stats').innerHTML = `
-        <div class="stat"><div class="stat-label"><i class="fa-solid fa-network-wired"></i> Tracked IPs</div><div class="stat-value sm">${allIps.length}</div></div>
-        <div class="stat accent-green"><div class="stat-label"><i class="fa-solid fa-circle-check"></i> In Use</div><div class="stat-value sm">${used}</div></div>
-        <div class="stat accent-amber"><div class="stat-label"><i class="fa-solid fa-lock"></i> Reserved</div><div class="stat-value sm">${res}</div></div>
-        <div class="stat"><div class="stat-label"><i class="fa-solid fa-cube"></i> Allocated</div><div class="stat-value sm">${alloc}</div><div class="stat-foot">${stopped} on stopped guests</div></div>`;
+        <div class="stat"><div class="stat-label"><i class="fa-solid fa-network-wired"></i> Tracked IPs</div><div class="stat-value sm">${c.total_ips}</div></div>
+        <div class="stat accent-green"><div class="stat-label"><i class="fa-solid fa-circle-check"></i> In Use</div><div class="stat-value sm">${c.used_ips}</div></div>
+        <div class="stat accent-amber"><div class="stat-label"><i class="fa-solid fa-lock"></i> Reserved</div><div class="stat-value sm">${c.reserved_ips}</div></div>
+        <div class="stat"><div class="stat-label"><i class="fa-solid fa-moon"></i> Offline</div><div class="stat-value sm">${c.offline_ips}</div><div class="stat-foot">held by hypervisor guests</div></div>
+        <div class="stat accent-cyan"><div class="stat-label"><i class="fa-solid fa-circle-dot"></i> Free</div><div class="stat-value sm">${c.free_ips}</div></div>`;
       render();
     } catch (e) { toast(e.message, 'err'); document.getElementById('ip-table').innerHTML = '<div class="empty">Could not load subnet</div>'; }
   }

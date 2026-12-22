@@ -64,7 +64,7 @@ Actions not listed for a resource are not checked anywhere, so switching them on
 | `ports` | Custom port labels | Add and delete custom port labels | - |
 | `virtualizor` | Virtualizor page, servers, VPS list and detail panel, links | Add/edit/delete servers and their power and console switches, sync settings, VPS notes and tags, resolve orphans | Sync now, test a server, power actions, console, **Login** on a server's row, Admin SSO on an address |
 | `proxmox` | Proxmox page, servers, nodes, guests and detail panel, links, an IP's guest panel | Add/edit/delete servers and their power and console switches, sync settings, guest notes, tags and IP overrides, resolve orphans | Sync now, test a server, power actions, console |
-| `settings` | Settings page, the organisation's Mail settings (never the password), ignored address ranges | Change them: scan defaults, **Collect service metadata**, schedules, ping interval, RIPE Atlas, notification grouping, ignored ranges; set up, test and remove the organisation's own SMTP | - |
+| `settings` | Settings page, the organisation's Mail settings (never the password), ignored address ranges | Change them: scan defaults, **Collect service metadata**, schedules, ping interval, ping history retention, health stale thresholds, RIPE Atlas, notification grouping, ignored ranges; set up, test and remove the organisation's own SMTP; prune ping history (`POST /api/ping/history/prune`) | - |
 | `branding` | Branding page, email preview, the tenant's domain list | Change branding, logos, colours | - |
 | `users` | Users page, with each user's email and 2FA state | Create, edit, delete users and set their email address (a role other than admin: only non-admin accounts, and never its own role; see below) | - |
 | `apikeys` | API key list | Create and revoke API keys | - |
@@ -81,6 +81,7 @@ A few things are not on the matrix at all:
 | Super-admin | Tenants, domain mapping and provisioning, the nginx config generator, sharing scanner nodes, install-wide system settings, the Main SMTP, promoting super-admins |
 | Any signed-in user, in the browser | Their own **Security** page: password, passkeys, authenticator app, email address and codes. An API key cannot use it, or open a console. |
 | Any logged-in non-client | Dashboard, alerts and notifications |
+| Role `admin` or `operator` (or super-admin acting as admin) | The read-only **Health** page (`/health`) and `GET /api/health`. There is no ACL switch for it: viewers and clients are refused, and nothing on it can be changed. Settings write is still needed to prune ping history. |
 
 Full per-endpoint detail is in the [API reference](api.md).
 

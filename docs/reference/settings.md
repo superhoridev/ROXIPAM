@@ -5,7 +5,7 @@ This page lists every setting stored in the database: the per-tenant settings ea
 ROXIPAM has three places configuration lives:
 
 - **`.env`** (install-wide, edited on the server): paths, database, secrets. See [Configuration](configuration.md).
-- **Tenant settings** (one set per tenant, edited in the app on **Settings** and the **Virtualizor** page): scan defaults, automatic scans, ping monitor, RIPE Atlas, notification grouping.
+- **Tenant settings** (one set per tenant, edited in the app on **Settings** and the **Virtualizor** page): scan defaults, automatic scans, ping monitor and ping history retention, health stale thresholds, RIPE Atlas, notification grouping.
 - **System settings** (one set for the whole install, edited by a super-admin on **System Settings**): limits that protect the server itself.
 
 Settings saved in the app apply without a restart: the daemons read them from the database on every loop.
@@ -34,6 +34,27 @@ Stored in the `tenant_settings` table, one row per tenant and key. A new tenant 
 | `ping_monitor_interval` | `30` (not seeded; code default) | Settings > Ping Monitor > Ping interval (seconds or minutes) | ping monitor (every round, no restart), web (`GET /api/ping/targets`) | How often each of this tenant's monitored addresses is pinged, in whole seconds, 10 to 3600. Stored as seconds; anything else (0, negative, a fraction, `1e9`, text, a list) is refused with 400 and nothing is saved. Changing it pings nothing and raises nothing: each target's next ping is due this many seconds after its last one, from the next round on. A stored value outside the range (written by hand) runs as 30. |
 
 This is the only ping interval. Until this release `ping_monitor_interval` was also an install-wide system setting (default 60) that nothing read, and the monitor pinged every 30 seconds regardless: that system key is retired, gone from **System Settings** and refused by `PUT /api/system/settings`. Upgrading needs no migration and no action: every tenant keeps pinging every 30 seconds until someone changes its setting, and an old `ping_monitor_interval` row left in the `settings` table is ignored and stays there (running `migrate.php` again never moves it into a tenant) (delete it if you like: ``DELETE FROM settings WHERE `key` = 'ping_monitor_interval'``). A schema version 1 install that is upgraded moves its old value to the default tenant along with its other tenant settings. The `ping_targets.interval_ms` column is not read either: `GET /api/ping/targets` reports it as the tenant's interval in milliseconds.
+
+#### Ping history retention
+
+Ping history is pruned by the scan worker, not the ping monitor, every 5 minutes for each active tenant while automatic pruning is on. The manual **Prune now** button on **Settings > Ping Monitor** and `POST /api/ping/history/prune` run the same limits immediately, even when automatic pruning is off. Both paths only touch the current organisation's rows. See [Ping monitor and network tools](../guides/monitoring-and-tools.md#ping-history-retention).
+
+| Key | Default | UI location | Read by | What it does |
+|---|---|---|---|---|
+| `ping_history_prune_enabled` | `true` (not seeded; code default) | Settings > Ping Monitor > Automatic ping history pruning | worker | When `true`, the worker prunes this organisation's ping history on its 5-minute sweep. Off leaves all rows alone until someone presses **Prune now** or calls the API. `true`/`false` (or the strings `true`/`false`) only; anything else is refused with 400. |
+| `ping_history_keep_days` | `30` (not seeded; code default) | Settings > Ping Monitor > Keep ping history (days) | worker, manual prune, Health | Whole days, 1 to 3650. Rows checked before the cutoff (`now - keep_days`) are deleted first. A row exactly at the cutoff is kept. Anything else (0, negative, a fraction, `1e9`, text, a list, a boolean) is refused with 400 and nothing is saved. |
+| `ping_history_max_rows` | `0` (not seeded; code default) | Settings > Ping Monitor > Max rows (0 = no limit) | worker, manual prune, Health | Whole rows, 0 to 10,000,000. `0` means no row cap. When above `0`, the oldest rows beyond the newest `max_rows` rows are deleted after the age cutoff, newest first; rows with the same timestamp keep the higher ids. Anything else is refused with 400. |
+
+A fresh tenant and an existing install get the code defaults without any row in `tenant_settings`; saving the fields stores the keys for that tenant. `GET /api/settings` returns only keys that are stored. A stored value outside the bounds (written by hand) falls back to the default. Deleting rows is not recoverable; the size of the history is also shown on [Health](../guides/health.md).
+
+### Health thresholds
+
+Read by the Health page and `GET /api/health` for the current organisation; boundaries are 10 to 3600 whole seconds and anything else is refused with 400. Not seeded: the defaults apply until saved. See [Health](../guides/health.md#stale-thresholds).
+
+| Key | Default | UI location | Read by | What it does |
+|---|---|---|---|---|
+| `health_worker_stale_seconds` | `60` (not seeded; code default) | Settings > Health > Worker stale after (seconds) | web (Health) | How old the scan worker's heartbeat may be before the Health page calls it stale and raises `worker_stale`. |
+| `health_ping_stale_seconds` | `60` (not seeded; code default) | Settings > Health > Ping monitor stale after (seconds) | web (Health) | How old the ping monitor's heartbeat may be before the Health page calls it stale and raises `ping_monitor_stale`. |
 
 ### RIPE Atlas (external verification)
 

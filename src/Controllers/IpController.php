@@ -4,6 +4,7 @@ namespace App\Controllers;
 
 use App\Hypervisor\FreeGuard;
 use App\Hypervisor\GuestState;
+use App\Support\AddressCounts;
 use App\Support\Acl;
 use App\Support\Audit;
 use App\Support\Auth;
@@ -30,8 +31,14 @@ final class IpController
         $params = [];
 
         if ($status = Http::query('status')) {
-            $where .= ' AND ia.status = ?';
-            $params[] = $status;
+            if ($status === 'offline') {
+                $where .= " AND ia.status = 'free' AND ia.vmid IS NOT NULL AND ia.vmid <> ''";
+            } elseif ($status === 'free') {
+                $where .= " AND ia.status = 'free' AND (ia.vmid IS NULL OR ia.vmid = '')";
+            } else {
+                $where .= ' AND ia.status = ?';
+                $params[] = $status;
+            }
         }
         if ($os = Http::query('os')) {
             $where .= ' AND ia.os = ?';
@@ -82,8 +89,14 @@ final class IpController
         $params = [$subnetId];
 
         if ($status = Http::query('status')) {
-            $where .= ' AND ia.status = ?';
-            $params[] = $status;
+            if ($status === 'offline') {
+                $where .= " AND ia.status = 'free' AND ia.vmid IS NOT NULL AND ia.vmid <> ''";
+            } elseif ($status === 'free') {
+                $where .= " AND ia.status = 'free' AND (ia.vmid IS NULL OR ia.vmid = '')";
+            } else {
+                $where .= ' AND ia.status = ?';
+                $params[] = $status;
+            }
         }
         if ($os = Http::query('os')) {
             $where .= ' AND ia.os = ?';
@@ -115,6 +128,7 @@ final class IpController
 
         Http::json([
             'subnet' => $subnet,
+            'counts' => AddressCounts::forSubnet($subnet),
             'ips' => $ips,
             'pagination' => ['page' => $page, 'limit' => $limit, 'total' => $total, 'totalPages' => (int) ceil($total / $limit)],
         ]);

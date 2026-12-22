@@ -946,3 +946,16 @@ tr.is-suspended { opacity: .72; }
 .port-chip.udp { border-color: rgba(255,138,85,0.35); color: var(--amber); }
 .tag-ssl { font-family: var(--font-mono); font-size: 10px; color: var(--green); border: 1px solid rgba(69,245,176,0.35); border-radius: 3px; padding: 0 4px; margin-left: 4px; }
 @media (max-width: 900px) { .svc-grid { grid-template-columns: 1fr; } }
+
+/* ===== health page ===== */
+.health-rows { display: grid; gap: 10px; }
+.health-row { display: flex; justify-content: space-between; align-items: flex-start; gap: 12px; flex-wrap: wrap; padding-bottom: 9px; border-bottom: 1px solid var(--line-2); }
+.health-row > div:first-child { flex: 1 1 200px; min-width: 0; }
+.health-row:last-child { border-bottom: 0; padding-bottom: 0; }
+.health-k { font-family: var(--font-mono); font-size: 11px; letter-spacing: .08em; text-transform: uppercase; color: var(--paper-dim); }
+.health-v { font-family: var(--font-mono); font-size: 13px; color: var(--paper); text-align: right; overflow-wrap: anywhere; flex: 0 0 auto; max-width: 100%; }
+.health-sub { font-family: var(--font-mono); font-size: 11px; color: var(--paper-dim); margin-top: 3px; }
+.health-warnings-list { list-style: none; margin: 0; padding: 0; display: grid; gap: 10px; }
+.health-warnings-list li { display: flex; gap: 10px; align-items: flex-start; font-size: 14px; line-height: 1.5; color: var(--paper); }
+.health-warnings-list li i { color: var(--amber); margin-top: 3px; flex: 0 0 auto; }
+@media (max-width: 560px) { .health-row > div:first-child { flex-basis: 100%; } .health-v { text-align: left; } }

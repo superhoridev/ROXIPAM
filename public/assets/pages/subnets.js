@@ -5,17 +5,21 @@
       const subs = await API.get('/api/subnets');
       const box = document.getElementById('subnets-table');
       if (!subs.length) { box.innerHTML = '<div class="empty"><i class="fa-solid fa-sitemap"></i>No subnets yet. Add one to get started.</div>'; return; }
-      let html = '<div class="table-wrap"><table class="grid"><thead><tr><th>Name</th><th>CIDR</th><th>Utilization</th><th>In Use</th><th>Reserved</th><th>Free</th><th style="text-align:right">Actions</th></tr></thead><tbody>';
+      let html = '<div class="table-wrap"><table class="grid"><thead><tr><th>Name</th><th>CIDR</th><th>Utilization</th><th>In Use</th><th>Reserved</th><th>Offline</th><th>Free</th><th style="text-align:right">Actions</th></tr></thead><tbody>';
       subs.forEach(s => {
-        const free = s.total_ips - s.used_ips - s.reserved_ips;
-        const pct = s.total_ips ? Math.round((s.used_ips + s.reserved_ips) / s.total_ips * 100) : 0;
+        const reserved = Number(s.reserved_ips) || 0;
+        const offline = Number(s.offline_ips) || 0;
+        const free = s.free_ips != null ? Number(s.free_ips) : Math.max(0, s.total_ips - s.used_ips - reserved - offline);
+        const occupied = s.used_ips + reserved + offline;
+        const pct = s.total_ips ? Math.round(occupied / s.total_ips * 100) : 0;
         html += `<tr class="clickable" data-href="/subnets/detail?id=${Number(s.id)}">
           <td style="font-weight:600">${esc(s.name)}</td>
           <td class="ip-cell">${esc(s.cidr)}</td>
-          <td style="min-width:160px"><div class="progress"><div class="progress-bar" style="width:${pct}%"></div></div><div class="progress-text">${pct}% of ${s.total_ips}</div></td>
+          <td style="min-width:160px"><div class="progress"><div class="progress-bar" style="width:${pct}%"></div></div><div class="progress-text">${pct}% of ${s.total_ips} · ${occupied} assigned/reserved/offline</div></td>
           <td><span class="badge badge-green">${s.used_ips}</span></td>
-          <td><span class="badge badge-amber">${s.reserved_ips}</span></td>
-          <td><span class="badge badge-gray">${free}</span></td>
+          <td><span class="badge badge-amber">${reserved}</span></td>
+          <td><span class="badge badge-gray" title="Linked to a hypervisor guest and not in use: offline, not free">${offline}</span></td>
+          <td><span class="badge badge-cyan">${free}</span></td>
           <td style="text-align:right" data-stop>
             <div class="cell-actions">
               <button class="btn btn-sm btn-ghost btn-icon" title="Scan" ${act('scanSubnet', s.cidr)}><i class="fa-solid fa-terminal"></i></button>

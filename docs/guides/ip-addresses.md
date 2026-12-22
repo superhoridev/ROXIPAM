@@ -44,6 +44,7 @@ Older rows whose source is not known yet are treated as scan-detected when they 
 |---|---|---|
 | In Use | scans, you (a hypervisor sync only for an address it adds) | Something answered. |
 | Free | scans, you | Nothing answered and nobody reserved it. An address a hypervisor guest holds is shown as **Offline** instead: it does not answer, but it is not free. |
+| Offline (shown for a Free address held by a guest) | scans, hypervisor sync, you | An address linked to a Virtualizor VPS or Proxmox VE guest that is not in use. It is counted as **Offline**, not **Free**; the API's `status=offline` selects it. |
 | Reserved | you | Held on purpose. Scans and Virtualizor sync never change a reserved address. |
 
 When a scan finds nothing on an address that was In Use, it goes back to Free (Offline when a guest holds it), its open ports and latency are cleared, and (if it was seen online before) an "went offline" alert is raised.
@@ -106,7 +107,7 @@ The search box in the top bar (`Ctrl K`) looks through addresses, hostnames, OS 
 
 ## Dashboard
 
-The dashboard summarises the tenant: totals per status, subnet utilisation, OS distribution, **Services Found** (the most common services on in-use addresses with their products and host counts; a click filters the address list), a searchable list of all addresses, network changes over the last seven days, scanner health, and recent activity. Client users get a reduced dashboard showing only their group's addresses.
+The dashboard summarises the tenant: totals per status (In Use, Reserved, Offline held by guests, and Free, which add up to Total IPs), subnet utilisation with the same breakdown, OS distribution, **Services Found** (the most common services on in-use addresses with their products and host counts; a click filters the address list), a searchable list of all addresses, network changes over the last seven days, scanner health, and recent activity. Client users get a reduced dashboard showing only their group's addresses.
 
 ## Audit log
 

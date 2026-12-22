@@ -2,6 +2,7 @@
 
 namespace App\Controllers;
 
+use App\Support\AddressCounts;
 use App\Support\Audit;
 use App\Support\Acl;
 use App\Support\Auth;
@@ -16,16 +17,10 @@ final class SubnetController
     {
         Acl::require('subnets', 'read');
         $subnets = Database::all('SELECT * FROM subnets WHERE tenant_id = @tenant ORDER BY name');
+        $counts = AddressCounts::forSubnets($subnets);
         $result = [];
         foreach ($subnets as $s) {
-            $used = (int) Database::scalar("SELECT COUNT(*) FROM ip_addresses WHERE tenant_id = @tenant AND subnet_id = ? AND status = 'in_use'", [$s['id']], 0);
-            $reserved = (int) Database::scalar("SELECT COUNT(*) FROM ip_addresses WHERE tenant_id = @tenant AND subnet_id = ? AND status = 'reserved'", [$s['id']], 0);
-            if (str_starts_with($s['cidr'], 'custom:')) {
-                $total = (int) Database::scalar('SELECT COUNT(*) FROM ip_addresses WHERE tenant_id = @tenant AND subnet_id = ?', [$s['id']], 0);
-            } else {
-                $total = IpUtils::getHostCount($s['cidr']);
-            }
-            $result[] = $s + ['used_ips' => $used, 'reserved_ips' => $reserved, 'total_ips' => $total];
+            $result[] = $s + $counts[(int) $s['id']];
         }
         Http::json($result);
     }
@@ -33,7 +28,8 @@ final class SubnetController
     public function show(string $id): void
     {
         Acl::require('subnets', 'read');
-        Http::json(Scoped::findOr404('subnets', $id, 'Subnet'));
+        $subnet = Scoped::findOr404('subnets', $id, 'Subnet');
+        Http::json($subnet + AddressCounts::forSubnet($subnet));
     }
 
     public function store(): void

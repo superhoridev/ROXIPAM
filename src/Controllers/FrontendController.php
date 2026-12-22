@@ -297,6 +297,18 @@ final class FrontendController
     public function history(): void { $this->requirePage('history'); $this->shell('history', 'History', 'history', 'history'); }
     public function alerts(): void { $this->blockClient(); $this->shell('alerts', 'Alerts', 'alerts', 'alerts'); }
     public function settings(): void { $this->requirePage('settings'); $this->shell('settings', 'Settings', 'settings', 'settings'); }
+    public function health(): void
+    {
+        if (!Auth::check()) {
+            header('Location: /login');
+            exit;
+        }
+        if (!Auth::isSuperAdmin() && !in_array(Auth::role(), ['admin', 'operator'], true)) {
+            header('Location: /');
+            exit;
+        }
+        $this->shell('health', 'Health', 'health', 'health');
+    }
     public function users(): void { $this->requirePage('users'); $this->shell('users', 'Users', 'users', 'users'); }
     public function permissions(): void { $this->requireAdmin(); $this->shell('permissions', 'Permissions', 'permissions', 'permissions'); }
     public function tags(): void { $this->requirePage('tags'); $this->shell('tags', 'Tags', 'tags', 'tags'); }

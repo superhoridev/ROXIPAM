@@ -653,7 +653,7 @@ foreach ($cols as $col) {
 $ok(count($map) > 120 && $marked > 1000, count($map) . " columns, {$marked} values carry a payload");
 
 $ids = static fn (string $sql) => $q($sql)->fetchAll(PDO::FETCH_COLUMN);
-$pages = ['/', '/subnets', '/scan', '/exposure', '/exposure?tab=policy', '/exposure?tab=coverage', '/groups', '/history', '/alerts', '/settings', '/users', '/permissions',
+$pages = ['/', '/subnets', '/scan', '/exposure', '/exposure?tab=policy', '/exposure?tab=coverage', '/groups', '/history', '/alerts', '/settings', '/health', '/users', '/permissions',
     '/tags', '/audit', '/virtualizor', '/proxmox', '/branding', '/mail/preview', '/scanners', '/tenants', '/domains', '/super-admins', '/system', '/security', '/help', '/offline'];
 foreach ($ids('SELECT id FROM subnets ORDER BY id') as $id) {
     $pages[] = "/subnets/detail?id={$id}";

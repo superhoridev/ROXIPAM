@@ -692,6 +692,7 @@ $cases = [
     'GET /api/dashboard/trends' => [['GET', '/api/dashboard/trends', null, 'any']],
     'GET /api/dashboard/health' => [['GET', '/api/dashboard/health', null, 'any']],
     'GET /api/dashboard' => [['GET', '/api/dashboard', null, 'any']],
+    'GET /api/health' => [['GET', '/api/health', null, 'any']],
 
     'GET /api/settings' => [['GET', '/api/settings', null, 'any']],
     'PUT /api/settings' => [['PUT', '/api/settings', ['alert_subnet_threshold' => '82'], 'any'], ['PUT', '/api/settings', ['ping_monitor_interval' => 15], 'any']],
@@ -769,6 +770,7 @@ $cases = [
     'POST /api/ping/targets' => [['POST', '/api/ping/targets', ['ip_id' => $b['ips'][5]], 'denyBody']],
     'DELETE /api/ping/targets/(\d+)' => [['DELETE', "/api/ping/targets/{$b['ips'][1]}", null, 'deny']],
     'GET /api/ping/history/(\d+)' => [['GET', "/api/ping/history/{$b['ips'][1]}", null, 'deny']],
+    'POST /api/ping/history/prune' => [['POST', '/api/ping/history/prune', [], 'any']],
 
     'GET /api/notifications/preview' => [['GET', '/api/notifications/preview', null, 'any']],
     'PUT /api/notifications/read-all' => [['PUT', '/api/notifications/read-all', null, 'any']],
@@ -849,7 +851,7 @@ $cases = [
     'GET /setup' => [['GET', '/setup', null, 'any']],
     'POST /setup' => [['POST', '/setup', ['__form' => ['username' => 'intruder', 'password' => 'long-enough-1', 'password_confirm' => 'long-enough-1']], 'any']],
 ];
-foreach (['/login', '/', '/subnets', '/scan', '/groups', '/history', '/alerts', '/settings', '/users', '/permissions', '/tags', '/audit', '/virtualizor', '/proxmox', '/branding', '/scanners', '/exposure', '/tenants', '/domains', '/super-admins', '/system', '/security', '/help'] as $page) {
+foreach (['/login', '/', '/subnets', '/scan', '/groups', '/history', '/alerts', '/settings', '/health', '/users', '/permissions', '/tags', '/audit', '/virtualizor', '/proxmox', '/branding', '/scanners', '/exposure', '/tenants', '/domains', '/super-admins', '/system', '/security', '/help'] as $page) {
     $cases["GET {$page}"] = [['GET', $page, null, 'any']];
 }
 $cases['GET /subnets/detail'] = [['GET', "/subnets/detail?id={$b['subnet']}", null, 'any']];

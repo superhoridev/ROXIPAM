@@ -46,6 +46,21 @@ diff <(grep -o '^[A-Z_0-9]*=' .env.example | sort) <(grep -o '^[A-Z_0-9]*=' .env
 
 See the [configuration reference](../reference/configuration.md) for what each one does.
 
+## Health and ping history retention after upgrading to schema version 12
+
+Schema version 12 adds the global `daemon_heartbeats` table (the scan worker's and ping monitor's last run for the [Health](../guides/health.md) page) and the `ping_history (tenant_id, checked_at)` index used by retention pruning. It also introduces per-organisation ping history retention and health stale thresholds. Nothing else needs changing, but two things are worth knowing:
+
+- **Daemons and heartbeats.** Restart the worker and the ping monitor as in the upgrade steps above. They write a heartbeat on every loop and round; until each has run once, **Administration → Health** (admins and operators) shows it as **Never ran**, and warns. The Health page is read-only and needs no configuration.
+- **Ping history.** The ping monitor no longer deletes ping history itself. The scan worker prunes each active organisation's ping history every 5 minutes using its retention settings: automatic pruning on, keep 30 days, no row cap by default. These are code defaults, not seeded rows. On the worker's first sweep after the upgrade, **rows older than 30 days are deleted**. If you need to keep older history, set a larger `ping_history_keep_days` (1 to 3650), or turn automatic pruning off for the organisations, before the new worker starts — or export/copy `ping_history` before upgrading. For example, to keep one year for every existing organisation:
+
+  ```sql
+  INSERT INTO tenant_settings (tenant_id, `key`, value)
+  SELECT id, 'ping_history_keep_days', '365' FROM tenants
+    ON DUPLICATE KEY UPDATE value = VALUES(value);
+  ```
+
+  After the upgrade the same limits are on **Settings → Ping Monitor**, with **Prune now** to prune immediately, and on **Settings → Health** for the stale thresholds (60 seconds by default). See [Settings](../reference/settings.md#ping-history-retention) and [Ping history retention](../guides/monitoring-and-tools.md#ping-history-retention). **Going back:** `php database/migrate.php --down 11` drops the heartbeat table, the index and those settings; a release before schema version 12 keeps its old fixed 7-day pruning in the ping monitor.
+
 ## Guest addresses after upgrading to schema version 9
 
 Schema version 9 adds one column, `virtualizor_vps.ip_read_at`, so Proxmox guests can keep their last known addresses (see [Proxmox VE: when Proxmox cannot read a guest](../guides/proxmox.md#when-proxmox-cannot-read-a-guest)). Nothing to do: the first sync after the upgrade stamps every guest it can read, and a guest it cannot read keeps what it already had with an unknown age until a read succeeds. To change how old a set may get before it is marked stale, open the **Proxmox VE** page and set **Addresses older than (hours)** (default 24, `0` never marks one stale).

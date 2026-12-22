@@ -42,6 +42,7 @@ $adminNav = [
     ['id' => 'virtualizor', 'label' => 'Virtualizor', 'icon' => 'fa-server', 'href' => '/virtualizor', 'show' => $can('virtualizor')],
     ['id' => 'proxmox', 'label' => 'Proxmox VE', 'icon' => 'fa-cubes-stacked', 'href' => '/proxmox', 'show' => $can('proxmox')],
     ['id' => 'branding', 'label' => 'Branding', 'icon' => 'fa-palette', 'href' => '/branding', 'show' => $can('branding')],
+    ['id' => 'health', 'label' => 'Health', 'icon' => 'fa-heart-pulse', 'href' => '/health', 'show' => $isAdmin || $role === 'operator' || $isSuperAdmin],
 ];
 $platformNav = [
     ['id' => 'tenants', 'label' => 'Tenants', 'icon' => 'fa-building', 'href' => '/tenants'],

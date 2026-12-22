@@ -15,6 +15,7 @@
       { label: 'Total IPs', value: d.total_ips, icon: 'fa-network-wired', cls: '' },
       { label: 'In Use', value: d.used_ips, icon: 'fa-circle-check', cls: 'accent-green' },
       { label: 'Reserved', value: d.reserved_ips, icon: 'fa-lock', cls: 'accent-amber' },
+      { label: 'Offline', value: d.offline_ips, icon: 'fa-moon', cls: '' },
       { label: 'Free', value: d.free_ips, icon: 'fa-circle-dot', cls: 'accent-cyan' },
       { label: 'Subnets', value: d.subnet_count, icon: 'fa-sitemap', cls: '' },
     ];
@@ -42,13 +43,17 @@
     else {
       su.innerHTML = '';
       d.subnet_usage.forEach(s => {
-        const used = s.total ? Math.round((s.used + s.reserved) / s.total * 100) : 0;
+        const offline = Number(s.offline) || 0;
+        const free = Number(s.free) || 0;
+        const occupied = s.used + s.reserved + offline;
+        const used = s.total ? Math.round(occupied / s.total * 100) : 0;
         const row = el('div', '', `
           <div class="flex-between" style="margin-bottom:6px">
             <span style="font-weight:600">${esc(s.name)} <span class="mono muted" style="font-size:11px">${esc(s.cidr)}</span></span>
-            <span class="mono muted" style="font-size:12px">${s.used + s.reserved}/${s.total}</span>
+            <span class="mono muted" style="font-size:12px">${occupied}/${s.total}</span>
           </div>
-          <div class="progress"><div class="progress-bar" style="width:${used}%"></div></div>`);
+          <div class="progress"><div class="progress-bar" style="width:${used}%"></div></div>
+          <div class="muted mono" style="font-size:11px;margin-top:5px">${s.used} in use · ${s.reserved} reserved · ${offline} offline · ${free} free</div>`);
         row.style.marginBottom = '16px';
         su.appendChild(row);
       });
