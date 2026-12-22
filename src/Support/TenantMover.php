@@ -764,7 +764,7 @@ final class TenantMover
         $this->move('ip_group_members', $S, $D, 'id', $members);
         $this->move('subnets', $S, $D, 'id', $SB);
         $this->move('ip_addresses', $S, $D, 'id', $I);
-        foreach (['ip_history', 'ping_targets', 'ping_history'] as $table) {
+        foreach (['ip_history', 'ping_targets', 'ping_history', 'ip_services', 'ip_service_hosts'] as $table) {
             $this->move($table, $S, $D, 'ip_id', $I);
         }
         foreach ($tagMap as $ipTagId => $tagId) {

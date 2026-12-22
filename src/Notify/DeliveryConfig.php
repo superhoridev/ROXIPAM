@@ -48,6 +48,15 @@ final class DeliveryConfig
         'guest_anomaly' => 'Stopped guest, address still answers',
         'virtualizor' => 'Virtualizor sync',
         'proxmox' => 'Proxmox VE sync',
+        'port_opened' => 'Port opened',
+        'port_closed' => 'Port closed',
+        'service_changed' => 'Service changed',
+        'version_changed' => 'Software version changed',
+        'tls_changed' => 'TLS certificate replaced or TLS removed',
+        'title_changed' => 'HTTP title changed',
+        'banner_changed' => 'Banner changed',
+        'os_changed' => 'Operating system changed',
+        'cert_expiry' => 'Certificate expiring or expired',
         'scan_completed' => 'Scan completed',
         'scan_failed' => 'Scan failed',
         'audit' => 'Audit record not saved',
@@ -454,7 +463,7 @@ final class DeliveryConfig
     }
 
     /**
-     * Schema version 12: a `discord_webhook` value (never settable in the app, so only ever entered
+     * Schema version 13: a `discord_webhook` value (never settable in the app, so only ever entered
      * by hand) becomes the sealed webhook URL in Discord format, left off for an admin to turn on.
      * Returns whether the old row can go.
      */

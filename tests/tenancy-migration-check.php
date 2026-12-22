@@ -3,7 +3,7 @@
 declare(strict_types=1);
 
 /*
- * Tenancy migration check (schema version 1 -> 11 -> 10 -> 11 -> 9 -> 11 -> 8 -> 11 -> ... -> 1 -> 11) on the synthetic v1 fixture.
+ * Tenancy migration check (schema version 1 -> 12 -> 11 -> 12 -> 10 -> 12 -> 9 -> 12 -> ... -> 1 -> 12) on the synthetic v1 fixture.
  *
  * DB_DATABASE must already hold tests/fixtures/v1-sample.sql (scripts/check-tenancy-migration.sh
  * loads it into a throwaway MariaDB). The check snapshots every table (SHOW CREATE TABLE, row
@@ -14,8 +14,11 @@ declare(strict_types=1);
  *           the .env-era Virtualizor server (env_slot 1) becomes a server without credentials and
  *           env_slot is gone, while the UI-added one keeps credentials that still open
  *   re-run  no change at all
- *   down 11 (`--down 11`) drops only the version 12 tables (notification delivery) and its settings and
+ *   down 12 (`--down 12`) drops only the version 13 tables (notification delivery) and its settings and
  *           up again equals the first up
+ *   down 11 (`--down 11`) drops only the version 12 tables (the services inventory) and the change and
+ *           certificate alert settings, keeping every address's open ports; up again fills the
+ *           inventory from them exactly as the first up did
  *   down 10 (`--down 10`) drops only the version 11 columns (OS provenance and scan host details)
  *           and the service-metadata setting, saying what goes, keeping every OS value and open
  *           ports; up again equals the first up (the OS provenance is backfilled the same way)
@@ -405,20 +408,50 @@ echo "\n== 2. re-run: php database/migrate.php\n";
 $rc !== 0 ? $fail("re-run exited with {$rc}:\n{$out}") : null;
 $compare('re-run vs first up', $s1, $snapshot());
 
-echo "\n== 2------. down to version 11 (notification delivery), then up\n";
+echo "\n== 2-------. down to version 12 (notification delivery), then up\n";
 $q("INSERT INTO notification_outbox (tenant_id, channel, type, severity, title, created_at) VALUES ({$defaultId}, 'email', 'exposure', 'info', 'x', '2026-01-01 00:00:00')");
 $q("INSERT INTO tenant_settings (tenant_id, `key`, value) VALUES ({$defaultId}, 'notify_delivery', '{}')");
+$s13 = $snapshot();
+[$rc, $out] = $migrate($db, '--down 12');
+$v13Left = array_filter(Migrator::V13_TABLES, static fn (string $t) => (int) $q('SELECT COUNT(*) FROM information_schema.TABLES WHERE TABLE_SCHEMA = ? AND TABLE_NAME = ?', [$db, $t])->fetchColumn() > 0);
+if ($rc !== 0 || $v13Left || (int) $q("SELECT value FROM schema_meta WHERE name = 'version'")->fetchColumn() !== 12
+    || !str_contains($out, 'dropped table notification_outbox (1 row(s))') || !str_contains($out, 'deleted 1 notification delivery setting(s)')) {
+    $fail("--down 12 (exit {$rc}) did not drop exactly the version 13 tables and settings at version 12:\n{$out}");
+} else {
+    echo '  ok   --down 12 dropped ' . count(Migrator::V13_TABLES) . " version 13 tables and the settings, version 12\n";
+}
+$diff12 = array_keys(array_filter($snapshot(), static fn (array $x, string $t) => $x['sum'] !== ($s13[$t]['sum'] ?? '') && $t !== 'schema_meta', ARRAY_FILTER_USE_BOTH));
+array_diff($diff12, ['tenant_settings']) ? $fail('--down 12 changed other tables: ' . implode(', ', $diff12)) : print("  ok   --down 12 changed no other table\n");
+[$rc, $out] = $migrate($db);
+$rc !== 0 ? $fail("up after --down 12 exited with {$rc}:\n{$out}") : null;
+$compare('down 12 + up vs first up', $s1, $snapshot());
+
+echo "\n== 2------. down to version 11 (services inventory), then up\n";
+$services = (int) $q('SELECT COUNT(*) FROM ip_services')->fetchColumn();
+$portRows = 0;
+foreach ($q("SELECT open_ports FROM ip_addresses WHERE open_ports IS NOT NULL")->fetchAll(PDO::FETCH_COLUMN) as $json) {
+    $keys = [];
+    foreach (json_decode((string) $json, true) ?: [] as $p) {
+        if (empty($p['wrapped'])) {
+            $keys[(($p['proto'] ?? 'tcp') === 'udp' ? 'udp' : 'tcp') . '/' . (int) $p['port']] = true;
+        }
+    }
+    $portRows += count($keys);
+}
+$services === 0 || $services !== $portRows ? $fail("the inventory holds {$services} services, the addresses {$portRows} open ports") : print("  ok   the first up took over all {$services} open ports into the inventory\n");
+$q("INSERT INTO tenant_settings (tenant_id, `key`, value) VALUES ({$defaultId}, 'service_change_alerts', '{}'), ({$defaultId}, 'cert_expiry_alerts', '{}')");
 $s12 = $snapshot();
 [$rc, $out] = $migrate($db, '--down 11');
-$v12Left = array_filter(Migrator::V12_TABLES, static fn (string $t) => (int) $q('SELECT COUNT(*) FROM information_schema.TABLES WHERE TABLE_SCHEMA = ? AND TABLE_NAME = ?', [$db, $t])->fetchColumn() > 0);
-if ($rc !== 0 || $v12Left || (int) $q("SELECT value FROM schema_meta WHERE name = 'version'")->fetchColumn() !== 11
-    || !str_contains($out, 'dropped table notification_outbox (1 row(s))') || !str_contains($out, 'deleted 1 notification delivery setting(s)')) {
-    $fail("--down 11 (exit {$rc}) did not drop exactly the version 12 tables and settings at version 11:\n{$out}");
+if ($rc !== 0 || array_intersect(Migrator::V12_TABLES, $tables($db)) || (int) $q("SELECT value FROM schema_meta WHERE name = 'version'")->fetchColumn() !== 11
+    || !str_contains($out, "dropped table ip_services ({$services} row(s))") || !str_contains($out, 'deleted 2 change and certificate alert setting(s)')) {
+    $fail("--down 11 (exit {$rc}) did not drop exactly the version 12 tables and settings at version 11, counting what goes:\n{$out}");
 } else {
-    echo '  ok   --down 11 dropped ' . count(Migrator::V12_TABLES) . " version 12 tables and the settings, version 11\n";
+    echo '  ok   --down 11 dropped ' . count(Migrator::V12_TABLES) . " version 12 tables and the two settings, version 11, said what was lost\n";
 }
 $diff11 = array_keys(array_filter($snapshot(), static fn (array $x, string $t) => $x['sum'] !== ($s12[$t]['sum'] ?? '') && $t !== 'schema_meta', ARRAY_FILTER_USE_BOTH));
-array_diff($diff11, ['tenant_settings']) ? $fail('--down 11 changed other tables: ' . implode(', ', $diff11)) : print("  ok   --down 11 changed no other table\n");
+array_diff($diff11, ['tenant_settings']) ? $fail('--down 11 changed tables other than tenant_settings: ' . implode(', ', $diff11)) : print("  ok   --down 11 changed only tenant_settings besides the dropped tables\n");
+[$rc, $out] = $migrate($db, '--down 11');
+($rc !== 0 || str_contains($out, 'Reversing schema version 12')) ? $fail("a second --down 11 was not a no-op (exit {$rc}):\n{$out}") : print("  ok   a further --down 11 changes nothing\n");
 [$rc, $out] = $migrate($db);
 $rc !== 0 ? $fail("up after --down 11 exited with {$rc}:\n{$out}") : null;
 $compare('down 11 + up vs first up', $s1, $snapshot());
@@ -686,4 +719,4 @@ if ($failures) {
     echo 'FAIL: ' . count($failures) . " check(s) failed\n";
     exit(1);
 }
-echo "PASS: v1 -> v12 -> re-run -> v11 -> v12 -> v10 -> v12 -> v9 -> v12 -> v8 -> v12 -> v7 -> v12 -> v6 -> v12 -> v5 -> v12 -> v4 -> v12 -> v3 -> v12 -> v2 -> v12 -> v1 -> v12 on MariaDB {$v1Version}" . ($scaleLive ? ' (live-size fixture)' : '') . "\n";
+echo "PASS: v1 -> v13 -> re-run -> v12 -> v13 -> v11 -> v13 -> v10 -> v13 -> v9 -> v13 -> v8 -> v13 -> v7 -> v13 -> v6 -> v13 -> v5 -> v13 -> v4 -> v13 -> v3 -> v13 -> v2 -> v13 -> v1 -> v13 on MariaDB {$v1Version}" . ($scaleLive ? ' (live-size fixture)' : '') . "\n";

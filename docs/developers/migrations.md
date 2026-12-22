@@ -9,7 +9,7 @@ If you are upgrading an install rather than writing code, see [Upgrading](../ope
 ROXIPAM sets up and maintains its own database. There is no import step and, in normal operation, no manual migration step.
 
 - **The database.** If the database named in `DB_DATABASE` does not exist and the database user may create it, it is created (`utf8mb4`, `utf8mb4_unicode_ci`). If the user may not, or the login is refused, every page shows a setup page with the exact SQL to run as the MySQL root user (`CREATE DATABASE`, `CREATE USER`, `GRANT`), and API routes answer `503` with the same SQL in JSON. The password is never shown.
-- **The schema version.** The code carries a schema version, `App\Support\Migrator::VERSION` (currently **12**). The database stores the version it was last migrated to in the `schema_meta` table (row `name = 'version'`). A missing table counts as version 0.
+- **The schema version.** The code carries a schema version, `App\Support\Migrator::VERSION` (currently **13**). The database stores the version it was last migrated to in the `schema_meta` table (row `name = 'version'`). A missing table counts as version 0.
 - **Who migrates.** When the stored version is missing or lower than the code's, the first web request, or `bin/worker.php` or `bin/ping-monitor.php` starting up, runs the same idempotent steps as `php database/migrate.php` (listed [below](#what-a-migration-run-does)). When the version is current, this costs one small query per request.
 - **Only one at a time.** A MySQL named lock (`GET_LOCK`) makes sure exactly one process migrates. The others wait up to **10 seconds** (web requests) or **5 minutes** (daemons and `migrate.php`). A web request still waiting after that gets a `503` "upgrading" page, or JSON on `/api/*`, with a `Retry-After: 5` header. A daemon that gives up exits with status 1 and is restarted by systemd or Docker. Once a process gets the lock it checks the version again, so the processes that waited do not migrate a second time.
 - **The log.** Every run is written to `storage/logs/schema.log`, one timestamped line per step:
@@ -49,7 +49,8 @@ ROXIPAM sets up and maintains its own database. There is no import step and, in 
 | 9 | The guest address cache read time: `virtualizor_vps.ip_read_at` | `Migrator::V9_COLUMNS` | `--down 8` |
 | 10 | Email sign-in: `users.email_verified_at` and `email_2fa`, tables `email_verifications` (verification links, as SHA-256) and `email_login_codes` (emailed sign-in codes, as salted HMACs) | `Migrator::V10_TABLES`, `Migrator::V10_COLUMNS` | `--down 9` |
 | 11 | Scan depth and OS provenance: `ip_addresses.os_source` (who set the OS: `scan`, `virtualizor`, `proxmox`, `manual`, NULL when unknown), `ip_addresses.host_details` and `scan_observations.host_details` (per-host scan facts: OS matches, MAC, uptime, distance, host scripts). Existing rows are backfilled: scanned addresses not linked to a guest become `scan`, linked addresses never scanned get their server's provider; the rest stay NULL (the next scan or sync claims them) | `Migrator::V11_COLUMNS` | `--down 10` |
-| 12 | Notification delivery: `notification_outbox` (notifications waiting to go out, one row per channel) and `notification_deliveries` (the delivery log). A `discord_webhook` value that is an allowed URL becomes the sealed webhook URL, turned off | `Migrator::V12_TABLES`, `Notify\DeliveryConfig::adoptDiscordWebhook()` | `--down 11` |
+| 12 | Services inventory: `ip_services` (every open port with its service, version and certificate) and `ip_service_hosts`, filled once from `open_ports` | `Migrator::V12_TABLES`, `Scanner\ServiceTracker::backfill()` | `--down 11` |
+| 13 | Notification delivery: `notification_outbox` (notifications waiting to go out, one row per channel) and `notification_deliveries` (the delivery log). A `discord_webhook` value that is an allowed URL becomes the sealed webhook URL, turned off | `Migrator::V13_TABLES`, `Notify\DeliveryConfig::adoptDiscordWebhook()` | `--down 12` |
 
 Smaller column and index additions listed in `Migrator::COLUMNS` and `Migrator::INDEXES` have no version number of their own: every run applies whichever are missing (see below).
 
@@ -95,7 +96,8 @@ New tenant tables also need everything on the [tenant guard checklist](tenant-gu
 ```bash
 php database/migrate.php                # create the database if allowed, migrate, seed
 php database/migrate.php --schema-only  # migrate without seeding; the version is not stamped
-php database/migrate.php --down 11      # reverse version 12 (notification delivery)
+php database/migrate.php --down 12      # reverse version 13 (notification delivery)
+php database/migrate.php --down 11      # reverse version 12 (services inventory)
 php database/migrate.php --down 10      # reverse version 11 (scan depth and OS provenance)
 php database/migrate.php --down 9       # reverse version 10 (email sign-in codes and address verification)
 php database/migrate.php --down 8       # reverse version 9 (the guest address cache)
@@ -124,7 +126,8 @@ How to use it:
 
 What exists today:
 
-- **`--down 11`** removes version 12 (notification delivery): the `notification_outbox` and `notification_deliveries` tables (what still waited to go out, and the delivery log) and every tenant's `notify_delivery*` settings. A webhook URL in Discord format goes back to `discord_webhook`, in clear, as it was before. Notifications themselves stay.
+- **`--down 12`** removes version 13 (notification delivery): the `notification_outbox` and `notification_deliveries` tables (what still waited to go out, and the delivery log) and every tenant's `notify_delivery*` settings. A webhook URL in Discord format goes back to `discord_webhook`, in clear, as it was before. Notifications themselves stay.
+- **`--down 11`** removes version 12 (services inventory): the `ip_services` and `ip_service_hosts` tables and every tenant's `service_change_alerts` and `cert_expiry_alerts` settings. Lost are when each service was first seen and which certificate alerts were already sent; each address keeps its `open_ports`, and upgrading again fills the inventory from them.
 - **`--down 10`** removes version 11 (scan depth and OS provenance): `ip_addresses.os_source` and `host_details`, `scan_observations.host_details`, and every tenant's `scan_nse_metadata` setting. It prints how many scan-detected OS values lose their protection (the values stay; a version 10 sync may overwrite them again) and how many addresses lose their host details. The richer per-port data inside `open_ports` stays: older releases read the keys they know and ignore the rest.
 - **`--down 9`** removes version 10 (email sign-in): the `email_verifications` and `email_login_codes` tables and `users.email_verified_at` and `email_2fa`. It prints how many users lose email codes (they then sign in with their password alone; their recovery codes stay) and how many verified addresses lose their verification. The addresses themselves stay in `users.email`.
 - **`--down 8`** removes version 9 (the guest address cache): `virtualizor_vps.ip_read_at` only. The cached address sets themselves stay, so the older release shows the same addresses without their read time.

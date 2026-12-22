@@ -332,6 +332,25 @@ final class Scanner
         2457 => ['service' => 'valheim', 'product' => 'Valheim Server'],
     ];
 
+    /**
+     * The product names the scanner fills in from a port number alone, which say nothing about what
+     * is really running there.
+     *
+     * @param list<array{port: string, product: string}> $customPorts
+     * @return list<string>
+     */
+    public static function genericProducts(int $port, array $customPorts): array
+    {
+        $names = [self::KNOWN_PORTS[$port]['product'] ?? null];
+        foreach ($customPorts as $cp) {
+            [$from, $to] = array_map('intval', explode('-', $cp['port'] . '-' . $cp['port']));
+            if ($port >= $from && $port <= $to) {
+                $names[] = (string) $cp['product'];
+            }
+        }
+        return array_values(array_filter($names, 'is_string'));
+    }
+
     private static function parseNmapXml(string $xml, array $customPorts): array
     {
         $hosts = [];
@@ -392,7 +411,7 @@ final class Scanner
             if ($statusState === 'up' && $statusReason !== 'user-set') {
                 $entry['nmapProvenUp'] = true;
             }
-            $entry['nmapScanned'] = $statusState === 'up';
+            $entry['nmapScanned'] = $statusState === 'up' && (string) ($host['timedout'] ?? '') !== 'true';
             if (isset($host->hostnames->hostname)) {
                 $hn = $host->hostnames->hostname;
                 $first = is_iterable($hn) ? ($hn[0] ?? $hn) : $hn;
@@ -785,6 +804,13 @@ final class Scanner
     private static function executeChunk(int $jobId, array $chunk, string $scanType, ?array $targetSubnet, bool $isCustomPool, ?array $customParams = null): void
     {
         $observed = self::observeChunk($jobId, $chunk, $scanType, $customParams, self::localContext());
+        $nodeId = FanOut::localNodeId() ?? 0;
+        $privileged = (bool) (NodeInfo::capabilities()['privileged'] ?? false);
+        foreach ($observed['hosts'] as &$h) {
+            $h['views'] = [$nodeId => ServiceTracker::view($scanType, $customParams, $privileged, (bool) ($h['nmapScanned'] ?? false), $h['ports'], $h['wrapped'] ?? [])];
+            $h['thorough'] = in_array($scanType, ['standard', 'deep'], true);
+        }
+        unset($h);
         self::persistResults($jobId, $chunk, $observed['hosts'], $observed['preScan'], $targetSubnet, $isCustomPool, $observed['completedAt']);
     }
 
@@ -947,13 +973,6 @@ final class Scanner
 
     public static function persistResults(int $jobId, array $chunk, array $hosts, array $preScan, ?array $targetSubnet, bool $isCustomPool, string $completedAt): void
     {
-        $oldPorts = [];
-        foreach (array_unique([...$chunk, ...array_column($hosts, 'ip')]) as $ip) {
-            foreach (Database::all('SELECT id, open_ports FROM ip_addresses WHERE tenant_id = @tenant AND ip = ?', [$ip]) as $row) {
-                $oldPorts[(int) $row['id']] = json_decode((string) ($row['open_ports'] ?? '[]'), true) ?: [];
-            }
-        }
-
         foreach ($chunk as $ip) {
             Database::run(
                 "UPDATE ip_addresses SET status = 'free', open_ports = '[]', host_details = NULL, latency = NULL, scan_reason = NULL WHERE tenant_id = @tenant AND ip = ? AND status != 'reserved'",
@@ -1003,12 +1022,6 @@ final class Scanner
                 if ($oldStatus !== $targetStatus || $oldOs !== $newOs) {
                     Audit::logIpChange((int) $existing['id'], $oldStatus, $targetStatus, $oldOs, $newOs, 'scanner', "Scan #{$jobId} (confidence: " . ($host['_score'] ?? 0) . ')');
                 }
-                if ($oldStatus === 'in_use' && $targetStatus === 'in_use') {
-                    $change = self::portChanges($oldPorts[(int) $existing['id']] ?? [], $ports);
-                    if ($change !== null) {
-                        Audit::logIpChange((int) $existing['id'], $targetStatus, $targetStatus, $newOs, $newOs, 'scanner', "Scan #{$jobId}: {$change}");
-                    }
-                }
                 $offline = static function (?array $guest) use ($host, $existing, $subnetId): void {
                     [$label, $power] = GuestAlerts::tag($guest);
                     Audit::notify('ip_offline', "{$host['ip']} went offline", 'Previously online IP is now unreachable (confidence: ' . ($host['_score'] ?? 0) . ')' . GuestAlerts::suffix($guest), 'warning', "/ip/detail?id={$existing['id']}", "scan:subnet:{$subnetId}:offline", $host['ip'], null, $label, $power);
@@ -1034,12 +1047,19 @@ final class Scanner
                 $host['os'] = $newOs;
                 $vals[] = $existing['id'];
                 Database::run('UPDATE ip_addresses SET ' . implode(', ', $sets) . ' WHERE id = ? AND tenant_id = @tenant', $vals);
+                $ipId = (int) $existing['id'];
+                $osChange = ($existing['os_source'] ?? null) === 'scan' && $oldOs !== $newOs ? [(string) $oldOs, $newOs] : null;
             } else {
                 $host['os'] = OsCatalog::isKey((string) $host['os']) ? (string) $host['os'] : 'unknown';
-                Database::run(
+                $osChange = null;
+                $targetStatus = $host['status'];
+                $ipId = Database::run(
                     'INSERT INTO ip_addresses (tenant_id, subnet_id, ip, hostname, status, os, os_source, last_seen, open_ports, host_details, latency, scan_reason) VALUES (@tenant, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
                     [$subnetId, $host['ip'], ServiceDetails::clean($host['hostname'] ?: '', 255), $host['status'], $host['os'], $host['os'] !== 'unknown' ? 'scan' : null, $completedAt, $portsJson, $detailsJson, $host['latency'], $host['scan_reason']]
-                );
+                )->lastInsertRowid;
+            }
+            if ($host['status'] === 'in_use') {
+                ServiceTracker::record($jobId, $ipId, ['status' => $targetStatus] + $host, $ports, $osChange, $completedAt);
             }
 
             if ($host['os'] !== 'unknown') {

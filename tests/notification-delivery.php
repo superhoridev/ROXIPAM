@@ -623,7 +623,7 @@ $ok($code === 0 && in_array('via the worker', $titles, true) && in_array('Scan o
 $ok(count(glob("{$tmp}/smtp/msg-*.eml") ?: []) === 2 && str_contains($eml, 'via the worker') && str_contains($eml, 'multipart/alternative'), "and the mail through the tenant's own SMTP, one per recipient");
 
 // ---------------------------------------------------------------------------------------------
-$step('Schema version 12: the old discord_webhook setting');
+$step('Schema version 13: the old discord_webhook setting');
 $discord = 'https://discord.example.com/api/webhooks/1/' . HOOK_TOKEN;
 foreach (['notify_delivery', 'notify_delivery_url', 'notify_delivery_secret'] as $k) {
     $q('DELETE FROM tenant_settings WHERE `key` = ?', [$k]);
@@ -633,7 +633,7 @@ $q("INSERT INTO tenant_settings (tenant_id, `key`, value) VALUES (?, 'discord_we
 $c = Tenant::run($tA, DeliveryConfig::load(...));
 $ok($code === 0 && Tenant::run($tA, DeliveryConfig::url(...)) === $discord && $c['webhook']['format'] === 'discord' && $c['webhook']['enabled'] === false && $setting($tA, 'discord_webhook') === false && $noSecret($out), 'becomes the sealed webhook URL, turned off, and is not printed');
 $ok($setting($tB, 'discord_webhook') === 'http://10.0.0.1/x', 'a value that is not allowed is left alone');
-[$code, $out] = $sh('database/migrate.php --down 11');
+[$code, $out] = $sh('database/migrate.php --down 12');
 $ok($code === 0 && $setting($tA, 'discord_webhook') === $discord && $setting($tA, 'notify_delivery_url') === false && $q("SHOW TABLES LIKE 'notification_deliveries'")->fetch() === false && $noSecret($out), '--down 11 puts it back and drops the tables: ' . trim($out));
 [$code] = $sh('database/migrate.php');
 $ok($code === 0 && Tenant::run($tA, DeliveryConfig::url(...)) === $discord, 'and up again moves it again');

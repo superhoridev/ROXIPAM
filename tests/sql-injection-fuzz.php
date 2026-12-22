@@ -530,6 +530,13 @@ $cases = [
     'GET /api/exposure/ip-perspective' => ['GET', '/api/exposure/ip-perspective?ip=192.0.2.1', null, 'admin', []],
     'PUT /api/exposure/ip-perspective' => ['PUT', '/api/exposure/ip-perspective', ['ip' => '192.0.2.1', 'node_id' => $a['node'], 'perspective' => 'internal'], 'admin', []],
 
+    'GET /api/inventory/services' => ['GET', '/api/inventory/services', null, 'admin', []],
+    'GET /api/inventory/services/export' => ['GET', '/api/inventory/services/export?format=json', null, 'admin', []],
+    'GET /api/inventory/software' => ['GET', '/api/inventory/software', null, 'admin', []],
+    'GET /api/inventory/certificates' => ['GET', '/api/inventory/certificates', null, 'admin', []],
+    'GET /api/inventory/certificates/export' => ['GET', '/api/inventory/certificates/export?format=json', null, 'admin', []],
+    'GET /api/inventory/filters' => ['GET', '/api/inventory/filters', null, 'admin', []],
+
     'GET /api/scanners' => ['GET', '/api/scanners', null, 'admin', []],
     'POST /api/scanners' => ['POST', '/api/scanners', ['name' => 'edge-new', 'kind' => 'internal'], 'admin', ['slots' => ['transport', 'server_url']]],
     'PUT /api/scanners/(\d+)' => ['PUT', "/api/scanners/{$a['node_spare']}", ['name' => 'spare'], 'admin', ['slots' => ['transport', 'server_url']]],
@@ -562,6 +569,8 @@ $cases = [
     'GET /api/settings/ignored-ranges' => ['GET', '/api/settings/ignored-ranges', null, 'admin', []],
     'PUT /api/settings/ignored-ranges' => ['PUT', '/api/settings/ignored-ranges', ['classes' => ['private_ipv4' => true], 'custom' => '192.0.2.0/24'], 'admin', ['slots' => ['classes', 'custom']]],
     'DELETE /api/settings/ignored-ranges' => ['DELETE', '/api/settings/ignored-ranges', null, 'admin', []],
+    'GET /api/settings/scan-alerts' => ['GET', '/api/settings/scan-alerts', null, 'admin', []],
+    'PUT /api/settings/scan-alerts' => ['PUT', '/api/settings/scan-alerts', ['changes' => ['enabled' => true, 'kinds' => ['title' => ['on' => true, 'severity' => 'info']]], 'certificates' => ['enabled' => true, 'expired' => true, 'days' => [30, 7]]], 'admin', ['slots' => ['changes', 'certificates']]],
     'GET /api/settings/mail' => ['GET', '/api/settings/mail', null, 'admin', []],
     'PUT /api/settings/mail' => ['PUT', '/api/settings/mail', ['host' => 'smtp.example.com', 'port' => 587, 'encryption' => 'starttls', 'from_address' => 'ipam@example.com', 'from_name' => 'ROXIPAM'], 'admin', ['slots' => ['host', 'port', 'encryption', 'verify_tls', 'username', 'password', 'clear_password', 'from_address', 'from_name']]],
     'DELETE /api/settings/mail' => ['DELETE', '/api/settings/mail', null, 'admin', []],
@@ -708,7 +717,7 @@ $cases = [
     'GET /help/search-index.json' => ['GET', '/help/search-index.json', null, 'admin', []],
     'GET /help/assets/(.+)' => ['GET', '/help/assets/account-security/admin-reset-2fa.png', null, 'admin', []],
 ];
-foreach (['/login', '/', '/subnets', '/scan', '/groups', '/history', '/alerts', '/settings', '/users', '/permissions', '/tags', '/audit', '/virtualizor', '/proxmox', '/branding', '/mail/preview', '/scanners', '/exposure', '/tenants', '/domains', '/super-admins', '/system', '/security', '/help'] as $page) {
+foreach (['/login', '/', '/subnets', '/scan', '/groups', '/history', '/alerts', '/settings', '/users', '/permissions', '/tags', '/audit', '/virtualizor', '/proxmox', '/branding', '/mail/preview', '/scanners', '/exposure', '/inventory', '/certificates', '/tenants', '/domains', '/super-admins', '/system', '/security', '/help'] as $page) {
     $cases["GET {$page}"] ??= ['GET', $page, null, $page === '/login' ? 'anon' : 'admin', []];
 }
 

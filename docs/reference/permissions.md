@@ -53,7 +53,7 @@ Actions not listed for a resource are not checked anywhere, so switching them on
 | Resource | Read | Write | Execute |
 |---|---|---|---|
 | `subnets` | Subnets pages and list, a subnet's scanning setup | Create, edit, delete subnets and pools; choose the nodes automatic scans use | - |
-| `ips` | IP lists and IP detail | Add, edit, bulk-edit, import, delete IPs | - |
+| `ips` | IP lists and IP detail, Inventory and Certificates with their exports (not for clients) | Add, edit, bulk-edit, import, delete IPs | - |
 | `scans` | Scan page, scan list and results | - | Start scans, live progress stream, see custom nmap parameters and raw nmap output |
 | `groups` | Groups pages | Create, edit, delete groups and their members | - |
 | `tags` | Tags page, tags on an IP | Create and delete tags, tag IPs | - |
@@ -64,12 +64,12 @@ Actions not listed for a resource are not checked anywhere, so switching them on
 | `ports` | Custom port labels | Add and delete custom port labels | - |
 | `virtualizor` | Virtualizor page, servers, VPS list and detail panel, links | Add/edit/delete servers and their power and console switches, sync settings, VPS notes and tags, resolve orphans | Sync now, test a server, power actions, console, **Login** on a server's row, Admin SSO on an address |
 | `proxmox` | Proxmox page, servers, nodes, guests and detail panel, links, an IP's guest panel | Add/edit/delete servers and their power and console switches, sync settings, guest notes, tags and IP overrides, resolve orphans | Sync now, test a server, power actions, console |
-| `settings` | Settings page, the organisation's Mail settings (never the password), notification delivery and its log (addresses masked, never the webhook URL or secret), ignored address ranges | Change them: scan defaults, **Collect service metadata**, schedules, ping interval, RIPE Atlas, notification grouping, ignored ranges; set up, test and remove the organisation's own SMTP; set up and test notification emails and the webhook | - |
+| `settings` | Settings page, the organisation's Mail settings (never the password), notification delivery and its log (addresses masked, never the webhook URL or secret), ignored address ranges, service change and certificate alerts | Change them: scan defaults, **Collect service metadata**, service change and certificate alerts, schedules, ping interval, RIPE Atlas, notification grouping, ignored ranges; set up, test and remove the organisation's own SMTP; set up and test notification emails and the webhook | - |
 | `branding` | Branding page, email preview, the tenant's domain list | Change branding, logos, colours | - |
 | `users` | Users page, with each user's email and 2FA state | Create, edit, delete users and set their email address (a role other than admin: only non-admin accounts, and never its own role; see below) | - |
 | `apikeys` | API key list | Create and revoke API keys | - |
 | `scanners` | Scanners page, deploy history, multi-node comparison (with `scans` read) | Add, edit, rotate, revoke, remove nodes; switch privileged scans; re-trust host keys; forget saved credentials | Scans on more than the `local` node, deploy over SSH, view deploy logs |
-| `exposure` | Exposure page, IP badge, dashboard tile | Acknowledge/accept/reopen findings, edit policy, set perspective overrides | - |
+| `exposure` | Exposure page, IP badge, dashboard tile, the exposure column and filter in Inventory | Acknowledge/accept/reopen findings, edit policy, set perspective overrides | - |
 
 Testing a hypervisor server **before saving it** (Test in the add/edit form) needs both write and execute. Power actions, consoles, Login and Admin SSO also need the server's own [power or console switch](../guides/virtualizor.md#power-and-console-switches), which is off until someone with write turns it on.
 

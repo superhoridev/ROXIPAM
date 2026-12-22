@@ -70,6 +70,7 @@ while ($running) {
         Deployer::sweepStale();
         enqueueAutoScans();
         processQueue($children, $canFork);
+        \App\Scanner\ServiceAlerts::tick();
         \App\Hypervisor\Scheduler::tick($canFork);
         \App\Notify\Dispatcher::tick($canFork);
     } catch (\Throwable $e) {
