@@ -1,8 +1,9 @@
 #!/usr/bin/env bash
 # Cleans up leftovers from interrupted ROXIPAM checks without touching anything else on the Docker
 # host. Only resources a check positively labels are handled:
-#  - containers with label roxipam.check=1 whose script process (the PID at the end of their name)
-#    is gone, together with the labelled data volumes they mount;
+#  - containers with label roxipam.check=1 whose script process (the pid and pidns labels match
+#    this process's PID namespace and /proc has no such process) is gone, together with the
+#    labelled data volumes they mount;
 #  - dangling volumes labelled roxipam.check=1, oldest first, after a grace period and up to a
 #    per-run limit.
 # A container whose process exists (or cannot be checked) is left alone, as are volumes still
@@ -44,34 +45,42 @@ if ! docker info >/dev/null 2>&1; then
     exit 1
 fi
 
+my_pidns="$(readlink /proc/self/ns/pid 2>/dev/null | tr -dc '0-9' || true)"
 containers=0
-while read -r id name; do
-    [ -n "${id:-}" ] || continue
-    name="${name#/}"
-    [[ "$name" =~ ^roxipam-[a-z0-9-]+-([0-9]+)$ ]] || continue
-    if ps -p "${BASH_REMATCH[1]}" >/dev/null 2>&1; then
-        continue
-    fi
-    mounts="$(docker inspect --format '{{range .Mounts}}{{if eq .Type "volume"}}{{.Name}} {{end}}{{end}}' "$id" 2>/dev/null || true)"
-    if [ "$dry_run" = "1" ]; then
-        echo "would remove stale check container $name ($id)"
-        for v in $mounts; do
-            labels="$(docker volume inspect --format '{{json .Labels}}' "$v" 2>/dev/null || true)"
-            if [[ "$labels" == *'"roxipam.check"'* ]]; then
-                echo "would remove its volume $v"
-            fi
-        done
-    else
-        docker rm -fv "$id" >/dev/null 2>&1 || true
-        for v in $mounts; do
-            labels="$(docker volume inspect --format '{{json .Labels}}' "$v" 2>/dev/null || true)"
-            if [[ "$labels" == *'"roxipam.check"'* ]]; then
-                docker volume rm "$v" >/dev/null 2>&1 || true
-            fi
-        done
-    fi
-    containers=$((containers + 1))
-done < <(docker ps -a --filter label=roxipam.check=1 --format '{{.ID}} {{.Names}}')
+if [ -z "$my_pidns" ] || [ ! -d /proc ]; then
+    echo "note: cannot read this PID namespace; leaving check containers alone" >&2
+else
+    while read -r id name; do
+        [ -n "${id:-}" ] || continue
+        name="${name#/}"
+        pid="$(docker inspect --format '{{index .Config.Labels "roxipam.pid"}}' "$id" 2>/dev/null || true)"
+        pidns="$(docker inspect --format '{{index .Config.Labels "roxipam.pidns"}}' "$id" 2>/dev/null || true)"
+        [[ "$pid" =~ ^[0-9]+$ ]] || continue
+        [ "$pidns" = "$my_pidns" ] || continue
+        if [ -e "/proc/$pid" ]; then
+            continue
+        fi
+        mounts="$(docker inspect --format '{{range .Mounts}}{{if eq .Type "volume"}}{{.Name}} {{end}}{{end}}' "$id" 2>/dev/null || true)"
+        if [ "$dry_run" = "1" ]; then
+            echo "would remove stale check container $name ($id)"
+            for v in $mounts; do
+                labels="$(docker volume inspect --format '{{json .Labels}}' "$v" 2>/dev/null || true)"
+                if [[ "$labels" == *'"roxipam.check"'* ]]; then
+                    echo "would remove its volume $v"
+                fi
+            done
+        else
+            docker rm -fv "$id" >/dev/null 2>&1 || true
+            for v in $mounts; do
+                labels="$(docker volume inspect --format '{{json .Labels}}' "$v" 2>/dev/null || true)"
+                if [[ "$labels" == *'"roxipam.check"'* ]]; then
+                    docker volume rm "$v" >/dev/null 2>&1 || true
+                fi
+            done
+        fi
+        containers=$((containers + 1))
+    done < <(docker ps -a --filter label=roxipam.check=1 --format '{{.ID}} {{.Names}}')
+fi
 
 now="$(date +%s)"
 volumes=0
