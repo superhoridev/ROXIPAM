@@ -2,7 +2,7 @@
 $me = \App\Support\Auth::username() ?? '';
 ?>
 <div class="page-head">
-    <div><h1 class="page-title">Security</h1><div class="page-sub">Your sign-in: password, email, authenticator app and passkeys &middot; <span class="mono"><?= e($me) ?></span></div></div>
+    <div><h1 class="page-title">Security</h1><div class="page-sub">Your sign-in: password, single sign-on, email, authenticator app and passkeys &middot; <span class="mono"><?= e($me) ?></span></div></div>
 </div>
 <div class="sec-grid">
     <section class="panel" id="password" aria-labelledby="pw-title">

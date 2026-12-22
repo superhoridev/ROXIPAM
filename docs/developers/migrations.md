@@ -49,7 +49,8 @@ ROXIPAM sets up and maintains its own database. There is no import step and, in 
 | 9 | The guest address cache read time: `virtualizor_vps.ip_read_at` | `Migrator::V9_COLUMNS` | `--down 8` |
 | 10 | Email sign-in: `users.email_verified_at` and `email_2fa`, tables `email_verifications` (verification links, as SHA-256) and `email_login_codes` (emailed sign-in codes, as salted HMACs) | `Migrator::V10_TABLES`, `Migrator::V10_COLUMNS` | `--down 9` |
 | 11 | Scan depth and OS provenance: `ip_addresses.os_source` (who set the OS: `scan`, `virtualizor`, `proxmox`, `manual`, NULL when unknown), `ip_addresses.host_details` and `scan_observations.host_details` (per-host scan facts: OS matches, MAC, uptime, distance, host scripts). Existing rows are backfilled: scanned addresses not linked to a guest become `scan`, linked addresses never scanned get their server's provider; the rest stay NULL (the next scan or sync claims them) | `Migrator::V11_COLUMNS` | `--down 10` |
-| 12 | Single sign-on: tables `oidc_providers` (an organisation's providers, client secret sealed) and `user_identities` (which account a provider's subject signs in to) | `Migrator::V12_TABLES` (tables in `database/schema.sql`) | `--down 11` |
+| 12 | Services inventory: tables `ip_services` and `ip_service_hosts`, filled once from `open_ports` | `Migrator::V12_TABLES` (tables in `database/schema.sql`) | `--down 11` |
+| 13 | Single sign-on: tables `oidc_providers` (an organisation's providers, client secret sealed) and `user_identities` (which account a provider's subject signs in to) | `Migrator::V13_TABLES` (tables in `database/schema.sql`) | `--down 12` |
 
 Smaller column and index additions listed in `Migrator::COLUMNS` and `Migrator::INDEXES` have no version number of their own: every run applies whichever are missing (see below).
 
@@ -95,7 +96,8 @@ New tenant tables also need everything on the [tenant guard checklist](tenant-gu
 ```bash
 php database/migrate.php                # create the database if allowed, migrate, seed
 php database/migrate.php --schema-only  # migrate without seeding; the version is not stamped
-php database/migrate.php --down 11      # reverse version 12 (single sign-on)
+php database/migrate.php --down 12      # reverse version 13 (single sign-on)
+php database/migrate.php --down 11      # reverse version 12 (services inventory)
 php database/migrate.php --down 10      # reverse version 11 (scan depth and OS provenance)
 php database/migrate.php --down 9       # reverse version 10 (email sign-in codes and address verification)
 php database/migrate.php --down 8       # reverse version 9 (the guest address cache)
@@ -124,7 +126,8 @@ How to use it:
 
 What exists today:
 
-- **`--down 11`** removes version 12 (single sign-on): the `user_identities` and `oidc_providers` tables with their sealed secrets, and every tenant's `sso_password_login` setting, so passwords and passkeys work everywhere again. It prints how many accounts have no password: they stay, but cannot sign in until an admin sets one.
+- **`--down 12`** removes version 13 (single sign-on): the `user_identities` and `oidc_providers` tables with their sealed secrets, and every tenant's `sso_password_login` setting, so passwords and passkeys work everywhere again. It prints how many accounts have no password: they stay, but cannot sign in until an admin sets one.
+- **`--down 11`** removes version 12 (services inventory): the `ip_services` and `ip_service_hosts` tables and every tenant's `service_change_alerts` and `cert_expiry_alerts` settings. Lost are when each service was first seen and which certificate alerts were already sent; each address keeps its `open_ports`, and upgrading again fills the inventory from them.
 - **`--down 10`** removes version 11 (scan depth and OS provenance): `ip_addresses.os_source` and `host_details`, `scan_observations.host_details`, and every tenant's `scan_nse_metadata` setting. It prints how many scan-detected OS values lose their protection (the values stay; a version 10 sync may overwrite them again) and how many addresses lose their host details. The richer per-port data inside `open_ports` stays: older releases read the keys they know and ignore the rest.
 - **`--down 9`** removes version 10 (email sign-in): the `email_verifications` and `email_login_codes` tables and `users.email_verified_at` and `email_2fa`. It prints how many users lose email codes (they then sign in with their password alone; their recovery codes stay) and how many verified addresses lose their verification. The addresses themselves stay in `users.email`.
 - **`--down 8`** removes version 9 (the guest address cache): `virtualizor_vps.ip_read_at` only. The cached address sets themselves stay, so the older release shows the same addresses without their read time.

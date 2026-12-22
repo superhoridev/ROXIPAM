@@ -299,6 +299,8 @@ final class FrontendController
     public function scan(): void { $this->requirePage('scans'); $this->shell('scan', 'Scan', 'scan', 'scan'); }
     public function scanners(): void { $this->requirePage('scanners'); $this->shell('scanners', 'Scanners', 'scanners', 'scanners'); }
     public function exposure(): void { $this->requirePage('exposure'); $this->shell('exposure', 'Exposure', 'exposure', 'exposure'); }
+    public function inventory(): void { $this->blockClient(); $this->requirePage('ips'); $this->shell('inventory', 'Inventory', 'inventory', 'inventory'); }
+    public function certificates(): void { $this->blockClient(); $this->requirePage('ips'); $this->shell('certificates', 'Certificates', 'certificates', 'certificates'); }
     public function groups(): void { $this->requirePage('groups'); $this->shell('groups', 'Groups', 'groups', 'groups'); }
     public function groupDetail(): void { $this->requirePage('groups'); $this->shell('group-detail', 'Group', 'groups', 'group-detail'); }
     public function history(): void { $this->requirePage('history'); $this->shell('history', 'History', 'history', 'history'); }

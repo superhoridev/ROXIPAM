@@ -25,6 +25,8 @@ Client users do not see the Alerts page; their dashboard is limited to their own
 | `exposure` | An [exposure finding](exposure.md) opens: first seen, reopened, or an accepted service changed. | danger (warning for SSH and new external ports) |
 | `virtualizor` | A [Virtualizor](virtualizor.md) server starts failing to sync, recovers, or a sync changed stale links. | varies |
 | `proxmox` | A [Proxmox VE](proxmox.md) server starts failing to sync (or comes back incomplete), recovers, or a sync changed stale links. | varies |
+| `port_opened`, `port_closed`, `service_changed`, `version_changed`, `tls_changed`, `title_changed`, `banner_changed`, `os_changed` | A scan finds an address's services different from before. Each type has its own switch and severity. See [Service change alerts](inventory.md#service-change-alerts). | your choice |
+| `cert_expiry` | A TLS certificate is about to expire or has expired, once per threshold. See [Certificate expiry alerts](inventory.md#certificate-expiry-alerts). | warning, danger from 7 days |
 
 ## Groups, bursts and repeats
 
@@ -65,4 +67,4 @@ Each alert about a guest stores which guest and which power state it was about; 
 ## Advanced
 
 - API: `GET /api/notifications`, `GET /api/notifications/preview` (the bell), `PUT .../read`, `PUT .../dismiss`, `DELETE ...` for single items and for groups, `PUT /api/notifications/read-all`, `DELETE /api/notifications/clear`, `GET /api/notifications/settings` (window, repeat suppression and `guest_stopped_alerts`). `GET /api/notifications?flapping=true` lists flapping groups, dismissed ones included; each group carries `cycles`, `guest` and `guest_power`. See the [API reference](../reference/api.md).
-- Producers may give an explicit group key (exposure uses `exposure:<ip>:<port>`, ping uses `ping:<ip>`, guest alerts `guest:<ip>`); otherwise the key is derived from the type and title.
+- Producers may give an explicit group key (exposure uses `exposure:<ip>:<port>`, ping uses `ping:<ip>`, guest alerts `guest:<ip>`, service changes `changes:<ip>`, certificates `cert:<ip>:<protocol>/<port>`); otherwise the key is derived from the type and title.

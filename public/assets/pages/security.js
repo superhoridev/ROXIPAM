@@ -69,9 +69,9 @@
     g('sso-body').innerHTML = (sso.must_enrol ? '<div class="mail-warn sso-enrol" role="alert">Your organisation asks for a second factor after single sign-on. Set up an authenticator app or email codes on this page to continue.</div>' : '')
       + `<p class="muted sec-lead">Sign in through your organisation's provider. Link it here once, then use its button on the sign-in page.${sso.confirm_with === 'sso' ? ' Sensitive changes on this page are confirmed there too.' : ''}</p>
       <ul class="sso-links">${sso.providers.map(p => `<li><div><i class="${SSO_ICON[p.type] || SSO_ICON.oidc}" aria-hidden="true"></i> <b>${esc(p.label)}</b>${p.enabled ? '' : ' <span class="badge badge-gray">off</span>'}
-        <div class="muted">${p.linked ? esc([p.linked.name, p.linked.email].filter(Boolean).join(' · ') || 'Linked') + ' · linked ' + esc(fmtDate(p.linked.created_at)) : 'Not linked'}</div></div>
+        <div class="muted">${p.linked ? esc([p.linked.name, p.linked.email].filter(Boolean).join(' · ') || 'Linked') + ' · linked ' + esc(fmtDate(p.linked.created_at)) : 'Not linked'}${p.linked || p.usable_here ? '' : ". Open your organisation's own domain to link it"}</div></div>
         ${p.linked ? `<button class="btn btn-sm btn-danger" type="button" data-sso-unlink="${esc(p.slug)}" data-label="${esc(p.label)}">Unlink</button>`
-          : p.usable_here ? `<button class="btn btn-sm btn-primary" type="button" data-sso-link="${esc(p.slug)}" data-label="${esc(p.label)}">Link</button>` : "<small class=\"muted\">Open your organisation's own domain to link it</small>"}</li>`).join('')}</ul>`;
+          : p.usable_here ? `<button class="btn btn-sm btn-primary" type="button" data-sso-link="${esc(p.slug)}" data-label="${esc(p.label)}">Link</button>` : ''}</li>`).join('')}</ul>`;
     g('sso-body').querySelectorAll('[data-sso-link]').forEach(b => { b.onclick = async () => {
       const pw = await askPassword('Link ' + b.dataset.label, 'You go to the provider to sign in and come back here. Linking adds a way into your account, so it needs your current password.', 'Continue', false);
       if (pw !== null) goSso(b.dataset.ssoLink, 'link', { password: pw });

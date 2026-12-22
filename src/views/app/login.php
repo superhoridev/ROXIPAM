@@ -17,7 +17,7 @@ require __DIR__ . '/login-head.php';
         <?php if ($ssoProviders): ?>
         <div class="login-sso" id="sso-block">
             <?php foreach ($ssoProviders as $p): ?>
-            <a class="btn <?= $passwordLogin ? 'btn-ghost' : 'btn-primary' ?> login-alt" href="/auth/oidc/<?= e($p['slug']) ?><?= ($next ?? '/') !== '/' ? '?next=' . e(rawurlencode($next)) : '' ?>" data-sso="<?= e($p['slug']) ?>">
+            <a class="btn btn-ghost login-alt" href="/auth/oidc/<?= e($p['slug']) ?><?= ($next ?? '/') !== '/' ? '?next=' . e(rawurlencode($next)) : '' ?>" data-sso="<?= e($p['slug']) ?>">
                 <i class="<?= ['google' => 'fa-brands fa-google', 'microsoft' => 'fa-brands fa-microsoft', 'github' => 'fa-brands fa-github'][$p['type']] ?? 'fa-solid fa-id-badge' ?>" aria-hidden="true"></i> <span><?= e($p['label']) ?></span>
             </a>
             <?php endforeach; ?>

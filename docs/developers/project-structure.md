@@ -76,6 +76,8 @@ roxipam/
 │   │   ├── NodeInfo.php            the local machine's capabilities and network
 │   │   ├── AutoScan.php            which nodes run a subnet's scheduled scan
 │   │   ├── ScanProfile.php         custom scan options
+│   │   ├── ServiceTracker.php      what is known per open port (ip_services) and what a scan changed
+│   │   ├── ServiceAlerts.php       service-change and certificate-expiry alerts and their settings
 │   │   ├── UdpScanner.php          UDP game-server probes
 │   │   ├── PingMonitor.php         the ping monitor's per-tenant interval and due-time schedule
 │   │   ├── PingRecorder.php        one ping monitor probe: history and its notification
