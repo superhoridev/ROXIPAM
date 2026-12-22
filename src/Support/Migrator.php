@@ -5,6 +5,8 @@ declare(strict_types=1);
 namespace App\Support;
 
 use App\Scanner\Nodes;
+use App\Scanner\ServiceAlerts;
+use App\Scanner\ServiceTracker;
 use App\Virtualizor\Migration as VirtualizorMigration;
 use RuntimeException;
 
@@ -15,7 +17,7 @@ use RuntimeException;
  */
 final class Migrator
 {
-    public const VERSION = 11;
+    public const VERSION = 12;
 
     /** Tables added by schema version 4 (sign-in factors), dropped by --down 3. */
     public const V4_TABLES = ['webauthn_credentials', 'user_recovery_codes', 'user_totp', 'auth_throttle'];
@@ -91,6 +93,13 @@ final class Migrator
         ['ip_addresses', 'host_details', 'TEXT NULL'],
         ['scan_observations', 'host_details', 'TEXT NULL'],
     ];
+
+    /**
+     * Tables added by schema version 12 (the services inventory: what change detection, the Inventory
+     * and Certificates pages and certificate expiry alerts read), created from database/schema.sql,
+     * filled once from open_ports and dropped by --down 11.
+     */
+    public const V12_TABLES = ['ip_services', 'ip_service_hosts'];
 
     private const COLUMNS = [
         ['scan_jobs', 'scan_params', 'TEXT NULL'],
@@ -223,6 +232,9 @@ final class Migrator
         if ($backfillOsSource) {
             self::backfillOsSource($say);
         }
+        if (self::storedVersion() < 12) {
+            ServiceTracker::backfill($say);
+        }
 
         if (!$seed) {
             $say('✓ Schema ready (seeding skipped).');
@@ -259,7 +271,8 @@ final class Migrator
     }
 
     /**
-     * Reverses the schema to $target: 11 -> 10 drops the OS provenance and scan host detail columns, 10 -> 9 drops the email sign-in code and address verification
+     * Reverses the schema to $target: 12 -> 11 drops the services inventory and the alert settings of its changes and certificates (the next scans
+     * rebuild it), 11 -> 10 drops the OS provenance and scan host detail columns, 10 -> 9 drops the email sign-in code and address verification
      * tables and the users columns (counting who loses emailed codes and verified addresses), 9 -> 8
      * drops the guest address cache timestamp, 8 -> 7 drops the guest-aware alert columns and the tenants'
      * stopped-guest alert setting (notifications keep their rows, without the guest they were about),
@@ -275,8 +288,8 @@ final class Migrator
      */
     public static function down(callable $say, int $target): void
     {
-        if (!in_array($target, [1, 2, 3, 4, 5, 6, 7, 8, 9, 10], true)) {
-            throw new RuntimeException("Only --down 10, --down 9, --down 8, --down 7, --down 6, --down 5, --down 4, --down 3, --down 2 or --down 1 is supported (schema version {$target} requested)");
+        if (!in_array($target, [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11], true)) {
+            throw new RuntimeException("Only --down 11, --down 10, --down 9, --down 8, --down 7, --down 6, --down 5, --down 4, --down 3, --down 2 or --down 1 is supported (schema version {$target} requested)");
         }
         Tenant::system(static function () use ($say, $target): void {
             if ($target <= 4 && self::columnExists('virtualizor_servers', 'provider')) {
@@ -284,6 +297,14 @@ final class Migrator
             }
             if ($target === 1 && Database::tableExists('tenants')) {
                 TenancyMigration::assertReversible($say);
+            }
+            if (self::downV12($say)) {
+                self::stamp(11);
+                $say('✓ Schema is at version 11.');
+            }
+            if ($target === 11) {
+                $say("Check out a release of schema version {$target} now.");
+                return;
             }
             if (self::downV11($say)) {
                 self::stamp(10);
@@ -388,6 +409,29 @@ final class Migrator
             )->changes);
         }
         $say("  OS provenance: {$scan} address(es) marked as scan-detected, {$hyper} as set by their hypervisor");
+    }
+
+    /**
+     * 12 -> 11: the services inventory. Open ports stay on each address (open_ports); first and last
+     * seen times and which certificate alerts were sent are lost. False when nothing to reverse.
+     */
+    private static function downV12(callable $say): bool
+    {
+        $tables = array_values(array_filter(self::V12_TABLES, static fn (string $t): bool => Database::tableExists($t)));
+        if (!$tables) {
+            return self::storedVersion() > 11;
+        }
+        $say('→ Reversing schema version 12 (services inventory)...');
+        foreach ($tables as $table) {
+            $rows = (int) Database::scalar("SELECT COUNT(*) FROM `{$table}`");
+            Database::exec("DROP TABLE `{$table}`");
+            $say("  dropped table {$table} ({$rows} row(s))");
+        }
+        $settings = Tenant::system(static fn () => Database::run('DELETE FROM tenant_settings WHERE `key` IN (?, ?)', [ServiceAlerts::CHANGES, ServiceAlerts::CERTS])->changes);
+        if ($settings) {
+            $say("  deleted {$settings} change and certificate alert setting(s)");
+        }
+        return true;
     }
 
     /**

@@ -28,6 +28,8 @@ $nav = [
     ['id' => 'scan', 'label' => 'Scan', 'icon' => 'fa-terminal', 'href' => '/scan', 'show' => !$isClient && $can('scans')],
     ['id' => 'groups', 'label' => 'Groups', 'icon' => 'fa-layer-group', 'href' => '/groups', 'show' => !$isClient && $can('groups')],
     ['id' => 'exposure', 'label' => 'Exposure', 'icon' => 'fa-shield-virus', 'href' => '/exposure', 'show' => !$isClient && $can('exposure')],
+    ['id' => 'inventory', 'label' => 'Inventory', 'icon' => 'fa-cubes', 'href' => '/inventory', 'show' => !$isClient && $can('ips')],
+    ['id' => 'certificates', 'label' => 'Certificates', 'icon' => 'fa-certificate', 'href' => '/certificates', 'show' => !$isClient && $can('ips')],
     ['id' => 'history', 'label' => 'History', 'icon' => 'fa-clock-rotate-left', 'href' => '/history', 'show' => !$isClient && $can('history')],
     ['id' => 'alerts', 'label' => 'Alerts', 'icon' => 'fa-bell', 'href' => '/alerts', 'show' => !$isClient],
     ['id' => 'settings', 'label' => 'Settings', 'icon' => 'fa-gear', 'href' => '/settings', 'show' => $can('settings')],
@@ -173,6 +175,8 @@ foreach ($adminNav as $navItem) {
 <?php if (($pageScript ?? '') === 'security'): ?><script src="/assets/passkeys.js?v=<?= (int) @filemtime(__DIR__ . '/../../../public/assets/passkeys.js') ?>"></script><?php endif; ?>
 <?php if (in_array($pageScript ?? '', ['proxmox', 'virtualizor'], true)): ?><script src="/assets/hypervisor-guest.js?v=<?= (int) @filemtime(__DIR__ . '/../../../public/assets/hypervisor-guest.js') ?>"></script><?php endif; ?>
 <?php if (in_array($pageScript ?? '', ['system', 'settings'], true)): ?><script src="/assets/mail-relay.js?v=<?= (int) @filemtime(__DIR__ . '/../../../public/assets/mail-relay.js') ?>"></script><?php endif; ?>
+<?php if (($pageScript ?? '') === 'settings'): ?><script src="/assets/scan-alerts.js?v=<?= (int) @filemtime(__DIR__ . '/../../../public/assets/scan-alerts.js') ?>"></script><?php endif; ?>
+<?php if (in_array($pageScript ?? '', ['inventory', 'certificates'], true)): ?><script src="/assets/inventory-list.js?v=<?= (int) @filemtime(__DIR__ . '/../../../public/assets/inventory-list.js') ?>"></script><?php endif; ?>
 <?php if (!empty($pageScript)): ?><script src="/assets/pages/<?= e($pageScript) ?>.js?v=<?= (int) @filemtime(__DIR__ . '/../../../public/assets/pages/' . basename((string) $pageScript) . '.js') ?>"></script><?php endif; ?>
 </body>
 </html>

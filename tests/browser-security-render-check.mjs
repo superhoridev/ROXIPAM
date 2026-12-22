@@ -142,7 +142,7 @@ try {
     await s.page.goto(state.base + '/', { waitUntil: 'networkidle' });
     const sw = await s.page.evaluate(async (id) => (await fetch('/api/tenants/switch', { method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Requested-With': 'XMLHttpRequest' }, body: JSON.stringify({ tenant_id: id }) })).status, state.tenants[1]);
     ok(sw === 200, `the super-admin switches to tenant ${state.tenants[1]} (${sw})`);
-    for (const path of ['/', '/subnets', '/groups', '/tags', '/users', '/alerts', '/history', '/audit', '/exposure', '/scanners', '/settings', '/virtualizor', '/branding']) {
+    for (const path of ['/', '/subnets', '/groups', '/tags', '/users', '/alerts', '/history', '/audit', '/exposure', '/inventory', '/inventory?tab=software', '/certificates', '/scanners', '/settings', '/virtualizor', '/branding']) {
       if (!(await visit(s, path, `tenant-${state.tenants[1]} ${path}`))) continue;
       await inspect(s.page, `tenant-${state.tenants[1]} ${path}`);
     }
