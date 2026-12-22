@@ -388,12 +388,14 @@ final class ExposureController
                 'id' => (int) $subnet['id'], 'name' => $subnet['name'], 'cidr' => $subnet['cidr'],
                 'last_scan_at' => $subnet['last_scan_at'], 'last_external_scan_at' => $subnet['last_external_scan_at'],
                 'auto_scan_external' => (bool) (int) $subnet['auto_scan_external'],
-            ],
+                'auto_scan' => AutoScan::describe($subnet, \App\Support\Settings::all(), time()),
+            ] + array_intersect_key($subnet, array_flip(['auto_scan_mode', 'auto_scan_interval', 'auto_scan_time', 'auto_scan_type'])),
             'nodes' => $out,
             'per_ip' => $map->perIp(),
             'ip_count' => count($ips),
             'plan' => $plan,
             'can_write' => Acl::can('subnets', 'write'),
+            'can_schedule' => Acl::can('subnets', 'write') && Acl::can('scans', 'execute'),
             'can_override' => Acl::can('exposure', 'write'),
         ]);
     }
@@ -418,6 +420,44 @@ final class ExposureController
         Database::run('UPDATE subnets SET auto_scan_nodes = ?, auto_scan_external = ? WHERE id = ? AND tenant_id = @tenant', [$stored, $external, $subnet['id']]);
         Audit::log(Auth::id(), Auth::username(), 'subnet.auto_scan_nodes', $subnet['cidr'], ['nodes' => $ids, 'include_external' => (bool) $external]);
         Http::json(['ok' => true]);
+    }
+
+    /** The subnet's own automatic scan schedule and scan type over the tenant's. */
+    public function updateSchedule(string $subnetId): void
+    {
+        Acl::require('subnets', 'write');
+        Acl::require('scans', 'execute');
+        $subnet = Scoped::findOr404('subnets', $subnetId, 'Subnet');
+        $mode = Http::input('mode');
+        if (!in_array($mode, AutoScan::MODES, true)) {
+            Http::error('mode must be one of: ' . implode(', ', AutoScan::MODES), 422);
+        }
+        $interval = null;
+        $time = null;
+        if ($mode === 'custom') {
+            $interval = Http::input('interval');
+            if (!is_string($interval) || !isset(AutoScan::INTERVALS[$interval])) {
+                Http::error('interval must be one of: ' . implode(', ', array_keys(AutoScan::INTERVALS)), 422);
+            }
+            $time = Http::input('time');
+            if ($interval !== '24h' || $time === '') {
+                $time = null;
+            }
+            if ($time !== null && (!is_string($time) || !preg_match('/^([01]\d|2[0-3]):[0-5]\d$/D', $time))) {
+                Http::error('time must be a UTC time like 03:00', 422);
+            }
+        }
+        $type = Http::input('type');
+        $type = $type === '' ? null : $type;
+        if ($type !== null && !in_array($type, AutoScan::TYPES, true)) {
+            Http::error('type must be one of: ' . implode(', ', AutoScan::TYPES) . ', or empty for the default', 422);
+        }
+        Database::run(
+            'UPDATE subnets SET auto_scan_mode = ?, auto_scan_interval = ?, auto_scan_time = ?, auto_scan_type = ? WHERE id = ? AND tenant_id = @tenant',
+            [$mode, $interval, $time, $type, $subnet['id']]
+        );
+        Audit::log(Auth::id(), Auth::username(), 'subnet.auto_scan_schedule', $subnet['cidr'], ['mode' => $mode, 'interval' => $interval, 'time' => $time, 'type' => $type]);
+        Http::json(['ok' => true, 'auto_scan' => AutoScan::describe(Scoped::find('subnets', $subnet['id']), \App\Support\Settings::all(), time())]);
     }
 
     public function setPerspective(string $subnetId): void
@@ -517,6 +557,7 @@ final class ExposureController
             $names[(int) $n['id']] = $n['name'];
         }
         $local = FanOut::localNodeId();
+        $settings = \App\Support\Settings::all();
         $out = [];
         foreach (Database::all('SELECT * FROM subnets WHERE tenant_id = @tenant ORDER BY name') as $s) {
             $ids = AutoScan::selectedIds($s);
@@ -525,6 +566,7 @@ final class ExposureController
                 'last_scan_at' => $s['last_scan_at'], 'last_external_scan_at' => $s['last_external_scan_at'],
                 'auto_scan_nodes' => array_values(array_map(static fn (int $id): string => $names[$id] ?? "#{$id}", $ids === [] && $local !== null ? [$local] : $ids)),
                 'auto_scan_external' => (bool) (int) $s['auto_scan_external'],
+                'auto_scan' => AutoScan::describe($s, $settings, time()),
                 'open' => (int) Database::scalar("SELECT COUNT(*) FROM exposure_findings WHERE tenant_id = @tenant AND subnet_id = ? AND state = 'open' AND severity <> 'info'", [$s['id']], 0),
             ];
         }

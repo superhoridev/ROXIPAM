@@ -56,7 +56,7 @@ A host can ignore ping but still run a web server, and a firewall can make a liv
 
 ## 4. Keep it up to date (optional)
 
-- **Settings → Automation:** tick **Enable automatic scans** *and* pick an **Auto-scan Interval** (every hour, 6 hours, 12 hours, or daily). The worker then re-scans every subnet with your **Default Scan Type**. The **Daily Scan Time** is in UTC, whatever timezone you set.
+- **Settings → Automation:** tick **Enable automatic scans** *and* pick an **Auto-scan Interval** (every hour, 6 hours, 12 hours, or daily). The worker then re-scans every subnet with your **Default Scan Type**. A subnet can have [its own schedule and scan type](../guides/scans-and-consensus.md#automatic-scans). The **Daily Scan Time** is in UTC, whatever timezone you set.
 - **Settings → Ping Monitor → Enable ping monitoring**, then switch the monitor on for the IPs you care about, to get an alert when one stops answering.
 
 ## Where next

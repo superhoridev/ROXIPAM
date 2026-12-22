@@ -49,6 +49,8 @@ final class DeliveryConfig
         'guest_anomaly' => 'Stopped guest, address still answers',
         'virtualizor' => 'Virtualizor sync',
         'proxmox' => 'Proxmox VE sync',
+        'reservation' => 'Reservation expiring or expired',
+        'ip_request' => 'Client address request',
         'port_opened' => 'Port opened',
         'port_closed' => 'Port closed',
         'service_changed' => 'Service changed',
@@ -464,7 +466,7 @@ final class DeliveryConfig
     }
 
     /**
-     * Schema version 14: a `discord_webhook` value (never settable in the app, so only ever entered
+     * Schema version 15: a `discord_webhook` value (never settable in the app, so only ever entered
      * by hand) becomes the sealed webhook URL in Discord format, left off for an admin to turn on.
      * Returns whether the old row can go.
      */

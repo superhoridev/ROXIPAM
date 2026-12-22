@@ -5,17 +5,18 @@
       const subs = await API.get('/api/subnets');
       const box = document.getElementById('subnets-table');
       if (!subs.length) { box.innerHTML = '<div class="empty"><i class="fa-solid fa-sitemap"></i>No subnets yet. Add one to get started.</div>'; return; }
-      let html = '<div class="table-wrap"><table class="grid"><thead><tr><th>Name</th><th>CIDR</th><th>Utilization</th><th>In Use</th><th>Reserved</th><th>Free</th><th style="text-align:right">Actions</th></tr></thead><tbody>';
+      let html = '<div class="table-wrap"><table class="grid"><thead><tr><th>Name</th><th>CIDR</th><th>Utilization</th><th>In Use</th><th>Reserved</th><th>Free</th><th>Auto scan</th><th style="text-align:right">Actions</th></tr></thead><tbody>';
       subs.forEach(s => {
         const free = s.total_ips - s.used_ips - s.reserved_ips;
         const pct = s.total_ips ? Math.round((s.used_ips + s.reserved_ips) / s.total_ips * 100) : 0;
         html += `<tr class="clickable" data-href="/subnets/detail?id=${Number(s.id)}">
-          <td style="font-weight:600">${esc(s.name)}</td>
+          <td style="font-weight:600">${esc(s.name)}${Number(s.client_requests) ? '<div class="cell-meta">open for IP requests</div>' : ''}</td>
           <td class="ip-cell">${esc(s.cidr)}</td>
           <td style="min-width:160px"><div class="progress"><div class="progress-bar" style="width:${pct}%"></div></div><div class="progress-text">${pct}% of ${s.total_ips}</div></td>
           <td><span class="badge badge-green">${s.used_ips}</span></td>
           <td><span class="badge badge-amber">${s.reserved_ips}</span></td>
           <td><span class="badge badge-gray">${free}</span></td>
+          <td><span class="nowrap">${esc(ScanSchedule.text(s.auto_scan))}</span>${s.auto_scan_mode === 'inherit' && !s.auto_scan_type ? '' : '<div class="cell-meta">set on this subnet</div>'}</td>
           <td style="text-align:right" data-stop>
             <div class="cell-actions">
               <button class="btn btn-sm btn-ghost btn-icon" title="Scan" ${act('scanSubnet', s.cidr)}><i class="fa-solid fa-terminal"></i></button>
@@ -34,7 +35,9 @@
     return `
       <div class="field"><label>Name <span class="req">*</span></label><input class="input" id="sn-name" value="${esc(s?.name || '')}"></div>
       <div class="field"><label>CIDR / Pool <span class="req">*</span></label><input class="input mono" id="sn-cidr" value="${esc(s?.cidr || '')}" placeholder="192.168.1.0/24"><small>A CIDR range like 10.0.0.0/24, or custom:name for a manual IP pool.</small></div>
-      <div class="field"><label>Description</label><input class="input" id="sn-desc" value="${esc(s?.description || '')}"></div>`;
+      <div class="field"><label>Description</label><input class="input" id="sn-desc" value="${esc(s?.description || '')}"></div>
+      ${s ? `<div class="field"><label class="check-opt"><input type="checkbox" id="sn-requests" ${Number(s.client_requests) ? 'checked' : ''}> Clients may request addresses</label><small>Client users can ask for an address here while IP requests are on in Settings. Staff approve each one.</small></div>
+      ${ScanSchedule.form(s)}` : ''}`;
   }
 
   window.newSubnet = function () {
@@ -45,13 +48,21 @@
   window.editSubnet = function (s) {
     Modal.open('Edit Subnet', subnetForm(s),
       `<button class="btn btn-ghost" data-action="closeModal">Cancel</button><button class="btn btn-primary" id="sn-save">Save</button>`);
-    document.getElementById('sn-save').onclick = () => saveSubnet(s.id);
+    const modal = document.getElementById('app-modal');
+    ScanSchedule.bind(modal);
+    const before = JSON.stringify(ScanSchedule.value(modal));
+    document.getElementById('sn-save').onclick = () => saveSubnet(s.id, before);
   };
-  async function saveSubnet(id) {
+  async function saveSubnet(id, scheduleBefore) {
     const body = { name: document.getElementById('sn-name').value.trim(), cidr: document.getElementById('sn-cidr').value.trim(), description: document.getElementById('sn-desc').value.trim() };
     if (!body.name || !body.cidr) { toast('Name and CIDR are required', 'warn'); return; }
     try {
-      if (id) await API.put('/api/subnets/' + id, body); else await API.post('/api/subnets', body);
+      if (id) {
+        const schedule = ScanSchedule.value(document.getElementById('app-modal'));
+        body.client_requests = document.getElementById('sn-requests').checked;
+        await API.put('/api/subnets/' + id, body);
+        if (JSON.stringify(schedule) !== scheduleBefore) await ScanSchedule.save(id, schedule);
+      } else await API.post('/api/subnets', body);
       Modal.close(); toast('Subnet saved', 'ok'); load();
     } catch (e) { toast(e.message, 'err'); }
   }

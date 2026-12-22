@@ -21,6 +21,7 @@ ROXIPAM has no unit-test framework. Its tests are end-to-end checks: each one bu
 | `scripts/check-ping-monitor.sh` | The per-tenant ping interval: due-time scheduling against a fake clock, tenants independent, changes without a restart, the setting's validation and audit, alerts unchanged, and the real daemon on its interval | same | about 35 s |
 | `scripts/check-guest-alerts.sh` | Alerts follow guest power state: stopped guests raise no outage, flapping folds into one group, per-tenant setting and isolation hold | same | about 15 s |
 | `scripts/check-free-guard.sh` | Setting an address free asks its hypervisor first: running refuses, stopped keeps it as offline, gone frees, unknown never frees; bulk is all or nothing; no route around it | same (uses port 4085 for the Virtualizor stub) | about 15 s |
+| `scripts/check-ip-lifecycle.sh` | Reservation end dates, reminders and auto-free (never an address a guest holds or may hold), client IP requests, per-subnet scan schedules, their settings, and the pages on a phone and a desktop | same (uses port 4085 for the Virtualizor stub), plus Playwright from `scripts/docs` | about 40 s |
 | `scripts/check-pwa.sh` | The installable app: per-host manifest and icons, the service worker never caches `/api/` or a page, offline fallback, logout clears the caches, updates take over, two hosts never share a cache, safe areas | same, plus Playwright from `scripts/docs` | about 25 s |
 | `scripts/check-hypervisor-security.sh` | Hostile hypervisors cannot steer requests, leak credentials, inject markup, exhaust the worker or act past roles and rate limits; no credential-shaped strings in the tree | same, plus Playwright from `scripts/docs` | about 30 s |
 | `scripts/check-scan-depth.sh` | Deeper scans, OS provenance and the OS catalog: every OS key detected, hypervisor syncs never replace a scan-detected or manual OS (fake Proxmox and the Virtualizor stub), nmap scripts only from the fixed allowlist (and only safe or version scripts), Deep's top 1000 ports and privileged extras, fallbacks, a hostile nmap XML and a hostile agent cleaned and bounded, change history, exports, dashboard and the tenant switch, a real nmap scan of local services; the pages and every OS badge rendered in Chromium against Font Awesome 6.7.2 Free | same, plus nmap (the real-nmap part is skipped without it) and Playwright from `scripts/docs`; needs 127.0.0.1:4085, 2121, 2222 and 8080 free | about 2.5 min |
@@ -257,6 +258,20 @@ Runs `tests/free-guard.php` against a throwaway MariaDB, the real app (`php -S`,
 **What it proves.** Setting an address free ([Setting an address free](../guides/ip-addresses.md#setting-an-address-free)) through `PUT /api/ips/{id}`, `PUT /api/ips/bulk`, both orphan reviews and an API key: no guest link frees without a request; a running Proxmox guest and a running Virtualizor VPS answer 409 naming server, guest and state, change nothing and leave an audit entry with the hypervisor's answer; stopped and suspended (a paused VM, a suspended VPS) keep the address allocated and mark it offline, raise no notification, and a later scan holds while a start swallows the recovery; a guest gone (live) is freed and unlinked, through the orphan review too; a link to a server no longer configured is freed without a request; HTTP 500, connection refused, a 403, a Virtualizor API error and a server whose credentials no longer open are refused when the sync state is stale, while a fresh sync state stands in and the answer says so; a token that cannot see every guest never turns a missing guest into a gone one; unknown states are refused; a bulk update with two running guests changes nothing (not even the notes) and lists both; import never overwrites a linked row; a source scan pins every writer of `ip_addresses.status`, so a new writer fails the run until it goes through `FreeGuard`; another tenant's IPs are 404 and a link carrying another tenant's server id never uses that server's token; past 30 checks a minute the answer is 429.
 
 **Time.** About 15 seconds. **Success** ends with `N checks, 0 failed.` **Failure** prints `FAIL <what>` lines with the HTTP answer.
+
+## Address lifecycle
+
+```bash
+scripts/check-ip-lifecycle.sh
+IL_NO_BROWSER=1 scripts/check-ip-lifecycle.sh     # without the render check
+IL_SHOTS=/tmp/shots scripts/check-ip-lifecycle.sh # keep the screenshots
+```
+
+Runs `tests/ip-lifecycle.php` against a throwaway MariaDB, the real app, the real worker (`--once`) and the Virtualizor stub (TLS on `127.0.0.1:4085`, so never beside another suite that starts the stub), then `tests/ip-lifecycle-render-check.mjs` in Chromium at phone and desktop size.
+
+**What it proves.** The last day of a reservation is inclusive in UTC; reminders and ended alerts are raised once, per subnet, and follow the tenant's settings; auto-free frees through `FreeGuard`, and keeps an address that is linked to a guest, listed by a stopped one, behind a failing or stale server, or in an ignored range while a Proxmox server exists, until the reason is gone; clients see only opened subnets and their own requests and can never decide one; approval takes only a truly free address, once; a subnet's own schedule and scan type win over Settings, and the rest keep following it; invalid values are refused; tenants stay apart.
+
+**Success** ends with `N checks, 0 failed.` **Failure** prints `FAIL <what>` lines.
 
 ## Installable app
 
@@ -596,6 +611,7 @@ The lint reads `public/assets/` and `src/views/`. Neither may contain an event h
 | `ServiceTracker`, `ServiceAlerts`, `InventoryController`, the scanner's persist step, `FanOut`, `UdpScanner` | Scan intelligence check, scan depth check, tenant isolation suite |
 | Notifications, the scanner's persist step, the ping monitor | Guest-aware alerting, notification delivery check, tenant isolation suite |
 | `src/Notify/`, its controller, page or templates | Notification delivery check, mail check, tenant isolation suite, SQL injection fuzz |
+| `Reservations`, `IpRequests`, `HeldAddresses`, `FreeGuard`, `AutoScan`, their settings or pages | Address lifecycle check, free guard, tenant isolation suite |
 | `src/Mail/`, the mail settings or a template | Mail check, tenant isolation suite, SQL injection fuzz |
 | Sign-in, sessions, `Csrf`, `TwoFactor`, `EmailTwoFactor`, `EmailVerification`, the Security or Users page | Email sign-in check, browser security check, tenant isolation suite, SQL injection fuzz |
 | A page, a template, a route, `public/index.php` headers | Browser security check, `php tests/xss-sink-lint.php` |
@@ -619,6 +635,7 @@ php tests/tenant-sql-lint.php \
   && scripts/check-tenant-isolation.sh \
   && scripts/check-proxmox.sh \
   && scripts/check-guest-alerts.sh \
+  && scripts/check-ip-lifecycle.sh \
   && scripts/check-hypervisor-security.sh \
   && scripts/check-scan-depth.sh \
   && scripts/check-scan-intelligence.sh \

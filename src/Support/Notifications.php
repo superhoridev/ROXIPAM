@@ -26,7 +26,7 @@ final class Notifications
     public const MAX_DEDUPE_MINUTES = 1440;
     /** The ping monitor checks every 30 s and notifies on every transition, so a flapping host emits up to 120 rows an hour. */
     public const DEFAULT_DEDUPE = ['ping_failed' => 10, 'ping_recovered' => 10];
-    public const KNOWN_TYPES = ['ping_failed', 'ping_recovered', 'ip_offline', 'guest_anomaly', 'guest_stopped', 'virtualizor', 'proxmox', 'exposure',
+    public const KNOWN_TYPES = ['ping_failed', 'ping_recovered', 'ip_offline', 'guest_anomaly', 'guest_stopped', 'virtualizor', 'proxmox', 'exposure', 'reservation', 'ip_request',
         'port_opened', 'port_closed', 'service_changed', 'version_changed', 'tls_changed', 'title_changed', 'banner_changed', 'os_changed', 'cert_expiry', 'scan_completed', 'scan_failed'];
     /** State changes an occurrence takes one item each before further changes fold into its flapping item. */
     public const COALESCE_AFTER = 1;

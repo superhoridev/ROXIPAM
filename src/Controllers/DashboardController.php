@@ -2,6 +2,7 @@
 
 namespace App\Controllers;
 
+use App\Scanner\AutoScan;
 use App\Support\Acl;
 use App\Support\Auth;
 use App\Support\Database;
@@ -302,26 +303,11 @@ final class DashboardController
     {
         try {
             $settings = Settings::all();
-            if (($settings['auto_scan_enabled'] ?? '') !== 'true') {
-                return null;
-            }
-            $interval = $settings['auto_scan_interval'] ?? 'disabled';
-            if ($interval === 'disabled') {
-                return null;
-            }
-            $hours = (int) str_replace('h', '', $interval);
-            if ($hours <= 0) {
-                return null;
-            }
-            $intervalSec = $hours * 3600;
             $now = time();
             $earliest = null;
             foreach ($subnets as $s) {
-                $next = $now;
-                if (!empty($s['last_scan_at'])) {
-                    $next = strtotime($s['last_scan_at'] . ' UTC') + $intervalSec;
-                }
-                if ($earliest === null || $next < $earliest) {
+                $next = AutoScan::next($s, AutoScan::schedule($s, $settings), $now);
+                if ($next !== null && ($earliest === null || $next < $earliest)) {
                     $earliest = $next;
                 }
             }

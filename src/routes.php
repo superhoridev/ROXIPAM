@@ -73,6 +73,12 @@ $router->put('/api/ips/(\d+)', 'IpController@update');
 $router->post('/api/ips', 'IpController@store');
 $router->delete('/api/ips/(\d+)', 'IpController@destroy');
 
+$router->get('/api/ip-requests', 'IpRequestController@index');
+$router->post('/api/ip-requests', 'IpRequestController@store');
+$router->post('/api/ip-requests/(\d+)/cancel', 'IpRequestController@cancel');
+$router->post('/api/ip-requests/(\d+)/approve', 'IpRequestController@approve');
+$router->post('/api/ip-requests/(\d+)/reject', 'IpRequestController@reject');
+
 $router->get('/api/subnets', 'SubnetController@index');
 $router->post('/api/subnets', 'SubnetController@store');
 $router->get('/api/subnets/(\d+)', 'SubnetController@show');
@@ -98,6 +104,7 @@ $router->delete('/api/exposure/policy/(\d+)', 'ExposureController@destroyRule');
 $router->get('/api/exposure/coverage', 'ExposureController@coverage');
 $router->get('/api/subnets/(\d+)/scanning', 'ExposureController@scanning');
 $router->put('/api/subnets/(\d+)/auto-scan', 'ExposureController@updateAutoScan');
+$router->put('/api/subnets/(\d+)/schedule', 'ExposureController@updateSchedule');
 $router->put('/api/subnets/(\d+)/perspective', 'ExposureController@setPerspective');
 $router->get('/api/exposure/ip-perspective', 'ExposureController@ipPerspective');
 $router->put('/api/exposure/ip-perspective', 'ExposureController@setIpPerspective');
@@ -298,6 +305,7 @@ $router->get('/', 'FrontendController@dashboard');
 $router->get('/subnets', 'FrontendController@subnets');
 $router->get('/subnets/detail', 'FrontendController@subnetDetail');
 $router->get('/scan', 'FrontendController@scan');
+$router->get('/ip-requests', 'FrontendController@ipRequests');
 $router->get('/groups', 'FrontendController@groups');
 $router->get('/groups/detail', 'FrontendController@groupDetail');
 $router->get('/history', 'FrontendController@history');
