@@ -436,6 +436,14 @@ $q('UPDATE ip_addresses SET status = ? WHERE id = ?', [$ip12['status'], $ip12['i
 [$rc, $out] = $migrate($db);
 $rc !== 0 ? $fail("up after --down 11 exited with {$rc}:\n{$out}") : null;
 $compare('down 11 + up vs first up', $s1, $snapshot());
+// The state a --down 11 leaves when it stops between two dropped columns.
+$q('DROP TABLE ip_requests');
+$q('ALTER TABLE subnets DROP COLUMN client_requests, DROP COLUMN auto_scan_type');
+[$rc, $out] = $migrate($db, '--down 11');
+($rc !== 0 || (int) $q("SELECT value FROM schema_meta WHERE name = 'version'")->fetchColumn() !== 11) ? $fail("re-running an interrupted --down 11 (exit {$rc}) did not finish:\n{$out}") : print("  ok   re-running --down 11 after it stopped half way finishes it\n");
+[$rc, $out] = $migrate($db);
+$rc !== 0 ? $fail("up after the resumed --down 11 exited with {$rc}:\n{$out}") : null;
+$compare('resumed down 11 + up vs first up', $s1, $snapshot());
 
 echo "\n== 2-----. down to version 10 (OS provenance and scan host details), then up\n";
 $ip11 = (int) $q('SELECT id FROM ip_addresses ORDER BY id LIMIT 1')->fetchColumn();
@@ -700,4 +708,4 @@ if ($failures) {
     echo 'FAIL: ' . count($failures) . " check(s) failed\n";
     exit(1);
 }
-echo "PASS: v1 -> v11 -> re-run -> v10 -> v11 -> v9 -> v11 -> v8 -> v11 -> v7 -> v11 -> v6 -> v11 -> v5 -> v11 -> v4 -> v11 -> v3 -> v11 -> v2 -> v11 -> v1 -> v11 on MariaDB {$v1Version}" . ($scaleLive ? ' (live-size fixture)' : '') . "\n";
+echo "PASS: v1 -> v12 -> re-run -> v11 -> v12 -> v10 -> v12 -> v9 -> v12 -> v8 -> v12 -> v7 -> v12 -> v6 -> v12 -> v5 -> v12 -> v4 -> v12 -> v3 -> v12 -> v2 -> v12 -> v1 -> v12 on MariaDB {$v1Version}" . ($scaleLive ? ' (live-size fixture)' : '') . "\n";

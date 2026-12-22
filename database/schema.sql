@@ -95,13 +95,10 @@ CREATE TABLE IF NOT EXISTS ip_addresses (
     vmid             VARCHAR(32)  NULL,
     vname            VARCHAR(255) NULL,
     vserver          VARCHAR(191) NULL,
-    reserved_until     DATE NULL,
-    reservation_notice VARCHAR(16) NULL,
     UNIQUE KEY uniq_subnet_ip (subnet_id, ip),
     UNIQUE KEY uniq_ip_addresses_tenant_id (tenant_id, id),
     KEY idx_ip_t_subnet (tenant_id, subnet_id),
     KEY idx_ip_tenant_ip (tenant_id, ip),
-    KEY idx_ip_reserved_until (tenant_id, reserved_until),
     CONSTRAINT fk_ip_subnet_t FOREIGN KEY (tenant_id, subnet_id)
         REFERENCES subnets(tenant_id, id) ON DELETE CASCADE ON UPDATE CASCADE
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;

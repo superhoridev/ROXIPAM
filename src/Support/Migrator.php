@@ -443,7 +443,7 @@ final class Migrator
             $dated = (int) Tenant::system(static fn () => Database::scalar('SELECT COUNT(*) FROM ip_addresses WHERE reserved_until IS NOT NULL'));
             $say("  {$dated} reservation(s) lose their end date (the addresses stay reserved)");
         }
-        if (self::columnExists('subnets', 'auto_scan_mode')) {
+        if (self::columnExists('subnets', 'auto_scan_type')) {
             $own = (int) Tenant::system(static fn () => Database::scalar("SELECT COUNT(*) FROM subnets WHERE auto_scan_mode <> 'inherit' OR auto_scan_type IS NOT NULL"));
             $say("  {$own} subnet(s) lose their own scan schedule or type and follow the organisation's again");
         }
@@ -467,6 +467,10 @@ final class Migrator
         foreach (array_reverse($columns) as [$table, $column]) {
             Database::exec("ALTER TABLE {$table} DROP COLUMN {$column}");
             $say("  dropped column {$table}.{$column}");
+        }
+        foreach (array_unique(array_column($columns, 0)) as $table) {
+            // An instantly dropped column keeps counting towards MariaDB's row size limit until the table is rebuilt.
+            Database::exec("ALTER TABLE {$table} FORCE");
         }
         return true;
     }
