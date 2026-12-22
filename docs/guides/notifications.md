@@ -78,7 +78,7 @@ Mail goes through the organisation's own SMTP when it has one, else through the 
 | **Send** | As it happens | *As it happens*: what arrives within a minute shares one email, so a whole subnet going down is one message. *One daily digest*: one email a day at **Digest time** (default 08:00) with everything since the last one. A day without notifications sends nothing. |
 | **Severity** | Any | Any, warning and critical, or critical only. *Critical only* also leaves out recoveries. |
 | **Emails per hour, at most** | 10 | Past it, notifications wait and go out together in the next email. 1 to 60. |
-| **Recipients** | Every admin | Every admin, chosen users, and up to 20 other addresses. Admins and users get mail only at an address they have [verified](account-security.md#email-address-and-email-codes). Client users cannot be chosen: they have no notifications in the app either. |
+| **Recipients** | Every admin | Every admin, chosen users, and up to 20 other addresses. Admins and users get mail only at an address they have [verified](account-security.md#email-address-and-email-codes). Client users and roles without Alerts read cannot be chosen, and a chosen user whose role loses it gets no more: they have no notifications in the app either. |
 
 Every email links to this panel, so whoever finds them too many can change or stop them there.
 

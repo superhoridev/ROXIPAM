@@ -16,7 +16,28 @@
     } catch (e) { toast(e.message, 'err'); }
   }
 
+  /* One row per role: who has it and what it grants, R/W/X per resource. */
+  function renderRoles() {
+    const L = { read: 'R', write: 'W', execute: 'X' };
+    g('perm-roles').innerHTML = data.roles.map(r => {
+      const n = Number(data.users[r.name] || 0);
+      const grants = r.name === 'admin' ? '<span class="role-grant">Everything <b>RWX</b></span>' : Object.entries(data.resources)
+        .map(([res, label]) => [label, data.actions.filter(a => data.matrix[r.name][res][a]).map(a => L[a]).join('')])
+        .filter(([, on]) => on).map(([label, on]) => `<span class="role-grant">${esc(label)} <b>${on}</b></span>`).join('');
+      return `<button type="button" class="role-row${r.name === currentRole ? ' is-current' : ''}" data-role="${esc(r.name)}" aria-pressed="${r.name === currentRole}">
+        <span class="role-name">${esc(r.label)}${r.is_system ? '' : ' <span class="badge badge-gray">custom</span>'}<small>${n} user${n === 1 ? '' : 's'}</small></span>
+        <span class="role-grants">${grants || '<span class="muted">No permissions</span>'}</span></button>`;
+    }).join('');
+    g('perm-roles').querySelectorAll('[data-role]').forEach(b => { b.onclick = () => {
+      currentRole = b.dataset.role;
+      renderRoleSelect();
+      renderMatrix();
+      g('perm-edit').scrollIntoView({ behavior: 'smooth', block: 'start' });
+    }; });
+  }
+
   function renderRoleSelect() {
+    renderRoles();
     const sel = g('perm-role');
     sel.innerHTML = data.roles.map(r => `<option value="${esc(r.name)}"${r.name === currentRole ? ' selected' : ''}>${esc(r.label)}${r.name === 'admin' ? ' (locked)' : ''}</option>`).join('');
     const role = data.roles.find(r => r.name === currentRole);
@@ -63,6 +84,7 @@
     try {
       const r = await API.post('/api/acl/save', { role: currentRole, permissions });
       data.matrix = r.matrix;
+      renderRoles();
       toast('Permissions saved for ' + currentRole, 'ok');
     } catch (e) { toast(e.message, 'err'); }
     btn.disabled = false;

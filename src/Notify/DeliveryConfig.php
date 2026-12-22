@@ -6,6 +6,7 @@ namespace App\Notify;
 
 use App\Hypervisor\Sealer;
 use App\Mail\SmtpConfig;
+use App\Support\Acl;
 use App\Support\Database;
 use App\Support\Notifications;
 use App\Support\Settings;
@@ -177,7 +178,7 @@ final class DeliveryConfig
 
     /**
      * The addresses notification mail goes to: the verified addresses of the tenant's admins and of
-     * the chosen users (never a client user, whose own view of the app has no notifications), and
+     * the chosen users (never a client user or a role without Alerts read, who do not see notifications in the app either), and
      * the custom list. Each address once.
      *
      * @return list<string>
@@ -201,11 +202,11 @@ final class DeliveryConfig
     /** @return list<array{id: int, username: string, role: string, email: ?string}> every user who may get mail; email only when verified */
     private static function users(): array
     {
-        return array_map(static fn (array $u): array => [
+        return array_values(array_map(static fn (array $u): array => [
             'id' => (int) $u['id'], 'username' => (string) $u['username'], 'role' => (string) $u['role'], 'email' => $u['email'] === null || $u['email'] === '' ? null : (string) $u['email'],
-        ], Database::all(
+        ], array_filter(Database::all(
             "SELECT id, username, role, IF(email_verified_at IS NULL, NULL, email) AS email FROM users WHERE tenant_id = @tenant AND role <> 'client' ORDER BY username"
-        ));
+        ), static fn (array $u): bool => Acl::allows((string) $u['role'], 'alerts', 'read'))));
     }
 
     /** What the settings page shows. Addresses are masked for someone who may not change them. */
@@ -302,7 +303,7 @@ final class DeliveryConfig
             $known = array_column(self::users(), 'id');
             $ids = is_array($e['users']) ? array_values(array_unique(array_filter($e['users'], 'is_int'))) : null;
             if ($ids === null || count($ids) !== count($e['users']) || count($ids) > self::MAX_USERS || array_diff($ids, $known)) {
-                throw new \InvalidArgumentException('email.users must be up to ' . self::MAX_USERS . ' different user ids of this organisation (client users cannot get notifications)');
+                throw new \InvalidArgumentException('email.users must be up to ' . self::MAX_USERS . ' different user ids of this organisation who may see alerts');
             }
             $cfg['email']['users'] = $ids;
         }
@@ -463,7 +464,7 @@ final class DeliveryConfig
     }
 
     /**
-     * Schema version 13: a `discord_webhook` value (never settable in the app, so only ever entered
+     * Schema version 14: a `discord_webhook` value (never settable in the app, so only ever entered
      * by hand) becomes the sealed webhook URL in Discord format, left off for an admin to turn on.
      * Returns whether the old row can go.
      */

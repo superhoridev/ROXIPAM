@@ -101,7 +101,7 @@ The fields of `notify_delivery`:
 | `email.new_types`, `webhook.new_types` | `true` | Whether types without their own choice go out |
 | `email.max_per_hour` | `10` | 1 to 60 emails (one to several recipients counts once) |
 | `email.admins` | `true` | Send to every admin with a verified address |
-| `email.users` | `[]` | Up to 50 user ids; a client user is refused |
+| `email.users` | `[]` | Up to 50 user ids; a client user, or one whose role cannot read alerts, is refused |
 | `email.addresses` | `[]` | Up to 20 other addresses |
 | `webhook.enabled` | `false` | `true`, `false` |
 | `webhook.format` | `json` | `json`, `discord`, `slack` |
@@ -115,6 +115,19 @@ The fields of `notify_delivery`:
 | `types` | `{}` | Type to `{"email": true, "webhook": false}`, for each type someone chose about. Known types are on, except `scan_completed`. |
 | `scan_alerts` | `off` | `off`, `failed`, `all`: whether a finished scan raises a notification at all |
 | `log_days` | `30` | 1 to 365 days the delivery log is kept |
+
+### Sign-in policy
+
+Changed on **Settings > Sign-in Policy** (`GET` and `PUT /api/settings/sign-in-policy`). Reading needs `settings` read; changing needs the role `admin`, not just `settings` write. Read by the web app and the console relay on every request. See [Require two-factor sign-in](../guides/account-security.md#require-two-factor-sign-in).
+
+| Key | Default | What it does |
+|---|---|---|
+| `require_2fa` | `off` | `off`, `admins` (the admin role and this tenant's super-admins) or `all`. |
+| `require_2fa_clients` | `true` | With `all`: whether client accounts are covered. |
+| `require_2fa_email` | `true` | Whether emailed sign-in codes count as a second step. |
+| `require_2fa_grace_days` | `0` | Days (0 to 30) an account without a second step can still be used. |
+| `require_2fa_since` | (none) | Unix time from which the days count; set by the app when the policy starts to cover more accounts. |
+| `session_lifetime_hours` | `0` | How long a sign-in lasts; 0 for the server's `SESSION_LIFETIME`, which it can only shorten. |
 
 ### Virtualizor
 
@@ -136,7 +149,7 @@ These are created for every tenant (or accepted by the API) but nothing in the c
 | `site_url` | not seeded | Accepted by the API, no UI field, not read (`APP_URL` in `.env` is what is used). |
 | `theme` | `dark` | Seeded only; not writable through the API, not read. |
 | `alert_offline_critical` | `true` | Seeded only; not writable, not read. |
-| `discord_webhook` | empty | Only on installs older than schema version 13, and not read. A webhook URL someone had put there by hand was moved to [Notification delivery](#notification-delivery), turned off. |
+| `discord_webhook` | empty | Only on installs older than schema version 14, and not read. A webhook URL someone had put there by hand was moved to [Notification delivery](#notification-delivery), turned off. |
 
 ### Internal keys
 

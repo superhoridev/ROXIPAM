@@ -46,9 +46,17 @@ diff <(grep -o '^[A-Z_0-9]*=' .env.example | sort) <(grep -o '^[A-Z_0-9]*=' .env
 
 See the [configuration reference](../reference/configuration.md) for what each one does.
 
-## Notification delivery after upgrading to schema version 13
+## Notification delivery after upgrading to schema version 14
 
-Schema version 13 adds two empty tables for [sending notifications by email or webhook](../guides/notifications.md#sending-notifications-by-email-or-webhook). Both channels start off in every organisation, so nothing is sent until an admin turns one on. If someone had put a Discord URL into the old, unused `discord_webhook` setting with SQL, it is now the (encrypted) webhook URL, also turned off. The worker does the sending, so restart it with the upgrade as usual.
+Schema version 14 adds two empty tables for [sending notifications by email or webhook](../guides/notifications.md#sending-notifications-by-email-or-webhook). Both channels start off in every organisation, so nothing is sent until an admin turns one on. If someone had put a Discord URL into the old, unused `discord_webhook` setting with SQL, it is now the (encrypted) webhook URL, also turned off. The worker does the sending, so restart it with the upgrade as usual.
+
+## Accounts after upgrading to schema version 13
+
+Schema version 13 adds the list of signed-in sessions, revocable API keys on record, custom roles on accounts and the per-organisation sign-in policy. Nobody is signed out, and two-factor sign-in stays optional until an admin turns it on under **Settings > Sign-in Policy** (see [Require two-factor sign-in](../guides/account-security.md#require-two-factor-sign-in)). Three things to know:
+
+- Alerts are now a permission of their own. Operators and viewers keep them; a custom role gets them only when ticked.
+- The dashboard's **Recent Activity** follows the History and Audit Log permissions, so a viewer no longer sees audit entries there unless you grant Audit Log read.
+- Someone who was granted Users write without being an admin can no longer give out, or manage an account with, a role that can do more than their own.
 
 ## Guest addresses after upgrading to schema version 9
 

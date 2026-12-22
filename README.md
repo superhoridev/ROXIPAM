@@ -52,7 +52,8 @@ It runs on one small Linux server, installs with one command, and is free to sel
 **Accounts and security**
 
 - [Passkeys, authenticator apps, emailed sign-in codes and recovery codes](docs/guides/account-security.md), with verified email addresses
-- [Permissions](docs/reference/permissions.md): read, write and execute per resource for the admin, operator, viewer and *client* roles, set per organisation; a client sees only its own group's addresses
+- [Permissions](docs/reference/permissions.md): read, write and execute per resource for the admin, operator, viewer and *client* roles and for custom roles you make, set per organisation; a client sees only its own group's addresses
+- [Required two-factor sign-in](docs/guides/account-security.md#require-two-factor-sign-in) per organisation, for admins or everyone, with days of grace; a list of signed-in sessions you can end one by one; API keys on the Security page
 - Password check before adding a passkey, authenticator app or API key, sign-in throttling, and an [audit log](docs/guides/ip-addresses.md#audit-log)
 - SMTP, hypervisor and saved deploy credentials [encrypted at rest](docs/guides/virtualizor.md#how-the-credentials-are-stored); [browser and server hardening](docs/developers/security.md) with a strict Content-Security-Policy
 

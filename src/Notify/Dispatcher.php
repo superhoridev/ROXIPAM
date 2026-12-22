@@ -9,6 +9,7 @@ use App\Mail\Mailer;
 use App\Mail\MailError;
 use App\Mail\SmtpConfig;
 use App\Mail\Templates;
+use App\Support\Acl;
 use App\Support\Audit;
 use App\Support\Database;
 use App\Support\Tenant;
@@ -101,6 +102,7 @@ final class Dispatcher
         if ((int) Database::scalar('SELECT GET_LOCK(?, 0)', [$lock]) !== 1) {
             return 0;
         }
+        Acl::clearCache();
         $clock = static fn (): int => $now ?? time();
         $until = microtime(true) + self::RUN_SECONDS;
         $attempts = 0;

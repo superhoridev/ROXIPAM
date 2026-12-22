@@ -422,6 +422,18 @@ $ok((int) $q('SELECT COUNT(*) FROM notifications WHERE type = ?', [DeliveryConfi
 $notify('exposure', 'nobody again');
 $run(time() + 61);
 $ok(count($log('email')) === 2 && (int) $q('SELECT COUNT(*) FROM notifications WHERE type = ?', [DeliveryConfig::FAILED_TYPE])->fetchColumn() === 1, 'not again while nobody can be reached');
+$cfg(['email' => ['users' => [$viewerId], 'max_per_hour' => 60]]);
+$q("INSERT INTO role_permissions (tenant_id, role, resource, action, allowed) VALUES (?, 'viewer', 'alerts', 'read', 0)", [$tA]);
+foreach ([0, 1] as $allowed) {
+    $q("UPDATE role_permissions SET allowed = ? WHERE tenant_id = ? AND role = 'viewer' AND resource = 'alerts' AND action = 'read'", [$allowed, $tA]);
+    $reset();
+    $notify('exposure', 'for the viewer');
+    $run(time() + 61);
+    $listed = in_array($viewerId, array_column($http('GET', $api, null, $admin)['json']['users'], 'id'), true);
+    $r = $http('PUT', $api, ['email' => ['users' => [$viewerId]]], $admin);
+    $ok(count($mails->sent) === $allowed && $listed === (bool) $allowed && $r['status'] === ($allowed ? 200 : 400), 'a chosen user whose role ' . ($allowed ? 'may read alerts gets them' : 'may not read alerts gets none and cannot be chosen') . ": {$r['status']}");
+}
+$q("DELETE FROM role_permissions WHERE tenant_id = ? AND role = 'viewer' AND resource = 'alerts'", [$tA]);
 $cfg(['email' => ['addresses' => ['noc@example.com'], 'users' => [], 'max_per_hour' => 60]]);
 
 // ---------------------------------------------------------------------------------------------
@@ -667,7 +679,7 @@ $ok($code === 0 && in_array('via the worker', $titles, true) && in_array('Scan o
 $ok(count(glob("{$tmp}/smtp/msg-*.eml") ?: []) === 2 && str_contains($eml, 'via the worker') && str_contains($eml, 'multipart/alternative'), "and the mail through the tenant's own SMTP, one per recipient");
 
 // ---------------------------------------------------------------------------------------------
-$step('Schema version 13: the old discord_webhook setting');
+$step('Schema version 14: the old discord_webhook setting');
 $discord = 'https://discord.example.com/api/webhooks/1/' . HOOK_TOKEN;
 foreach (['notify_delivery', 'notify_delivery_url', 'notify_delivery_secret'] as $k) {
     $q('DELETE FROM tenant_settings WHERE `key` = ?', [$k]);
@@ -677,7 +689,7 @@ $q("INSERT INTO tenant_settings (tenant_id, `key`, value) VALUES (?, 'discord_we
 $c = Tenant::run($tA, DeliveryConfig::load(...));
 $ok($code === 0 && Tenant::run($tA, DeliveryConfig::url(...)) === $discord && $c['webhook']['format'] === 'discord' && $c['webhook']['enabled'] === false && $setting($tA, 'discord_webhook') === false && $noSecret($out), 'becomes the sealed webhook URL, turned off, and is not printed');
 $ok($setting($tB, 'discord_webhook') === 'http://10.0.0.1/x', 'a value that is not allowed is left alone');
-[$code, $out] = $sh('database/migrate.php --down 12');
+[$code, $out] = $sh('database/migrate.php --down 13');
 $ok($code === 0 && $setting($tA, 'discord_webhook') === $discord && $setting($tA, 'notify_delivery_url') === false && $q("SHOW TABLES LIKE 'notification_deliveries'")->fetch() === false && $noSecret($out), '--down 11 puts it back and drops the tables: ' . trim($out));
 [$code] = $sh('database/migrate.php');
 $ok($code === 0 && Tenant::run($tA, DeliveryConfig::url(...)) === $discord, 'and up again moves it again');

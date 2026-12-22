@@ -20,7 +20,7 @@ There are three ways in, each for a different caller:
 
 An API key acts **as the user who created it**, with that user's role and permissions, in that user's tenant.
 
-There is no API Keys page yet: keys are created and revoked through the API with a logged-in session (you need the `apikeys` write permission; admins have it by default).
+Make and revoke keys on the **Security** page ([Account security → API keys](../guides/account-security.md#api-keys)); you need the `apikeys` write permission, which admins have by default. The same through the API, with a logged-in session:
 
 1. Log in and keep the session cookie. Session requests must send `X-Requested-With: XMLHttpRequest`:
 
@@ -37,7 +37,7 @@ There is no API Keys page yet: keys are created and revoked through the API with
    ```
 
 3. Send it in the `X-Api-Key` header on every request. The "last used" time is updated on each use.
-4. List keys with `GET /api/apikeys` and revoke one immediately with `DELETE /api/apikeys/{id}` (same session headers).
+4. List live keys with `GET /api/apikeys` (`?revoked=1` includes revoked ones) and revoke one immediately with `DELETE /api/apikeys/{id}` (same session headers).
 
 ```bash
 curl -s -H "X-Api-Key: roxy_0123...cdef" https://ipam.example.com/api/subnets
@@ -91,7 +91,7 @@ curl -s -b cookies.txt -H "X-Requested-With: XMLHttpRequest" https://ipam.exampl
 |---|---|
 | `400` | Bad input (message says what). |
 | `401` | `Not authenticated` (no session/key), `Invalid API key`, `Invalid credentials` on login, `Invalid scanner token` on the agent API. |
-| `403` | Logged in but not allowed: `You do not have permission to <action> <resource>.`, `Admin access required`, `Super-admin access required`, `This organisation is suspended`, `Direct API access is not allowed` (missing `X-Requested-With`), `API key belongs to another organisation`. |
+| `403` | Logged in but not allowed: `You do not have permission to <action> <resource>.`, `Admin access required`, `Super-admin access required`, `Your organisation requires two-factor sign-in: ...` (with `"two_factor_setup_required": true` and `setup_url`: the session has to set up a second step first), `This organisation is suspended`, `Direct API access is not allowed` (missing `X-Requested-With`), `API key belongs to another organisation`. |
 | `404` | Unknown route (`Not found`) or record. |
 | `409` / `422` | Conflict or validation failure on some endpoints (Virtualizor, agent results). |
 | `429` | Rate limited (see below). |
@@ -127,11 +127,14 @@ The **client** role is additionally narrowed to the IPs of its own group (see [P
 
 | Method | Path | Permission | Description | Notable params |
 |---|---|---|---|---|
-| POST | `/api/auth/login` | public | Log in, start a session. Returns `id, username, role, group_id`, or `{"two_factor_required": true, "methods": [...], "expires_in": N}` when the user has an authenticator app or email codes (`methods` is `["totp", "recovery_code"]` or `["email", "recovery_code"]`; with email codes `code_sent` says whether the code went out): finish with `POST /api/auth/2fa`. | `username`, `password` |
+| POST | `/api/auth/login` | public | Log in, start a session. Returns `id, username, role, group_id`, or `{"two_factor_required": true, "methods": [...], "expires_in": N}` when the user has an authenticator app or email codes (`methods` is `["totp", "recovery_code"]` or `["email", "recovery_code"]`; with email codes `code_sent` says whether the code went out): finish with `POST /api/auth/2fa`. 403 when the organisation requires two-factor sign-in and your only second step is a passkey. | `username`, `password` |
 | POST | `/api/auth/logout` | public | End the session. | |
 | PUT | `/api/auth/password` | logged in | Change your own password (min 8 characters). | `currentPassword`, `newPassword` |
 | PUT | `/api/auth/reset-password/{userId}` | admin | Set another user's password (min 8). Only a super-admin can change a super-admin. | `newPassword` |
 | GET | `/api/auth/me` | logged in | Who am I: id, username, role, `group_id`, `is_super_admin`, acting tenant, home tenant, and `auth` (`session` or `api_key`). Works with a session or an API key. | |
+| GET | `/api/auth/sessions` | logged in (session) | Your signed-in sessions: `id`, `device`, `user_agent`, `ip`, `method`, `created_at`, `last_seen_at`, `expires_at`, `current`. | |
+| DELETE | `/api/auth/sessions` | logged in (session) | Sign out every session of yours but this one. Returns `revoked`. | |
+| DELETE | `/api/auth/sessions/{id}` | logged in (session) | Sign out one of your sessions; 409 for the current one (log out instead). | |
 
 ### Sign-in factors (authenticator app, email codes, recovery codes, passkeys)
 
@@ -335,7 +338,7 @@ See [Monitoring and tools](../guides/monitoring-and-tools.md).
 
 ## Notifications
 
-All need a logged-in user who is not a client (clients get 403). See [Notifications](../guides/notifications.md).
+All need `alerts` read (`alerts` write to mark, dismiss or delete); clients get 403. The settings are also readable with `settings` read. See [Notifications](../guides/notifications.md).
 
 | Method | Path | Description | Notable params |
 |---|---|---|---|
@@ -371,17 +374,23 @@ All need a logged-in user who is not a client (clients get 403). See [Notificati
 | PUT | `/api/settings/notification-delivery` | settings:write | Save any part of it; what is left out keeps its value, and an invalid value refuses the whole save with 400. A blank `url` or `secret` keeps the stored one. Audited as `notification_delivery.update`, without the URL or the secret. Fields and limits: [Settings](settings.md#notification-delivery). | `email`, `webhook` (also `url`, `secret`, `clear_url`, `clear_secret`), `quiet`, `types`, `scan_alerts`, `log_days`, `timezone` |
 | POST | `/api/settings/notification-delivery/test` | settings:write | Send one test message now with the saved settings, also while the channel is off. 409 without a webhook URL, 502 with `error` when it was not accepted, 429 after 10 per user in 15 minutes. Audited as `notification_delivery.test`. | `channel` (`email`, `webhook`), `to` (email) |
 | GET | `/api/settings/notification-delivery/log` | settings:read | The delivery log, newest first, and how many notifications wait per channel. Addresses and reasons are masked without settings:write. | query `page`, `limit` (max 100), `channel`, `status` (`pending`, `sending`, `sent`, `failed`, `cancelled`, `dropped`) |
-| GET | `/api/users` | users:read | Users of the tenant, with `email`, `email_verified` and `email_2fa`. | |
-| POST | `/api/users` | users:write | Create a user (password min 6). | `username`, `password`, `role` (`admin`, `operator`, `viewer`, `client`; default `viewer`), `group_id`, `email` (starts unverified; a verification link is sent) |
-| PUT | `/api/users/{id}` | users:write | Change role, group, password or address. A changed address is unverified, turns the user's email codes off and is sent a link. Only a super-admin can change a super-admin. | `role`, `group_id`, `password`, `email` |
+| GET | `/api/settings/sign-in-policy` | settings:read | The tenant's sign-in policy, with `accounts` (how many admins, members and clients have no second step yet), the limits and `can_edit`. | |
+| PUT | `/api/settings/sign-in-policy` | admin | Change it; keys left out stay. An invalid value refuses the whole save with 400. Audited as `settings.sign_in_policy`. See [Settings](settings.md#sign-in-policy). | `require_2fa`, `require_2fa_clients`, `require_2fa_email`, `require_2fa_grace_days`, `session_lifetime_hours` |
+| GET | `/api/users` | users:read | Users of the tenant, with `role_label`, `email`, `email_verified`, `email_2fa`, `two_factor_required` and `two_factor_missing`. | |
+| POST | `/api/users` | users:write | Create a user (password min 6). | `username`, `password`, `role` (the name of any role of the tenant, built in or custom; default `viewer`), `group_id`, `email` (starts unverified; a verification link is sent) |
+| PUT | `/api/users/{id}` | users:write | Change role, group, password or address. A changed address is unverified, turns the user's email codes off and is sent a link. Only a super-admin can change a super-admin. A role other than admin can only give out, and change accounts with, roles that can do no more than its own. A new password signs the user out everywhere. The only admin cannot be demoted. | `role`, `group_id`, `password`, `email` |
 | DELETE | `/api/users/{id}` | users:write | Delete a user (not yourself, not the last admin or super-admin). | |
+| GET | `/api/users/{id}/sessions` | admin | The user's signed-in sessions (same shape as `/api/auth/sessions`). A super-admin's only for a super-admin. | |
+| DELETE | `/api/users/{id}/sessions` | admin | Sign the user out everywhere (your own current session stays). Returns `revoked`. | |
+| DELETE | `/api/users/{id}/sessions/{sessionId}` | admin | Sign the user out of one session. | |
+| GET | `/api/roles` | users:read | The tenant's roles with their permissions, how many users have each, and `assignable`: whether you may give it out. | |
 | GET | `/api/acl` | admin | Resources, actions, roles and the permission matrix. | |
 | POST | `/api/acl/save` | admin | Save a role's permissions (not `admin`). | `role`, `permissions` (`{resource: {read, write, execute}}`) |
 | POST | `/api/acl/roles` | admin | Create a custom role (all permissions off). | `label` |
 | DELETE | `/api/acl/roles/{name}` | admin | Delete a custom role with no users. | |
-| GET | `/api/apikeys` | apikeys:read | API keys of the tenant (prefix only). | |
+| GET | `/api/apikeys` | apikeys:read | Live API keys of the tenant (prefix only), with `revoked_at` and `revoked_by`. | query `revoked=1` to include revoked keys |
 | POST | `/api/apikeys` | apikeys:write | Create a key for yourself; the key is in the response once. 403 without your current password. | `name`, `password` |
-| DELETE | `/api/apikeys/{id}` | apikeys:write | Revoke a key. | |
+| DELETE | `/api/apikeys/{id}` | apikeys:write | Revoke a key. It stops working at once and stays on record; 404 when it is already revoked. | |
 
 ## Branding and domains
 
