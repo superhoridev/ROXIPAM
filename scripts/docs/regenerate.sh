@@ -36,7 +36,7 @@ need php; need node; need npm; need ffmpeg
 if [ "${DEMO_DB:-docker}" = docker ]; then
   need docker
   if ! docker ps --format '{{.Names}}' | grep -qx "$container"; then
-    docker rm -f "$container" >/dev/null 2>&1 || true
+    docker rm -fv "$container" >/dev/null 2>&1 || true
     echo "regenerate: starting MariaDB 10.6 in docker ($container on 127.0.0.1:$DB_PORT)"
     docker run -d --name "$container" -e MARIADB_ROOT_PASSWORD="$DB_PASSWORD" -p "127.0.0.1:$DB_PORT:3306" mariadb:10.6 >/dev/null
   fi

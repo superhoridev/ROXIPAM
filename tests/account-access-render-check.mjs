@@ -66,14 +66,17 @@ try {
     await page.goto(`${state.base}/security`, { waitUntil: 'networkidle' });
     await page.locator('#se-list tbody tr').first().waitFor();
     ok(await page.locator('#se-list .badge-green', { hasText: 'This browser' }).count() === 1, `${label}: Security marks this browser`);
+    await page.locator('#ak-list tbody tr').first().waitFor();
     ok(await page.locator('#ak-list tbody tr').count() >= 2, `${label}: the API keys are listed`);
     await fits(page, 'Security');
     await clean(page, 'Security');
     await page.locator('#sessions').scrollIntoViewIfNeeded();
     await shot(page.locator('#sessions'), 'security-sessions');
     await page.click('#ak-add');
+    ok(await page.evaluate(() => document.activeElement && document.activeElement.id) === 'ak-name', `${label}: the new-key dialog focuses the name field straight away`);
     await page.fill('#ak-name', `${label} script`);
     await page.fill('#ak-pass', state.password);
+    ok(await page.inputValue('#ak-name') === `${label} script` && await page.inputValue('#ak-pass') === state.password, `${label}: the new-key dialog keeps the name and password in their own fields`);
     await shot(page, 'api-key-new');
     await page.click('button[form="ak-form"]');
     await page.locator('#ak-value').waitFor();

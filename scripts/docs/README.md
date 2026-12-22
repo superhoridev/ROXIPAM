@@ -51,7 +51,7 @@ Everything comes from `demo/world.php`. Only documentation address ranges (192.0
 | `DEMO_DB` | `docker` | set to anything else to use an existing MariaDB/MySQL instead of starting a container |
 | `DEMO_DB_HOST`, `DEMO_DB_PORT`, `DEMO_DB_USER`, `DEMO_DB_PASSWORD` | `127.0.0.1`, `3307`, `root`, `demo-root` | the database server |
 | `DEMO_DB_NAME` | `roxipam_demo` | the demo database (dropped and recreated each run); `<name>_setup` is used for the empty install |
-| `DEMO_DB_CONTAINER` | `roxipam-docs-db` | container name; it is left running for the next run (`docker rm -f roxipam-docs-db` removes it) |
+| `DEMO_DB_CONTAINER` | `roxipam-docs-db` | container name; it is left running for the next run (`docker rm -fv roxipam-docs-db` removes it) |
 | `DEMO_PORT`, `DEMO_SETUP_PORT` | `8080`, `8081` | ports of the two PHP dev servers |
 | `DEMO_SCAN_SECONDS` | `4` | how long a fake node takes for one scan |
 | `GIF_MAX_BYTES`, `GIF_WIDTH` | `2500000`, `800` | GIF limits |

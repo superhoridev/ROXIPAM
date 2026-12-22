@@ -11,7 +11,7 @@ image="${MARIADB_IMAGE:-mariadb:10.6}"
 name="roxipam-isolation-check-$$"
 password="$(head -c 18 /dev/urandom | base64 | tr -dc 'A-Za-z0-9')"
 
-trap 'docker rm -f "$name" >/dev/null 2>&1 || true' EXIT
+trap 'docker rm -fv "$name" >/dev/null 2>&1 || true' EXIT
 
 docker run -d --name "$name" -e MARIADB_ROOT_PASSWORD="$password" -p 127.0.0.1::3306 "$image" >/dev/null
 port="$(docker port "$name" 3306/tcp | head -n1 | sed 's/.*://')"
