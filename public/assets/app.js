@@ -27,6 +27,7 @@ const API = {
     if (ct.includes('application/json')) data = await res.json();
     else data = await res.text();
     if (!res.ok) {
+      if (data && data.two_factor_setup_required) window.location = '/two-factor-setup';
       const msg = (data && data.error) ? data.error : (typeof data === 'string' && data ? data : `Request failed (${res.status})`);
       const err = new Error(msg);
       err.status = res.status;

@@ -3,6 +3,7 @@
 namespace App\Controllers;
 
 use App\Scanner\AutoScan;
+use App\Support\Acl;
 use App\Support\Auth;
 use App\Support\Database;
 use App\Support\Http;
@@ -102,17 +103,18 @@ final class DashboardController
 
         $nextScanAt = $this->calculateNextScan($subnets);
 
+        $seesIps = Acl::can('ips', 'read');
         Http::json([
             'total_ips' => $totalIps,
             'used_ips' => $usedIps,
             'reserved_ips' => $reservedIps,
             'free_ips' => $totalIps - $usedIps - $reservedIps,
-            'subnet_usage' => $subnetUsage,
-            'os_distribution' => $osDistribution,
-            'services' => self::services(),
+            'subnet_usage' => Acl::can('subnets', 'read') ? $subnetUsage : [],
+            'os_distribution' => $seesIps ? $osDistribution : [],
+            'services' => $seesIps ? self::services() : null,
             'subnet_count' => count($subnets),
             'next_scan_at' => $nextScanAt,
-            'exposure' => \App\Support\Acl::can('exposure', 'read') ? \App\Controllers\ExposureController::counts() : null,
+            'exposure' => Acl::can('exposure', 'read') ? \App\Controllers\ExposureController::counts() : null,
         ]);
     }
 
@@ -172,13 +174,13 @@ final class DashboardController
         }
         $limit = Sql::limit(Http::query('limit'), 20, 200);
 
-        $audit = Database::all(
+        $audit = !Acl::can('audit', 'read') ? [] : Database::all(
             "SELECT 'audit' AS source, id, username AS actor, action AS event_type, target, details, created_at
              FROM audit_log WHERE tenant_id = @tenant ORDER BY created_at DESC LIMIT ?",
             [$limit]
         );
 
-        $history = Database::all(
+        $history = !Acl::can('history', 'read') ? [] : Database::all(
             "SELECT 'history' AS source, ih.id, ih.changed_by AS actor,
                     CASE
                         WHEN ih.old_status != ih.new_status THEN 'ip.status_change'
@@ -275,7 +277,7 @@ final class DashboardController
                 'running' => (int) Database::scalar("SELECT COUNT(*) FROM scan_jobs WHERE tenant_id = @tenant AND status = 'running'", [], 0),
                 'total' => (int) Database::scalar('SELECT COUNT(*) FROM scan_jobs WHERE tenant_id = @tenant', [], 0),
             ],
-            'last_scan' => $lastScan ? ['target' => $lastScan['target'], 'completed_at' => $lastScan['completed_at'], 'type' => $lastScan['scan_type']] : null,
+            'last_scan' => $lastScan && Acl::can('scans', 'read') ? ['target' => $lastScan['target'], 'completed_at' => $lastScan['completed_at'], 'type' => $lastScan['scan_type']] : null,
             'ping_monitor' => [
                 'enabled' => ($settings['ping_monitor_enabled'] ?? 'false') === 'true',
                 'active_targets' => (int) Database::scalar('SELECT COUNT(*) FROM ping_targets WHERE tenant_id = @tenant AND enabled = 1', [], 0),

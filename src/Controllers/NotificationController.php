@@ -3,6 +3,7 @@
 namespace App\Controllers;
 
 use App\Hypervisor\GuestAlerts;
+use App\Support\Acl;
 use App\Support\Auth;
 use App\Support\Database;
 use App\Support\Http;
@@ -43,7 +44,7 @@ final class NotificationController
     public function preview(): void
     {
         Auth::requireAuth();
-        if (Scope::isClient()) {
+        if (Scope::isClient() || !Acl::can('alerts', 'read')) {
             Http::json(['groups' => [], 'unreadCount' => 0]);
         }
         [$groups] = Notifications::groups(['unread' => true], 6, 0);
@@ -62,55 +63,59 @@ final class NotificationController
 
     public function markGroupRead(string $id): void
     {
-        self::guard();
+        self::guard('write');
         Http::json(['ok' => true, 'changed' => Notifications::markGroupRead(self::groupId($id))]);
     }
 
     public function dismissGroup(string $id): void
     {
-        self::guard();
+        self::guard('write');
         Http::json(['ok' => true, 'changed' => Notifications::dismissGroup(self::groupId($id))]);
     }
 
     public function deleteGroup(string $id): void
     {
-        self::guard();
+        self::guard('write');
         Http::json(['ok' => true, 'deleted' => Notifications::deleteGroup(self::groupId($id))]);
     }
 
     public function markRead(string $id): void
     {
-        self::guard();
+        self::guard('write');
         Http::json(['ok' => true, 'changed' => Notifications::markRead(self::itemId($id))]);
     }
 
     public function dismiss(string $id): void
     {
-        self::guard();
+        self::guard('write');
         Http::json(['ok' => true, 'changed' => Notifications::dismiss(self::itemId($id))]);
     }
 
     public function delete(string $id): void
     {
-        self::guard();
+        self::guard('write');
         Http::json(['ok' => true, 'deleted' => Notifications::delete(self::itemId($id))]);
     }
 
     public function markAllRead(): void
     {
-        self::guard();
+        self::guard('write');
         Http::json(['ok' => true, 'changed' => Notifications::markAllRead()]);
     }
 
     public function clear(): void
     {
-        self::guard();
+        self::guard('write');
         Http::json(['ok' => true, 'deleted' => Notifications::clearRead()]);
     }
 
+    /** Also part of the Settings page, so settings read is enough. */
     public function settings(): void
     {
-        self::guard();
+        Auth::requireAuth();
+        if (Scope::isClient() || !Acl::can('settings', 'read')) {
+            self::guard();
+        }
         Http::json([
             'window_hours' => Notifications::windowHours(),
             'dedupe' => (object) Notifications::dedupeSettings(),
@@ -121,12 +126,13 @@ final class NotificationController
         ]);
     }
 
-    private static function guard(): void
+    private static function guard(string $action = 'read'): void
     {
         Auth::requireAuth();
         if (Scope::isClient()) {
             Http::error('Access denied', 403);
         }
+        Acl::require('alerts', $action);
     }
 
     private static function groupId(string $id): int

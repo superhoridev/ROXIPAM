@@ -16,7 +16,10 @@ namespace App\Support;
  * A session ends on the server, whatever its cookie says, SESSION_LIFETIME seconds after its sign-in
  * and as soon as its user's password changes (by them, an admin or the CLI): the session keeps the
  * sign-in time and a fingerprint of the password hash it signed in with, both checked on every
- * request. Session ids are only ever minted by PHP (strict mode), never taken from a cookie.
+ * request. Session ids are only ever minted by PHP (strict mode), never taken from a cookie. Every
+ * session is also registered (Sessions), so its user or an admin can end it at once, and held to
+ * the sign-in policy of its user's tenant (SignInPolicy): a session that owes a second step reaches
+ * only what it takes to set one up (enforceSignInPolicy()).
  */
 final class Auth
 {
@@ -29,8 +32,22 @@ final class Auth
     /** @var array{id: int, tenant_id: int, username: string, role: string, group_id: ?int, is_super_admin: bool}|null the X-Api-Key identity of this request */
     private static ?array $apiUser = null;
 
+    private static ?int $apiKeyId = null;
+
     /** @var array{id: int, tenant_id: int, username: string, role: string, group_id: ?int, is_super_admin: bool}|null the session user, reloaded this request */
     private static ?array $sessionUser = null;
+
+    /** @var array{status: string, required: bool, deadline: ?int} what the sign-in policy asks of this session (SignInPolicy::state) */
+    private static array $policyState = ['status' => 'ok', 'required' => false, 'deadline' => null];
+
+    /** What a session that must set up its second step first may reach: signing in and out, and setting one up. */
+    private const SETUP_ROUTES = [
+        '/two-factor-setup', '/login', '/login/2fa', '/login/2fa/resend', '/verify-email',
+        '/logo.png', '/favicon.ico', '/manifest.webmanifest', '/sw.js', '/offline', '/apple-touch-icon.png', '/apple-touch-icon-precomposed.png',
+        '/api/branding', '/api/auth/login', '/api/auth/logout', '/api/auth/me', '/api/auth/2fa', '/api/auth/2fa/resend',
+        '/api/auth/totp/setup', '/api/auth/totp/enable', '/api/auth/email', '/api/auth/email/verify', '/api/auth/email-2fa/enable',
+        '/api/auth/passkey/options', '/api/auth/passkey/login', '/api/auth/passkeys', '/api/auth/passkeys/options',
+    ];
 
     public static function boot(): void
     {
@@ -54,9 +71,11 @@ final class Auth
 
     /**
      * Starts a session for $user (a users row) with a fresh session id, which closes session
-     * fixation. A super-admin starts in the host tenant; anyone else in their own.
+     * fixation. A super-admin starts in the host tenant; anyone else in their own. $method is how
+     * they signed in ('password', 'password+totp', 'passkey', ...): anything but the password alone
+     * counts as two-factor.
      */
-    public static function login(array $user): void
+    public static function login(array $user, string $method = 'password'): void
     {
         if (session_status() === PHP_SESSION_ACTIVE && !headers_sent()) {
             session_regenerate_id(true);
@@ -67,8 +86,11 @@ final class Auth
         $_SESSION['group_id'] = $user['group_id'] !== null ? (int) $user['group_id'] : null;
         $_SESSION['auth_at'] = time();
         $_SESSION['auth_fp'] = self::fingerprint((string) ($user['password_hash'] ?? ''));
+        $_SESSION['two_factor'] = $method !== 'password';
         unset($_SESSION['acting_tenant_id']);
+        Sessions::start((int) $user['id'], (int) $user['tenant_id'], $method);
         self::$sessionUser = self::identity($user);
+        self::$policyState = SignInPolicy::state($user, $_SESSION['two_factor']);
         $acting = self::$sessionUser['is_super_admin'] ? (Tenant::hostId() ?? self::$sessionUser['tenant_id']) : self::$sessionUser['tenant_id'];
         Tenant::set($acting);
     }
@@ -85,13 +107,57 @@ final class Auth
         $_SESSION['auth_fp'] = self::fingerprint($newHash);
     }
 
+    /** This session just set up a second step: it counts as two-factor from now on. */
+    public static function secondStepProven(): void
+    {
+        $_SESSION['two_factor'] = true;
+    }
+
+    /** @return array{status: string, required: bool, deadline: ?int} what the sign-in policy asks of this session */
+    public static function policyState(): array
+    {
+        return self::$policyState;
+    }
+
+    /**
+     * Refuses $route (as the router will match it) while this session still owes a second step: 403
+     * with two_factor_setup_required on the API, the setup page otherwise. An API request with a key acts
+     * as the key's user, whatever session cookie comes with it (an invalid key is refused here).
+     */
+    public static function enforceSignInPolicy(string $route): void
+    {
+        if (self::$policyState['status'] !== 'setup' || in_array($route, self::SETUP_ROUTES, true) || preg_match('#^/pwa/[a-z0-9-]+\.png$#', $route) === 1) {
+            return;
+        }
+        if (str_starts_with($route, '/api/') && self::tryApiKey()) {
+            return;
+        }
+        if (str_starts_with($route, '/api/')) {
+            Http::json(['error' => 'Your organisation requires two-factor sign-in: set up a second step first', 'two_factor_setup_required' => true, 'setup_url' => '/two-factor-setup'], 403);
+        }
+        $next = ($_SERVER['REQUEST_METHOD'] ?? 'GET') === 'GET' ? Login::safeNext((string) ($_SERVER['REQUEST_URI'] ?? '/')) : '/';
+        header('Cache-Control: no-store');
+        header('Location: /two-factor-setup' . ($next !== '/' ? '?next=' . rawurlencode($next) : ''), true, 303);
+        exit;
+    }
+
+    /** For a long answer (a live stream): whether the session or API key behind it still holds. */
+    public static function stillValid(): bool
+    {
+        if (self::$apiUser !== null) {
+            return Tenant::system(static fn () => Database::scalar('SELECT 1 FROM api_keys WHERE id = ? AND revoked_at IS NULL', [self::$apiKeyId])) !== null;
+        }
+        $user = Tenant::system(static fn () => Database::get('SELECT id, tenant_id, sessions_revoked_at FROM users WHERE id = ?', [(int) ($_SESSION['userId'] ?? 0)]));
+        return $user !== null && Sessions::alive($user);
+    }
+
     /** What a session remembers of the password it signed in with: enough to notice a change, nothing to attack. */
     private static function fingerprint(string $passwordHash): string
     {
         return hash_hmac('sha256', $passwordHash, 'roxipam-session-credential');
     }
 
-    /** Server-side session lifetime in seconds (SESSION_LIFETIME, default 24 h). */
+    /** Server-side session lifetime in seconds (SESSION_LIFETIME, default 24 h); a tenant may set a shorter one (SignInPolicy). */
     public static function sessionLifetime(): int
     {
         return max(60, (int) env('SESSION_LIFETIME', 86400));
@@ -99,6 +165,7 @@ final class Auth
 
     public static function logout(): void
     {
+        Sessions::endCurrent();
         $_SESSION = [];
         self::$sessionUser = null;
         if (ini_get('session.use_cookies')) {
@@ -174,25 +241,33 @@ final class Auth
             return;
         }
         $row = Tenant::system(static fn () => Database::get(
-            'SELECT id, tenant_id, username, role, group_id, is_super_admin, password_hash FROM users WHERE id = ?',
+            'SELECT id, tenant_id, username, role, group_id, is_super_admin, password_hash, created_at, sessions_revoked_at FROM users WHERE id = ?',
             [(int) $_SESSION['userId']]
         ));
         if ($row === null) {
             $_SESSION = [];
             return;
         }
+        $policy = SignInPolicy::of((int) $row['tenant_id']);
         $fingerprint = self::fingerprint((string) $row['password_hash']);
         // Sessions signed in before these checks existed start counting now.
         $_SESSION['auth_at'] ??= time();
         $_SESSION['auth_fp'] ??= $fingerprint;
         if (!is_string($_SESSION['auth_fp']) || !hash_equals($_SESSION['auth_fp'], $fingerprint)
-            || (int) $_SESSION['auth_at'] + self::sessionLifetime() <= time()) {
+            || (int) $_SESSION['auth_at'] + SignInPolicy::sessionLifetime($policy) <= time()
+            || !Sessions::alive($row)) {
             $_SESSION = [];
             return;
         }
         $user = self::identity($row);
         if (!$user['is_super_admin'] && $host !== null && $user['tenant_id'] !== $host) {
             $_SESSION = [];
+            return;
+        }
+        self::$policyState = SignInPolicy::state($row, ($_SESSION['two_factor'] ?? false) === true, $policy);
+        if (self::$policyState['status'] === 'verify') {
+            Sessions::endCurrent();
+            $_SESSION = ['second_step_notice' => true];
             return;
         }
         self::$sessionUser = $user;
@@ -323,7 +398,7 @@ final class Auth
         $key = Tenant::system(static fn () => Database::get(
             'SELECT ak.id, ak.user_id, ak.tenant_id, u.username, u.role, u.group_id, u.is_super_admin
              FROM api_keys ak JOIN users u ON u.id = ak.user_id AND u.tenant_id = ak.tenant_id
-             WHERE ak.key_hash = ?',
+             WHERE ak.key_hash = ? AND ak.revoked_at IS NULL',
             [$hash]
         ));
         if (!$key) {
@@ -353,6 +428,7 @@ final class Auth
 
         Tenant::run($keyTenant, static fn () => Database::run('UPDATE api_keys SET last_used = UTC_TIMESTAMP() WHERE id = ? AND tenant_id = @tenant', [$key['id']]));
         self::$apiUser = $user;
+        self::$apiKeyId = (int) $key['id'];
         Tenant::set((int) $acting);
         return true;
     }

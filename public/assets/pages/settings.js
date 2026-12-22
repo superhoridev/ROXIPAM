@@ -63,7 +63,7 @@
         </div>
 
         <div class="panel" id="ignored-ranges" style="margin-top:18px"><div class="panel-head"><div class="panel-title"><i class="fa-solid fa-filter-circle-xmark"></i> Ignored Address Ranges</div>
-          <div style="display:flex;gap:8px;align-items:center"><span class="muted" id="ir-state" style="font-size:12px"></span>
+          <div style="display:flex;flex-wrap:wrap;gap:8px;align-items:center"><span class="muted" id="ir-state" style="font-size:12px"></span>
             <button class="btn btn-sm btn-ghost" id="ir-reset"><i class="fa-solid fa-rotate-left"></i> Reset to defaults</button>
             <button class="btn btn-sm btn-primary" id="ir-save"><i class="fa-solid fa-floppy-disk"></i> Save ranges</button></div></div><div class="panel-body">
           <p class="muted" style="margin-top:0">An address inside one of these ranges is dropped as soon as it is read from a Proxmox guest: the guest agent, LXC config and interfaces, and cloud-init. Dropped addresses are never shown, linked or counted as "not in IPAM". Virtualizor's API-declared primary address is never filtered.</p>

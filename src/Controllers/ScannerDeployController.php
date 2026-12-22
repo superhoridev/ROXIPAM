@@ -215,7 +215,7 @@ final class ScannerDeployController
         $lastBeat = time();
         while (!connection_aborted() && (time() - $start) < 1800) {
             $d = Database::get('SELECT * FROM scanner_deploys WHERE id = ? AND tenant_id = @tenant', [(int) $id]);
-            if (!$d) {
+            if (!$d || !Auth::stillValid()) {
                 break;
             }
             $log = (string) ($d['log'] ?? '');

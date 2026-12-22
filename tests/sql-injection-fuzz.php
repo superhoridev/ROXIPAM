@@ -183,6 +183,7 @@ $seed = static function (int $tid, string $mark) use ($ins, $q): array {
         'tenant_id' => $tid, 'user_id' => $t['users']['admin'], 'credential_id' => rtrim(strtr(base64_encode(random_bytes(32)), '+/', '-_'), '='),
         'user_handle' => 'handle' . $low, 'rp_id' => '127.0.0.1', 'name' => "passkey {$mark}", 'public_key' => "-----BEGIN PUBLIC KEY-----\n{$mark}\n-----END PUBLIC KEY-----",
     ]);
+    $t['user_session'] = $ins('user_sessions', ['tenant_id' => $tid, 'user_id' => $t['users']['viewer'], 'key_hash' => hash('sha256', random_bytes(16)), 'method' => 'password', 'ip' => '192.0.2.50', 'user_agent' => "agent {$mark}"]);
     $t['subnet'] = $ins('subnets', ['tenant_id' => $tid, 'name' => "LAN {$mark}", 'cidr' => CIDR, 'description' => "subnet {$mark}"]);
     $t['subnet_spare'] = $ins('subnets', ['tenant_id' => $tid, 'name' => "Spare {$mark}", 'cidr' => '198.51.100.0/28', 'description' => "spare {$mark}"]);
     $t['ip_request'] = $ins('ip_requests', ['tenant_id' => $tid, 'user_id' => $t['users']['client'], 'subnet_id' => $t['subnet'], 'hostname' => "wanted-{$low}", 'note' => "request {$mark}"]);
@@ -467,6 +468,12 @@ $cases = [
     'POST /api/auth/passkeys' => ['POST', '/api/auth/passkeys', ['name' => 'key', 'clientDataJSON' => 'e30', 'attestationObject' => 'AA'], 'adminlocal', ['slots' => ['clientDataJSON', 'attestationObject'], 'expect' => [400], 'before' => static fn () => $http('POST', '/api/auth/passkeys/options', ['password' => PASSWORD], $admin + ['headers' => ['Host: localhost']])]],
     'PUT /api/auth/passkeys/(\d+)' => ['PUT', "/api/auth/passkeys/{$a['passkey']}", ['name' => 'renamed'], 'admin', []],
     'DELETE /api/auth/passkeys/(\d+)' => ['DELETE', "/api/auth/passkeys/{$a['passkey']}", null, 'admin', ['last' => true]],
+    'GET /api/auth/sessions' => ['GET', '/api/auth/sessions', null, 'admin', []],
+    'DELETE /api/auth/sessions' => ['DELETE', '/api/auth/sessions', null, 'admin', ['last' => true]],
+    'DELETE /api/auth/sessions/(\d+)' => ['DELETE', "/api/auth/sessions/{$a['user_session']}", null, 'admin', ['last' => true, 'expect' => [404]]],
+    'GET /api/users/(\d+)/sessions' => ['GET', "/api/users/{$a['users']['viewer']}/sessions", null, 'admin', []],
+    'DELETE /api/users/(\d+)/sessions/(\d+)' => ['DELETE', "/api/users/{$a['users']['viewer']}/sessions/{$a['user_session']}", null, 'admin', ['last' => true]],
+    'DELETE /api/users/(\d+)/sessions' => ['DELETE', "/api/users/{$a['users']['viewer']}/sessions", null, 'admin', ['last' => true]],
     'POST /api/users/(\d+)/reset-2fa' => ['POST', "/api/users/{$a['mfa_user']}/reset-2fa", null, 'admin', ['last' => true]],
     'GET /api/tenants' => ['GET', '/api/tenants', null, 'admin', []],
     'POST /api/tenants/switch' => ['POST', '/api/tenants/switch', ['tenant_id' => $tidA], 'freshadmin', ['slots' => ['slug']]],
@@ -579,6 +586,8 @@ $cases = [
     'GET /api/dashboard/health' => ['GET', '/api/dashboard/health', null, 'admin', []],
     'GET /api/dashboard' => ['GET', '/api/dashboard', null, 'admin', []],
 
+    'GET /api/settings/sign-in-policy' => ['GET', '/api/settings/sign-in-policy', null, 'admin', []],
+    'PUT /api/settings/sign-in-policy' => ['PUT', '/api/settings/sign-in-policy', ['require_2fa' => 'off', 'require_2fa_clients' => true, 'require_2fa_email' => true, 'require_2fa_grace_days' => 0, 'session_lifetime_hours' => 0], 'admin', []],
     'GET /api/settings' => ['GET', '/api/settings', null, 'admin', []],
     'PUT /api/settings' => ['PUT', '/api/settings', ['alert_subnet_threshold' => '82'], 'admin', ['slots' => ['alert_subnet_threshold', 'ripe_atlas_api_key', 'ping_monitor_enabled', 'ping_monitor_interval', 'guest_stopped_alerts', 'scan_nse_metadata']]],
     'GET /api/settings/ignored-ranges' => ['GET', '/api/settings/ignored-ranges', null, 'admin', []],
@@ -606,6 +615,7 @@ $cases = [
 
     'GET /api/users' => ['GET', '/api/users', null, 'admin', []],
     'POST /api/users' => ['POST', '/api/users', ['username' => 'fuzz-new', 'password' => 'long-enough-1', 'role' => 'viewer'], 'admin', ['slots' => ['email']]],
+    'GET /api/roles' => ['GET', '/api/roles', null, 'admin', []],
     'GET /api/acl' => ['GET', '/api/acl', null, 'admin', []],
     'POST /api/acl/save' => ['POST', '/api/acl/save', ['role' => 'auditor', 'permissions' => ['ips' => ['read' => true]]], 'admin', []],
     'POST /api/acl/roles' => ['POST', '/api/acl/roles', ['label' => 'Auditor two'], 'admin', []],
@@ -718,6 +728,7 @@ $cases = [
     'GET /login/2fa' => ['GET', '/login/2fa', null, 'anon', []],
     'POST /login/2fa' => ['POST', '/login/2fa', ['__form' => ['code' => '123456']], 'mfaform', ['slots' => ['code', 'recovery_code'], 'expect' => [401], 'reset' => static fn () => $q('DELETE FROM auth_throttle')]],
     'POST /login/2fa/resend' => ['POST', '/login/2fa/resend', ['__form' => []], 'mfaform', ['expect' => [303]]],
+    'GET /two-factor-setup' => ['GET', '/two-factor-setup', null, 'admin', ['slots' => ['next'], 'expect' => [302]]],
     'GET /verify-email' => ['GET', '/verify-email?token=' . str_repeat('A', 43), null, 'admin', ['slots' => ['token'], 'expect' => [404]]],
     'POST /verify-email' => ['POST', '/verify-email', ['__form' => ['token' => str_repeat('A', 43)]], 'csrf:/login', ['slots' => ['token']]],
     'GET /.well-known/change-password' => ['GET', '/.well-known/change-password', null, 'anon', []],

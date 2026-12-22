@@ -14,6 +14,7 @@ final class Acl
         'tags'        => 'Tags',
         'history'     => 'History',
         'audit'       => 'Audit Log',
+        'alerts'      => 'Alerts',
         'ping'        => 'Ping Monitor',
         'tools'       => 'Network Tools',
         'ports'       => 'Custom Ports',
@@ -56,6 +57,7 @@ final class Acl
         foreach (['groups', 'tags', 'audit', 'ports', 'virtualizor', 'proxmox', 'settings', 'branding', 'users', 'apikeys'] as $res) {
             $viewer[$res] = $none;
         }
+        $viewer['alerts'] = ['read' => true, 'write' => true, 'execute' => false];
         $viewer['scans'] = ['read' => true, 'write' => false, 'execute' => false];
 
         $client = [];
@@ -131,6 +133,31 @@ final class Acl
             $roles[$row['name']] = ['name' => $row['name'], 'label' => $row['label'], 'is_system' => (bool) $row['is_system']];
         }
         return array_values($roles);
+    }
+
+    /** Whether $role (compared exactly) is one of the current tenant's roles: built in or custom. */
+    public static function roleExists(string $role): bool
+    {
+        return in_array($role, array_column(self::roles(), 'name'), true);
+    }
+
+    /** Whether $role can do everything $other can. */
+    public static function covers(string $role, string $other): bool
+    {
+        if ($role === 'admin') {
+            return true;
+        }
+        if ($other === 'admin') {
+            return false;
+        }
+        foreach (self::RESOURCES as $res => $_) {
+            foreach (self::ACTIONS as $act) {
+                if (self::allows($other, $res, $act) && !self::allows($role, $res, $act)) {
+                    return false;
+                }
+            }
+        }
+        return true;
     }
 
     public static function isSystemRole(string $role): bool

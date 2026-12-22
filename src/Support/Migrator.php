@@ -17,7 +17,7 @@ use RuntimeException;
  */
 final class Migrator
 {
-    public const VERSION = 13;
+    public const VERSION = 14;
 
     /** Tables added by schema version 4 (sign-in factors), dropped by --down 3. */
     public const V4_TABLES = ['webauthn_credentials', 'user_recovery_codes', 'user_totp', 'auth_throttle'];
@@ -102,13 +102,26 @@ final class Migrator
     public const V12_TABLES = ['ip_services', 'ip_service_hosts'];
 
     /**
-     * Schema version 13 (address lifecycle), dropped by --down 12: reservation expiry on addresses,
+     * Schema version 13 (custom roles on users, API key revocation, sessions and the sign-in policy):
+     * the table, created from database/schema.sql, the columns, and users.role widened to the length
+     * of a role name. Dropped by --down 12, with the tenants' sign-in policy settings.
+     */
+    public const V13_TABLES = ['user_sessions'];
+    public const V13_COLUMNS = [
+        ['users', 'sessions_revoked_at', 'DATETIME NULL'],
+        ['api_keys', 'revoked_at', 'DATETIME NULL'],
+        ['api_keys', 'revoked_by', 'VARCHAR(191) NULL'],
+    ];
+    private const V13_ROLE = "ALTER TABLE users MODIFY COLUMN role VARCHAR(64) NOT NULL DEFAULT 'viewer'";
+
+    /**
+     * Schema version 14 (address lifecycle), dropped by --down 13: reservation expiry on addresses,
      * the per-subnet scan schedule, the subnets clients may request from, the client requests and the
      * group memberships they gave, and whether a guest's stored address set is all it has
      * (the table is created from database/schema.sql).
      */
-    public const V13_TABLES = ['ip_requests'];
-    public const V13_COLUMNS = [
+    public const V14_TABLES = ['ip_requests'];
+    public const V14_COLUMNS = [
         ['ip_addresses', 'reserved_until', 'DATE NULL'],
         ['ip_addresses', 'reservation_notice', 'VARCHAR(16) NULL'],
         ['subnets', 'auto_scan_mode', "VARCHAR(16) NOT NULL DEFAULT 'inherit'"],
@@ -119,7 +132,7 @@ final class Migrator
         ['ip_group_members', 'from_request', 'TINYINT(1) NOT NULL DEFAULT 0'],
         ['virtualizor_vps', 'ip_complete', 'TINYINT(1) NOT NULL DEFAULT 0'],
     ];
-    private const V13_INDEX = 'idx_ip_reserved_until';
+    private const V14_INDEX = 'idx_ip_reserved_until';
 
     private const COLUMNS = [
         ['scan_jobs', 'scan_params', 'TEXT NULL'],
@@ -252,18 +265,28 @@ final class Migrator
         if ($backfillOsSource) {
             self::backfillOsSource($say);
         }
+        foreach (self::V14_COLUMNS as [$table, $column, $definition]) {
+            if (!self::columnExists($table, $column)) {
+                Database::exec("ALTER TABLE {$table} ADD COLUMN {$column} {$definition}");
+                $say("  added column {$table}.{$column}");
+            }
+        }
+        if (!self::indexExists('ip_addresses', self::V14_INDEX)) {
+            Database::exec('ALTER TABLE ip_addresses ADD INDEX ' . self::V14_INDEX . ' (tenant_id, reserved_until)');
+            $say('  added index ip_addresses.' . self::V14_INDEX);
+        }
+        if (self::storedVersion() < 12) {
+            ServiceTracker::backfill($say);
+        }
         foreach (self::V13_COLUMNS as [$table, $column, $definition]) {
             if (!self::columnExists($table, $column)) {
                 Database::exec("ALTER TABLE {$table} ADD COLUMN {$column} {$definition}");
                 $say("  added column {$table}.{$column}");
             }
         }
-        if (!self::indexExists('ip_addresses', self::V13_INDEX)) {
-            Database::exec('ALTER TABLE ip_addresses ADD INDEX ' . self::V13_INDEX . ' (tenant_id, reserved_until)');
-            $say('  added index ip_addresses.' . self::V13_INDEX);
-        }
-        if (self::storedVersion() < 12) {
-            ServiceTracker::backfill($say);
+        if (self::roleLength() < 64) {
+            Database::exec(self::V13_ROLE);
+            $say('  widened users.role to 64 characters (custom role names)');
         }
 
         if (!$seed) {
@@ -301,8 +324,10 @@ final class Migrator
     }
 
     /**
-     * Reverses the schema to $target: 13 -> 12 drops reservation expiry dates, client address requests and
-     * per-subnet scan schedules (counted before they go), 12 -> 11 drops the services inventory and the alert settings of its changes and certificates (the next scans
+     * Reverses the schema to $target: 14 -> 13 drops reservation expiry dates, client address requests and
+     * per-subnet scan schedules (counted before they go), 13 -> 12 drops the session list, deletes revoked API keys (older code would
+     * accept them again) and the sign-in policy settings, and refuses while a role name on a user is
+     * longer than version 12 can hold, 12 -> 11 drops the services inventory and the alert settings of its changes and certificates (the next scans
      * rebuild it), 11 -> 10 drops the OS provenance and scan host detail columns, 10 -> 9 drops the email sign-in code and address verification
      * tables and the users columns (counting who loses emailed codes and verified addresses), 9 -> 8
      * drops the guest address cache timestamp, 8 -> 7 drops the guest-aware alert columns and the tenants'
@@ -319,8 +344,8 @@ final class Migrator
      */
     public static function down(callable $say, int $target): void
     {
-        if (!in_array($target, [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12], true)) {
-            throw new RuntimeException("Only --down 12, --down 11, --down 10, --down 9, --down 8, --down 7, --down 6, --down 5, --down 4, --down 3, --down 2 or --down 1 is supported (schema version {$target} requested)");
+        if (!in_array($target, [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13], true)) {
+            throw new RuntimeException("Only --down 13, --down 12, --down 11, --down 10, --down 9, --down 8, --down 7, --down 6, --down 5, --down 4, --down 3, --down 2 or --down 1 is supported (schema version {$target} requested)");
         }
         Tenant::system(static function () use ($say, $target): void {
             if ($target <= 4 && self::columnExists('virtualizor_servers', 'provider')) {
@@ -328,6 +353,17 @@ final class Migrator
             }
             if ($target === 1 && Database::tableExists('tenants')) {
                 TenancyMigration::assertReversible($say);
+            }
+            if ($target <= 12) {
+                self::assertV13Reversible();
+            }
+            if (self::downV14($say)) {
+                self::stamp(13);
+                $say('✓ Schema is at version 13.');
+            }
+            if ($target === 13) {
+                $say("Check out a release of schema version {$target} now.");
+                return;
             }
             if (self::downV13($say)) {
                 self::stamp(12);
@@ -450,19 +486,34 @@ final class Migrator
         $say("  OS provenance: {$scan} address(es) marked as scan-detected, {$hyper} as set by their hypervisor");
     }
 
+    private static function roleLength(): int
+    {
+        return (int) Database::scalar(
+            "SELECT CHARACTER_MAXIMUM_LENGTH FROM INFORMATION_SCHEMA.COLUMNS WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'users' AND COLUMN_NAME = 'role'"
+        );
+    }
+
+    private static function assertV13Reversible(): void
+    {
+        $long = (int) Tenant::system(static fn () => Database::scalar('SELECT COUNT(*) FROM users WHERE CHAR_LENGTH(role) > 32'));
+        if ($long > 0) {
+            throw new RuntimeException("Refusing to reverse schema version 13: {$long} user(s) have a custom role whose name is longer than 32 characters. Give them another role on the Users page and run again.");
+        }
+    }
+
     /**
-     * 13 -> 12: address lifecycle. Reserved addresses stay reserved without an end date, addresses
+     * 14 -> 13: address lifecycle. Reserved addresses stay reserved without an end date, addresses
      * handed out to a client stay in the client's group, and every subnet follows the organisation's
      * scan schedule again. False when nothing to reverse.
      */
-    private static function downV13(callable $say): bool
+    private static function downV14(callable $say): bool
     {
-        $tables = array_values(array_filter(self::V13_TABLES, static fn (string $t): bool => Database::tableExists($t)));
-        $columns = array_values(array_filter(self::V13_COLUMNS, static fn (array $c): bool => self::columnExists($c[0], $c[1])));
+        $tables = array_values(array_filter(self::V14_TABLES, static fn (string $t): bool => Database::tableExists($t)));
+        $columns = array_values(array_filter(self::V14_COLUMNS, static fn (array $c): bool => self::columnExists($c[0], $c[1])));
         if (!$tables && !$columns) {
-            return self::storedVersion() > 12;
+            return self::storedVersion() > 13;
         }
-        $say('→ Reversing schema version 13 (reservation expiry, address requests, per-subnet scan schedules)...');
+        $say('→ Reversing schema version 14 (reservation expiry, address requests, per-subnet scan schedules)...');
         if (self::columnExists('ip_addresses', 'reserved_until')) {
             $dated = (int) Tenant::system(static fn () => Database::scalar('SELECT COUNT(*) FROM ip_addresses WHERE reserved_until IS NOT NULL'));
             $say("  {$dated} reservation(s) lose their end date (the addresses stay reserved)");
@@ -484,9 +535,9 @@ final class Migrator
             Database::exec("DROP TABLE `{$table}`");
             $say("  dropped table {$table} ({$rows} row(s))");
         }
-        if (self::indexExists('ip_addresses', self::V13_INDEX)) {
-            Database::exec('ALTER TABLE ip_addresses DROP INDEX ' . self::V13_INDEX);
-            $say('  dropped index ip_addresses.' . self::V13_INDEX);
+        if (self::indexExists('ip_addresses', self::V14_INDEX)) {
+            Database::exec('ALTER TABLE ip_addresses DROP INDEX ' . self::V14_INDEX);
+            $say('  dropped index ip_addresses.' . self::V14_INDEX);
         }
         foreach (array_reverse($columns) as [$table, $column]) {
             Database::exec("ALTER TABLE {$table} DROP COLUMN {$column}");
@@ -505,6 +556,38 @@ final class Migrator
             'SELECT INDEX_NAME FROM INFORMATION_SCHEMA.STATISTICS WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = ? AND INDEX_NAME = ?',
             [$table, $index]
         ) !== null;
+    }
+
+    /**
+     * 13 -> 12: sessions, API key revocation and the sign-in policy. Revoked keys are deleted, since
+     * older code knows no revocation and would accept them again. False when nothing to reverse.
+     */
+    private static function downV13(callable $say): bool
+    {
+        $tables = array_values(array_filter(self::V13_TABLES, static fn (string $t): bool => Database::tableExists($t)));
+        $columns = array_values(array_filter(self::V13_COLUMNS, static fn (array $c): bool => self::columnExists($c[0], $c[1])));
+        if (!$tables && !$columns) {
+            return self::storedVersion() > 12;
+        }
+        $say('→ Reversing schema version 13 (custom roles, API key revocation, sessions, sign-in policy)...');
+        if (self::columnExists('api_keys', 'revoked_at')) {
+            $revoked = Tenant::system(static fn () => Database::run('DELETE FROM api_keys WHERE revoked_at IS NOT NULL')->changes);
+            $say("  deleted {$revoked} revoked API key(s) (live keys stay)");
+        }
+        $keys = SignInPolicy::KEYS;
+        $settings = Tenant::system(static fn () => Database::run('DELETE FROM tenant_settings WHERE `key` IN (' . implode(',', array_fill(0, count($keys), '?')) . ')', $keys)->changes);
+        $say("  deleted {$settings} sign-in policy setting(s): two-factor sign-in is no longer required anywhere");
+        foreach ($tables as $table) {
+            $rows = (int) Database::scalar("SELECT COUNT(*) FROM `{$table}`");
+            Database::exec("DROP TABLE `{$table}`");
+            $say("  dropped table {$table} ({$rows} row(s)); open sessions stay signed in and can no longer be listed or revoked");
+        }
+        foreach (array_reverse($columns) as [$table, $column]) {
+            Database::exec("ALTER TABLE {$table} DROP COLUMN {$column}");
+            $say("  dropped column {$table}.{$column}");
+        }
+        Database::exec("ALTER TABLE users MODIFY COLUMN role VARCHAR(32) NOT NULL DEFAULT 'viewer'");
+        return true;
     }
 
     /**

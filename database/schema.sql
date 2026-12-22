@@ -40,7 +40,7 @@ CREATE TABLE IF NOT EXISTS users (
     tenant_id     INT NOT NULL,
     username      VARCHAR(191) NOT NULL UNIQUE,
     password_hash VARCHAR(255) NOT NULL,
-    role          VARCHAR(32)  NOT NULL DEFAULT 'viewer',
+    role          VARCHAR(64)  NOT NULL DEFAULT 'viewer',
     is_super_admin TINYINT(1) NOT NULL DEFAULT 0,
     email         VARCHAR(191) NULL,
     group_id      INT NULL,
@@ -48,6 +48,7 @@ CREATE TABLE IF NOT EXISTS users (
     last_login_at DATETIME NULL,
     email_verified_at DATETIME NULL,
     email_2fa     TINYINT(1) NOT NULL DEFAULT 0,
+    sessions_revoked_at DATETIME NULL,
     UNIQUE KEY uniq_users_tenant_id (tenant_id, id),
     CONSTRAINT fk_users_tenant FOREIGN KEY (tenant_id)
         REFERENCES tenants(id),
@@ -236,6 +237,8 @@ CREATE TABLE IF NOT EXISTS api_keys (
     user_id    INT NOT NULL,
     last_used  DATETIME NULL,
     created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    revoked_at DATETIME NULL,
+    revoked_by VARCHAR(191) NULL,
     KEY idx_apikey_t_user (tenant_id, user_id),
     KEY fk_apikey_user (user_id),
     CONSTRAINT fk_apikey_user_t FOREIGN KEY (tenant_id, user_id)
@@ -798,6 +801,26 @@ CREATE TABLE IF NOT EXISTS email_login_codes (
     created_at  DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
     KEY idx_email_login_code_t_user (tenant_id, user_id),
     CONSTRAINT fk_email_login_code_user_t FOREIGN KEY (tenant_id, user_id)
+        REFERENCES users(tenant_id, id) ON DELETE CASCADE ON UPDATE CASCADE
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+-- Signed-in browser sessions. PHP keeps the session itself; this row is what makes it listable and
+-- revocable: a session whose row is missing or revoked is signed out at its next request. Only a
+-- SHA-256 of the session's random key is stored.
+CREATE TABLE IF NOT EXISTS user_sessions (
+    id           INT AUTO_INCREMENT PRIMARY KEY,
+    tenant_id    INT NOT NULL,
+    user_id      INT NOT NULL,
+    key_hash     CHAR(64) NOT NULL,
+    method       VARCHAR(32) NOT NULL,
+    ip           VARCHAR(45) NULL,
+    user_agent   VARCHAR(255) NULL,
+    created_at   DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    last_seen_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    revoked_at   DATETIME NULL,
+    UNIQUE KEY uniq_user_session_key (key_hash),
+    KEY idx_user_session_t_user (tenant_id, user_id),
+    CONSTRAINT fk_user_session_user_t FOREIGN KEY (tenant_id, user_id)
         REFERENCES users(tenant_id, id) ON DELETE CASCADE ON UPDATE CASCADE
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 

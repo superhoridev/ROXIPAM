@@ -321,7 +321,7 @@ if ((int) $q("SELECT COUNT(*) FROM `{$setupDb}`.tenants")->fetchColumn() !== 0) 
 if ($st !== 303 || $location !== '/') {
     $fail("POST /setup did not create the admin ({$st} {$location}): " . substr(strip_tags($body), 0, 200));
 }
-$expectFirstAdmin('/setup form', $setupDb, 'acme-admin', $org, ['audit_log' => 1]);
+$expectFirstAdmin('/setup form', $setupDb, 'acme-admin', $org, ['audit_log' => 1, 'user_sessions' => 1]);
 [$st, $body] = $req('GET', '/api/auth/me');
 $me = json_decode($body, true) ?: [];
 if ($st !== 200 || ($me['username'] ?? '') !== 'acme-admin' || ($me['tenant']['name'] ?? '') !== $org || ($me['is_super_admin'] ?? false) !== true) {

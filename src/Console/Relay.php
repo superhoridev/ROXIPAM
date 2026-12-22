@@ -276,7 +276,7 @@ final class Relay
         if (Auth::check() && (!isset($data['auth_at']) || !isset($data['auth_fp'])) && isset($_SESSION['auth_at'], $_SESSION['auth_fp'])) {
             $this->keepBaseline((int) $_SESSION['auth_at'], (string) $_SESSION['auth_fp']);
         }
-        return Auth::check() && !Auth::viaApiKey();
+        return Auth::check() && !Auth::viaApiKey() && Auth::policyState()['status'] !== 'setup';
     }
 
     /**

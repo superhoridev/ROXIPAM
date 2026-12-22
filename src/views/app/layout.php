@@ -34,7 +34,7 @@ $nav = [
     ['id' => 'inventory', 'label' => 'Inventory', 'icon' => 'fa-cubes', 'href' => '/inventory', 'show' => !$isClient && $can('ips')],
     ['id' => 'certificates', 'label' => 'Certificates', 'icon' => 'fa-certificate', 'href' => '/certificates', 'show' => !$isClient && $can('ips')],
     ['id' => 'history', 'label' => 'History', 'icon' => 'fa-clock-rotate-left', 'href' => '/history', 'show' => !$isClient && $can('history')],
-    ['id' => 'alerts', 'label' => 'Alerts', 'icon' => 'fa-bell', 'href' => '/alerts', 'show' => !$isClient],
+    ['id' => 'alerts', 'label' => 'Alerts', 'icon' => 'fa-bell', 'href' => '/alerts', 'show' => !$isClient && $can('alerts')],
     ['id' => 'settings', 'label' => 'Settings', 'icon' => 'fa-gear', 'href' => '/settings', 'show' => $can('settings')],
     ['id' => 'help', 'label' => 'Help', 'icon' => 'fa-circle-question', 'href' => '/help', 'show' => true],
 ];
@@ -168,6 +168,10 @@ foreach ($adminNav as $navItem) {
         <?php if ($emailState !== null && $emailState['email'] !== null && !$emailState['verified'] && $activeNav !== 'security'): ?>
         <div class="verify-strip" role="status"><i class="fa-solid fa-envelope"></i><span>Your email address <b><?= e($emailState['email']) ?></b> is not verified yet: open the link we sent to it.</span><a href="/security#email">Send a new link</a></div>
         <?php endif; ?>
+        <?php $policyState = \App\Support\Auth::policyState(); ?>
+        <?php if ($policyState['status'] === 'grace' && $activeNav !== 'security'): ?>
+        <div class="verify-strip" role="status" id="policy-strip"><i class="fa-solid fa-shield-halved"></i><span>Your organisation requires two-factor sign-in. Set it up by <b><?= e(gmdate('Y-m-d H:i', (int) $policyState['deadline'])) ?> UTC</b>; after that you cannot use the app without it.</span><a href="/security#totp">Set it up</a></div>
+        <?php endif; ?>
         <div class="content">
             <?= $content ?>
         </div>
@@ -176,6 +180,8 @@ foreach ($adminNav as $navItem) {
 <script type="application/json" id="app-boot"><?= json_encode(['isAdmin' => (bool) $isAdmin, 'isClient' => (bool) $isClient, 'isViewer' => (bool) $isViewer, 'canManage' => (bool) $canManage, 'role' => $role, 'isSuperAdmin' => (bool) $isSuperAdmin, 'tenant' => $actingTenant !== null ? ['id' => $actingTenant['id'], 'slug' => $actingTenant['slug'], 'name' => $actingTenant['name']] : null, 'homeTenantId' => $homeTenantId], JSON_HEX_TAG | JSON_HEX_AMP | JSON_HEX_APOS | JSON_HEX_QUOT) ?></script>
 <script src="/assets/app.js?v=<?= (int) @filemtime(__DIR__ . '/../../../public/assets/app.js') ?>"></script>
 <?php if (($pageScript ?? '') === 'security'): ?><script src="/assets/passkeys.js?v=<?= (int) @filemtime(__DIR__ . '/../../../public/assets/passkeys.js') ?>"></script><?php endif; ?>
+<?php if (in_array($pageScript ?? '', ['security', 'users'], true)): ?><script src="/assets/sessions.js?v=<?= (int) @filemtime(__DIR__ . '/../../../public/assets/sessions.js') ?>"></script><?php endif; ?>
+<?php if (($pageScript ?? '') === 'settings'): ?><script src="/assets/sign-in-policy.js?v=<?= (int) @filemtime(__DIR__ . '/../../../public/assets/sign-in-policy.js') ?>"></script><?php endif; ?>
 <?php if (in_array($pageScript ?? '', ['proxmox', 'virtualizor'], true)): ?><script src="/assets/hypervisor-guest.js?v=<?= (int) @filemtime(__DIR__ . '/../../../public/assets/hypervisor-guest.js') ?>"></script><?php endif; ?>
 <?php if (in_array($pageScript ?? '', ['system', 'settings'], true)): ?><script src="/assets/mail-relay.js?v=<?= (int) @filemtime(__DIR__ . '/../../../public/assets/mail-relay.js') ?>"></script><?php endif; ?>
 <?php if (in_array($pageScript ?? '', ['subnets', 'subnet-detail'], true)): ?><script src="/assets/scan-schedule.js?v=<?= (int) @filemtime(__DIR__ . '/../../../public/assets/scan-schedule.js') ?>"></script><?php endif; ?>

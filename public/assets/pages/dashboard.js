@@ -110,7 +110,7 @@
 
   function initAllIpsList() {
     const listBox = document.getElementById('all-ips-list');
-    if (!listBox) return;
+    if (!listBox || listBox.closest('[hidden]')) return;
     const searchInput = document.getElementById('aip-search');
     const statusSel = document.getElementById('aip-status');
     const osSel = document.getElementById('aip-os');

@@ -20,6 +20,7 @@ require dirname(__DIR__) . '/bootstrap.php';
 use App\Support\Database;
 use App\Support\Migrator;
 use App\Support\Setup;
+use App\Support\Sessions;
 use App\Support\Tenant;
 
 $orgName = 'Default';
@@ -73,6 +74,9 @@ try {
             "UPDATE users SET password_hash = ?, role = 'admin', is_super_admin = 1, email = COALESCE(?, email) WHERE id = ?",
             [$hash, $email, $existing['id']]
         ));
+        if (Database::tableExists('user_sessions')) {
+            Sessions::revokeOthers((int) $existing['id'], (int) $existing['tenant_id']);
+        }
         echo "reset the password of '{$username}' and made it an admin\n";
     } else {
         $user = Setup::createFirstAdmin($username, $hash, $email, $orgName);

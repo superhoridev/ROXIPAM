@@ -16,6 +16,7 @@ use App\Support\IpRequests;
 use App\Support\Notifications;
 use App\Support\Reservations;
 use App\Support\Settings;
+use App\Support\SignInPolicy;
 
 final class SettingsController
 {
@@ -74,6 +75,27 @@ final class SettingsController
         HeldAddresses::forgetComplete();
         Audit::log(Auth::id(), Auth::username(), 'settings.update', 'Global Settings', ['ignored_ranges' => 'defaults']);
         Http::json(IgnoredAddresses::defaults()->forApi());
+    }
+
+    /** The tenant's sign-in policy: required two-factor sign-in and session lifetime. */
+    public function signInPolicy(): void
+    {
+        Acl::require('settings', 'read');
+        Http::json(SignInPolicy::forApi() + ['can_edit' => Auth::role() === 'admin']);
+    }
+
+    /** Admins only, whatever settings write is granted to: a delegated role must not weaken the admins' sign-in. */
+    public function saveSignInPolicy(): void
+    {
+        Auth::requireAdmin();
+        $changed = SignInPolicy::save(Http::body());
+        if (is_string($changed)) {
+            Http::error($changed, 400);
+        }
+        if ($changed) {
+            Audit::log(Auth::id(), Auth::username(), 'settings.sign_in_policy', 'Sign-in policy', $changed);
+        }
+        Http::json(SignInPolicy::forApi() + ['can_edit' => true, 'changed' => array_keys($changed)]);
     }
 
     public function update(): void

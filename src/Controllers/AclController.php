@@ -21,7 +21,33 @@ final class AclController
             'actions'   => Acl::ACTIONS,
             'roles'     => Acl::roles(),
             'matrix'    => Acl::matrix(),
+            'users'     => (object) self::userCounts(),
         ]);
+    }
+
+    /**
+     * GET /api/roles: the roles a Users page can offer, for whoever may see users: what each grants,
+     * how many users have it, and whether the caller may give it out (UserController::mayAssign).
+     */
+    public function assignable(): void
+    {
+        Acl::require('users', 'read');
+        $matrix = Acl::matrix();
+        $users = self::userCounts();
+        Http::json([
+            'resources' => Acl::RESOURCES,
+            'roles' => array_map(static fn (array $r): array => $r + [
+                'permissions' => $matrix[$r['name']],
+                'users' => $users[$r['name']] ?? 0,
+                'assignable' => Acl::can('users', 'write') && UserController::mayAssign($r['name']),
+            ], Acl::roles()),
+        ]);
+    }
+
+    /** @return array<string, int> users per role in the current tenant */
+    private static function userCounts(): array
+    {
+        return array_map('intval', array_column(Database::all('SELECT role, COUNT(*) AS n FROM users WHERE tenant_id = @tenant GROUP BY role'), 'n', 'role'));
     }
 
     public function save(): void
@@ -52,6 +78,7 @@ final class AclController
             }
         }
 
+        $before = Acl::matrix()[$role];
         Database::transaction(function () use ($role, $perms) {
             foreach ($perms as $resource => $actions) {
                 if (!isset(Acl::RESOURCES[$resource]) || !is_array($actions)) {
@@ -69,8 +96,17 @@ final class AclController
         });
 
         Acl::clearCache();
-        Audit::log(Auth::id(), Auth::username(), 'acl.update', $role);
-        Http::json(['ok' => true, 'matrix' => Acl::matrix()]);
+        $after = Acl::matrix();
+        $changed = ['granted' => [], 'removed' => []];
+        foreach ($after[$role] as $resource => $actions) {
+            foreach ($actions as $action => $on) {
+                if ($on !== $before[$resource][$action]) {
+                    $changed[$on ? 'granted' : 'removed'][] = "{$resource}:{$action}";
+                }
+            }
+        }
+        Audit::log(Auth::id(), Auth::username(), 'acl.update', $role, $changed);
+        Http::json(['ok' => true, 'matrix' => $after]);
     }
 
     public function createRole(): void
