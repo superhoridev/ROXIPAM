@@ -85,7 +85,7 @@ Where the OS came from is kept as the IP's `os_source`: `scan`, `virtualizor`, `
 
 **Stealth retry.** If nmap fails without output and its error mentions "too many", "refused", "blocked", "connection" or "timeout", a preset scan retries that chunk once, slower: `-T2 --max-rate 10 --max-retries 1` (Standard and Deep drop to version intensity 1).
 
-**Defaults.** The Scan page preselects Standard. The API's default when `scan_type` is omitted is `quick`. Automatic (scheduled) scans use the tenant's `default_scan_type` setting (default `standard`), see [Settings](settings.md).
+**Defaults.** The Scan page preselects Standard. The API's default when `scan_type` is omitted is `quick`. Automatic (scheduled) scans use the tenant's `default_scan_type` setting (default `standard`) unless the subnet has [its own scan type](../guides/scans-and-consensus.md#automatic-scans), see [Settings](settings.md).
 
 Targets are split into chunks of `SCAN_CHUNK_SIZE` IPs (default 16) per nmap run, see [Configuration](configuration.md#scanner-tools-main-server).
 

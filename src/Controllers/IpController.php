@@ -10,6 +10,7 @@ use App\Support\Auth;
 use App\Support\Database;
 use App\Support\Http;
 use App\Support\IpUtils;
+use App\Support\Reservations;
 use App\Support\Scope;
 use App\Support\Scoped;
 use App\Support\Sql;
@@ -33,6 +34,9 @@ final class IpController
             $where .= ' AND ia.status = ?';
             $params[] = $status;
         }
+        if (Http::query('reservation') === 'expired') {
+            $where .= " AND ia.status = 'reserved' AND ia.reserved_until < UTC_DATE()";
+        }
         if ($os = Http::query('os')) {
             $where .= ' AND ia.os = ?';
             $params[] = $os;
@@ -49,7 +53,7 @@ final class IpController
 
         $total = (int) Database::scalar("SELECT COUNT(*) FROM ip_addresses ia WHERE ia.tenant_id = @tenant{$where}", $params, 0);
         $rows = Database::all(
-            "SELECT ia.id, ia.ip, ia.hostname, ia.status, ia.os, ia.vmid, ia.vname, ia.vserver, ia.virt_orphaned_at, s.name AS subnet_name, " . GuestState::COLUMNS . "
+            "SELECT ia.id, ia.ip, ia.hostname, ia.status, ia.reserved_until, ia.os, ia.vmid, ia.vname, ia.vserver, ia.virt_orphaned_at, s.name AS subnet_name, " . GuestState::COLUMNS . "
              FROM ip_addresses ia
              LEFT JOIN subnets s ON s.id = ia.subnet_id AND s.tenant_id = ia.tenant_id" . GuestState::JOINS . "
              WHERE ia.tenant_id = @tenant{$where}
@@ -85,6 +89,9 @@ final class IpController
             $where .= ' AND ia.status = ?';
             $params[] = $status;
         }
+        if (Http::query('reservation') === 'expired') {
+            $where .= " AND ia.status = 'reserved' AND ia.reserved_until < UTC_DATE()";
+        }
         if ($os = Http::query('os')) {
             $where .= ' AND ia.os = ?';
             $params[] = $os;
@@ -115,6 +122,7 @@ final class IpController
 
         Http::json([
             'subnet' => $subnet,
+            'reservation_default_until' => Reservations::defaultUntil(),
             'ips' => $ips,
             'pagination' => ['page' => $page, 'limit' => $limit, 'total' => $total, 'totalPages' => (int) ceil($total / $limit)],
         ]);
@@ -169,6 +177,10 @@ final class IpController
             Http::error('status must be one of: ' . implode(', ', self::STATUSES), 422);
         }
 
+        if ($status !== 'reserved') {
+            Reservations::refuseWithoutReserved(Http::body());
+        }
+
         $targetIds = array_values(array_unique(array_map('intval', $ids)));
         $placeholders = implode(',', array_fill(0, count($targetIds), '?'));
         $rows = Database::all("SELECT * FROM ip_addresses WHERE tenant_id = @tenant AND id IN ({$placeholders})", $targetIds);
@@ -184,6 +196,12 @@ final class IpController
             );
             if ($visible !== count($targetIds)) {
                 Http::error('Access denied (not your IP)', 403);
+            }
+        }
+        $byEnd = [];
+        if ($status === 'reserved') {
+            foreach ($rows as $r) {
+                $byEnd[Reservations::untilFromBody(Http::body(), $r) ?? ''][] = (int) $r['id'];
             }
         }
         $checks = [];
@@ -204,7 +222,7 @@ final class IpController
             }
         }
         try {
-            Database::transaction(function () use ($rows, $targetIds, $status, $notes, $placeholders, $checks) {
+            Database::transaction(function () use ($rows, $targetIds, $status, $notes, $placeholders, $checks, $byEnd) {
                 if ($status === 'free') {
                     foreach ($rows as $ip) {
                         if (isset($checks[(int) $ip['id']]) && !FreeGuard::apply($ip, $checks[(int) $ip['id']], (string) (Auth::username() ?? 'user'), 'Bulk update')) {
@@ -217,7 +235,16 @@ final class IpController
                             Audit::logIpChange((int) $ip['id'], $ip['status'], $status, null, null, Auth::username(), 'Bulk update');
                         }
                     }
-                    Database::run("UPDATE ip_addresses SET status = ? WHERE tenant_id = @tenant AND id IN ({$placeholders})", [$status, ...$targetIds]);
+                    if ($status !== 'reserved') {
+                        $byEnd = ['' => $targetIds];
+                    }
+                    foreach ($byEnd as $until => $endIds) {
+                        $until = $until === '' ? null : (string) $until;
+                        Database::run(
+                            'UPDATE ip_addresses SET reservation_notice = IF(reserved_until <=> ?, reservation_notice, NULL), reserved_until = ?, status = ? WHERE tenant_id = @tenant AND id IN (' . implode(',', array_fill(0, count($endIds), '?')) . ')',
+                            [$until, $until, $status, ...$endIds]
+                        );
+                    }
                 }
                 if ($notes !== null) {
                     Database::run("UPDATE ip_addresses SET notes = ? WHERE tenant_id = @tenant AND id IN ({$placeholders})", [$notes, ...$targetIds]);
@@ -228,7 +255,7 @@ final class IpController
         }
 
         $offline = array_values(array_filter($checks, static fn (array $d): bool => $d['outcome'] === FreeGuard::OFFLINE));
-        Audit::log(Auth::id(), Auth::username(), 'ip.bulk_update', count($ids) . ' IPs', ['status' => $status, 'notes' => $notes !== null, 'offline' => array_column($offline, 'ip')]);
+        Audit::log(Auth::id(), Auth::username(), 'ip.bulk_update', count($ids) . ' IPs', ['status' => $status, 'notes' => $notes !== null] + ($status === 'reserved' ? ['reserved_until' => array_map(static fn ($d) => $d === '' ? null : $d, array_keys($byEnd))] : []) + ['offline' => array_column($offline, 'ip')]);
         Http::json(['ok' => true, 'updated' => count($ids), 'offline' => $offline, 'checks' => array_values($checks)]);
     }
 
@@ -262,6 +289,12 @@ final class IpController
         }
         $newStatus = $status ?: $ip['status'];
         $newOs = $os ?: $ip['os'];
+        $until = null;
+        if ($newStatus === 'reserved') {
+            $until = Reservations::untilFromBody(Http::body(), $ip);
+        } else {
+            Reservations::refuseWithoutReserved(Http::body());
+        }
 
         $check = null;
         if ($newStatus === 'free' && ($ip['status'] !== 'free' || ($status === 'free' && self::linked($ip)))) {
@@ -272,7 +305,7 @@ final class IpController
             }
         }
 
-        $saved = Database::transaction(function () use ($ip, $id, $check, $hostname, $notes, $newStatus, $newOs): bool {
+        $saved = Database::transaction(function () use ($ip, $id, $check, $hostname, $notes, $newStatus, $newOs, $until): bool {
             if ($check !== null && !FreeGuard::apply($ip, $check, (string) (Auth::username() ?? 'user'), 'Manual edit')) {
                 return false;
             }
@@ -282,13 +315,14 @@ final class IpController
                 Audit::logIpChange((int) $ip['id'], 'free', 'free', $ip['os'], $newOs, Auth::username(), 'Manual edit');
             }
             Database::run(
-                'UPDATE ip_addresses SET hostname = ?, notes = ?, os = ?, os_source = ?' . ($check === null ? ', status = ?' : '') . ' WHERE id = ? AND tenant_id = @tenant',
+                'UPDATE ip_addresses SET hostname = ?, notes = ?, os = ?, os_source = ?'
+                . ($check === null ? ', status = ?, reservation_notice = IF(reserved_until <=> ?, reservation_notice, NULL), reserved_until = ?' : '') . ' WHERE id = ? AND tenant_id = @tenant',
                 [
                     $hostname !== null ? $hostname : $ip['hostname'],
                     $notes !== null ? $notes : $ip['notes'],
                     $newOs,
                     $newOs !== $ip['os'] ? 'manual' : ($ip['os_source'] ?? null),
-                    ...($check === null ? [$newStatus] : []),
+                    ...($check === null ? [$newStatus, $until, $until] : []),
                     $id,
                 ]
             );
@@ -297,7 +331,7 @@ final class IpController
         if (!$saved) {
             Http::error('This IP changed while its hypervisor was being asked (a sync or another edit); nothing was changed. Reload and try again.', 409);
         }
-        Audit::log(Auth::id(), Auth::username(), 'ip.update', $ip['ip'], ['hostname' => $hostname, 'status' => $check === null ? $newStatus : 'free', 'os' => $newOs, 'free_check' => $check['outcome'] ?? null]);
+        Audit::log(Auth::id(), Auth::username(), 'ip.update', $ip['ip'], ['hostname' => $hostname, 'status' => $check === null ? $newStatus : 'free', 'reserved_until' => $until, 'os' => $newOs, 'free_check' => $check['outcome'] ?? null]);
         $row = Scoped::find('ip_addresses', $id);
         if ($check !== null) {
             $row['free_check'] = $check;
@@ -356,19 +390,21 @@ final class IpController
 
         $imported = 0;
         Database::transaction(function () use ($ips, $subnetId, &$imported) {
+            $until = Reservations::defaultUntil();
             foreach ($ips as $entry) {
                 $ipAddr = is_array($entry) ? ($entry['ip'] ?? '') : $entry;
                 if (!is_string($ipAddr) || !IpUtils::isValidIPv4($ipAddr)) {
                     continue;
                 }
                 Database::run(
-                    'INSERT IGNORE INTO ip_addresses (tenant_id, subnet_id, ip, hostname, notes, status) VALUES (@tenant, ?, ?, ?, ?, ?)',
+                    'INSERT IGNORE INTO ip_addresses (tenant_id, subnet_id, ip, hostname, notes, status, reserved_until) VALUES (@tenant, ?, ?, ?, ?, ?, ?)',
                     [
                         $subnetId,
                         $ipAddr,
                         is_array($entry) ? ($entry['hostname'] ?? '') : '',
                         is_array($entry) ? ($entry['notes'] ?? '') : '',
                         is_array($entry) ? ($entry['status'] ?? 'free') : 'free',
+                        is_array($entry) && ($entry['status'] ?? null) === 'reserved' ? $until : null,
                     ]
                 );
                 $imported++;

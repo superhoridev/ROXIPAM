@@ -23,6 +23,8 @@ Client users do not see the Alerts page; their dashboard is limited to their own
 | `guest_anomaly` | An address answers although the hypervisor guest it belongs to is stopped: the address may already be in use elsewhere. Once per transition. See [Stopped guests](#stopped-guests-and-guest-power). | warning |
 | `guest_stopped` | Only with *Notify and mark*: an address of a stopped guest went quiet, which is expected. Once per transition. | info |
 | `exposure` | An [exposure finding](exposure.md) opens: first seen, reopened, or an accepted service changed. | danger (warning for SSH and new external ports) |
+| `reservation` | A [reservation](ip-addresses.md#reservations-and-end-dates) ends soon, has ended, was set free, or was kept because a guest uses or may use the address. One per subnet and check, listing the addresses. | info or warning |
+| `ip_request` | A client user [asked for an address](subnets-and-pools.md#ip-requests-from-clients) or cancelled the request, or a colleague approved or rejected it. | info (success when approved) |
 | `virtualizor` | A [Virtualizor](virtualizor.md) server starts failing to sync, recovers, or a sync changed stale links. | varies |
 | `proxmox` | A [Proxmox VE](proxmox.md) server starts failing to sync (or comes back incomplete), recovers, or a sync changed stale links. | varies |
 | `port_opened`, `port_closed`, `service_changed`, `version_changed`, `tls_changed`, `title_changed`, `banner_changed`, `os_changed` | A scan finds an address's services different from before. Each type has its own switch and severity. See [Service change alerts](inventory.md#service-change-alerts). | your choice |

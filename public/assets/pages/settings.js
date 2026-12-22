@@ -3,6 +3,7 @@
   let S = {};
   let N = { window_hours: 24, dedupe: {}, defaults: { dedupe: {} }, types: [] };
   const bool = (v) => v === 'true' || v === true;
+  const on = (v) => v === undefined || bool(v);
   function sel(id, val, opts) { return `<select class="select" id="${id}">${opts.map(o => `<option value="${o[0]}" ${val === o[0] ? 'selected' : ''}>${o[1]}</option>`).join('')}</select>`; }
 
   const PING = { def: 30, min: 10, max: 3600 };
@@ -38,7 +39,7 @@
           </div></div>
           <div class="panel"><div class="panel-head"><div class="panel-title"><i class="fa-solid fa-clock"></i> Automation</div></div><div class="panel-body">
             <div class="field"><label class="check-opt"><input type="checkbox" id="s_auto_scan_enabled" ${bool(S.auto_scan_enabled) ? 'checked' : ''}> Enable automatic scans</label></div>
-            <div class="field"><label>Auto-scan Interval</label>${sel('s_auto_scan_interval', S.auto_scan_interval || 'disabled', [['disabled', 'Disabled'], ['1h', 'Every hour'], ['6h', 'Every 6 hours'], ['12h', 'Every 12 hours'], ['24h', 'Daily']])}</div>
+            <div class="field"><label>Auto-scan Interval</label>${sel('s_auto_scan_interval', S.auto_scan_interval || 'disabled', [['disabled', 'Disabled'], ['1h', 'Every hour'], ['6h', 'Every 6 hours'], ['12h', 'Every 12 hours'], ['24h', 'Daily']])}<small>The schedule of every subnet that has none of its own. Edit a subnet to give it its own interval or scan type, or to never scan it.</small></div>
             <div class="field"><label>Daily Scan Time</label><input class="input" type="time" id="s_auto_scan_time" value="${esc(S.auto_scan_time || '03:00')}"></div>
             <div class="field"><label>Subnet Alert Threshold (%)</label><input class="input" type="number" id="s_alert_subnet_threshold" value="${esc(S.alert_subnet_threshold || '80')}"></div>
           </div></div>
@@ -88,6 +89,19 @@
           <p class="muted" style="margin-top:0">When an address belongs to a Virtualizor or Proxmox guest that the last sync saw stopped, the address not answering is expected: it raises no outage and no flap count. A stopped guest whose address answers always raises one warning per change. A guest whose state is unknown (failing sync, stale, locked) is alerted on as usual.</p>
           <div class="field" style="max-width:420px"><label>Stopped guest, address unreachable</label>${sel('s_guest_stopped_alerts', N.guest_stopped_alerts || 'suppress', [['suppress', 'Suppress (mark the address expected offline)'], ['notify', 'Notify and mark (one info alert per change)']])}<small>Either way the address shows an Expected offline badge. Notify adds one info-level alert each time a guest's address goes expected offline, never one per probe.</small></div>
         </div></div>
+        <div class="grid-2" style="margin-top:18px">
+          <div class="panel" id="reservations"><div class="panel-head"><div class="panel-title"><i class="fa-solid fa-calendar-xmark"></i> Reservations</div></div><div class="panel-body">
+            <div class="field"><label for="s_reservation_default_days">New reservations last (days)</label><input class="input" type="number" min="0" max="3650" id="s_reservation_default_days" value="${esc(S.reservation_default_days || '0')}"><small>The end date filled in when an address is reserved; it can be changed each time. 0 = no end date.</small></div>
+            <div class="field"><label class="check-opt"><input type="checkbox" id="s_reservation_reminders" ${on(S.reservation_reminders) ? 'checked' : ''}> Remind before a reservation ends</label></div>
+            <div class="field"><label for="s_reservation_reminder_days">Remind this many days before</label><input class="input" type="number" min="1" max="90" id="s_reservation_reminder_days" value="${esc(S.reservation_reminder_days || '3')}"></div>
+            <div class="field"><label for="s_reservation_expiry_action">When a reservation has ended</label>${sel('s_reservation_expiry_action', S.reservation_expiry_action || 'alert', [['alert', 'Keep the address reserved'], ['free', 'Set the address free']])}<small>An address a hypervisor guest uses, or may use, is never freed, even while the guest is stopped: it stays reserved and an alert says why. Reservations that have already ended are freed as soon as this is on.</small></div>
+            <div class="field"><label class="check-opt"><input type="checkbox" id="s_reservation_notify_expired" ${on(S.reservation_notify_expired) ? 'checked' : ''}> Alert when a reservation has ended</label></div>
+          </div></div>
+          <div class="panel" id="ip-requests"><div class="panel-head"><div class="panel-title"><i class="fa-solid fa-inbox"></i> IP Requests</div></div><div class="panel-body">
+            <div class="field"><label class="check-opt"><input type="checkbox" id="s_ip_requests_enabled" ${bool(S.ip_requests_enabled) ? 'checked' : ''}> Let client users request addresses</label><small>Clients pick one of the subnets you opened for requests (edit it on <a href="/subnets">Subnets</a>). Staff who may edit IPs approve or reject on <a href="/ip-requests">IP Requests</a>.</small></div>
+            <div class="field"><label for="s_ip_request_max_pending">Open requests per client user</label><input class="input" type="number" min="1" max="50" id="s_ip_request_max_pending" value="${esc(S.ip_request_max_pending || '3')}"></div>
+          </div></div>
+        </div>
         <div class="panel" style="margin-top:18px"><div class="panel-head"><div class="panel-title"><i class="fa-solid fa-plug"></i> Custom Ports</div></div><div class="panel-body">
           <p class="muted" style="margin-top:0">Define port to service mappings the scanner uses to label open ports. Accepts a single port (80) or a range (22005-22006).</p>
           <div class="form-row" style="align-items:flex-end">
@@ -100,7 +114,7 @@
         </div></div>`;
       loadPorts();
       loadIgnored();
-      if (['#ignored-ranges', '#notifications', '#guest-alerts'].includes(location.hash)) document.getElementById(location.hash.slice(1)).scrollIntoView();
+      if (['#ignored-ranges', '#notifications', '#guest-alerts', '#reservations', '#ip-requests'].includes(location.hash)) document.getElementById(location.hash.slice(1)).scrollIntoView();
       document.getElementById('cp-add').onclick = addPort;
       document.getElementById('s_ping_interval').oninput = pingHint;
       document.getElementById('s_ping_interval_unit').onchange = pingHint;
@@ -198,6 +212,13 @@
       ripe_atlas_min_confirm: g('s_ripe_atlas_min_confirm').value,
       notify_group_window_hours: g('s_notify_group_window_hours').value,
       guest_stopped_alerts: g('s_guest_stopped_alerts').value,
+      reservation_default_days: g('s_reservation_default_days').value,
+      reservation_reminders: g('s_reservation_reminders').checked,
+      reservation_reminder_days: g('s_reservation_reminder_days').value,
+      reservation_expiry_action: g('s_reservation_expiry_action').value,
+      reservation_notify_expired: g('s_reservation_notify_expired').checked,
+      ip_requests_enabled: g('s_ip_requests_enabled').checked,
+      ip_request_max_pending: g('s_ip_request_max_pending').value,
       notify_dedupe_minutes: Object.fromEntries([...document.querySelectorAll('[data-dedupe]')].map(i => [i.dataset.dedupe, Number(i.value) || 0])),
     };
     if (!(body.ping_monitor_interval >= PING.min && body.ping_monitor_interval <= PING.max)) { toast('Ping interval: choose 10 seconds to 60 minutes', 'err'); g('s_ping_interval').focus(); return; }

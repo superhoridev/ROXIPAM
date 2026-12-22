@@ -3,6 +3,7 @@
 namespace App\Controllers;
 
 use App\Hypervisor\GuestAlerts;
+use App\Hypervisor\HeldAddresses;
 use App\Scanner\PingMonitor;
 use App\Scanner\Scanner;
 use App\Support\Audit;
@@ -11,7 +12,9 @@ use App\Support\Auth;
 use App\Support\Database;
 use App\Support\Http;
 use App\Support\IgnoredAddresses;
+use App\Support\IpRequests;
 use App\Support\Notifications;
+use App\Support\Reservations;
 use App\Support\Settings;
 use App\Support\SignInPolicy;
 
@@ -24,6 +27,8 @@ final class SettingsController
         'ripe_atlas_enabled', 'ripe_atlas_api_key', 'ripe_atlas_probe_count',
         'ripe_atlas_min_confirm', 'ripe_atlas_use_for_ambiguous', 'scanner_consensus',
         'notify_group_window_hours', 'notify_dedupe_minutes', GuestAlerts::SETTING, Scanner::NSE_SETTING,
+        'reservation_default_days', 'reservation_reminders', 'reservation_reminder_days', 'reservation_expiry_action',
+        'reservation_notify_expired', 'ip_requests_enabled', 'ip_request_max_pending',
     ];
 
     /** Tenant secrets: write-only in the API, shown masked to their last 4 characters. */
@@ -57,6 +62,7 @@ final class SettingsController
         }
         $ignored = IgnoredAddresses::fromState($classes, $custom);
         Settings::set(IgnoredAddresses::KEY, $ignored->toJson());
+        HeldAddresses::forgetComplete();
         Audit::log(Auth::id(), Auth::username(), 'settings.update', 'Global Settings', ['ignored_ranges' => ['classes' => $classes, 'custom' => $custom]]);
         Http::json($ignored->forApi());
     }
@@ -66,6 +72,7 @@ final class SettingsController
     {
         Acl::require('settings', 'write');
         Settings::delete(IgnoredAddresses::KEY);
+        HeldAddresses::forgetComplete();
         Audit::log(Auth::id(), Auth::username(), 'settings.update', 'Global Settings', ['ignored_ranges' => 'defaults']);
         Http::json(IgnoredAddresses::defaults()->forApi());
     }
@@ -136,6 +143,12 @@ final class SettingsController
                 }
             }
             $body['notify_dedupe_minutes'] = json_encode((object) $clean);
+        }
+        foreach ($body as $key => $value) {
+            $problem = Reservations::settingProblem((string) $key, $value) ?? IpRequests::settingProblem((string) $key, $value);
+            if ($problem !== null) {
+                Http::error($problem, 400);
+            }
         }
         foreach (self::SECRETS as $key) {
             if (array_key_exists($key, $body) && (string) $body[$key] !== '' && (string) $body[$key] === self::mask((string) Settings::get($key, ''))) {

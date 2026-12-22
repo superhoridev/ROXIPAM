@@ -170,20 +170,32 @@ See [Subnets and pools](../guides/subnets-and-pools.md) and [IP addresses](../gu
 
 | Method | Path | Permission | Description | Notable params |
 |---|---|---|---|---|
-| GET | `/api/subnets` | subnets:read | List subnets with usage counts. | |
+| GET | `/api/subnets` | subnets:read | List subnets with usage counts and `auto_scan`, the automatic scan schedule in effect. | |
 | POST | `/api/subnets` | subnets:write | Create a subnet or custom pool. A CIDR with more addresses than `MAX_SUBNET_HOSTS` (default 65,536) is a 400. | `name`, `cidr`, `description`, `vlan_id` |
 | GET | `/api/subnets/{id}` | subnets:read | One subnet. | |
-| PUT | `/api/subnets/{id}` | subnets:write | Edit name, description, VLAN. | `name`, `description`, `vlan_id` |
+| PUT | `/api/subnets/{id}` | subnets:write | Edit name, description, VLAN, and whether clients may request addresses in it. | `name`, `description`, `vlan_id`, `client_requests` (`true` or `false`) |
 | DELETE | `/api/subnets/{id}` | subnets:write | Delete a subnet. | |
-| GET | `/api/subnets/{id}/ips` | ips:read | IPs of a subnet, paginated, with `allocation`, `power` and `guest` as in `/api/ips/all`. | query `page`, `limit`, `status`, `os`, `tag`, `search` |
-| GET | `/api/ips/all` | ips:read | All IPs, paginated. Each carries `allocation` (`free`, `allocated`, `orphaned`), `power` (`running`, `stopped`, `unknown`, or null without a guest) and `guest` (name, vmid, server, provider, raw state, synced at, why power is unknown). | query `page`, `limit`, `status`, `os`, `search` |
+| GET | `/api/subnets/{id}/ips` | ips:read | IPs of a subnet, paginated, with `allocation`, `power` and `guest` as in `/api/ips/all`, and `reservation_default_until`, the end date a new reservation gets by default (or null). | query `page`, `limit`, `status`, `os`, `tag`, `search`, `reservation` (`expired`) |
+| GET | `/api/ips/all` | ips:read | All IPs, paginated. Each carries `allocation` (`free`, `allocated`, `orphaned`), `power` (`running`, `stopped`, `unknown`, or null without a guest) and `guest` (name, vmid, server, provider, raw state, synced at, why power is unknown). | query `page`, `limit`, `status`, `os`, `search`, `reservation` (`expired`) |
 | GET | `/api/ips/{id}` | ips:read | One IP with detail, with `allocation`, `power` and `guest` as above, and `flapping` (the address's flapping alert group, or null; not for clients). Clients only for IPs in their group. | |
 | POST | `/api/ips` | ips:write | Add one IP. | `ip`, `subnet_id`, `hostname`, `notes` |
-| PUT | `/api/ips/{id}` | ips:write (clients: own IPs, hostname and notes only) | Edit an IP. `status` is `free`, `in_use` or `reserved` (anything else is 422). Asking for `free` on an address a guest holds asks its hypervisor first ([Setting an address free](../guides/ip-addresses.md#setting-an-address-free)): refused with 409 (429 past the check limit) and `{error, code, free_check}`, where `code` is `guest_running`, `unreachable`, `permission_refused`, `state_unknown` or `rate_limited`; otherwise the IP is returned with `free_check` (`outcome` `free` or `offline`, `code`, `reason`, `source` `live`/`sync`/`none`, `server`, `guest`, `error`). Send `status` only when you mean to change it. Changing `os` sets `os_source` to `manual`, so hypervisor syncs leave it alone. | `status`, `hostname`, `notes`, `os` |
-| PUT | `/api/ips/bulk` | ips:write | Bulk-set status/notes, all or nothing. With `status: free` every guest-linked address is checked first; if any is blocked nothing changes and the 409 lists `blocked` (one `free_check` each) and `checks`. On success: `updated`, `offline` (the addresses kept for stopped guests) and `checks`. | `ids`, `status`, `notes` |
-| POST | `/api/ips/import` | ips:write | Import a list of IPs into a subnet. | `subnet_id`, `ips` |
+| PUT | `/api/ips/{id}` | ips:write (clients: own IPs, hostname and notes only) | Edit an IP. `status` is `free`, `in_use` or `reserved` (anything else is 422). Asking for `free` on an address a guest holds asks its hypervisor first ([Setting an address free](../guides/ip-addresses.md#setting-an-address-free)): refused with 409 (429 past the check limit) and `{error, code, free_check}`, where `code` is `guest_running`, `unreachable`, `permission_refused`, `state_unknown` or `rate_limited`; otherwise the IP is returned with `free_check` (`outcome` `free` or `offline`, `code`, `reason`, `source` `live`/`sync`/`none`, `server`, `guest`, `error`). Send `status` only when you mean to change it. Changing `os` sets `os_source` to `manual`, so hypervisor syncs leave it alone. `reserved_until` is the last day of a reservation in UTC, `YYYY-MM-DD`, today to 3650 days ahead; null or empty = no end date; left out when reserving = the organisation's default. Anything else, or a date on an address that is not reserved, is 422. | `status`, `hostname`, `notes`, `os`, `reserved_until` |
+| PUT | `/api/ips/bulk` | ips:write | Bulk-set status, notes or `reserved_until` (as above), all or nothing. With `status: free` every guest-linked address is checked first; if any is blocked nothing changes and the 409 lists `blocked` (one `free_check` each) and `checks`. On success: `updated`, `offline` (the addresses kept for stopped guests) and `checks`. | `ids`, `status`, `notes`, `reserved_until` |
+| POST | `/api/ips/import` | ips:write | Import a list of IPs into a subnet. Reserved rows get the default end date. | `subnet_id`, `ips` |
 | DELETE | `/api/ips/{id}` | ips:write | Delete an IP. | |
 | GET | `/api/search` | logged in | Search IPs and subnets; results limited to what you can read. | query `q` |
+
+### IP requests
+
+See [IP requests from clients](../guides/subnets-and-pools.md#ip-requests-from-clients). Clients only ever see and cancel their own requests, and are always refused on approve and reject.
+
+| Method | Path | Permission | Description | Notable params |
+|---|---|---|---|---|
+| GET | `/api/ip-requests` | clients: ips:read; others: ips:write | Clients: their requests, the subnets they may pick, `enabled` and `max_pending`. Staff: the organisation's requests, paginated. | query `page`, `status` (`pending`, `approved`, `rejected`, `cancelled`) |
+| POST | `/api/ip-requests` | clients only, ips:read | Ask for an address. The feature must be on and the user in an IP group; a subnet that is not open for requests is 404. At most `ip_request_max_pending` waiting and 20 a day per user. | `subnet_id`, `hostname`, `note` (up to 1000 characters) |
+| POST | `/api/ip-requests/{id}/cancel` | clients only, ips:read | Cancel your own waiting request. | |
+| POST | `/api/ip-requests/{id}/approve` | ips:write | Reserve an address for the client and add it to their group. | `ip` (empty = the lowest free one), `reserved_until` |
+| POST | `/api/ip-requests/{id}/reject` | ips:write | Reject a waiting request. | `reason` (required, up to 500 characters) |
 
 ### Open ports
 
@@ -266,8 +278,9 @@ See [Exposure](../guides/exposure.md).
 | GET | `/api/exposure/coverage` | exposure:read | Which subnets were scanned from outside, and when. | |
 | GET | `/api/exposure/ip-perspective` | exposure:read | Inside/outside perspective of each node for an IP. | query `ip` |
 | PUT | `/api/exposure/ip-perspective` | exposure:write | Override a node's perspective for an IP. | `ip`, `node_id`, `perspective` (`internal`, `external`, empty = derive) |
-| GET | `/api/subnets/{id}/scanning` | subnets:read | A subnet's automatic-scan nodes and perspectives. | |
+| GET | `/api/subnets/{id}/scanning` | subnets:read | A subnet's automatic-scan schedule, nodes and perspectives. | |
 | PUT | `/api/subnets/{id}/auto-scan` | subnets:write | Choose the nodes automatic scans of this subnet use. | `nodes` (ids), `include_external` |
+| PUT | `/api/subnets/{id}/schedule` | subnets:write and scans:execute | Choose when automatic scans of this subnet run, and their scan type. | `mode` (`inherit`, `custom`, `off`), `interval` (`1h`, `6h`, `12h`, `24h`, `168h`; for `custom`), `time` (`HH:MM` UTC, for `24h`), `type` (`quick`, `standard`, `deep`, empty = the default from Settings) |
 | PUT | `/api/subnets/{id}/perspective` | exposure:write | Override a node's perspective for a subnet. | `node_id`, `perspective` |
 
 ## Scanner nodes
@@ -493,6 +506,7 @@ These return HTML, not JSON. Pages redirect to `/login` when logged out and to `
 | `/mail/preview` | branding:read. Every email template with sample data in your organisation's branding. |
 | `/mail/preview/{template}` | branding:read. One template's HTML as sent (`?format=text` for the plain-text part, `?domain=` one of your organisation's domains), under a CSP that runs nothing. |
 | `/subnets`, `/subnets/detail` | subnets:read |
+| `/ip-requests` | clients with ips:read, others with ips:write |
 | `/scan` | scans:read |
 | `/scanners` | scanners:read |
 | `/exposure` | exposure:read |

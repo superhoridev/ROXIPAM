@@ -322,11 +322,11 @@
     const box = document.getElementById('ex-coverage');
     try {
       const d = await API.get('/api/exposure/coverage');
-      const sched = d.auto_scan.enabled && d.auto_scan.interval !== 'disabled' ? `every ${esc(d.auto_scan.interval)}` : 'auto-scan off';
+      const sched = a => (a.enabled ? `every ${esc(a.interval)}, ${esc(a.type)}` : 'auto-scan off');
       box.innerHTML = '<div class="table-wrap"><table class="grid"><thead><tr><th>Subnet</th><th>Scheduled scan runs on</th><th>Last scan</th><th>Last external check</th><th>Open findings</th></tr></thead><tbody>'
         + d.subnets.map(s => `<tr class="clickable" data-href="/subnets/detail?id=${Number(s.id)}#scanning">
           <td><div style="font-weight:600">${esc(s.name)}</div><div class="cell-meta mono">${esc(s.cidr)}</div></td>
-          <td>${s.auto_scan_nodes.map(n => `<span class="pill-tag">${esc(n)}</span>`).join('')}${s.auto_scan_external ? '<span class="badge badge-amber">+ external nodes</span>' : ''}<div class="cell-meta">${sched}</div></td>
+          <td>${s.auto_scan_nodes.map(n => `<span class="pill-tag">${esc(n)}</span>`).join('')}${s.auto_scan_external ? '<span class="badge badge-amber">+ external nodes</span>' : ''}<div class="cell-meta">${sched(s.auto_scan)}</div></td>
           <td class="nowrap">${when(s.last_scan_at)}</td>
           <td class="nowrap">${s.last_external_scan_at ? when(s.last_external_scan_at) : '<span class="badge badge-gray">never</span>'}</td>
           <td>${s.open ? `<span class="badge badge-red">${s.open}</span>` : '<span class="muted">0</span>'}</td>

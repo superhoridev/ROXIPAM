@@ -159,7 +159,7 @@ final class FreeGuard
         }
         $unlink = $d['outcome'] === self::FREE && $d['unlink'];
         $res = Database::run(
-            "UPDATE ip_addresses SET status = 'free'"
+            "UPDATE ip_addresses SET status = 'free', reserved_until = NULL, reservation_notice = NULL"
             . ($unlink ? ', vmid = NULL, vname = NULL, vserver = NULL, virtualizor_link = NULL, virt_server_id = NULL, virt_orphaned_at = NULL, guest_alert = NULL' : '')
             . ' WHERE id = ? AND tenant_id = @tenant AND status = ? AND vmid <=> ? AND virt_server_id <=> ?',
             [$row['id'], $row['status'], $row['vmid'], $row['virt_server_id']]

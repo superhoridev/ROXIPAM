@@ -509,7 +509,7 @@ final class ProxmoxController
             }
             $override = json_encode(array_merge($parsed['ipv4'], $parsed['ipv6']), JSON_UNESCAPED_SLASHES);
         }
-        Database::run('UPDATE virtualizor_vps SET ip_override = ? WHERE id = ? AND tenant_id = @tenant', [$override, $g['id']]);
+        Database::run('UPDATE virtualizor_vps SET ip_override = ?, ip_complete = 0 WHERE id = ? AND tenant_id = @tenant', [$override, $g['id']]);
         Audit::log(Auth::id(), self::username(), 'proxmox.guest.ips', "guest:{$g['vpsid']}", ['server_id' => (int) $g['server_id'], 'ips' => $override === null ? null : json_decode($override, true)]);
         Http::json(['ok' => true, 'ip_override' => $override === null ? null : json_decode($override, true), 'message' => $override === null ? 'Discovery is used again from the next sync' : 'Override saved; the next sync links these addresses']);
     }

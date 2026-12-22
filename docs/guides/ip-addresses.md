@@ -44,9 +44,34 @@ Older rows whose source is not known yet are treated as scan-detected when they 
 |---|---|---|
 | In Use | scans, you (a hypervisor sync only for an address it adds) | Something answered. |
 | Free | scans, you | Nothing answered and nobody reserved it. An address a hypervisor guest holds is shown as **Offline** instead: it does not answer, but it is not free. |
-| Reserved | you | Held on purpose. Scans and Virtualizor sync never change a reserved address. |
+| Reserved | you, an approved [IP request](subnets-and-pools.md#ip-requests-from-clients) | Held on purpose, with or without an [end date](#reservations-and-end-dates). Scans and Virtualizor sync never change a reserved address. |
 
 When a scan finds nothing on an address that was In Use, it goes back to Free (Offline when a guest holds it), its open ports and latency are cleared, and (if it was seen online before) an "went offline" alert is raised.
+
+### Reservations and end dates
+
+A reservation can have a last day. Reserve an address with the subnet page's pencil, or several with the selection bar's **Reserve**, and fill in **Reserved until**; leave it empty for no end date. The address is reserved through the whole of that day, in UTC. A date can be today up to 3650 days ahead. The subnet page shows the date beside each reserved address, and its status filter has **Reservation ended**.
+
+**Settings → Reservations** decides what happens, per organisation:
+
+| Setting | Default | What it does |
+|---|---|---|
+| **New reservations last (days)** | 0 (no end date) | The end date filled in when somebody reserves an address. It can be changed each time. |
+| **Remind before a reservation ends** | on | One alert per subnet, naming the addresses. |
+| **Remind this many days before** | 3 | 1 to 90. |
+| **When a reservation has ended** | Keep the address reserved | Or **Set the address free**. |
+| **Alert when a reservation has ended** | on | Says which reservations ended, and whether the addresses were freed. |
+
+With **Set the address free**, the worker frees an address once its last day is over, also those that ended before you switched it on. Freeing removes it from the group an approved IP request put it in, and leaves its other groups alone. It is written to the address's history and to the audit log (`ip.reservation_expired`).
+
+An address a hypervisor guest uses, or may use, is **never** freed this way, even while the guest is stopped. It stays reserved, and one alert says why (also with the ended alert switched off). That is the case when:
+
+- the address is linked to a guest, or a guest's synced address list or IP override contains it;
+- one of the organisation's Virtualizor or Proxmox VE servers is failing to sync, or has had no successful sync in the last 24 hours, so nobody can tell;
+- the organisation has a Proxmox VE guest whose addresses ROXIPAM cannot fully read: a virtual machine without a working guest agent and without cloud-init addresses, a stopped one whose agent has not reported its addresses, or a stopped container on DHCP. One such guest holds up every ended reservation, and the alert names it. Turn on its guest agent, or enter its addresses on the [Proxmox VE](proxmox.md) page;
+- the address is in an [ignored address range](proxmox.md#ignored-address-ranges) and the organisation has a Proxmox VE server. Private IPv4 ranges are ignored by default, so reserved private addresses are kept until you switch that class off or free them yourself.
+
+The worker keeps checking, and frees the address once the reason is gone. ROXIPAM can only go by what the hypervisors tell it: a guest the API token may not see, or an address somebody typed into a guest that has only its cloud-init addresses to go by, is not noticed. Keep addresses like that reserved without an end date.
 
 ### Setting an address free
 
@@ -114,6 +139,6 @@ Administration → **Audit Log** records who did what: logins, edits, scans, dep
 
 ## Advanced
 
-- Bulk changes: the subnet page's checkboxes open a selection bar (**Reserve**, **Set free**); `PUT /api/ips/bulk` sets status or notes on many addresses at once. Setting free asks the hypervisors first, see [Setting an address free](#setting-an-address-free).
+- Bulk changes: the subnet page's checkboxes open a selection bar (**Reserve**, **Set free**); `PUT /api/ips/bulk` sets status, notes or a reservation's end date on many addresses at once. Setting free asks the hypervisors first, see [Setting an address free](#setting-an-address-free).
 - Import: `POST /api/ips/import` with a `subnet_id` and a list of addresses (optionally with hostname, notes and status).
 - Permissions: `ips`, `groups`, `tags`, `history` and `audit` resources. See [Permissions](../reference/permissions.md).
