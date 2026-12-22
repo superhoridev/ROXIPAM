@@ -429,7 +429,7 @@ if ($rc !== 0 || $v12Left || (int) $q("SELECT value FROM schema_meta WHERE name 
     echo '  ok   --down 11 dropped ' . implode(', ', Migrator::V12_TABLES) . ' and ' . count(Migrator::V12_COLUMNS) . " version 12 columns and the settings, version 11, said what was lost, the address still reserved\n";
 }
 $diff11 = array_keys(array_filter($snapshot(), static fn (array $x, string $t) => $x['sum'] !== ($s12[$t]['sum'] ?? '') && $t !== 'schema_meta', ARRAY_FILTER_USE_BOTH));
-array_diff($diff11, ['ip_addresses', 'subnets', 'tenant_settings']) ? $fail('--down 11 changed tables other than ip_addresses, subnets and tenant_settings: ' . implode(', ', $diff11)) : print("  ok   --down 11 changed only ip_addresses, subnets and tenant_settings (and dropped ip_requests)\n");
+array_diff($diff11, ['tenant_settings', ...array_column(Migrator::V12_COLUMNS, 0)]) ? $fail('--down 11 changed tables other than tenant_settings and those with version 12 columns: ' . implode(', ', $diff11)) : print("  ok   --down 11 changed only tenant_settings and the version 12 columns (and dropped ip_requests)\n");
 [$rc, $out] = $migrate($db, '--down 11');
 ($rc !== 0 || str_contains($out, 'Reversing schema version 12')) ? $fail("a second --down 11 was not a no-op (exit {$rc}):\n{$out}") : print("  ok   a further --down 11 changes nothing\n");
 $q('UPDATE ip_addresses SET status = ? WHERE id = ?', [$ip12['status'], $ip12['id']]);

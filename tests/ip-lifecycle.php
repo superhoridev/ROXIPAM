@@ -396,6 +396,31 @@ $why = $in($tA, static fn () => HeldAddresses::reasons(['192.0.2.10', '192.0.2.1
 $ok(array_keys($why) === ['192.0.2.10', '10.0.0.5'] && str_contains($why['192.0.2.10'], 'by-hand'), 'addresses set by hand on a guest count, and so do ignored ranges next to a Proxmox server: ' . json_encode($why));
 $ok($in($tB, static fn () => HeldAddresses::reasons(['192.0.2.10'])) === [], "tenant B is not affected by A's guests");
 
+$dark = $insert("INSERT INTO virtualizor_vps (tenant_id, server_id, vpsid, vps_name, state, ipv4, ip_complete) VALUES (?, ?, '102', 'dark', 'stopped', '[]', 0)", [$tA, $pve]);
+$reserve($ips[11], $day(-1));
+$clear();
+$tick();
+$ok($row($ips[11])['status'] === 'reserved' && str_contains($notes()[0]['message'] ?? '', 'dark'), 'a stopped Proxmox guest whose addresses nobody could read keeps every reservation, after a good sync too: ' . json_encode($notes()));
+$q('UPDATE virtualizor_vps SET ip_complete = 1 WHERE id = ?', [$dark]);
+$ranges = $http('il-admin', 'PUT', '/api/settings/ignored-ranges', ['classes' => ['private_ipv4' => false, 'loopback' => true, 'link_local' => true, 'cgnat' => true, 'unique_local' => true], 'custom' => '']);
+$tick();
+$ok($ranges['status'] === 200 && $row($ips[11])['status'] === 'reserved', 'changing the ignored ranges makes it unknown again until the next sync');
+$http('il-admin', 'DELETE', '/api/settings/ignored-ranges');
+$q('UPDATE virtualizor_vps SET ip_complete = 1 WHERE id = ?', [$dark]);
+$tick();
+$ok($row($ips[11])['status'] === 'free', 'once its addresses are read and this is not one of them, it is freed');
+
+$pools = [];
+foreach (range(1, 5) as $n) {
+    $pools[] = $p = $subnet($tA, "custom:held-{$n}", "Held {$n}");
+    $q("INSERT INTO ip_addresses (tenant_id, subnet_id, ip, status, vmid, reserved_until, reservation_notice) VALUES " . implode(', ', array_map(static fn (int $i): string => "({$tA}, {$p}, '198.51.100.{$i}', 'reserved', '900', '2020-01-01', 'kept')", range(1, 250))));
+}
+$last = $addIp($tA, $pools[4], '198.51.100.251', 'reserved');
+$q("UPDATE ip_addresses SET reserved_until = ?, reservation_notice = 'kept' WHERE id = ?", [$day(-1), $last]);
+$tick();
+$ok($row($last)['status'] === 'free', '1250 addresses that stay kept do not hold up one that no guest uses any more');
+$q('DELETE FROM subnets WHERE id IN (' . implode(',', $pools) . ')');
+
 $reserve($ips[12], $day(-1));
 $q('UPDATE virtualizor_servers SET last_success_at = UTC_TIMESTAMP() WHERE tenant_id = ?', [$tA]);
 [$code, $out] = $sh('bin/worker.php --once');
@@ -543,9 +568,11 @@ $set('reservation_expiry_action', 'free');
 $q('INSERT INTO ip_group_members (tenant_id, group_id, ip_id) VALUES (?, ?, ?)', [$tA, $gA2, $ips[6]]);
 $q('UPDATE virtualizor_servers SET last_success_at = UTC_TIMESTAMP() WHERE tenant_id = ?', [$tA]);
 $q('UPDATE ip_addresses SET reserved_until = ? WHERE id = ?', [$day(-1), $ips[6]]);
+$q('UPDATE users SET group_id = ? WHERE id = ?', [$gA2, $cA]);
 $tick();
+$q('UPDATE users SET group_id = ? WHERE id = ?', [$gA, $cA]);
 $ok($row($ips[6])['status'] === 'free' && $http('il-client', 'GET', "/api/ips/{$ips[6]}")['status'] === 403, 'the address is free and the client no longer sees it');
-$ok($q('SELECT group_id FROM ip_group_members WHERE ip_id = ?', [$ips[6]])->fetchAll(PDO::FETCH_COLUMN) == [$gA2], 'a membership staff made elsewhere stays');
+$ok($q('SELECT group_id FROM ip_group_members WHERE ip_id = ?', [$ips[6]])->fetchAll(PDO::FETCH_COLUMN) == [$gA2], 'the group it was handed to loses it although the client had moved to another, where the membership staff made stays');
 
 // ---------------------------------------------------------------------------------------------
 $step('Moving users and subnets to another tenant takes their requests along');

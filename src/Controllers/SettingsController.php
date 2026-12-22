@@ -3,6 +3,7 @@
 namespace App\Controllers;
 
 use App\Hypervisor\GuestAlerts;
+use App\Hypervisor\HeldAddresses;
 use App\Scanner\PingMonitor;
 use App\Scanner\Scanner;
 use App\Support\Audit;
@@ -60,6 +61,7 @@ final class SettingsController
         }
         $ignored = IgnoredAddresses::fromState($classes, $custom);
         Settings::set(IgnoredAddresses::KEY, $ignored->toJson());
+        HeldAddresses::forgetComplete();
         Audit::log(Auth::id(), Auth::username(), 'settings.update', 'Global Settings', ['ignored_ranges' => ['classes' => $classes, 'custom' => $custom]]);
         Http::json($ignored->forApi());
     }
@@ -69,6 +71,7 @@ final class SettingsController
     {
         Acl::require('settings', 'write');
         Settings::delete(IgnoredAddresses::KEY);
+        HeldAddresses::forgetComplete();
         Audit::log(Auth::id(), Auth::username(), 'settings.update', 'Global Settings', ['ignored_ranges' => 'defaults']);
         Http::json(IgnoredAddresses::defaults()->forApi());
     }

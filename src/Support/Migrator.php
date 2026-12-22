@@ -94,7 +94,8 @@ final class Migrator
 
     /**
      * Schema version 12 (address lifecycle), dropped by --down 11: reservation expiry on addresses,
-     * the per-subnet scan schedule, the subnets clients may request from, and the client requests
+     * the per-subnet scan schedule, the subnets clients may request from, the client requests and the
+     * group memberships they gave, and whether a guest's stored address set is all it has
      * (the table is created from database/schema.sql).
      */
     public const V12_TABLES = ['ip_requests'];
@@ -106,6 +107,8 @@ final class Migrator
         ['subnets', 'auto_scan_time', 'VARCHAR(5) NULL'],
         ['subnets', 'auto_scan_type', 'VARCHAR(32) NULL'],
         ['subnets', 'client_requests', 'TINYINT(1) NOT NULL DEFAULT 0'],
+        ['ip_group_members', 'from_request', 'TINYINT(1) NOT NULL DEFAULT 0'],
+        ['virtualizor_vps', 'ip_complete', 'TINYINT(1) NOT NULL DEFAULT 0'],
     ];
     private const V12_INDEX = 'idx_ip_reserved_until';
 

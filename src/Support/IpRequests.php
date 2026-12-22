@@ -124,7 +124,7 @@ final class IpRequests
                 throw new IpRequestError("{$row['ip']} changed while it was being reserved. Try again.", 409);
             }
             Database::run(
-                'INSERT IGNORE INTO ip_group_members (tenant_id, group_id, ip_id) SELECT @tenant, g.id, ? FROM ip_groups g WHERE g.id = ? AND g.tenant_id = @tenant',
+                'INSERT IGNORE INTO ip_group_members (tenant_id, group_id, ip_id, from_request) SELECT @tenant, g.id, ?, 1 FROM ip_groups g WHERE g.id = ? AND g.tenant_id = @tenant',
                 [$row['id'], $user['group_id']]
             );
             Database::run(
@@ -149,17 +149,12 @@ final class IpRequests
     }
 
     /**
-     * Takes an address handed out by an approved request out of its requesters' groups again, once
-     * its reservation has ended. Memberships staff made by hand in other groups stay.
+     * Takes an address handed out by an approved request out of the group it was handed to, once its
+     * reservation has ended, wherever the requester is by then. Memberships staff made by hand stay.
      */
     public static function revokeAccess(array $ip): int
     {
-        return Database::run(
-            "DELETE FROM ip_group_members WHERE tenant_id = @tenant AND ip_id = ? AND group_id IN (
-                SELECT u.group_id FROM ip_requests r JOIN users u ON u.id = r.user_id AND u.tenant_id = r.tenant_id
-                WHERE r.tenant_id = @tenant AND r.subnet_id = ? AND r.ip = ? AND r.status = 'approved' AND u.group_id IS NOT NULL)",
-            [$ip['id'], $ip['subnet_id'], $ip['ip']]
-        )->changes;
+        return Database::run('DELETE FROM ip_group_members WHERE tenant_id = @tenant AND ip_id = ? AND from_request = 1', [$ip['id']])->changes;
     }
 
     /** The lowest address of the subnet that is really available ($wanted alone when given), locked. */

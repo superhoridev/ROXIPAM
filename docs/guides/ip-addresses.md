@@ -68,9 +68,10 @@ An address a hypervisor guest uses, or may use, is **never** freed this way, eve
 
 - the address is linked to a guest, or a guest's synced address list or IP override contains it;
 - one of the organisation's Virtualizor or Proxmox VE servers is failing to sync, or has had no successful sync in the last 24 hours, so nobody can tell;
+- the organisation has a Proxmox VE guest whose addresses ROXIPAM cannot fully read: a virtual machine without a working guest agent and without cloud-init addresses, a stopped one whose agent has not reported its addresses, or a stopped container on DHCP. One such guest holds up every ended reservation, and the alert names it. Turn on its guest agent, or enter its addresses on the [Proxmox VE](proxmox.md) page;
 - the address is in an [ignored address range](proxmox.md#ignored-address-ranges) and the organisation has a Proxmox VE server. Private IPv4 ranges are ignored by default, so reserved private addresses are kept until you switch that class off or free them yourself.
 
-The worker keeps checking, and frees the address once the reason is gone.
+The worker keeps checking, and frees the address once the reason is gone. ROXIPAM can only go by what the hypervisors tell it: a guest the API token may not see, or an address somebody typed into a guest that has only its cloud-init addresses to go by, is not noticed. Keep addresses like that reserved without an end date.
 
 ### Setting an address free
 

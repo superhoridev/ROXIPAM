@@ -94,54 +94,54 @@ final class Reservations
         }
     }
 
-    /** One pass for the current tenant. */
+    /**
+     * One pass for the current tenant: every due address is looked at, in batches, until BATCH of
+     * them changed (the next pass goes on; one that changed is not due again).
+     */
     public static function tick(): void
     {
         $remind = self::setting('reservation_reminders') === 'true';
         $days = max(1, min(self::MAX_REMINDER_DAYS, (int) self::setting('reservation_reminder_days')));
         $today = gmdate('Y-m-d');
         $free = self::setting('reservation_expiry_action') === 'free';
-        $rows = Database::all(
-            "SELECT ia.id, ia.ip, ia.hostname, ia.subnet_id, ia.vmid, ia.reserved_until, ia.reservation_notice, s.name AS subnet
-             FROM ip_addresses ia JOIN subnets s ON s.id = ia.subnet_id AND s.tenant_id = ia.tenant_id
-             WHERE ia.tenant_id = @tenant AND ia.status = 'reserved' AND ia.reserved_until <= ?
-               AND (ia.reservation_notice IS NULL OR (ia.reserved_until < ? AND (? = 1 OR ia.reservation_notice = 'reminded')))
-             ORDER BY (ia.reservation_notice <=> 'kept'), ia.reserved_until, ia.id LIMIT " . self::BATCH,
-            [gmdate('Y-m-d', time() + ($remind ? $days : 0) * 86400), $today, $free ? 1 : 0]
-        );
-        $ending = array_filter($rows, static fn (array $r): bool => $r['reserved_until'] >= $today);
-        $over = array_filter($rows, static fn (array $r): bool => $r['reserved_until'] < $today);
-        if ($remind && $ending) {
-            self::announce(array_filter($ending, static fn (array $r): bool => self::claim($r, 'reminded')), 'reminder');
-        }
-        if (!$over) {
-            return;
-        }
         $notify = self::setting('reservation_notify_expired') === 'true';
-        if (!$free) {
-            $new = array_filter($over, static fn (array $r): bool => self::claim($r, 'expired'));
-            if ($notify) {
-                self::announce($new, 'expired');
-            }
-            return;
-        }
-        $held = HeldAddresses::reasons(array_values(array_unique(array_column($over, 'ip'))));
-        $freed = [];
-        $kept = [];
-        foreach ($over as $r) {
-            $why = (string) $r['vmid'] !== '' ? 'it is linked to a hypervisor guest' : ($held[$r['ip']] ?? null);
-            if ($why === null) {
-                if (self::free($r)) {
-                    $freed[] = $r;
+        $done = ['reminder' => [], 'expired' => [], 'freed' => [], 'kept' => []];
+        $after = 0;
+        do {
+            $rows = Database::all(
+                "SELECT ia.id, ia.ip, ia.hostname, ia.subnet_id, ia.vmid, ia.reserved_until, ia.reservation_notice, s.name AS subnet
+                 FROM ip_addresses ia JOIN subnets s ON s.id = ia.subnet_id AND s.tenant_id = ia.tenant_id
+                 WHERE ia.tenant_id = @tenant AND ia.id > ? AND ia.status = 'reserved' AND ia.reserved_until <= ?
+                   AND (ia.reservation_notice IS NULL OR (ia.reserved_until < ? AND (? = 1 OR ia.reservation_notice = 'reminded')))
+                 ORDER BY ia.id LIMIT " . self::BATCH,
+                [$after, gmdate('Y-m-d', time() + ($remind ? $days : 0) * 86400), $today, $free ? 1 : 0]
+            );
+            $over = array_filter($rows, static fn (array $r): bool => $r['reserved_until'] < $today);
+            $held = $free ? HeldAddresses::reasons(array_values(array_unique(array_column($over, 'ip')))) : [];
+            foreach ($rows as $r) {
+                $after = (int) $r['id'];
+                if ($r['reserved_until'] >= $today) {
+                    if ($remind && self::claim($r, 'reminded')) {
+                        $done['reminder'][] = $r;
+                    }
+                } elseif (!$free) {
+                    if (self::claim($r, 'expired')) {
+                        $done['expired'][] = $r;
+                    }
+                } elseif (($why = (string) $r['vmid'] !== '' ? 'it is linked to a hypervisor guest' : ($held[$r['ip']] ?? null)) === null) {
+                    if (self::free($r)) {
+                        $done['freed'][] = $r;
+                    }
+                } elseif ($r['reservation_notice'] !== 'kept' && self::claim($r, 'kept')) {
+                    $done['kept'][] = $r + ['why' => $why];
                 }
-            } elseif ($r['reservation_notice'] !== 'kept' && self::claim($r, 'kept')) {
-                $kept[] = $r + ['why' => $why];
+            }
+        } while (count($rows) === self::BATCH && array_sum(array_map('count', $done)) < self::BATCH);
+        foreach ($done as $what => $list) {
+            if ($notify || !in_array($what, ['expired', 'freed'], true)) {
+                self::announce($list, $what);
             }
         }
-        if ($notify) {
-            self::announce($freed, 'freed');
-        }
-        self::announce($kept, 'kept');
     }
 
     /** Moves the notice on, only while the row still says what was read; false when it changed. */

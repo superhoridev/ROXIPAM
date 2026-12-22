@@ -45,6 +45,15 @@ final class HeldAddresses
     }
 
     /**
+     * The tenant's ignored ranges changed: what the last syncs left out is unknown until each guest is
+     * read again.
+     */
+    public static function forgetComplete(): void
+    {
+        Database::run('UPDATE virtualizor_vps SET ip_complete = 0 WHERE tenant_id = @tenant');
+    }
+
+    /**
      * Why each address must not be freed without a person: a guest lists it, or the syncs cannot tell.
      * Addresses missing from the answer are known not to be held.
      *
@@ -66,6 +75,18 @@ final class HeldAddresses
             $proxmox = $proxmox || $s['provider'] === 'proxmox';
             if ((int) $s['unsure'] === 1) {
                 $unknown ??= "{$s['name']} has no successful sync in the last " . self::STALE_HOURS . ' hours, so a guest may use it';
+            }
+        }
+        if ($proxmox && $unknown === null) {
+            $guest = Database::get(
+                "SELECT v.vpsid, v.vps_name, s.name AS server
+                 FROM virtualizor_vps v JOIN virtualizor_servers s ON s.id = v.server_id AND s.tenant_id = v.tenant_id
+                 WHERE v.tenant_id = @tenant AND s.provider = 'proxmox' AND v.removed_at IS NULL AND v.ip_complete = 0 AND v.ip_override IS NULL
+                 ORDER BY v.server_id, v.id LIMIT 1"
+            );
+            if ($guest !== null) {
+                $unknown = 'not every address of ' . GuestState::label(['name' => (string) $guest['vps_name'] !== '' ? $guest['vps_name'] : null, 'vmid' => $guest['vpsid'], 'server' => $guest['server']])
+                    . ' is known (no answer from its guest agent, or no address in its configuration), so it may use it';
             }
         }
         $ignored = $proxmox ? IgnoredAddresses::fromSettings() : null;
