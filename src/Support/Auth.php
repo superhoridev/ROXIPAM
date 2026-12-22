@@ -121,11 +121,15 @@ final class Auth
 
     /**
      * Refuses $route (as the router will match it) while this session still owes a second step: 403
-     * with two_factor_setup_required on the API, the setup page otherwise.
+     * with two_factor_setup_required on the API, the setup page otherwise. An API request with a key acts
+     * as the key's user, whatever session cookie comes with it (an invalid key is refused here).
      */
     public static function enforceSignInPolicy(string $route): void
     {
         if (self::$policyState['status'] !== 'setup' || in_array($route, self::SETUP_ROUTES, true) || preg_match('#^/pwa/[a-z0-9-]+\.png$#', $route) === 1) {
+            return;
+        }
+        if (str_starts_with($route, '/api/') && self::tryApiKey()) {
             return;
         }
         if (str_starts_with($route, '/api/')) {

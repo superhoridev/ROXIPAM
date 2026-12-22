@@ -85,7 +85,7 @@ final class SignInPolicy
         $deadline = max($p['since'], (int) strtotime(($user['created_at'] ?? '1970-01-01 00:00:00') . ' UTC')) + $p['grace_days'] * 86400;
         $status = match (true) {
             $has && $twoFactorSession => 'ok',
-            $p['grace_days'] > 0 && $deadline > time() => $has ? 'ok' : 'grace',
+            !$has && $p['grace_days'] > 0 && $deadline > time() => 'grace',
             $has => 'verify',
             default => 'setup',
         };
