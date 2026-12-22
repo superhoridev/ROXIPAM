@@ -154,7 +154,8 @@ final class SsoController
                 Http::error('That sign-in is not linked to your account', 404);
             }
             $hash = (string) Database::scalar('SELECT password_hash FROM users WHERE id = ? AND tenant_id = @tenant', [$uid]);
-            if (count($links) === 1 && (!Accounts::hasPassword($hash) || (!Providers::passwordLogin() && !Auth::isSuperAdmin()))) {
+            $password = Accounts::hasPassword($hash) && (Providers::passwordLogin() || Auth::isSuperAdmin());
+            if (!$password && !Accounts::hasEnabledLink($uid, (int) $links[$provider['id']]['id'])) {
                 Http::error('This is your only way to sign in, so it cannot be unlinked. Ask an administrator.', 409);
             }
             Accounts::unlink((int) $links[$provider['id']]['id']);

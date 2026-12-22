@@ -40,7 +40,8 @@ final class Accounts
 
     /**
      * The user row $identity signs in as, the link id, and how it came about: 'linked' (known
-     * already), 'new_link' or 'provisioned'. Throws SsoError when it may not sign in.
+     * already), 'new_link' or 'provisioned'. Throws SsoError when it may not sign in. A 'new_link' is
+     * not stored yet (link 0): adoptFor() stores it once the sign-in, second factor included, is done.
      *
      * @return array{user: array<string, mixed>, link: int, how: string}
      */
@@ -54,6 +55,24 @@ final class Accounts
                 throw $e;
             }
             return self::known($provider, $identity) ?? throw new SsoError('already_linked', 'Another sign-in took the link or the username at the same moment');
+        }
+    }
+
+    /** Stores the link resolve() found by email, under the rules as they are now, and returns its id. */
+    public static function adoptFor(array $provider, Identity $identity, int $userId): int
+    {
+        $verified = self::admit($provider, $identity);
+        $match = self::known($provider, $identity);
+        if ($match === null) {
+            $match = self::adopt($provider, $identity, $verified) ?? throw new SsoError('not_linked', 'The account no longer has this address');
+        }
+        if ((int) $match['user']['id'] !== $userId) {
+            throw new SsoError('subject_taken', 'The subject belongs to another account');
+        }
+        try {
+            return $match['link'] ?: self::insertLink($provider, $identity, $match['user'], 'email');
+        } catch (\PDOException $e) {
+            throw (int) ($e->errorInfo[1] ?? 0) === 1062 ? new SsoError('already_linked', 'Another sign-in took the link at the same moment') : $e;
         }
     }
 
@@ -95,7 +114,7 @@ final class Accounts
         if ($why !== null) {
             throw new SsoError('link_first', "An account with this address exists but was not linked: {$why}");
         }
-        return ['user' => $user, 'link' => self::insertLink($provider, $identity, $user, 'email'), 'how' => 'new_link'];
+        return ['user' => $user, 'link' => 0, 'how' => 'new_link'];
     }
 
     /** @return array{user: array<string, mixed>, link: int, how: string} */
@@ -202,13 +221,13 @@ final class Accounts
         return array_column(Database::all('SELECT id, provider_id, email, name, created_at, last_login_at FROM user_identities WHERE user_id = ? AND tenant_id = @tenant', [$userId]), null, 'provider_id');
     }
 
-    /** Whether the user can sign in through a provider that is on. */
-    public static function hasEnabledLink(int $userId): bool
+    /** Whether the user can sign in through a provider that is on, not counting the link $except. */
+    public static function hasEnabledLink(int $userId, int $except = 0): bool
     {
         return Database::scalar(
             'SELECT 1 FROM user_identities i JOIN oidc_providers p ON p.id = i.provider_id AND p.tenant_id = i.tenant_id
-             WHERE i.user_id = ? AND i.tenant_id = @tenant AND p.enabled = 1 LIMIT 1',
-            [$userId]
+             WHERE i.user_id = ? AND i.id <> ? AND i.tenant_id = @tenant AND p.enabled = 1 LIMIT 1',
+            [$userId, $except]
         ) !== null;
     }
 

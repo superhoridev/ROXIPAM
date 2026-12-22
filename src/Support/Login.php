@@ -4,6 +4,8 @@ declare(strict_types=1);
 
 namespace App\Support;
 
+use App\Sso\SignIn;
+
 /**
  * The sign-in sequence shared by /login, /api/auth/login and passkeys:
  *
@@ -92,7 +94,7 @@ final class Login
      * pending second step as a password when $needSecond and the user has a code to give. $first
      * names the provider in the audit log, $sso is what the session keeps ($_SESSION['sso']).
      *
-     * @param array{link: int, enrol: bool} $sso
+     * @param array{link: int, enrol: bool, adopt?: array<string, mixed>} $sso
      */
     public static function afterSso(array $user, string $next, bool $needSecond, string $first, array $sso): string
     {
@@ -223,7 +225,12 @@ final class Login
             return ['status' => $refused];
         }
         Throttle::clear('2fa-user-ip', $pair);
-        self::complete($user, ($p['first'] ?? 'password') . '+' . $kind, (string) $p['via'], $p['sso'] ?? null);
+        $sso = $p['sso'] ?? null;
+        if ($sso !== null && ($sso = SignIn::adoptPending($sso, $uid, $tid)) === null) {
+            self::cancelPending();
+            return ['status' => 'invalid'];
+        }
+        self::complete($user, ($p['first'] ?? 'password') . '+' . $kind, (string) $p['via'], $sso);
         if ($kind === 'recovery') {
             $left = TwoFactor::status($uid, $tid)['recovery_left'];
             Tenant::run($tid, static fn () => Audit::log($uid, (string) $user['username'], 'auth.recovery_code_used', (string) $user['username'], ['left' => $left, 'ip' => Http::ip()]));

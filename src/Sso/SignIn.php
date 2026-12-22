@@ -192,8 +192,44 @@ final class SignIn
         }
         [$uid, $tid] = [(int) $user['id'], (int) $user['tenant_id']];
         $needSecond = $provider['require_2fa'] || $r['how'] === 'new_link' || (int) $user['is_super_admin'] === 1;
-        $sso = ['link' => $r['link'], 'enrol' => $provider['require_2fa'] && !SsoSession::hasCodeFactor($uid, $tid)];
+        $hasFactor = SsoSession::hasCodeFactor($uid, $tid);
+        $sso = ['link' => $r['link'], 'enrol' => $provider['require_2fa'] && !$hasFactor];
+        if ($r['how'] === 'new_link') {
+            if ($hasFactor) {
+                $sso['adopt'] = ['provider' => $provider['id'], 'issuer' => $identity->issuer, 'subject' => $identity->subject, 'email' => $identity->email, 'verified' => $identity->emailVerified, 'name' => $identity->name];
+            } else {
+                $sso['link'] = Accounts::adoptFor($provider, $identity, $uid);
+            }
+        }
         return ['purpose' => 'login', 'status' => Login::afterSso($user, $next, $needSecond, 'sso:' . $provider['slug'], $sso), 'next' => $next];
+    }
+
+    /**
+     * After the second factor of a sign-in: stores the link that waited for it. Returns what the
+     * session keeps, or null when the link may no longer be made (audited).
+     *
+     * @param array<string, mixed> $sso
+     * @return array{link: int, enrol: bool}|null
+     */
+    public static function adoptPending(array $sso, int $userId, int $tenantId): ?array
+    {
+        $a = $sso['adopt'] ?? null;
+        unset($sso['adopt']);
+        if ($a === null) {
+            return $sso;
+        }
+        return Tenant::run($tenantId, static function () use ($a, $sso, $userId): ?array {
+            $provider = Providers::find($a['provider']);
+            try {
+                if ($provider === null || !$provider['enabled'] || $provider['issuer'] !== $a['issuer']) {
+                    throw new SsoError('unavailable', 'The provider was changed or switched off before the second factor');
+                }
+                return ['link' => Accounts::adoptFor($provider, new Identity($a['issuer'], $a['subject'], $a['email'], $a['verified'], $a['name']), $userId)] + $sso;
+            } catch (SsoError $e) {
+                self::auditFailure($provider, $e, 'login', $userId);
+                return null;
+            }
+        });
     }
 
     /** @return array{purpose: string, status: string, next: string} */
