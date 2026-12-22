@@ -25,10 +25,17 @@ $router->put('/api/auth/passkeys/(\d+)', 'SecurityController@passkeyRename');
 $router->delete('/api/auth/passkeys/(\d+)', 'SecurityController@passkeyDelete');
 $router->post('/api/users/(\d+)/reset-2fa', 'SecurityController@adminReset');
 
+$router->get('/api/auth/sessions', 'SecurityController@sessions');
+$router->delete('/api/auth/sessions', 'SecurityController@sessionsRevokeOthers');
+$router->delete('/api/auth/sessions/(\d+)', 'SecurityController@sessionRevoke');
+$router->get('/api/users/(\d+)/sessions', 'SecurityController@adminSessions');
+$router->delete('/api/users/(\d+)/sessions', 'SecurityController@adminSessionsRevoke');
+$router->delete('/api/users/(\d+)/sessions/(\d+)', 'SecurityController@adminSessionRevoke');
 $router->get('/api/auth/sso', 'SsoController@mine');
 $router->post('/api/auth/sso/([a-z0-9-]+)/link', 'SsoController@link');
 $router->post('/api/auth/sso/([a-z0-9-]+)/confirm', 'SsoController@confirm');
 $router->delete('/api/auth/sso/([a-z0-9-]+)', 'SsoController@unlink');
+
 $router->get('/api/tenants', 'TenantController@index');
 $router->post('/api/tenants/switch', 'TenantController@switch');
 $router->post('/api/tenants', 'TenantController@store');
@@ -135,6 +142,8 @@ $router->get('/api/dashboard', 'DashboardController@index');
 
 $router->get('/api/settings', 'SettingsController@index');
 $router->put('/api/settings', 'SettingsController@update');
+$router->get('/api/settings/sign-in-policy', 'SettingsController@signInPolicy');
+$router->put('/api/settings/sign-in-policy', 'SettingsController@saveSignInPolicy');
 $router->get('/api/settings/ignored-ranges', 'SettingsController@ignoredRanges');
 $router->put('/api/settings/ignored-ranges', 'SettingsController@saveIgnoredRanges');
 $router->delete('/api/settings/ignored-ranges', 'SettingsController@resetIgnoredRanges');
@@ -169,6 +178,7 @@ $router->delete('/api/ports/(\d+)', 'PortController@destroy');
 
 $router->get('/api/users', 'UserController@index');
 $router->post('/api/users', 'UserController@store');
+$router->get('/api/roles', 'AclController@assignable');
 $router->get('/api/acl', 'AclController@index');
 $router->post('/api/acl/save', 'AclController@save');
 $router->post('/api/acl/roles', 'AclController@createRole');
@@ -289,6 +299,7 @@ $router->post('/login/2fa', 'FrontendController@twoFactorSubmit');
 $router->post('/login/2fa/resend', 'FrontendController@twoFactorResend');
 $router->get('/auth/oidc/([a-z0-9-]+)', 'SsoController@start');
 $router->get('/auth/oidc/([a-z0-9-]+)/callback', 'SsoController@callback');
+$router->get('/two-factor-setup', 'FrontendController@twoFactorSetup');
 $router->get('/verify-email', 'FrontendController@verifyEmail');
 $router->post('/verify-email', 'FrontendController@verifyEmailSubmit');
 $router->get('/security', 'FrontendController@security');

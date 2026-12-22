@@ -27,7 +27,7 @@
     out.push(p.allowed_domains.length ? 'Domains: ' + p.allowed_domains.join(', ') : 'Any email domain');
     if (!p.require_verified_email && !p.allowed_domains.length) out.push('Unverified addresses accepted');
     if (p.trust_email) out.push('Addresses treated as verified');
-    if (p.require_2fa) out.push('Asks for a second factor');
+    if (p.require_2fa) out.push('Asks for a second step');
     return out;
   }
 
@@ -128,7 +128,7 @@
         <div class="field"><label for="sso-link">Link existing accounts by email at the first sign-in</label><select class="select" id="sso-link">${options([['verified', 'When the address is verified on both sides'], ['any', "Also when the account's own address is not verified here"], ['off', 'Never: people link on their Security page']], p.link_policy)}</select><small>Super-admins are never linked by email.</small></div>
         ${check('sso-provision', p.auto_provision, 'Create accounts for new people', 'Off: only people who already have an account here can sign in.')}
         <div class="field" id="sso-role-wrap"><label for="sso-role">Role of new accounts</label><select class="select" id="sso-role">${options(S.roles.map(r => [r, r]), p.default_role)}</select></div>
-        ${check('sso-2fa', p.require_2fa, 'Ask for a second factor after single sign-on', "Off: the provider's own two-factor check is trusted. On: people enter a code from their authenticator app or email, and set one up at their first sign-in.")}
+        ${check('sso-2fa', p.require_2fa, 'Ask for a second step after single sign-on', "Off: the provider's own two-factor check is trusted, unless Sign-in Policy requires a second step here. On: everyone who signs in with this provider needs one, and sets it up at their first sign-in.")}
         ${check('sso-enabled', p.enabled, 'Show the button on the sign-in page', '')}
         ${proofField()}
       </form>`,

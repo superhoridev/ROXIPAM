@@ -32,6 +32,7 @@ An admin edits the switches on the **Permissions** page (Administration menu). C
 | `tags` | Tags | RWX | RWX | --- | --- |
 | `history` | History | RWX | RWX | R-- | --- |
 | `audit` | Audit Log | RWX | RWX | --- | --- |
+| `alerts` | Alerts | RWX | RWX | RW- | --- |
 | `ping` | Ping Monitor | RWX | RWX | R-- | --- |
 | `tools` | Network Tools | RWX | RWX | R-- | --- |
 | `ports` | Custom Ports | RWX | RWX | --- | --- |
@@ -58,7 +59,8 @@ Actions not listed for a resource are not checked anywhere, so switching them on
 | `groups` | Groups pages | Create, edit, delete groups and their members | - |
 | `tags` | Tags page, tags on an IP | Create and delete tags, tag IPs | - |
 | `history` | History page, IP history, scan diff, CSV/JSON exports | - | - |
-| `audit` | Audit log, stats, export | - | - |
+| `audit` | Audit log, stats, export; audit rows in the dashboard's Recent Activity | - | - |
+| `alerts` | Alerts page, the bell, notifications | Mark read, dismiss, delete, clear | - |
 | `ping` | Ping targets and ping history | Add and remove ping targets | - |
 | `tools` | - | - | Traceroute (`mtr`) |
 | `ports` | Custom port labels | Add and delete custom port labels | - |
@@ -66,8 +68,8 @@ Actions not listed for a resource are not checked anywhere, so switching them on
 | `proxmox` | Proxmox page, servers, nodes, guests and detail panel, links, an IP's guest panel | Add/edit/delete servers and their power and console switches, sync settings, guest notes, tags and IP overrides, resolve orphans | Sync now, test a server, power actions, console |
 | `settings` | Settings page, the organisation's Mail settings (never the password), ignored address ranges, service change and certificate alerts | Change them: scan defaults, **Collect service metadata**, service change and certificate alerts, schedules, ping interval, RIPE Atlas, notification grouping, ignored ranges; set up, test and remove the organisation's own SMTP | - |
 | `branding` | Branding page, email preview, the tenant's domain list | Change branding, logos, colours | - |
-| `users` | Users page, with each user's email and 2FA state | Create, edit, delete users and set their email address (a role other than admin: only non-admin accounts, and never its own role; see below) | - |
-| `apikeys` | API key list | Create and revoke API keys | - |
+| `users` | Users page, with each user's email and 2FA state | Create, edit, delete users and set their email address (a role other than admin: only roles and accounts that can do no more than its own, and never its own role) | - |
+| `apikeys` | The API keys panel on Security, API key list | Create your own and revoke any API key of the tenant | - |
 | `scanners` | Scanners page, deploy history, multi-node comparison (with `scans` read) | Add, edit, rotate, revoke, remove nodes; switch privileged scans; re-trust host keys; forget saved credentials | Scans on more than the `local` node, deploy over SSH, view deploy logs |
 | `exposure` | Exposure page, IP badge, dashboard tile, the exposure column and filter in Inventory | Acknowledge/accept/reopen findings, edit policy, set perspective overrides | - |
 
@@ -77,10 +79,10 @@ A few things are not on the matrix at all:
 
 | Needs | What |
 |---|---|
-| Role `admin` | Permissions page and ACL API (`/api/acl*`), resetting another user's password or two-factor sign-in |
+| Role `admin` | Permissions page and ACL API (`/api/acl*`), resetting another user's password or two-factor sign-in, seeing and ending another user's sessions, changing the [sign-in policy](../guides/account-security.md#require-two-factor-sign-in) (settings read shows it) |
 | Super-admin | Tenants, domain mapping and provisioning, the nginx config generator, sharing scanner nodes, install-wide system settings, the Main SMTP, promoting super-admins |
-| Any signed-in user, in the browser | Their own **Security** page: password, passkeys, authenticator app, email address and codes. An API key cannot use it, or open a console. |
-| Any logged-in non-client | Dashboard, alerts and notifications |
+| Any signed-in user, in the browser | Their own **Security** page: password, passkeys, authenticator app, email address and codes, sessions. An API key cannot use it, or open a console. |
+| Any logged-in non-client | Dashboard: the address and subnet totals. Its panels follow the permissions: subnet utilisation needs `subnets` read, OS and services `ips` read, exposure `exposure` read, the last scan `scans` read, Recent Activity `history` or `audit` read |
 
 **Single sign-on** settings are not on the grid: only the `admin` role can see or change them, with its password (see [Single sign-on](../guides/single-sign-on.md)).
 
@@ -108,9 +110,9 @@ The first admin created at `/setup`, by the installer or by `bin/create-admin.ph
 
 ## Custom roles
 
-On the Permissions page, **New Role** creates a custom role in the tenant. Its name is derived from the label (lower-case, non-alphanumerics become `_`, max 64 characters). It starts with **every permission off**; tick what it needs and save. A custom role cannot be deleted while users have it.
+On the Permissions page, **New Role** creates a custom role in the tenant. Its name is derived from the label (lower-case, non-alphanumerics become `_`, max 64 characters). It starts with **every permission off**; tick what it needs and save. Then choose it as the role of a user on the **Users** page (or `role` in the [users API](api.md#settings-users-roles-and-api-keys)). A custom role cannot be deleted while users have it, and belongs to one tenant.
 
-Limitation in the current code: the Users page and the users API only accept the four built-in roles (`admin`, `operator`, `viewer`, `client`), so there is currently no supported way to assign a custom role to a user.
+A custom role is never an admin, whatever it is granted: what needs the role `admin` in the table above stays out of its reach, and the sign-in policy's **Admins only** does not cover it. It is not narrowed to an IP group either; only `client` is.
 
 ## Advanced
 

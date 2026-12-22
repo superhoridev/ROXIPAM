@@ -1,9 +1,13 @@
 <?php
 $me = \App\Support\Auth::username() ?? '';
+$seesKeys = \App\Support\Acl::can('apikeys', 'read');
+$makesKeys = $seesKeys && \App\Support\Acl::can('apikeys', 'write');
+$awayFromHome = \App\Support\Auth::homeTenantId() !== \App\Support\Tenant::id();
 ?>
 <div class="page-head">
-    <div><h1 class="page-title">Security</h1><div class="page-sub">Your sign-in: password, single sign-on, email, authenticator app and passkeys &middot; <span class="mono"><?= e($me) ?></span></div></div>
+    <div><h1 class="page-title">Security</h1><div class="page-sub">Your sign-in: password, single sign-on, second step, passkeys and sessions<?= $seesKeys ? ', and API keys' : '' ?> &middot; <span class="mono"><?= e($me) ?></span></div></div>
 </div>
+<div class="login-note-strip" id="policy-note" role="status" hidden></div>
 <div class="sec-grid">
     <section class="panel" id="password" aria-labelledby="pw-title">
         <div class="panel-head"><h2 class="panel-title" id="pw-title"><i class="fa-solid fa-key"></i> Password</h2></div>
@@ -46,4 +50,21 @@ $me = \App\Support\Auth::username() ?? '';
             <div id="pk-list"><div class="loading"><span class="spinner"></span> Loading</div></div>
         </div>
     </section>
+    <section class="panel sec-wide" id="sessions" aria-labelledby="se-title">
+        <div class="panel-head"><h2 class="panel-title" id="se-title"><i class="fa-solid fa-laptop"></i> Signed-in sessions</h2><button class="btn btn-sm btn-danger" id="se-all" type="button" hidden><i class="fa-solid fa-right-from-bracket"></i> Sign out all others</button></div>
+        <div class="panel-body">
+            <p class="muted sec-lead">Every browser signed in to your account. Sign out any you do not recognise, then change your password: that signs out all the others too.</p>
+            <div id="se-list"><div class="loading"><span class="spinner"></span> Loading</div></div>
+        </div>
+    </section>
+<?php if ($seesKeys): ?>
+    <section class="panel sec-wide" id="apikeys" aria-labelledby="ak-title">
+        <div class="panel-head"><h2 class="panel-title" id="ak-title"><i class="fa-solid fa-code"></i> API keys</h2><?php if ($makesKeys && !$awayFromHome): ?><button class="btn btn-sm btn-primary" id="ak-add" type="button"><i class="fa-solid fa-plus"></i> New API key</button><?php endif; ?></div>
+        <div class="panel-body">
+            <p class="muted sec-lead">A key lets a script use the <a href="/help/reference/api">API</a> as the person who made it, with that person's role. This is every key of the organisation.<?= $makesKeys && $awayFromHome ? ' Keys belong to your own organisation: switch back to it to make one.' : '' ?></p>
+            <label class="check-opt ak-show"><input type="checkbox" id="ak-revoked"> Show revoked keys</label>
+            <div id="ak-list" data-can-write="<?= $makesKeys ? '1' : '0' ?>"><div class="loading"><span class="spinner"></span> Loading</div></div>
+        </div>
+    </section>
+<?php endif; ?>
 </div>

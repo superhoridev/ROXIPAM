@@ -11,7 +11,7 @@ LDAP is not supported. Nothing changes until you enable a provider, and password
 - [Set up a provider](#set-up-a-provider)
 - [Who can sign in](#who-can-sign-in)
 - [Single sign-on only](#single-sign-on-only)
-- [Second factor](#second-factor)
+- [Second step](#second-step)
 - [Your own account](#your-own-account)
 - [When it does not work](#when-it-does-not-work)
 - [How it is protected](#how-it-is-protected)
@@ -56,8 +56,8 @@ At a person's **first** sign-in, ROXIPAM looks for an account with the same emai
 | **Treat this provider's addresses as verified** | off | For a provider that manages these domains but does not say so. Needs allowed domains. Not offered for Google and GitHub. |
 | **Link existing accounts by email** | verified on both sides | Also possible: *also when the account's own address is not verified here*, or *never*. The provider's address must be verified in every case. |
 | **Create accounts for new people** | off | Creates an account at the first sign-in. Google and GitHub need allowed domains for this. |
-| **Role of new accounts** | viewer | operator, viewer or client; never admin. A new client sees nothing until you give them a group. |
-| **Ask for a second factor** | off | See [Second factor](#second-factor). |
+| **Role of new accounts** | viewer | operator, viewer or client; never admin or a custom role (an admin gives those on **Users**). A new client sees nothing until you give them a group. |
+| **Ask for a second step after single sign-on** | off | See [Second step](#second-step). |
 | **Show the button on the sign-in page** | off | Enables the provider. Turning it off ends the sessions opened through it. |
 
 By default an account's own address must be [verified in ROXIPAM](account-security.md#confirm-your-address) before it is linked: otherwise anyone who can type an address into an account could prepare it for someone else. People whose address is not verified link the provider on their Security page instead.
@@ -79,11 +79,24 @@ Untick **Allow password and passkey sign-in** to make a provider the only way in
 - people who are signed in stay signed in, and API keys keep working;
 - while no provider is enabled, passwords work again.
 
-## Second factor
+## Second step
 
-By default ROXIPAM trusts the provider's own two-factor check. It still asks for a code when a first sign-in links an account that has a second factor, and always from super-admins who have one.
+By default ROXIPAM trusts the provider's own two-factor check. It still asks for a code when a first sign-in links an account that has an authenticator app or email codes, and always from super-admins who have one.
 
-With **Ask for a second factor after single sign-on**, everyone enters a code from their authenticator app or email. Someone without either reaches only their Security page until they have set one up.
+Two switches ask for more. Both use the same second step (authenticator app, passkey or, if allowed, email codes) and the same page to set it up:
+
+| Switch | Who it covers | Days to set it up |
+|---|---|---|
+| **Settings > Sign-in Policy > [Require two-factor sign-in](account-security.md#require-two-factor-sign-in)** | The accounts the policy names, however they sign in. Single sign-on counts as one step, like a password. | As set in the policy. |
+| **Ask for a second step after single sign-on**, on the provider | Everyone who signs in through this provider, whatever the policy says. | None. |
+
+What people see after the provider sends them back:
+
+- **They have an authenticator app or email codes:** they enter a code.
+- **They only have a passkey:** they confirm with it, also when only single sign-on is allowed.
+- **They have none:** they land on **Add a second step** and can use nothing else until it is done. The first 5 minutes after signing in need no password; after that they sign out and in again.
+
+Whether email codes count is one setting for both, in **Sign-in Policy**. Turning either switch on ends open sessions of people who have a second step and did not use it.
 
 ## Your own account
 

@@ -190,18 +190,17 @@ final class SignIn
         if ($refused !== null) {
             throw new SsoError($refused === 'suspended' ? 'suspended' : 'unavailable');
         }
-        [$uid, $tid] = [(int) $user['id'], (int) $user['tenant_id']];
-        $needSecond = $provider['require_2fa'] || $r['how'] === 'new_link' || (int) $user['is_super_admin'] === 1;
-        $hasFactor = SsoSession::hasCodeFactor($uid, $tid);
-        $sso = ['link' => $r['link'], 'enrol' => $provider['require_2fa'] && !$hasFactor];
+        $uid = (int) $user['id'];
+        $step = Login::stepAfterSso($user, $r['how'] === 'new_link' || (int) $user['is_super_admin'] === 1, $provider['require_2fa']);
+        $sso = ['link' => $r['link']];
         if ($r['how'] === 'new_link') {
-            if ($hasFactor) {
+            if ($step !== null) {
                 $sso['adopt'] = ['provider' => $provider['id'], 'issuer' => $identity->issuer, 'subject' => $identity->subject, 'email' => $identity->email, 'verified' => $identity->emailVerified, 'name' => $identity->name];
             } else {
                 $sso['link'] = Accounts::adoptFor($provider, $identity, $uid);
             }
         }
-        return ['purpose' => 'login', 'status' => Login::afterSso($user, $next, $needSecond, 'sso:' . $provider['slug'], $sso), 'next' => $next];
+        return ['purpose' => 'login', 'status' => Login::afterSso($user, $next, $step, 'sso:' . $provider['slug'], $sso), 'next' => $next];
     }
 
     /**
@@ -209,7 +208,7 @@ final class SignIn
      * session keeps, or null when the link may no longer be made (audited).
      *
      * @param array<string, mixed> $sso
-     * @return array{link: int, enrol: bool}|null
+     * @return array{link: int}|null
      */
     public static function adoptPending(array $sso, int $userId, int $tenantId): ?array
     {
@@ -247,7 +246,7 @@ final class SignIn
             throw new SsoError('not_linked', 'Confirmed with a sign-in that is not linked to the account');
         }
         $link = Accounts::linksFor($userId)[$provider['id']];
-        $_SESSION['sso'] = ['link' => (int) $link['id'], 'enrol' => !empty($_SESSION['sso']['enrol']), 'at' => time()];
+        $_SESSION['sso'] = ['link' => (int) $link['id'], 'at' => time()];
         return ['purpose' => 'confirm', 'status' => 'done', 'next' => '/security#sso'];
     }
 

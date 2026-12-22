@@ -12,7 +12,9 @@ declare(strict_types=1);
  *   fields; issuers on loopback, private and metadata addresses are refused, a token endpoint that
  *   redirects is not followed;
  *   sign-in: PKCE, state and nonce; both client authentication methods; RS256, PS256, ES256 and key
- *   rotation; the new session id, last login and audit of a password sign-in; second factor;
+ *   rotation; the new session id, last login and audit of a password sign-in; second factor; the
+ *   tenant's sign-in policy and the provider's own switch for a second step: setting one up with and
+ *   without a password, open sessions, email codes, days of grace, a passkey as the second step;
  *   hostile answers: a missing, foreign, replayed or expired state, another browser, another provider,
  *   another tenant, a replayed code, a wrong nonce, issuer, audience or authorised party, an expired
  *   or future token, `none`, HMAC, tampered and forged signatures: nobody signs in, the reason is
@@ -169,7 +171,7 @@ $procs[] = proc_open([PHP_BINARY, 'tests/stubs/oidc-provider.php', "--listen=127
     [0 => ['file', '/dev/null', 'r'], 1 => ['file', "{$tmp}/idp.log", 'a'], 2 => ['file', "{$tmp}/idp.log", 'a']], $pi, $root);
 $waitFor($idpPort);
 $port = $freePort();
-$base = "http://127.0.0.1:{$port}";
+$base = "http://localhost:{$port}";
 $envPrefix = '';
 foreach ($appEnv + ['PHP_CLI_SERVER_WORKERS' => '4', 'APP_URL' => $base, 'OIDC_STUB' => "127.0.0.1:{$idpPort}"] as $k => $v) {
     $envPrefix .= $k . '=' . escapeshellarg((string) $v) . ' ';
@@ -692,17 +694,115 @@ $ok($r['location'] === '/' && $c->me() === 'dave' && $links($dave) === 1 && str_
 $c = $try($person('dave-2fa', 'dave@example.com'));
 $ok($c->me() === 'dave', "later sign-ins trust the provider's own two-factor check");
 $cfg(['require_2fa' => true]);
+$ok($c->me() === null, 'switching "ask for a second step" on ends a session of someone who has one and did not use it');
 $c = $try($person('dave-2fa', 'dave@example.com'));
 $ok($c->me() === null && $c->req('GET', '/login/2fa', null, false)['status'] === 200, 'with "ask for a second factor" every sign-in needs the code');
 $c = $try($person('alice-sub', 'alice@example.com'));
 $r = $c->req('GET', '/', null, false);
 $r2 = $c->req('GET', '/api/subnets');
-$ok($r['location'] === '/security' && $r2['status'] === 403 && $c->req('GET', '/security', null, false)['status'] === 200 && $c->req('GET', '/api/auth/sso')['json']['must_enrol'] === true, 'someone without a second factor reaches only the Security page');
-$s = $c->req('POST', '/api/auth/totp/setup', ['password' => PASSWORD]);
+$ok($r['location'] === '/two-factor-setup' && $r2['status'] === 403 && ($r2['json']['two_factor_setup_required'] ?? false) && $c->req('GET', '/security', null, false)['location'] === '/two-factor-setup?next=%2Fsecurity' && $c->req('GET', '/two-factor-setup', null, false)['status'] === 200, 'someone without a second factor reaches only the page that sets one up');
+$s = $c->req('POST', '/api/auth/totp/setup', []);
+$ok($s['status'] === 200, 'the sign-in moments ago stands in for the password: ' . $s['status']);
 $r = $c->req('POST', '/api/auth/totp/enable', ['code' => Totp::code(str_replace(' ', '', (string) $s['json']['secret']), intdiv(time(), 30))]);
 $ok($r['status'] === 200 && $c->req('GET', '/api/subnets')['status'] === 200, 'and gets on once one is set up: ' . $r['body']);
 $q('DELETE FROM user_totp');
 $cfg(['require_2fa' => false]);
+
+$step('Second step: the sign-in policy, and a passkey');
+$policy = static function (array $p) use ($q, $tA): void {
+    $q("DELETE FROM tenant_settings WHERE tenant_id = ? AND `key` LIKE 'require\\_2fa%'", [$tA]);
+    foreach ($p as $k => $v) {
+        $q('INSERT INTO tenant_settings (tenant_id, `key`, value) VALUES (?, ?, ?)', [$tA, $k, $v]);
+    }
+};
+$status = static fn (object $c) => $c->req('GET', '/api/auth/2fa')['json'];
+$ageGrant = static function (object $c): bool {
+    $file = rtrim((string) (session_save_path() ?: sys_get_temp_dir()), '/') . '/sess_' . explode('=', (string) $c->cookie)[1];
+    $raw = @file_get_contents($file);
+    return is_string($raw) && file_put_contents($file, (string) preg_replace_callback('/(s:(?:2:"at"|5:"until");i:)(\d+)/', static fn (array $m): string => $m[1] . ((int) $m[2] - 400), $raw), LOCK_EX) !== false;
+};
+$al = $try($person('alice-sub', 'alice@example.com'));
+$ok($al->me() === 'alice' && $status($al)['policy']['required'] === false, 'with neither switch on, the provider is trusted');
+$policy(['require_2fa' => 'admins']);
+$ok($al->me() === 'alice', 'admins only: a viewer goes on');
+$policy(['require_2fa' => 'all', 'require_2fa_grace_days' => '7', 'require_2fa_since' => (string) time()]);
+$ok($al->req('GET', '/api/subnets')['status'] === 200 && $status($al)['policy']['deadline'] !== null, 'the policy covers her session at once, within its days of grace');
+$cfg(['require_2fa' => true]);
+$r = $al->req('GET', '/api/subnets');
+$ok($r['status'] === 403 && ($r['json']['two_factor_setup_required'] ?? false) === true, "the provider's own switch gives no days of grace");
+$x = $client();
+$x->login('alice');
+$ok($x->req('GET', '/api/subnets')['status'] === 200, 'and does not touch who signs in with a password');
+$cfg(['require_2fa' => false]);
+$policy(['require_2fa' => 'all']);
+$al = $try($person('alice-sub', 'alice@example.com'));
+$ok($al->req('GET', '/api/subnets')['status'] === 403 && $status($al)['password_needed'] === false && $status($al)['sso_session'] === true, 'the policy alone: single sign-on is one step');
+$ok($ageGrant($al) && $status($al)['password_needed'] === true && $al->req('POST', '/api/auth/totp/setup', [])['status'] === 403, 'after five minutes the sign-in no longer stands in for the password');
+$np = $try($person('new-1', 'new@example.com'));
+$ok($np->me() === 'new@example.com' && $np->req('POST', '/api/auth/totp/setup', [])['status'] === 200, 'an account without a password can set a second step up too');
+$ageGrant($np);
+$r = $np->req('POST', '/api/auth/totp/setup', []);
+$ok($r['status'] === 403 && ($r['json']['confirm'] ?? '') === 'sso', 'within the same five minutes');
+$q('DELETE FROM user_totp');
+$q('UPDATE users SET email_2fa = 1 WHERE id = ?', [$alice]);
+$policy(['require_2fa' => 'all', 'require_2fa_email' => 'false']);
+$al = $try($person('alice-sub', 'alice@example.com'));
+$ok($al->req('GET', '/api/subnets')['status'] === 403 && $al->req('GET', '/', null, false)['location'] === '/two-factor-setup', 'email codes do not satisfy a policy that refuses them');
+$q('UPDATE users SET email_2fa = 0 WHERE id = ?', [$alice]);
+
+$pkey = openssl_pkey_new(['private_key_type' => OPENSSL_KEYTYPE_EC, 'curve_name' => 'prime256v1']);
+$b64u = static fn (string $s) => rtrim(strtr(base64_encode($s), '+/', '-_'), '=');
+$addPasskey = static function (int $user, string $id) use ($q, $tA, $pkey, $b64u): void {
+    $q('INSERT INTO webauthn_credentials (tenant_id, user_id, credential_id, user_handle, rp_id, name, public_key) VALUES (?, ?, ?, ?, ?, ?, ?)', [$tA, $user, $b64u($id), $b64u("handle-{$user}"), 'localhost', 'Key', openssl_pkey_get_details($pkey)['key']]);
+};
+$passkey = static function (object $c, string $id, bool $valid = true) use ($pkey, $b64u, $base): array {
+    $o = $c->req('POST', '/api/auth/passkey/options', []);
+    $cd = (string) json_encode(['type' => 'webauthn.get', 'challenge' => rtrim((string) $o['json']['publicKey']['challenge'], '='), 'origin' => $base], JSON_UNESCAPED_SLASHES);
+    $ad = hash('sha256', 'localhost', true) . "\x05" . pack('N', 0);
+    openssl_sign($ad . hash('sha256', $valid ? $cd : 'x', true), $sig, $pkey, OPENSSL_ALGO_SHA256);
+    return $c->req('POST', '/api/auth/passkey/login', ['id' => $b64u($id), 'clientDataJSON' => $b64u($cd), 'authenticatorData' => $b64u($ad), 'signature' => $b64u($sig)]);
+};
+$addPasskey($alice, 'pk-alice');
+$addPasskey($carol, 'pk-carol');
+$policy([]);
+$al = $try($person('alice-sub', 'alice@example.com'));
+$ok($al->me() === 'alice', 'someone with a passkey, no switch on: the provider is trusted');
+$policy(['require_2fa' => 'all']);
+$ok($al->me() === null, 'the policy ends that session, which did not use the passkey');
+$world($person('alice-sub', 'alice@example.com'));
+$al = $client();
+$r = $al->sso('corp', '/subnets');
+$page = $al->req('GET', '/login/2fa', null, false)['body'];
+$ok($r['location'] === '/login/2fa' && $al->me() === null && str_contains($page, 'step-passkey') && !str_contains($page, 'name="code"'), 'with a passkey as the only second step, the sign-in asks for it, and never offers to set up another');
+$ok($al->req('POST', '/api/auth/totp/setup', [])['status'] === 401 && $al->req('GET', '/two-factor-setup', null, false)['location'] === '/login', 'until then nothing is open, setting one up included');
+$r = $al->req('POST', '/api/auth/2fa', ['code' => '123456']);
+$ok($r['status'] === 401 && $al->me() === null, 'a code does not do');
+$ok($passkey($al, 'pk-alice', false)['status'] === 401 && $al->me() === null, 'nor a passkey answer with a bad signature');
+$r = $passkey($al, 'pk-alice');
+$ok($r['status'] === 200 && $r['json']['next'] === '/subnets' && $al->me() === 'alice', 'her passkey completes it, on to the page asked for: ' . $r['body']);
+$ok(str_contains($audit('auth.login', $tA)['details'], '"method":"sso:corp+passkey"') && $al->req('GET', '/api/auth/sessions')['json']['sessions'][0]['method'] === 'sso:corp+passkey', 'audited and listed as both');
+$policy([]);
+$cfg(['enabled' => false]);
+$ok($al->me() === null, 'and it still ends with the provider');
+$cfg(['enabled' => true]);
+$policy(['require_2fa' => 'all']);
+$al = $try($person('alice-sub', 'alice@example.com'));
+$r = $passkey($al, 'pk-carol');
+$ok($r['status'] === 200 && $al->me() === 'carol' && str_contains($audit('auth.login', $tA)['details'], '"method":"passkey"'), "someone else's passkey signs in as them, never as alice");
+$q("INSERT INTO tenant_settings (tenant_id, `key`, value) VALUES (?, 'sso_password_login', 'false')", [$tA]);
+$ok($passkey($client(), 'pk-alice')['status'] === 401, 'single sign-on only: the passkey alone is refused');
+$al = $try($person('alice-sub', 'alice@example.com'));
+$ok($passkey($al, 'pk-carol')['status'] === 401 && $al->me() === null, "so is someone else's in the middle of a sign-in");
+$ok($passkey($al, 'pk-alice')['status'] === 200 && $al->me() === 'alice', 'but as the second step it works');
+$q("DELETE FROM tenant_settings WHERE `key` = 'sso_password_login'");
+$q('DELETE FROM user_identities WHERE user_id = ?', [$alice]);
+$al = $try($person('alice-new', 'alice@example.com'));
+$ok($links($alice) === 0 && $passkey($al, 'pk-alice')['status'] === 200 && $links($alice) === 1, 'a link by address is stored only once the passkey is given');
+$q('DELETE FROM user_identities WHERE user_id = ?', [$alice]);
+$q('DELETE FROM webauthn_credentials');
+$policy([]);
+$al = $try($person('alice-sub', 'alice@example.com'));
+$ok($al->me() === 'alice', 'back to normal');
 
 // ---------------------------------------------------------------------------------------------
 $step('Linking and confirming from the Security page');
@@ -746,6 +846,10 @@ $r = $nc->req('DELETE', '/api/auth/sso/google', []);
 $ok($r['status'] === 200, 'the spare link can go while the first one works');
 $r = $nc->req('POST', '/api/auth/totp/setup', []);
 $ok($r['status'] === 200, 'the recent sign-in stands in for the password it does not have');
+$q("UPDATE users SET role = 'admin' WHERE username = 'new@example.com'");
+$r = $nc->req('POST', '/api/apikeys', ['name' => 'sso key', 'password' => '']);
+$ok($r['status'] === 201 && !empty($r['json']['key']), 'also to create an API key: ' . $r['status']);
+$q("UPDATE users SET role = 'operator' WHERE username = 'new@example.com'");
 $sessions = (string) ini_get('session.save_path') ?: sys_get_temp_dir();
 $age = static function (object $c) use ($sessions): bool {
     $file = $sessions . '/sess_' . explode('=', (string) $c->cookie, 2)[1];

@@ -7,7 +7,9 @@
 //  - Settings > Single sign-on for the admin: the provider cards, Test, adding a provider with the
 //    password, single sign-on only refused without a linked account, the linked accounts, deleting;
 //    and no panel for a role that only has Settings write;
-//  - Security > Single sign-on: linking and unlinking.
+//  - Security > Single sign-on: linking and unlinking;
+//  - a provider that asks for a second step: setting up a passkey (virtual authenticator) at the first
+//    sign-in, and the next one finishing with it.
 //
 // Every page: no horizontal scrolling, no page errors, no markup from data.
 //
@@ -129,6 +131,54 @@ try {
     await page.locator('.toast', { hasText: 'lock yourself out' }).first().waitFor().catch(() => {});
     ok(await page.locator('.toast', { hasText: 'lock yourself out' }).count() > 0, `${label}: turning passwords off without a linked account is refused with the reason`);
     ok(await page.locator('#sso-password-login').isChecked(), `${label}: and the switch stays on`);
+
+    const provider = (body) => page.evaluate(async ([path, data]) => {
+      const list = await (await fetch('/api/settings/sso', { headers: { 'X-Requested-With': 'XMLHttpRequest' } })).json();
+      const id = list.providers.find(p => p.slug === 'corp').id;
+      return (await fetch(`${path}/${id}`, { method: 'PUT', headers: { 'X-Requested-With': 'XMLHttpRequest', 'Content-Type': 'application/json' }, body: JSON.stringify(data) })).status;
+    }, ['/api/settings/sso/providers', { ...body, password: state.password }]);
+    ok(await provider({ require_2fa: true }) === 200, `${label}: the provider asks for a second step`);
+    const step = await open(null);
+    const cdp = await step.context().newCDPSession(step);
+    await cdp.send('WebAuthn.enable');
+    const { authenticatorId } = await cdp.send('WebAuthn.addVirtualAuthenticator', { options: { protocol: 'ctap2', transport: 'internal', hasResidentKey: true, hasUserVerification: true, isUserVerified: true, automaticPresenceSimulation: true } });
+    await step.goto(`${state.base}/login?next=/security`, { waitUntil: 'networkidle' });
+    await step.click('[data-sso="corp"]');
+    await step.waitForURL(u => u.pathname === '/two-factor-setup').catch(() => {});
+    ok(new URL(step.url()).pathname === '/two-factor-setup', `${label}: the first sign-in goes to the set-up page (${step.url()})`);
+    await step.locator('#tfs-passkey').waitFor({ state: 'visible' });
+    await step.waitForTimeout(900);
+    await clean(step, 'the set-up page');
+    await shot(step, 'second-step-setup');
+    await step.click('#tfs-passkey');
+    await step.waitForURL(u => u.pathname === '/security').catch(() => {});
+    ok(new URL(step.url()).pathname === '/security', `${label}: a passkey, without a password, leads on (${step.url()})`);
+    await step.context().clearCookies();
+    // The sign-in page offers passkeys as autofill, which a present authenticator would accept at once.
+    await cdp.send('WebAuthn.setAutomaticPresenceSimulation', { authenticatorId, enabled: false });
+    await step.goto(`${state.base}/login?next=/security`, { waitUntil: 'networkidle' });
+    await step.click('[data-sso="corp"]');
+    await step.locator('#step-passkey').waitFor();
+    await step.waitForTimeout(900);
+    await clean(step, 'the passkey step');
+    await shot(step, 'second-step-passkey');
+    await cdp.send('WebAuthn.setAutomaticPresenceSimulation', { authenticatorId, enabled: true });
+    await step.click('#step-passkey');
+    await step.waitForURL(u => u.pathname === '/security').catch(() => {});
+    await step.locator('#se-list', { hasText: 'single sign-on (corp) and passkey' }).waitFor().catch(() => {});
+    ok((await step.locator('#se-list').innerText()).includes('single sign-on (corp) and passkey'), `${label}: the next sign-in finishes with it, and the session list says how`);
+    await step.evaluate(async () => {
+      const h = { headers: { 'X-Requested-With': 'XMLHttpRequest' } };
+      const { passkeys } = await (await fetch('/api/auth/passkeys', h)).json();
+      for (const k of passkeys) await fetch(`/api/auth/passkeys/${k.id}`, { method: 'DELETE', ...h });
+    });
+    await step.context().close();
+    ok(await provider({ require_2fa: false }) === 200, `${label}: and back`);
+    await page.evaluate(async () => {
+      const h = { headers: { 'X-Requested-With': 'XMLHttpRequest' } };
+      const id = (await (await fetch('/api/settings/sso', h)).json()).providers.find(p => p.slug === 'corp').id;
+      for (const l of (await (await fetch(`/api/settings/sso/providers/${id}/links`, h)).json()).links) await fetch(`/api/settings/sso/providers/${id}/links/${l.id}`, { method: 'DELETE', ...h });
+    });
     await page.context().close();
     ok(errors.length === 0, `${label}: no page or CSP errors: ${errors.join(' | ')}`);
   }

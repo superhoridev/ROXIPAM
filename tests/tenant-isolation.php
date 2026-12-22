@@ -201,6 +201,7 @@ $seed = static function (int $tid, string $mark, string $side) use ($ins, $q): a
     $t['sso'] = $ins('oidc_providers', ['tenant_id' => $tid, 'slug' => $t['sso_slug'], 'type' => 'oidc', 'label' => "SSO {$mark}", 'issuer' => "https://id-{$low}.invalid", 'client_id' => "client-{$low}", 'scopes' => 'openid email', 'enabled' => 1]);
     $t['sso_link'] = $ins('user_identities', ['tenant_id' => $tid, 'provider_id' => $t['sso'], 'user_id' => $t['users']['viewer'], 'subject' => "subject-{$mark}", 'subject_hash' => hash('sha256', "subject-{$mark}"), 'email' => "{$low}@example.com", 'name' => "Person {$mark}"]);
 
+    $t['user_session'] = $ins('user_sessions', ['tenant_id' => $tid, 'user_id' => $t['users']['viewer'], 'key_hash' => hash('sha256', random_bytes(16)), 'method' => 'password', 'ip' => '192.0.2.50', 'user_agent' => "agent {$mark}"]);
     $t['subnet'] = $ins('subnets', ['tenant_id' => $tid, 'name' => "LAN {$mark}", 'cidr' => CIDR, 'description' => "shared cidr {$mark}"]);
     $t['pool'] = $ins('subnets', ['tenant_id' => $tid, 'name' => "Pool {$mark}", 'cidr' => POOL, 'description' => "pool {$mark}"]);
     $t['only_cidr'] = $tid === 1 ? '10.98.0.0/24' : '10.99.0.0/24';
@@ -585,6 +586,15 @@ $cases = [
     'POST /api/auth/email/verify' => [['POST', '/api/auth/email/verify', null, 'any']],
     'POST /api/auth/email-2fa/enable' => [['POST', '/api/auth/email-2fa/enable', ['password' => 'not-the-password'], 'any']],
     'POST /api/auth/email-2fa/disable' => [['POST', '/api/auth/email-2fa/disable', ['password' => 'not-the-password'], 'any']],
+    'GET /api/auth/sessions' => [['GET', '/api/auth/sessions', null, 'any']],
+    'DELETE /api/auth/sessions' => [['DELETE', '/api/auth/sessions', null, 'any']],
+    'DELETE /api/auth/sessions/(\d+)' => [['DELETE', "/api/auth/sessions/{$b['user_session']}", null, 'deny']],
+    'GET /api/users/(\d+)/sessions' => [['GET', "/api/users/{$b['users']['viewer']}/sessions", null, 'deny']],
+    'DELETE /api/users/(\d+)/sessions' => [['DELETE', "/api/users/{$b['users']['viewer']}/sessions", null, 'deny']],
+    'DELETE /api/users/(\d+)/sessions/(\d+)' => [
+        ['DELETE', "/api/users/{$b['users']['viewer']}/sessions/{$b['user_session']}", null, 'deny'],
+        ['DELETE', "/api/users/{$a['users']['viewer']}/sessions/{$b['user_session']}", null, 'deny'],
+    ],
     'POST /api/users/(\d+)/reset-2fa' => [['POST', "/api/users/{$b['mfa_user']}/reset-2fa", null, 'deny']],
     'GET /api/tenants' => [['GET', '/api/tenants', null, 'deny']],
     'POST /api/tenants/switch' => [['POST', '/api/tenants/switch', ['tenant_id' => $b['tenant']], 'deny']],
@@ -720,6 +730,8 @@ $cases = [
     'GET /api/dashboard/health' => [['GET', '/api/dashboard/health', null, 'any']],
     'GET /api/dashboard' => [['GET', '/api/dashboard', null, 'any']],
 
+    'GET /api/settings/sign-in-policy' => [['GET', '/api/settings/sign-in-policy', null, 'any']],
+    'PUT /api/settings/sign-in-policy' => [['PUT', '/api/settings/sign-in-policy', ['require_2fa' => 'off'], 'any']],
     'GET /api/settings' => [['GET', '/api/settings', null, 'any']],
     'PUT /api/settings' => [['PUT', '/api/settings', ['alert_subnet_threshold' => '82'], 'any'], ['PUT', '/api/settings', ['ping_monitor_interval' => 15], 'any']],
     'GET /api/settings/ignored-ranges' => [['GET', '/api/settings/ignored-ranges', null, 'any']],
@@ -765,6 +777,7 @@ $cases = [
 
     'GET /api/users' => [['GET', '/api/users', null, 'any']],
     'POST /api/users' => [['POST', '/api/users', ['username' => 'a-new-client', 'password' => 'long-enough-1', 'role' => 'client', 'group_id' => $b['group']], 'denyBody']],
+    'GET /api/roles' => [['GET', '/api/roles', null, 'any']],
     'GET /api/acl' => [['GET', '/api/acl', null, 'any']],
     'POST /api/acl/save' => [['POST', '/api/acl/save', ['role' => 'auditor', 'permissions' => ['ips' => ['read' => true, 'write' => true]]], 'any']],
     'POST /api/acl/roles' => [['POST', '/api/acl/roles', ['label' => 'Auditor two'], 'any']],
@@ -884,6 +897,7 @@ $cases = [
     'POST /login/2fa/resend' => [['POST', '/login/2fa/resend', ['__form' => []], 'any']],
     'GET /auth/oidc/([a-z0-9-]+)' => [['GET', "/auth/oidc/{$b['sso_slug']}", null, 'any']],
     'GET /auth/oidc/([a-z0-9-]+)/callback' => [['GET', "/auth/oidc/{$b['sso_slug']}/callback?state=x&code=y", null, 'any']],
+    'GET /two-factor-setup' => [['GET', '/two-factor-setup', null, 'any']],
     'GET /verify-email' => [['GET', '/verify-email?token=' . str_repeat('A', 43), null, 'any']],
     'POST /verify-email' => [['POST', '/verify-email', ['__form' => ['token' => str_repeat('A', 43)]], 'any']],
     'GET /.well-known/change-password' => [['GET', '/.well-known/change-password', null, 'any']],
@@ -1238,7 +1252,9 @@ $runWorker = static function (int $times = 1) use ($sh, $workerEnv): string {
 // themselves (heartbeats), and those on their stable columns.
 $stableA = static function () use ($checksum, $tidA, $q): array {
     $c = $checksum($tidA);
-    unset($c['scanner_nodes']);
+    // A's own requests in between note when its sessions were last seen (at most once a minute).
+    unset($c['scanner_nodes'], $c['user_sessions']);
+    $c['user_sessions/stable'] = md5(json_encode($q('SELECT id, user_id, key_hash, method, created_at, revoked_at FROM user_sessions WHERE tenant_id = ? ORDER BY id', [$tidA])->fetchAll()));
     $c['scanner_nodes/stable'] = md5(json_encode($q(
         'SELECT id, name, is_local, token_hash, enabled, kind, allowed_subnets, deleted_at, deploy_credentials, privileged_desired, public_addresses, is_shared FROM scanner_nodes WHERE tenant_id = ? ORDER BY id',
         [$tidA]

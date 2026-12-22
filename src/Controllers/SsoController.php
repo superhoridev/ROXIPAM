@@ -112,7 +112,7 @@ final class SsoController
             $hash = (string) Database::scalar('SELECT password_hash FROM users WHERE id = ? AND tenant_id = @tenant', [$uid]);
             return ['has_password' => Accounts::hasPassword($hash), 'confirm_with' => SsoSession::confirmsHere($uid, $tid, $hash) ? 'sso' : 'password', 'providers' => $providers];
         });
-        Http::json($out + ['confirmed' => SsoSession::confirmed(), 'must_enrol' => !empty($_SESSION['sso']['enrol']), 'notice' => self::takeNotice()]);
+        Http::json($out + ['confirmed' => SsoSession::confirmed(), 'notice' => self::takeNotice()]);
     }
 
     /** POST /api/auth/sso/{provider}/link {password}: the address to visit to link a sign-in. */

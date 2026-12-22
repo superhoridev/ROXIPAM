@@ -1,4 +1,4 @@
-# Account security: password managers, authenticator apps, passkeys and email codes
+# Account security: password managers, second steps, sessions and API keys
 
 This guide covers how you sign in to ROXIPAM and how to protect your account:
 
@@ -8,6 +8,9 @@ This guide covers how you sign in to ROXIPAM and how to protect your account:
 - [Passkeys](#passkeys): sign in with your fingerprint, face, device PIN or security key, without a password.
 - [Email address and email codes](#email-address-and-email-codes): confirm your address, and get a 6-digit code by email after your password when you have no authenticator app or passkey.
 - [Single sign-on](single-sign-on.md#your-own-account): sign in with Google, Microsoft, GitHub or your organisation's own provider, when an administrator has set one up.
+- [Signed-in sessions](#signed-in-sessions): see where you are signed in and sign out the rest.
+- [API keys](#api-keys): let a script use the API as you.
+- [Require two-factor sign-in](#require-two-factor-sign-in): make a second step mandatory for your organisation.
 - [For administrators](#for-administrators): reset a user's two-factor sign-in, from the Users page or the command line.
 
 Everything is on your **Security** page. To open it, click the shield icon next to your name at the bottom of the sidebar, or go to `/security`.
@@ -29,7 +32,7 @@ The sign-in page is a plain HTML form, so 1Password, Bitwarden, KeePassXC, and t
 
 > **Each domain is a separate site.** If your organisation uses its own domain (for example `ipam.example.com`), your password manager saves the password for that domain. Sign in on your organisation's domain. On another organisation's domain, your account gets "Invalid credentials".
 
-Changing your password on the Security page signs out every other browser and device where you were signed in; the one you used stays signed in. A sign-in lasts at most 24 hours (the `SESSION_LIFETIME` setting), however much you use it, after which you sign in again.
+Changing your password on the Security page signs out every other browser and device where you were signed in; the one you used stays signed in. A sign-in lasts at most 24 hours (the server's `SESSION_LIFETIME`, or the shorter limit your organisation set in its [sign-in policy](#require-two-factor-sign-in)), however much you use it, after which you sign in again.
 
 When an administrator creates an account for you, or sets a new password for you, password managers won't fill in the administrator's own password, and they suggest a new one instead. Change the password you were given on your Security page.
 
@@ -65,7 +68,7 @@ Things to know:
 
 ### Turn it off
 
-Under **Authenticator app**, click **Turn off** and confirm with your current password. Your recovery codes are deleted at the same time.
+Under **Authenticator app**, click **Turn off** and confirm with your current password. Your recovery codes are deleted at the same time. If your organisation requires two-factor sign-in and this was your last second step, you are asked to set up another one straight away.
 
 ---
 
@@ -182,6 +185,66 @@ Under **Email**, click **Turn off** and confirm with your password. Your recover
 
 ---
 
+## Signed-in sessions
+
+**Signed-in sessions** on your Security page lists every browser signed in to your account: the device (worked out from what the browser says about itself, so treat it as a hint), the address it was last seen from, how it signed in, when, and when it was last active. The one you are looking at is marked **This browser**.
+
+- **Sign out** ends one session. **Sign out all others** ends every session except this one.
+- It takes effect at once: the next click or background refresh in that browser lands on the sign-in page, and an open guest console or live scan view closes within seconds.
+- If you see a session you do not recognise, sign it out and then change your password.
+
+"Last seen" is updated at most once a minute. Sessions that were already open when the server was upgraded to this version appear in the list the next time they are used.
+
+Admins can see and end the sessions of the users of their organisation: on **Users**, click the laptop icon on the user's row. Only a super-admin can do that for a super-admin. Ending sessions is recorded in the audit log.
+
+---
+
+## API keys
+
+An API key lets a script use the [API](../reference/api.md) as you, with your role, without your password or second step. The **API keys** panel on the Security page shows for people whose role has the API Keys permission (admins by default).
+
+1. Click **New API key**, name what will use it, and confirm with your current password.
+2. Copy the key. It is shown **only once**; ROXIPAM keeps a one-way fingerprint of it.
+3. Send it in the `X-Api-Key` header.
+
+The list shows every key of the organisation, whose it is, the start of the key, and when it was last used. **Revoke** stops a key at once and cannot be undone. Revoked keys stay on record: tick **Show revoked keys** to see them with when they were revoked and (on hover) by whom.
+
+A key keeps working when its owner's sessions are signed out, when they change their password and when two-factor sign-in becomes required. When someone leaves, revoke their keys or delete their account, which ends its keys too.
+
+---
+
+## Require two-factor sign-in
+
+An admin can make a second step mandatory for the organisation, under **Settings > Sign-in Policy**. It is off until you turn it on. Every organisation has its own policy, and it follows the user's own organisation.
+
+| Setting | What it does |
+|---|---|
+| **Require two-factor sign-in** | **Off**, **Admins only** (the admin role, and super-admins who belong to this organisation) or **All users** (every role, custom roles included). A custom role with wide permissions is not an admin: use **All users** to cover it. |
+| **Client accounts too** | With **All users**: whether accounts with the client role are covered. On by default. |
+| **Email codes count as a second step** | On by default. Turn it off to accept only an authenticator app or a passkey. |
+| **Days to set it up** | 0 to 30. With 0, people without a second step must set one up at their next click. Otherwise they see a reminder on every page until their time is up. The days count from when the policy started to cover them, or from when their account was created, whichever is later. |
+| **Sign-in lasts (hours)** | How long anyone in the organisation stays signed in. 0 uses the server's limit; you can only make it shorter. It applies to open sessions at once. |
+
+The panel shows how many accounts have no second step yet, and the **2FA** column on **Users** marks them **required**.
+
+### What people see
+
+- **No second step yet:** after their password they land on **Add a second step** and can use nothing else until they have set up an authenticator app, a passkey, or (when allowed and the server can send mail) email codes. Setting it up takes them on to the page they wanted. The API answers `403` with `two_factor_setup_required` meanwhile.
+- **Has a second step, but this session was opened with the password alone:** they are signed out and sign in again with it.
+- **Has only a passkey:** the password alone is refused; they sign in with the passkey, on the domain it was created on.
+- **Signs in with [single sign-on](single-sign-on.md#second-step):** that counts as one step, like a password, so the same applies. A provider can also be set to ask for a second step on its own, for everyone who uses it; the **2FA** column shows only this policy.
+- **Turns the last second step off:** they are taken to **Add a second step** again.
+
+API keys are not affected, so scripts keep working. A guest console does not open for someone who still has to set up a second step.
+
+### If someone is locked out
+
+- **Lost phone:** a [recovery code](#recovery-codes) counts as the second step.
+- **Lost passkey, or no recovery codes left:** an admin uses [Reset 2FA](#reset-a-users-two-factor-sign-in). The next sign-in with the password then asks to set up a new second step.
+- **The only admin is locked out:** run `php bin/tenant.php user reset-2fa <username>` on the server (see [From the command line](#from-the-command-line)).
+
+---
+
 ## For administrators
 
 ### Reset a user's two-factor sign-in
@@ -191,7 +254,7 @@ Use this when someone has lost their phone and their recovery codes, or when a d
 1. Open **Users**. The **2FA** column shows who has an authenticator app (**TOTP**), email codes (**email**) and how many passkeys each person has. The **Email** column shows each address and whether it is verified.
 2. Click the lock icon on the user's row and confirm with **Reset 2FA**.
 
-The reset removes the user's authenticator app, their recovery codes and **all** their passkeys, and turns email codes off (their verified address stays). They can then sign in with their password alone and set everything up again. If they also lost their password, set a new one with the pencil icon (**Edit**) first.
+The reset removes the user's authenticator app, their recovery codes and **all** their passkeys, and turns email codes off (their verified address stays). They can then sign in with their password alone and set everything up again (straight away, when the organisation [requires two-factor sign-in](#require-two-factor-sign-in)). If they also lost their password, set a new one with the pencil icon (**Edit**) first.
 
 ![The Users page with the 2FA column and the reset button](../assets/account-security/admin-reset-2fa.png)
 
@@ -231,6 +294,9 @@ The address is the connection's own address. If ROXIPAM runs behind another reve
 The audit log records every sign-in with its method (`password`, `password+totp`, `password+email`, `password+recovery`, `passkey`, `sso:<name>`), along with:
 
 - wrong codes (`auth.2fa_failed`), lockouts (`auth.2fa_locked`, `auth.login_locked`) and repeated failures for one account from any address (`auth.login_suspicious`, `auth.2fa_suspicious`, `auth.passkey_suspicious`);
+- sessions signed out from a list (`auth.session_revoked`, `auth.sessions_revoked`);
+- the sign-in policy: changes to it (`settings.sign_in_policy`, from and to) and passwords refused because the account has a passkey (`auth.2fa_required`);
+- API keys made and revoked (`apikey.create`, `apikey.revoke`);
 - recovery codes used (`auth.recovery_code_used`);
 - authenticator apps turned on and off (`auth.totp_enabled`, `auth.totp_disabled`);
 - email: address changes (`auth.email_changed`), links sent or not sent (`auth.email_verification_sent`, `auth.email_verification_failed`), addresses verified (`auth.email_verified`) and links that did not work (`auth.email_verify_failed`), codes sent or not sent (`auth.email_code_sent`, `auth.email_code_failed`), and email codes turned on and off (`auth.email_2fa_enabled`, `auth.email_2fa_disabled`);

@@ -18,6 +18,7 @@
       g('pw-done').hidden = false;
       g('pw-form').reset();
       toast('Password changed', 'ok');
+      mySessions.load();
     } catch (err) { toast(err.message, 'err'); }
     btn.disabled = false;
   });
@@ -66,8 +67,7 @@
       g('pw-none').hidden = false;
     }
     g('sso').hidden = !sso.providers.length;
-    g('sso-body').innerHTML = (sso.must_enrol ? '<div class="mail-warn sso-enrol" role="alert">Your organisation asks for a second factor after single sign-on. Set up an authenticator app or email codes on this page to continue.</div>' : '')
-      + `<p class="muted sec-lead">Sign in through your organisation's provider. Link it here once, then use its button on the sign-in page.${sso.confirm_with === 'sso' ? ' Sensitive changes on this page are confirmed there too.' : ''}</p>
+    g('sso-body').innerHTML = `<p class="muted sec-lead">Sign in through your organisation's provider. Link it here once, then use its button on the sign-in page.${sso.confirm_with === 'sso' ? ' Sensitive changes on this page are confirmed there too.' : ''}</p>
       <ul class="sso-links">${sso.providers.map(p => `<li><div><i class="${SSO_ICON[p.type] || SSO_ICON.oidc}" aria-hidden="true"></i> <b>${esc(p.label)}</b>${p.enabled ? '' : ' <span class="badge badge-gray">off</span>'}
         <div class="muted">${p.linked ? esc([p.linked.name, p.linked.email].filter(Boolean).join(' · ') || 'Linked') + ' · linked ' + esc(fmtDate(p.linked.created_at)) : 'Not linked'}${p.linked || p.usable_here ? '' : ". Open your organisation's own domain to link it"}</div></div>
         ${p.linked ? `<button class="btn btn-sm btn-danger" type="button" data-sso-unlink="${esc(p.slug)}" data-label="${esc(p.label)}">Unlink</button>`
@@ -104,8 +104,20 @@
   /* ---------- authenticator app ---------- */
   async function loadStatus() {
     try { status = await API.get('/api/auth/2fa'); } catch (e) { toast(e.message, 'err'); return; }
+    renderPolicy();
     renderTotp();
     renderEmail();
+  }
+
+  /* ---------- the organisation's sign-in policy ---------- */
+  function renderPolicy() {
+    const p = status.policy;
+    const box = g('policy-note');
+    box.hidden = !p.required;
+    if (!p.required) return;
+    box.innerHTML = '<i class="fa-solid fa-shield-halved"></i><span>' + (p.deadline
+      ? `Your organisation requires two-factor sign-in. Set up an authenticator app${p.email_allowed ? ', a passkey or email codes' : ' or a passkey'} by <b>${esc(fmtDate(p.deadline))}</b>.`
+      : `Your organisation requires two-factor sign-in.${p.email_allowed ? '' : ' Email codes do not count.'} If you turn your last second step off, you set up another one before you can go on.`) + '</span>';
   }
 
   /* ---------- email address and emailed sign-in codes ---------- */
@@ -303,9 +315,74 @@
     }
   };
 
+  /* ---------- sessions ---------- */
+  const mySessions = SessionList(g('se-list'), {
+    path: '/api/auth/sessions',
+    onLoad: (list) => { g('se-all').hidden = list.filter(s => !s.current).length === 0; },
+  });
+  g('se-all').onclick = () => mySessions.revokeAll('Sign out everywhere else', 'Every other browser signed in to your account is signed out at once. This one stays signed in.');
+  mySessions.load();
+
+  /* ---------- API keys ---------- */
+  async function loadKeys() {
+    const box = g('ak-list');
+    if (!box) return;
+    let keys;
+    try { keys = await API.get('/api/apikeys' + (g('ak-revoked').checked ? '?revoked=1' : '')); } catch (e) { box.innerHTML = `<div class="empty">${esc(e.message)}</div>`; return; }
+    if (!keys.length) { box.innerHTML = '<div class="empty"><i class="fa-solid fa-code"></i>No API keys.</div>'; return; }
+    box.innerHTML = `<div class="table-wrap"><table class="grid pk-table"><thead><tr><th>Name</th><th>Key</th><th>Created</th><th>Last used</th><th style="text-align:right">Actions</th></tr></thead><tbody>${keys.map(k => `
+      <tr${k.revoked_at ? ' class="is-revoked"' : ''}>
+        <td class="pk-c-name"><div class="pk-name">${esc(k.name)}</div><div class="pk-sub">${esc(k.username)}</div></td>
+        <td class="pk-c-domain mono">${esc(k.prefix)}</td>
+        <td class="pk-c-created muted mono" data-label="created" style="font-size:12px">${fmtDate(k.created_at)}</td>
+        <td class="pk-c-used muted mono" data-label="last used" style="font-size:12px">${k.last_used ? fmtRel(k.last_used) : 'never'}</td>
+        <td class="pk-c-actions" style="text-align:right">${k.revoked_at
+          ? `<span class="badge badge-gray" title="${esc(fmtDate(k.revoked_at))}${k.revoked_by ? ' by ' + esc(k.revoked_by) : ''}">Revoked ${fmtRel(k.revoked_at)}</span>`
+          : (box.dataset.canWrite === '1' ? `<button class="btn btn-sm btn-danger" type="button" ${act('revokeKey', k.id, k.name)}><i class="fa-solid fa-ban"></i> Revoke</button>` : '')}</td>
+      </tr>`).join('')}</tbody></table></div>`;
+  }
+  onAction('revokeKey', async (id, name) => {
+    if (!await confirmAction('Revoke API key', `Revoke "${name}"? Scripts that use it stop working at once. This cannot be undone.`, 'Revoke')) return;
+    try { await API.del('/api/apikeys/' + id); toast('API key revoked', 'ok'); loadKeys(); } catch (e) { toast(e.message, 'err'); }
+  });
+  async function askKey() {
+    const viaSso = sso && sso.confirm_with === 'sso';
+    if (viaSso && await askSso('New API key', 'The key can do everything your role can, without a second step.', 'Continue', false) === null) return null;
+    return new Promise((resolve) => {
+      const m = Modal.open('New API key', `
+        <form id="ak-form" autocomplete="on">
+          <div class="field"><label for="ak-name">Name</label><input class="input" id="ak-name" maxlength="191" autocomplete="off" required placeholder="e.g. inventory sync"><small>What uses it, so you know which one to revoke later.</small></div>
+          ${viaSso ? '' : `<input type="text" class="sr-only" name="username" value="${esc(me)}" autocomplete="username" readonly tabindex="-1" aria-hidden="true">
+          <div class="field"><label for="ak-pass">Current password</label><input class="input" type="password" id="ak-pass" name="password" autocomplete="current-password" required><small>The key can do everything your role can, without a second step.</small></div>`}
+        </form>`,
+        '<button class="btn btn-ghost" type="button" id="ak-no">Cancel</button><button class="btn btn-primary" type="submit" form="ak-form">Create key</button>');
+      setTimeout(() => g('ak-name').focus(), 30);
+      m.querySelector('#ak-no').onclick = () => { Modal.close(); resolve(null); };
+      m.querySelector('#ak-form').onsubmit = (e) => { e.preventDefault(); const v = { name: g('ak-name').value.trim(), password: viaSso ? '' : g('ak-pass').value }; Modal.close(); resolve(v); };
+    });
+  }
+  if (g('ak-list')) {
+    g('ak-revoked').onchange = loadKeys;
+    if (g('ak-add')) g('ak-add').onclick = async () => {
+      const v = await askKey();
+      if (!v) return;
+      let r;
+      try { r = await API.post('/api/apikeys', v); } catch (e) { toast(e.message, 'err'); return; }
+      loadKeys();
+      const m = Modal.open('Your new API key', `
+        <p style="margin:0 0 6px;font-size:13px;line-height:1.6">Copy the key for <b>${esc(r.name)}</b> now. <b>It is shown only this once</b>; if you lose it, revoke it and make another.</p>
+        <div class="totp-secret" id="ak-value">${esc(r.key)}</div>
+        <p class="muted" style="margin:0;font-size:12px">Send it in the <span class="mono">X-Api-Key</span> header.</p>`,
+        '<button class="btn btn-ghost" type="button" id="ak-copy"><i class="fa-solid fa-copy"></i> Copy</button><button class="btn btn-primary" type="button" id="ak-ok">I saved it</button>');
+      m.querySelector('#ak-copy').onclick = async () => { try { await navigator.clipboard.writeText(r.key); toast('Copied', 'ok'); } catch (e) { toast('Copy failed: select the key instead', 'warn'); } };
+      m.querySelector('#ak-ok').onclick = () => Modal.close();
+    };
+    loadKeys();
+  }
+
   loadStatus();
   loadPasskeys();
   loadSso();
   if (location.hash === '#password') setTimeout(() => g('pw-current').focus(), 100);
-  if (location.hash === '#email') setTimeout(() => g('email').scrollIntoView(), 100);
+  if (['#email', '#totp', '#sessions', '#apikeys'].includes(location.hash)) setTimeout(() => { const el = document.querySelector(location.hash); if (el) el.scrollIntoView(); }, 100);
 })();

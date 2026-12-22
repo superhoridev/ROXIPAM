@@ -89,6 +89,7 @@ if (PHP_SAPI === 'cli-server') {
 }
 
 require base_path('src/routes.php');
+Auth::enforceSignInPolicy($router->getCurrentUri());
 
 try {
     $router->run();
