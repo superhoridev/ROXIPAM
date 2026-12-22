@@ -85,7 +85,7 @@ try {
     ])));
     ok(detail['Tracked IPs'] === '6' && detail['In Use'] === '1' && detail['Reserved'] === '1' && detail['Offline'] === '2' && detail['Free'] === '2',
       `${label}: subnet detail stats show 6 total, 1 in use, 1 reserved, 2 offline, 2 free: ${JSON.stringify(detail)}`);
-    ok((await page.locator('#sd-stats').innerText()).includes('held by hypervisor guests'), `${label}: Offline stat explains guest-held addresses`);
+    ok((await page.locator('#sd-stats').innerText()).includes('held by a guest'), `${label}: Offline stat explains guest-held addresses`);
     await page.selectOption('#sd-status', 'offline');
     await page.waitForFunction(() => document.querySelectorAll('#ip-table tbody tr').length === 2, null, { timeout: 5000 }).catch(() => null);
     const offlineRows = await page.$$eval('#ip-table tbody tr', trs => trs.map(tr => tr.querySelector('td.ip-cell')?.textContent.trim()));

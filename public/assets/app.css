@@ -948,6 +948,8 @@ tr.is-suspended { opacity: .72; }
 @media (max-width: 900px) { .svc-grid { grid-template-columns: 1fr; } }
 
 /* ===== health page ===== */
+.health-grid { align-items: start; margin-bottom: 20px; }
+.health-grid .panel { margin-bottom: 0; }
 .health-rows { display: grid; gap: 10px; }
 .health-row { display: flex; justify-content: space-between; align-items: flex-start; gap: 12px; flex-wrap: wrap; padding-bottom: 9px; border-bottom: 1px solid var(--line-2); }
 .health-row > div:first-child { flex: 1 1 200px; min-width: 0; }

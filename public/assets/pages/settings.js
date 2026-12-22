@@ -42,7 +42,7 @@
             <div class="field"><label>Daily Scan Time</label><input class="input" type="time" id="s_auto_scan_time" value="${esc(S.auto_scan_time || '03:00')}"></div>
             <div class="field"><label>Subnet Alert Threshold (%)</label><input class="input" type="number" id="s_alert_subnet_threshold" value="${esc(S.alert_subnet_threshold || '80')}"></div>
           </div></div>
-          <div class="panel"><div class="panel-head"><div class="panel-title"><i class="fa-solid fa-heart-pulse"></i> Ping Monitor</div></div><div class="panel-body">
+          <div class="panel"><div class="panel-head"><div class="panel-title"><i class="fa-solid fa-heart-pulse"></i> Ping Monitor</div><button class="btn btn-sm btn-danger" type="button" id="prune-ping-history"><i class="fa-solid fa-broom"></i> Prune now</button></div><div class="panel-body">
             <div class="field"><label class="check-opt"><input type="checkbox" id="s_ping_monitor_enabled" ${bool(S.ping_monitor_enabled) ? 'checked' : ''}> Enable ping monitoring</label><small>Requires the ping-monitor worker to be running.</small></div>
             <div class="field"><label for="s_ping_interval">Ping interval</label>
               <div style="display:flex;gap:8px;align-items:center;max-width:320px">
@@ -55,7 +55,7 @@
               <div class="field"><label for="s_ping_history_keep_days">Keep ping history (days)</label><input class="input" type="number" inputmode="numeric" min="1" max="3650" id="s_ping_history_keep_days" value="${esc(S.ping_history_keep_days || '30')}"><small>Rows older than this are deleted. Default 30 days.</small></div>
               <div class="field"><label for="s_ping_history_max_rows">Max rows (0 = no limit)</label><input class="input" type="number" inputmode="numeric" min="0" max="10000000" id="s_ping_history_max_rows" value="${esc(S.ping_history_max_rows || '0')}"><small>When above 0, the oldest rows beyond the newest this many are deleted too.</small></div>
             </div>
-            <div class="field"><button class="btn btn-ghost btn-sm" type="button" id="prune-ping-history"><i class="fa-solid fa-broom"></i> Prune now</button><small>Deletes using the limits above immediately, even when automatic pruning is off. Audited as <span class="mono">ping_history.prune</span>.</small></div>
+            <small>Prune now uses the saved limits immediately, even when automatic pruning is off, and asks you to save unsaved edits first. The prune is recorded in the audit log.</small>
           </div></div>
           <div class="panel"><div class="panel-head"><div class="panel-title"><i class="fa-solid fa-heart-pulse"></i> Health</div></div><div class="panel-body">
             <p class="muted" style="margin-top:0">The <a href="/health">Health</a> page warns when a background service has not run for longer than its threshold.</p>

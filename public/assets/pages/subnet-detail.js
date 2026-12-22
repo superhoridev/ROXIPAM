@@ -152,7 +152,7 @@
         <div class="stat"><div class="stat-label"><i class="fa-solid fa-network-wired"></i> Tracked IPs</div><div class="stat-value sm">${c.total_ips}</div></div>
         <div class="stat accent-green"><div class="stat-label"><i class="fa-solid fa-circle-check"></i> In Use</div><div class="stat-value sm">${c.used_ips}</div></div>
         <div class="stat accent-amber"><div class="stat-label"><i class="fa-solid fa-lock"></i> Reserved</div><div class="stat-value sm">${c.reserved_ips}</div></div>
-        <div class="stat"><div class="stat-label"><i class="fa-solid fa-moon"></i> Offline</div><div class="stat-value sm">${c.offline_ips}</div><div class="stat-foot">held by hypervisor guests</div></div>
+        <div class="stat"><div class="stat-label"><i class="fa-solid fa-moon"></i> Offline</div><div class="stat-value sm">${c.offline_ips}</div><div class="stat-foot">held by a guest</div></div>
         <div class="stat accent-cyan"><div class="stat-label"><i class="fa-solid fa-circle-dot"></i> Free</div><div class="stat-value sm">${c.free_ips}</div></div>`;
       render();
     } catch (e) { toast(e.message, 'err'); document.getElementById('ip-table').innerHTML = '<div class="empty">Could not load subnet</div>'; }

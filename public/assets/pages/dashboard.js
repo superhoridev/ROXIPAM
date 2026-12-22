@@ -53,7 +53,7 @@
             <span class="mono muted" style="font-size:12px">${occupied}/${s.total}</span>
           </div>
           <div class="progress"><div class="progress-bar" style="width:${used}%"></div></div>
-          <div class="muted mono" style="font-size:11px;margin-top:5px">${s.used} in use · ${s.reserved} reserved · ${offline} offline · ${free} free</div>`);
+          <div class="progress-text">${s.used} in use · ${s.reserved} reserved · ${offline} offline · ${free} free</div>`);
         row.style.marginBottom = '16px';
         su.appendChild(row);
       });

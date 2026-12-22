@@ -8,5 +8,5 @@
         <button class="btn btn-primary" id="health-refresh" type="button"><i class="fa-solid fa-rotate"></i> Refresh</button>
     </div>
 </div>
-<div id="health-warnings" hidden></div>
+<div id="health-warnings" class="panel" hidden></div>
 <div id="health-body"><div class="loading"><span class="spinner"></span> Loading health status</div></div>

@@ -47,11 +47,13 @@
     const ret = ph.retention || {};
     const onlineNodes = nodes.filter(n => n.online).length;
 
-    const queueRows = (q) => `
-      <div class="health-row"><div class="health-k">Pending</div><div class="health-v">${Number(q.pending) || 0}</div></div>
-      <div class="health-row"><div class="health-k">Running</div><div class="health-v">${Number(q.running) || 0}</div></div>
-      <div class="health-row"><div class="health-k">Failed (last 24 h)</div><div class="health-v">${Number(q.failed_24h) || 0}</div></div>
-      ${q.oldest_pending_at ? `<div class="health-row"><div class="health-k">Oldest pending</div><div class="health-v">${timeText(q.oldest_pending_at)}</div></div>` : ''}`;
+    const queueRow = (label, q, oldestKey) => `<tr>
+      <td style="font-weight:600">${esc(label)}</td>
+      <td class="mono">${Number(q.pending) || 0}</td>
+      <td class="mono">${Number(q.running) || 0}</td>
+      <td class="mono">${Number(q.failed_24h) || 0}</td>
+      <td class="muted mono nowrap">${q[oldestKey] ? timeText(q[oldestKey]) : '<span class="muted">not tracked</span>'}</td>
+    </tr>`;
 
     const nodeRows = nodes.length ? nodes.map(n => `<tr>
       <td style="font-weight:600">${esc(n.name)} ${n.is_local ? '<span class="badge badge-gray">local</span>' : ''}${n.is_shared && n.owned ? ' <span class="badge badge-cyan">shared</span>' : ''}</td>
@@ -87,7 +89,7 @@
         </div>
       </div>
 
-      <div class="grid-2">
+      <div class="grid-2 health-grid">
         <div class="panel">
           <div class="panel-head"><div class="panel-title"><i class="fa-solid fa-server"></i> Services</div></div>
           <div class="panel-body">
@@ -113,17 +115,17 @@
         <div class="panel">
           <div class="panel-head"><div class="panel-title"><i class="fa-solid fa-list-check"></i> Queues</div></div>
           <div class="panel-body">
-            <div class="health-sub" style="margin-bottom:8px">Scan queue (all scan jobs of this organisation)</div>
-            <div class="health-rows">${queueRows(scan)}</div>
-            <div class="health-sub" style="margin:14px 0 8px">Agent queue (remote scanner tasks)</div>
-            <div class="health-rows">${queueRows(agent)}</div>
-            <div class="health-sub" style="margin:14px 0 8px">Deploy queue</div>
-            <div class="health-rows">
-              <div class="health-row"><div class="health-k">Pending</div><div class="health-v">${Number(deploys.pending) || 0}</div></div>
-              <div class="health-row"><div class="health-k">Running</div><div class="health-v">${Number(deploys.running) || 0}</div></div>
-              <div class="health-row"><div class="health-k">Failed (last 24 h)</div><div class="health-v">${Number(deploys.failed_24h) || 0}</div></div>
-              <div class="health-row"><div class="health-k">Oldest active</div><div class="health-v">${deploys.oldest_active_at ? timeText(deploys.oldest_active_at) : '<span class="muted">none</span>'}</div></div>
-              ${deploys.last ? `<div class="health-row"><div class="health-k">Last deploy</div><div class="health-v">${esc(deploys.last.status)} · ${esc(deploys.last.node_name || '')} · ${timeText(deploys.last.at)}</div></div>` : ''}
+            <div class="table-wrap"><table class="grid">
+              <thead><tr><th>Queue</th><th>Pending</th><th>Running</th><th>Failed (last 24 h)</th><th>Oldest waiting</th></tr></thead>
+              <tbody>
+                ${queueRow('Scan', scan, 'oldest_pending_at')}
+                ${queueRow('Agent', agent, 'oldest_pending_at')}
+                ${queueRow('Deploy', deploys, 'oldest_active_at')}
+              </tbody>
+            </table></div>
+            <div class="health-sub" style="margin-top:12px">
+              Scan queue covers every scan job of this organisation; agent queue covers remote scanner tasks.
+              ${deploys.last ? `Deploy queue last deploy: ${esc(deploys.last.status)} · ${esc(deploys.last.node_name || '')} · ${timeText(deploys.last.at)}` : 'Deploy queue has no deploys yet.'}
             </div>
           </div>
         </div>
@@ -131,7 +133,7 @@
           <div class="panel-head"><div class="panel-title"><i class="fa-solid fa-wave-square"></i> Ping History</div></div>
           <div class="panel-body">
             <div class="health-rows">
-              ${row('Stored rows', `${Number(ph.rows) || 0}`, ph.oldest_at ? `oldest ${timeText(ph.oldest_at)} · newest ${timeText(ph.newest_at)}` : 'no ping history yet')}
+              ${row('Stored rows', `${(Number(ph.rows) || 0).toLocaleString()}`, ph.oldest_at ? `oldest ${timeText(ph.oldest_at)} · newest ${timeText(ph.newest_at)}` : 'no ping history yet')}
               ${row('Automatic pruning', ret.enabled ? '<span class="badge badge-green">On</span>' : '<span class="badge badge-gray">Off</span>', 'runs in the scan worker every 5 minutes')}
               ${row('Keep days', `${esc(String(ret.keep_days ?? 30))} days`, 'rows older than this are deleted')}
               ${row('Max rows', Number(ret.max_rows) > 0 ? esc(String(ret.max_rows)) : '<span class="muted">no limit</span>', 'oldest rows beyond the cap are deleted')}

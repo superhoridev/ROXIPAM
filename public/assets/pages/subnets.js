@@ -18,7 +18,7 @@
           <td style="min-width:160px"><div class="progress"><div class="progress-bar" style="width:${pct}%"></div></div><div class="progress-text">${pct}% of ${s.total_ips} · ${occupied} assigned/reserved/offline</div></td>
           <td><span class="badge badge-green">${s.used_ips}</span></td>
           <td><span class="badge badge-amber">${reserved}</span></td>
-          <td><span class="badge badge-gray" title="Linked to a hypervisor guest and not in use: offline, not free">${offline}</span></td>
+          <td><span class="badge badge-gray" title="Held by a guest and not in use: offline, not free">${offline}</span></td>
           <td><span class="badge badge-cyan">${free}</span></td>
           <td style="text-align:right" data-stop>
             <div class="cell-actions">
