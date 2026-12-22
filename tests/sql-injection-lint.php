@@ -48,6 +48,12 @@ const ALLOW = [
         '$where' => 'recent(): literal fragments; change_type is a switch over fixed cases, each appending a literal',
         "\$client['sql']" => 'Scope::clientIps() fragment (literal SQL, alias checked against ^[a-z_][a-z0-9_]*$)',
     ],
+    'src/Controllers/InventoryController.php' => [
+        '$where' => 'serviceFilter()/certFilter()/hostFilter(): literal fragments only, every value bound as ?',
+        '$order' => 'order(): a value of the SERVICE_SORT/SOFTWARE_SORT/CERT_SORT class constants picked by key, plus ASC or DESC from a fixed map',
+        '$from' => 'filters(): one literal FROM ... WHERE with no input, on the line above',
+        '$marks' => "findings(): implode(',', array_fill(0, count(\$chunk), '?')) on the line above",
+    ],
     'src/Controllers/IpController.php' => [
         '$where' => 'all()/listForSubnet(): literal fragments only',
         '$placeholders' => "implode(',', array_fill(0, count(\$ids), '?')) a few lines above",
@@ -185,6 +191,9 @@ const SANITIZERS = [
     '*' => [
         'Sql::columns' => 'returns its argument only when it is a plain column list, else throws',
         'Scope::clientIps' => 'literal SQL; the alias is checked against ^[a-z_][a-z0-9_]*$; the group id is a ? parameter',
+    ],
+    'src/Controllers/InventoryController.php' => [
+        'self::order' => 'returns a value of the class constant it is given, picked by key, plus ASC or DESC from a fixed map',
     ],
     'src/Support/Scope.php' => [
         'self::clientIps' => 'literal SQL; the alias is checked against ^[a-z_][a-z0-9_]*$; the group id is a ? parameter',

@@ -43,6 +43,18 @@ final class UdpScanner
         ];
     }
 
+    /** The ports every scan probes over UDP. @return list<int> */
+    public static function ports(): array
+    {
+        return array_keys(self::payloads());
+    }
+
+    /** The product name the probe of $port reports whatever answers. */
+    public static function product(int $port): ?string
+    {
+        return self::payloads()[$port]['product'] ?? null;
+    }
+
     public static function scan(array $ips, int $timeoutMs = 1500): array
     {
         $results = [];

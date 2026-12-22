@@ -121,6 +121,7 @@ How to use it:
 
 What exists today:
 
+- **`--down 11`** removes version 12 (services inventory): the `ip_services` and `ip_service_hosts` tables and every tenant's `service_change_alerts` and `cert_expiry_alerts` settings. Lost are when each service was first seen and which certificate alerts were already sent; each address keeps its `open_ports`, and upgrading again fills the inventory from them.
 - **`--down 10`** removes version 11 (scan depth and OS provenance): `ip_addresses.os_source` and `host_details`, `scan_observations.host_details`, and every tenant's `scan_nse_metadata` setting. It prints how many scan-detected OS values lose their protection (the values stay; a version 10 sync may overwrite them again) and how many addresses lose their host details. The richer per-port data inside `open_ports` stays: older releases read the keys they know and ignore the rest.
 - **`--down 9`** removes version 10 (email sign-in): the `email_verifications` and `email_login_codes` tables and `users.email_verified_at` and `email_2fa`. It prints how many users lose email codes (they then sign in with their password alone; their recovery codes stay) and how many verified addresses lose their verification. The addresses themselves stay in `users.email`.
 - **`--down 8`** removes version 9 (the guest address cache): `virtualizor_vps.ip_read_at` only. The cached address sets themselves stay, so the older release shows the same addresses without their read time.
