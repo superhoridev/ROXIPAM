@@ -140,6 +140,7 @@ final class Sync
 
         Database::transaction(static function () use ($servers, $fetched, $policy, $ignore, &$stats) {
             $claims = [];
+            $sameRanges = IgnoredAddresses::fromSettings()->toJson() === $ignore->toJson();
             foreach ($servers as $srv) {
                 $sid = (int) $srv['id'];
                 $f = $fetched[$sid];
@@ -147,7 +148,7 @@ final class Sync
                     continue;
                 }
                 foreach ($f['guests'] as $g) {
-                    self::upsertGuest($sid, $g);
+                    self::upsertGuest($sid, $g, $g['ip_complete'] && $sameRanges);
                     $stats[$sid]['ipv6'] += count($g['ipv6']);
                     foreach ($g['ipv4'] as $ip) {
                         $stats[$sid]['ipv4']++;
@@ -254,7 +255,12 @@ final class Sync
         return $f;
     }
 
-    private static function upsertGuest(int $serverId, array $g): void
+    /**
+     * $complete says the addresses read now are all the guest has; it is stored with them, for
+     * HeldAddresses. A guest that is off cannot change its addresses, so when nothing answers for it
+     * the stored set stays as complete as it was; one that is on and does not answer is unknown.
+     */
+    private static function upsertGuest(int $serverId, array $g, bool $complete): void
     {
         // Two different successes: the config read fine (name, OS and MAC may be updated) and a
         // source answered with addresses, possibly an empty list (the set replaces the cache and the
@@ -262,18 +268,19 @@ final class Sync
         // as they are (AddressCache) while the rest of the row still follows the config.
         $readMeta = (bool) ($g['config_ok'] ?? false) || $g['ip_source'] === 'override';
         $readAddr = $g['ip_source'] !== 'none';
+        $keepComplete = !$readAddr && in_array($g['state'], ['stopped', 'suspended'], true);
         $usage = $g['cpu_percent'] !== null || $g['ram_used_mb'] !== null;
         Database::run(
             'INSERT INTO virtualizor_vps
                 (tenant_id, server_id, vpsid, vps_name, hostname, state, suspend_reason, virt, os_name, ram_mb, cores, disk_gb, mac,
-                 ipv4, ipv6, cpu_percent, ram_used_mb, disk_used_gb, net_in, net_out, usage_at, node, tags, pool, ip_source, ip_read_at,
+                 ipv4, ipv6, cpu_percent, ram_used_mb, disk_used_gb, net_in, net_out, usage_at, node, tags, pool, ip_source, ip_read_at, ip_complete,
                  first_seen_at, last_synced_at, removed_at)
-             VALUES (@tenant, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, IF(?, UTC_TIMESTAMP(), NULL), UTC_TIMESTAMP(), UTC_TIMESTAMP(), NULL)
+             VALUES (@tenant, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, IF(?, UTC_TIMESTAMP(), NULL), ?, UTC_TIMESTAMP(), UTC_TIMESTAMP(), NULL)
              ON DUPLICATE KEY UPDATE vps_name = VALUES(vps_name), hostname = IF(?, VALUES(hostname), hostname), state = VALUES(state),
                 suspend_reason = VALUES(suspend_reason), virt = VALUES(virt), os_name = IF(?, VALUES(os_name), os_name),
                 ram_mb = VALUES(ram_mb), cores = VALUES(cores), disk_gb = VALUES(disk_gb), mac = IF(?, VALUES(mac), mac),
                 ipv4 = IF(?, VALUES(ipv4), ipv4), ipv6 = IF(?, VALUES(ipv6), ipv6), ip_source = IF(?, VALUES(ip_source), ip_source),
-                ip_read_at = IF(?, VALUES(ip_read_at), ip_read_at),
+                ip_read_at = IF(?, VALUES(ip_read_at), ip_read_at), ip_complete = IF(?, ip_complete, VALUES(ip_complete)),
                 cpu_percent = VALUES(cpu_percent), ram_used_mb = VALUES(ram_used_mb), disk_used_gb = VALUES(disk_used_gb),
                 net_in = VALUES(net_in), net_out = VALUES(net_out), usage_at = VALUES(usage_at),
                 node = VALUES(node), tags = VALUES(tags), pool = VALUES(pool), last_synced_at = UTC_TIMESTAMP(), removed_at = NULL',
@@ -282,9 +289,9 @@ final class Sync
                 $g['ram_mb'], $g['cores'], $g['disk_gb'], $g['mac'],
                 json_encode($g['ipv4'], JSON_UNESCAPED_SLASHES), json_encode($g['ipv6'], JSON_UNESCAPED_SLASHES),
                 $g['cpu_percent'], $g['ram_used_mb'], $g['disk_used_gb'], $g['net_in'], $g['net_out'], $usage ? gmdate('Y-m-d H:i:s') : null,
-                $g['node'], $g['tags'], $g['pool'], $g['ip_source'], $readAddr ? 1 : 0,
+                $g['node'], $g['tags'], $g['pool'], $g['ip_source'], $readAddr ? 1 : 0, $complete ? 1 : 0,
                 $readMeta ? 1 : 0, $readMeta ? 1 : 0, $readMeta ? 1 : 0,
-                $readAddr ? 1 : 0, $readAddr ? 1 : 0, $readAddr ? 1 : 0, $readAddr ? 1 : 0,
+                $readAddr ? 1 : 0, $readAddr ? 1 : 0, $readAddr ? 1 : 0, $readAddr ? 1 : 0, $keepComplete ? 1 : 0,
             ]
         );
     }

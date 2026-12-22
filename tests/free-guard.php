@@ -482,6 +482,7 @@ $known = [
     'src/Hypervisor/Orphans.php' => 1,         // orphan review: FreeGuard first for `free`
     'src/Proxmox/Sync.php' => 2,               // new links start in_use; stale policy `free` after a complete live read
     'src/Scanner/Scanner.php' => 3,            // reachability (in_use / free = not answering); never touches a link
+    'src/Support/IpRequests.php' => 1,         // an approved address request: a free, unlinked row becomes reserved
     'src/Virtualizor/Sync.php' => 2,           // as Proxmox
 ];
 $ok($writers === $known, 'every writer of ip_addresses.status is a known one (a new writer must go through FreeGuard): ' . json_encode($writers));

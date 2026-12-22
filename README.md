@@ -25,12 +25,14 @@ It runs on one small Linux server, installs with one command, and is free to sel
 **Addresses**
 
 - [Subnets and pools](docs/guides/subnets-and-pools.md) with utilisation, reserved addresses, hostnames, notes, groups, tags and bulk edits
+- [Reservations with an end date](docs/guides/ip-addresses.md#reservations-and-end-dates): reminders, and optionally freed when they end, but never while a hypervisor guest uses the address
+- [IP requests](docs/guides/subnets-and-pools.md#ip-requests-from-clients): clients ask for an address in the subnets you open, staff approve or reject
 - [Change history](docs/guides/ip-addresses.md#history) for every address, global search (`Ctrl K`), and a [dashboard](docs/guides/ip-addresses.md#dashboard) with subnet use, operating systems and **Services Found**
 - [Ping monitor](docs/guides/monitoring-and-tools.md) with an interval per organisation, traceroute, and [in-app alerts](docs/guides/notifications.md) that group repeats and spot flapping hosts
 
 **Scanning**
 
-- [Quick, Standard, Deep and Custom scans](docs/reference/scan-types.md), on demand or on a schedule
+- [Quick, Standard, Deep and Custom scans](docs/reference/scan-types.md), on demand or on a schedule, with [its own schedule and scan type](docs/guides/scans-and-consensus.md#automatic-scans) per subnet where you want one
 - Standard reads [service details](docs/reference/scan-types.md#service-metadata-scripts-nse) with a fixed list of safe nmap scripts: HTTP titles and headers, TLS certificates, SSH host keys, Windows, database and mail server details, plus the banner of every open port
 - Deep covers nmap's top 1000 TCP ports; on a [privileged node](docs/reference/scan-types.md#deep-on-a-privileged-node) it adds OS fingerprinting, uptime and a UDP scan
 - CPE names, OS matches, MAC address and vendor are kept per address; [40 operating system types](docs/guides/ip-addresses.md#operating-system) with icons, each marked as set by a scan, a hypervisor or a person

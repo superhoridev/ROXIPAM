@@ -1005,6 +1005,22 @@ tr.is-suspended { opacity: .72; }
     #settings-body .panel-head, #settings-body .panel-head > div { flex-wrap: wrap; }
 }
 
+/* reservations, address requests and per-subnet scan schedules */
+.nav-count { margin-left: auto; min-width: 20px; padding: 1px 6px; text-align: center; font-family: var(--font-mono); font-size: 11px; color: var(--amber); border: 1px solid rgba(255,138,85,0.4); background: rgba(255,138,85,0.12); }
+.res-until { display: block; margin-top: 3px; font-family: var(--font-mono); font-size: 11px; color: var(--paper-dim); white-space: nowrap; }
+.res-until.is-over { color: var(--red); }
+.ipr-text { max-width: 420px; font-size: 13px; color: var(--paper-dim); white-space: pre-wrap; overflow-wrap: anywhere; }
+.scan-schedule [hidden], #ipr-new[hidden] { display: none; }
+.bulk-lede + .field { margin-top: 16px; }
+.input[type="date"], .input[type="time"] { color-scheme: dark; }
+@media (max-width: 960px) {
+    .ipr-table thead { display: none; }
+    .ipr-table tr { display: block; padding: 14px 16px; border-bottom: 1px solid var(--line-2); }
+    .ipr-table td { display: block; padding: 0 0 8px; border: 0; }
+    .ipr-table td:first-child .cell-meta { display: inline; margin-left: 8px; }
+    .ipr-table td .cell-actions { justify-content: flex-start; }
+}
+
 /* ===== inventory, certificates and scan alert settings ===== */
 .inv-filters .input[name="search"] { flex: 1 1 260px; }
 .inv-filters .select { max-width: 240px; }

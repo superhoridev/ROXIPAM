@@ -187,7 +187,8 @@ final class Login
 
     /**
      * Completes the pending sign-in with a recovery code ($kind 'recovery') or else the code of the
-     * pending method (an authenticator code, or the emailed code when the method is 'email').
+     * pending method (an authenticator code, or the emailed code when the method is 'email'). No code
+     * completes one that waits for a passkey.
      * Status: 'ok' (with 'next'), 'wrong', 'code_expired' (no valid emailed code: send a new one), 'unreadable' (the TOTP secret cannot be decrypted),
      * 'locked' (with 'retry'), 'expired', 'invalid' or 'suspended'. Failures are throttled per user
      * and per address and audited in the user's tenant.
@@ -210,7 +211,7 @@ final class Login
             return ['status' => 'locked', 'retry' => $retry];
         }
 
-        if ($kind !== 'recovery') {
+        if ($kind !== 'recovery' || ($p['method'] ?? '') === 'passkey') {
             $kind = (string) ($p['method'] ?? 'totp');
         }
         $result = match ($kind) {

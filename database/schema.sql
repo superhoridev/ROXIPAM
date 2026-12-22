@@ -68,6 +68,11 @@ CREATE TABLE IF NOT EXISTS subnets (
     auto_scan_nodes       TEXT NULL,
     auto_scan_external    TINYINT(1) NOT NULL DEFAULT 0,
     last_external_scan_at DATETIME NULL,
+    auto_scan_mode        VARCHAR(16) NOT NULL DEFAULT 'inherit',
+    auto_scan_interval    VARCHAR(16) NULL,
+    auto_scan_time        VARCHAR(5) NULL,
+    auto_scan_type        VARCHAR(32) NULL,
+    client_requests       TINYINT(1) NOT NULL DEFAULT 0,
     UNIQUE KEY uniq_subnet_tenant_cidr (tenant_id, cidr),
     UNIQUE KEY uniq_subnets_tenant_id (tenant_id, id),
     CONSTRAINT fk_subnets_tenant FOREIGN KEY (tenant_id)
@@ -131,6 +136,7 @@ CREATE TABLE IF NOT EXISTS ip_group_members (
     tenant_id INT NOT NULL,
     group_id INT NOT NULL,
     ip_id    INT NOT NULL,
+    from_request TINYINT(1) NOT NULL DEFAULT 0,
     UNIQUE KEY uniq_group_ip (group_id, ip_id),
     KEY idx_igm_t_group (tenant_id, group_id),
     KEY idx_igm_t_ip (tenant_id, ip_id),
@@ -372,6 +378,7 @@ CREATE TABLE IF NOT EXISTS virtualizor_vps (
     stats_cache        MEDIUMTEXT   NULL,
     stats_at           DATETIME     NULL,
     ip_read_at         DATETIME     NULL,
+    ip_complete        TINYINT(1)   NOT NULL DEFAULT 0,
     UNIQUE KEY uniq_virt_vps (server_id, vpsid),
     KEY idx_virt_vps_state (state),
     KEY idx_virt_vps_t_server (tenant_id, server_id),
@@ -894,6 +901,30 @@ CREATE TABLE IF NOT EXISTS auth_throttle (
     window_start  DATETIME NOT NULL,
     locked_until  DATETIME NULL,
     KEY idx_throttle_window (window_start)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+-- Address requests of client users (schema version 12). The address handed out is kept as text, so
+-- the record outlives the ip_addresses row; staff names are kept as text for the same reason.
+CREATE TABLE IF NOT EXISTS ip_requests (
+    id              INT AUTO_INCREMENT PRIMARY KEY,
+    tenant_id       INT NOT NULL,
+    user_id         INT NOT NULL,
+    subnet_id       INT NOT NULL,
+    hostname        VARCHAR(255) NOT NULL DEFAULT '',
+    note            TEXT NULL,
+    status          VARCHAR(16)  NOT NULL DEFAULT 'pending',
+    ip              VARCHAR(45)  NULL,
+    decided_by      VARCHAR(191) NULL,
+    decided_at      DATETIME NULL,
+    decision_reason TEXT NULL,
+    created_at      DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    KEY idx_ip_requests_t_status (tenant_id, status, id),
+    KEY idx_ip_requests_t_user (tenant_id, user_id),
+    KEY idx_ip_requests_t_subnet (tenant_id, subnet_id),
+    CONSTRAINT fk_ip_requests_user_t FOREIGN KEY (tenant_id, user_id)
+        REFERENCES users(tenant_id, id) ON DELETE CASCADE ON UPDATE CASCADE,
+    CONSTRAINT fk_ip_requests_subnet_t FOREIGN KEY (tenant_id, subnet_id)
+        REFERENCES subnets(tenant_id, id) ON DELETE CASCADE ON UPDATE CASCADE
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
 CREATE TABLE IF NOT EXISTS schema_meta (

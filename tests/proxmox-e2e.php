@@ -242,6 +242,8 @@ foreach ($q('SELECT * FROM virtualizor_vps WHERE server_id = ? ORDER BY CAST(vps
 $ok(array_keys($g) === [100, 101, 102, 200, 201], 'guest records 100, 101, 102, 200, 201: ' . implode(',', array_keys($g)));
 $src = array_map(static fn ($v) => $v['ip_source'], $g);
 $ok($src === [100 => 'agent', 101 => 'none', 102 => 'cloud-init', 200 => 'lxc-config', 201 => 'lxc-config'], 'IP sources agent / none / cloud-init / lxc-config / lxc-config: ' . json_encode($src));
+$ok((int) $g[100]['ip_complete'] === 1 && (int) $g[101]['ip_complete'] === 0 && (int) $g[102]['ip_complete'] === 0 && (int) $g[200]['ip_complete'] === 1,
+    'complete address sets: the agent and a static container, not a guest without an agent, nor a stopped one whose agent may know more than cloud-init');
 $ok($g[100]['ipv4'] === '["192.0.2.10"]' && $g[100]['ipv6'] === '["2001:db8::10"]', 'agent: loopback and link-local dropped (' . $g[100]['ipv4'] . ' ' . $g[100]['ipv6'] . ')');
 $ok($g[200]['ipv4'] === '["192.0.2.30"]' && $g[200]['ipv6'] === '["2001:db8::30"]', 'LXC: the static NIC counted, the NIC bridged to nothing ignored');
 $ok($g[101]['tags'] === 'db,prod' && $g[101]['pool'] === 'production' && $g[101]['node'] === 'pve1' && $g[102]['state'] === 'stopped' && $g[100]['state'] === 'running', 'tags, pool, node and state recorded');
@@ -864,6 +866,9 @@ $guestRow = array_column($http('GET', '/api/proxmox/guests')['json']['guests'] ?
 $ok(($guestRow['100']['ip_read_at'] ?? null) === $base['ip_read_at'] && ($guestRow['100']['ip_stale'] ?? true) === false,
     'the guest list serves the cached set with its age: ' . json_encode($guestRow['100'] ?? null));
 
+$complete100 = static fn (): int => (int) $q("SELECT ip_complete FROM virtualizor_vps WHERE server_id = ? AND vpsid = '100'", [$sid])->fetchColumn();
+$ok($complete100() === 0, 'agent absent on a running guest: the cached set may be out of date, so it no longer counts as complete');
+
 // 2. A working agent answers with an explicit empty list: that is a real empty set, not a failed read.
 sleep(1);
 $setAgent100([]);
@@ -879,6 +884,19 @@ $r = $http('POST', '/api/proxmox/sync');
 $after = $row100();
 $ok($after['ipv4'] === '["192.0.2.77"]' && $after['ip_source'] === 'agent', 'a new set replaces the previous one at once: ' . json_encode($after));
 $ok($link100('192.0.2.77') === "100@{$sid}", 'the new address is linked');
+$ok($complete100() === 1, 'and the set is complete again');
+$power100 = static fn (string $status) => $setState(static function (array &$s) use ($status): void {
+    foreach ($s['guests'] as &$g) {
+        if ((int) $g['vmid'] === 100) {
+            $g['status'] = $status;
+        }
+    }
+});
+$power100('stopped');
+$http('POST', '/api/proxmox/sync');
+$ok($complete100() === 1 && $row100()['ipv4'] === '["192.0.2.77"]', 'stopping the guest keeps the set the agent last gave, still complete');
+$power100('running');
+$http('POST', '/api/proxmox/sync');
 
 // 4. An operator override always wins and survives a refresh.
 $r = $http('PUT', "/api/proxmox/guests/{$guestId('100')}/ips", ['ips' => ['192.0.2.99']]);

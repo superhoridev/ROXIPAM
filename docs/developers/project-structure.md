@@ -55,6 +55,8 @@ roxipam/
 │   │   ├── Pwa.php                 the installable app: manifest, icons (cached in storage/cache/pwa), service worker, head tags
 │   │   ├── Png.php                 PNG decode, scale and encode without GD, for the app icons
 │   │   ├── Notifications.php       notifications and their grouping
+│   │   ├── Reservations.php        reservation end dates: settings, reminders, what happens when one ends
+│   │   ├── IpRequests.php          client requests for an address: settings, approve, reject
 │   │   ├── Audit.php               audit log entries and the notify() shortcut
 │   │   ├── Docs.php                renders docs/*.md for /help (path checks, link rewriting, cache, nav, search)
 │   │   ├── Provisioner.php         one-click domain provisioning (nginx + certbot through bin/provision-domain.sh)
@@ -74,7 +76,7 @@ roxipam/
 │   │   ├── PerspectiveMap.php      perspectives of all nodes for one scan target
 │   │   ├── Nodes.php               which nodes a tenant may use (own and shared)
 │   │   ├── NodeInfo.php            the local machine's capabilities and network
-│   │   ├── AutoScan.php            which nodes run a subnet's scheduled scan
+│   │   ├── AutoScan.php            when a subnet's scheduled scan is due, its type, and which nodes run it
 │   │   ├── ScanProfile.php         custom scan options
 │   │   ├── ServiceTracker.php      what is known per open port (ip_services) and what a scan changed
 │   │   ├── ServiceAlerts.php       service-change and certificate-expiry alerts and their settings
@@ -118,6 +120,7 @@ roxipam/
 │   │   ├── Orphans.php             resolving an orphaned IP link
 │   │   ├── GuestState.php          an IP's allocation and guest power state, read from the sync
 │   │   ├── GuestAlerts.php         what an offline or recovery means given the guest's power state
+│   │   ├── HeldAddresses.php       which addresses guests hold, or may hold, according to the last syncs
 │   │   └── FreeGuard.php           setting an IP free asks its hypervisor first (running refuses, stopped keeps it offline)
 │   └── views/
 │       ├── app/                    page shell (layout.php), login, and one view per page; pwa-head.php, the app's head tags
@@ -151,6 +154,7 @@ roxipam/
 │   ├── check-proxmox.sh            Proxmox VE end to end
 │   ├── check-guest-alerts.sh       guest-aware alerting against the fake Proxmox API
 │   ├── check-free-guard.sh         setting an IP free asks the hypervisor first (fake Proxmox, Virtualizor stub)
+│   ├── check-ip-lifecycle.sh       reservation expiry, IP requests and subnet scan schedules, with a render check
 │   ├── check-hypervisor-security.sh  secret scan, hostile-hypervisor checks and the render check
 │   ├── check-sql-injection.sh      SQL injection fuzz of every route
 │   ├── check-pwa.sh                the installable app: manifest, icons, service worker, offline, logout, safe areas
@@ -171,6 +175,8 @@ roxipam/
 │   ├── proxmox-e2e.php             run by check-proxmox.sh: Proxmox VE end to end against the fake API
 │   ├── guest-alerts.php            run by check-guest-alerts.sh: guest-aware alerting and flap coalescing
 │   ├── free-guard.php              run by check-free-guard.sh: setting an IP free asks the hypervisor first
+│   ├── ip-lifecycle.php            run by check-ip-lifecycle.sh: reservation expiry, IP requests, subnet scan schedules
+│   ├── ip-lifecycle-render-check.mjs  their pages in Chromium, phone and desktop
 │   ├── pwa.php                     run by check-pwa.sh: manifest, icons, service worker and offline page per host
 │   ├── pwa-render-check.mjs        the installable app in Chromium: worker, caches, offline, logout, update, safe areas
 │   ├── browser-security.php        run by check-browser-security.sh: CSRF, sessions, privileges, redirects, headers, email headers

@@ -777,6 +777,9 @@ $ok($r['location'] === '/login/2fa' && $al->me() === null && str_contains($page,
 $ok($al->req('POST', '/api/auth/totp/setup', [])['status'] === 401 && $al->req('GET', '/two-factor-setup', null, false)['location'] === '/login', 'until then nothing is open, setting one up included');
 $r = $al->req('POST', '/api/auth/2fa', ['code' => '123456']);
 $ok($r['status'] === 401 && $al->me() === null, 'a code does not do');
+$recovery = TwoFactor::newRecoveryCodes($alice, $tA)[0];
+$ok($al->req('POST', '/api/auth/2fa', ['recovery_code' => $recovery])['status'] === 401 && $al->me() === null, 'nor a recovery code left from email codes, as with a password');
+$q('DELETE FROM user_recovery_codes');
 $ok($passkey($al, 'pk-alice', false)['status'] === 401 && $al->me() === null, 'nor a passkey answer with a bad signature');
 $r = $passkey($al, 'pk-alice');
 $ok($r['status'] === 200 && $r['json']['next'] === '/subnets' && $al->me() === 'alice', 'her passkey completes it, on to the page asked for: ' . $r['body']);
