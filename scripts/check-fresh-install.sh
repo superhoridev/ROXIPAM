@@ -7,11 +7,13 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 image="${MARIADB_IMAGE:-mariadb:11}"
 name="roxipam-fresh-check-$$"
+volume="${name}-data"
 password="$(head -c 18 /dev/urandom | base64 | tr -dc 'A-Za-z0-9')"
 
-trap 'docker rm -fv "$name" >/dev/null 2>&1 || true' EXIT
+trap 'docker rm -fv "$name" >/dev/null 2>&1 || true; docker volume rm "$volume" >/dev/null 2>&1 || true' EXIT
 
-docker run -d --name "$name" -e MARIADB_ROOT_PASSWORD="$password" -p 127.0.0.1::3306 "$image" >/dev/null
+docker volume create --label roxipam.check=1 "$volume" >/dev/null
+docker run -d --name "$name" --label roxipam.check=1 -v "$volume:/var/lib/mysql" -e MARIADB_ROOT_PASSWORD="$password" -p 127.0.0.1::3306 "$image" >/dev/null
 port="$(docker port "$name" 3306/tcp | head -n1 | sed 's/.*://')"
 
 printf 'Waiting for %s on 127.0.0.1:%s' "$image" "$port"
