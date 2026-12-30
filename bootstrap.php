@@ -2,6 +2,10 @@
 
 declare(strict_types=1);
 
+// In its function mode (opcache.jit=1235) the JIT of PHP 8.1 to 8.3 crashes the process on code this
+// app runs, a sign-in for one, and an app that waits for its database gains nothing from a JIT.
+@ini_set('opcache.jit', 'off');
+
 require __DIR__ . '/vendor/autoload.php';
 
 use Dotenv\Dotenv;
