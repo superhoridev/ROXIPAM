@@ -346,7 +346,7 @@ foreach (HOSTS as $key => $host) {
     $shell = json_decode($m[1] ?? 'null', true);
     $ok(is_array($shell) && $shell[0] === '/offline' && count($shell) === 1 + count(Pwa::SHELL_ASSETS), "{$host}/sw.js: precaches the offline page and the shell files: " . json_encode($shell));
     foreach ((array) $shell as $u) {
-        $ok($u === '/offline' || (bool) preg_match('#^/assets/[a-z]+\.(css|js)\?v=\d+$#', $u), "{$host}/sw.js: precache entry {$u} is public and versioned");
+        $ok($u === '/offline' || (bool) preg_match('#^/assets/(?:vendor/[a-z]+/(?:css/)?)?[a-z.]+\.(css|js)\?v=\d+$#', $u), "{$host}/sw.js: precache entry {$u} is public and versioned");
         $ok($request($host, $u)['status'] === 200, "{$host}: precache entry {$u} answers 200");
     }
 }

@@ -25,12 +25,14 @@ let checks = 0;
 const failures = [];
 const ok = (cond, msg) => { checks++; if (!cond) { failures.push(msg); console.log(`  FAIL ${msg}`); } return cond; };
 const step = (s) => console.log(`== ${s}`);
-const STUBBED_SRI = /^Failed to find a valid digest in the 'integrity' attribute for resource 'https:\/\/cdnjs\.cloudflare\.com\//;
 const shot = async (page, name) => { if (shots) await page.screenshot({ path: `${shots}/${name}.png` }); };
 
 const errors = [];
+const outside = [];
+/** The app needs nothing from another host (fonts and icons are vendored): any such request is refused and reported. */
+const sameOriginOnly = (context) => context.route((url) => !url.hostname.endsWith('.localhost'), (route) => { outside.push(route.request().url()); return route.abort(); });
 const watch = (page, label) => {
-  page.on('console', (m) => { if (m.type() === 'error' && !page.__quiet && !STUBBED_SRI.test(m.text())) errors.push(`${label}: ${m.text()}`); });
+  page.on('console', (m) => { if (m.type() === 'error' && !page.__quiet) errors.push(`${label}: ${m.text()}`); });
   page.on('pageerror', (e) => errors.push(`${label}: ${e}`));
   return page;
 };
@@ -75,12 +77,7 @@ const offline = async (context, pages, on) => {
 const browser = await chromium.launch({ args: ['--host-resolver-rules=MAP *.localhost 127.0.0.1'] });
 try {
   const context = await browser.newContext({ viewport: { width: 1280, height: 800 } });
-  // The pages load fonts and icons from Google Fonts and cdnjs; answer those empty so the check
-  // needs no internet and their absence logs nothing (but the integrity mismatch of the empty Font
-  // Awesome stylesheet, which is the stub's doing; see STUBBED_SRI).
-  await context.route((url) => !url.hostname.endsWith('.localhost'), (route) => route.fulfill({
-    status: 200, body: '', contentType: route.request().resourceType() === 'stylesheet' ? 'text/css' : 'text/plain',
-  }));
+  await sameOriginOnly(context);
 
   // ------------------------------------------------------------------------------------------
   step('alpha: the worker registers from the login page');
@@ -245,7 +242,7 @@ try {
     };
   });
   const deskContext = await browser.newContext({ viewport: { width: 1280, height: 800 } });
-  await deskContext.route((url) => !url.hostname.endsWith('.localhost'), (route) => route.fulfill({ status: 200, body: '', contentType: route.request().resourceType() === 'stylesheet' ? 'text/css' : 'text/plain' }));
+  await sameOriginOnly(deskContext);
   const desk = watch(await deskContext.newPage(), 'desktop');
   await login(desk, 'beta');
   const d = await measure(desk);
@@ -255,7 +252,7 @@ try {
   await deskContext.close();
 
   const phone = await browser.newContext({ viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true, deviceScaleFactor: 2 });
-  await phone.route((url) => !url.hostname.endsWith('.localhost'), (route) => route.fulfill({ status: 200, body: '', contentType: route.request().resourceType() === 'stylesheet' ? 'text/css' : 'text/plain' }));
+  await sameOriginOnly(phone);
   const p = watch(await phone.newPage(), 'phone');
   const pcdp = await phone.newCDPSession(p);
   let insetsOk = true;
@@ -302,6 +299,7 @@ try {
   }
   await phone.close();
 
+  ok(outside.length === 0, `no page asks another host for anything: ${JSON.stringify([...new Set(outside)].slice(0, 5))}`);
   ok(errors.length === 0, `no console errors on any page: ${JSON.stringify(errors.slice(0, 10))}`);
 } finally {
   await browser.close();

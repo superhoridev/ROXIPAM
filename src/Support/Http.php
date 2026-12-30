@@ -8,10 +8,10 @@ final class Http
      * The Content-Security-Policy of every answer (public/index.php); pages with stricter needs send
      * their own. Scripts come only from this origin: no inline script or event handler runs, so markup
      * that slips past escaping stays inert. Styles may be inline (style="" attributes and <style>
-     * blocks are used throughout the pages). Everything else is this origin only, apart from the
-     * stylesheet and font hosts.
+     * blocks are used throughout the pages). Everything else is this origin only: the fonts
+     * and icons are served from public/assets/vendor/, so no visitor's browser contacts a CDN.
      */
-    public const CSP = "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com https://cdnjs.cloudflare.com; font-src 'self' data: https://fonts.gstatic.com https://cdnjs.cloudflare.com; img-src 'self' data: blob:; connect-src 'self'; frame-src 'self'; worker-src 'self'; manifest-src 'self'; object-src 'none'; base-uri 'self'; form-action 'self'; frame-ancestors 'self'";
+    public const CSP = "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; font-src 'self' data:; img-src 'self' data: blob:; connect-src 'self'; frame-src 'self'; worker-src 'self'; manifest-src 'self'; object-src 'none'; base-uri 'self'; form-action 'self'; frame-ancestors 'self'";
 
     private static ?array $bodyCache = null;
 
