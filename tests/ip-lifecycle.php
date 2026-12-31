@@ -38,6 +38,7 @@ use App\Support\Reservations;
 use App\Support\Settings;
 use App\Support\Tenant;
 use App\Support\Tenants;
+use App\Support\Uuid;
 use App\Virtualizor\Servers as VirtualizorServers;
 use App\Virtualizor\Sync as VirtualizorSync;
 
@@ -121,7 +122,7 @@ for ($i = 1; $i <= 30; $i++) {
 $bIp = $addIp($tB, $sB, '192.0.2.1', 'reserved');
 $hash = password_hash(PASSWORD, PASSWORD_BCRYPT);
 $group = static fn (int $t, string $n) => $insert('INSERT INTO ip_groups (tenant_id, name) VALUES (?, ?)', [$t, $n]);
-$user = static fn (int $t, string $n, string $role, ?int $g = null) => $insert('INSERT INTO users (tenant_id, username, password_hash, role, group_id) VALUES (?, ?, ?, ?, ?)', [$t, $n, $hash, $role, $g]);
+$user = static fn (int $t, string $n, string $role, ?int $g = null) => $insert('INSERT INTO users (uuid, tenant_id, username, password_hash, role, group_id) VALUES (?, ?, ?, ?, ?, ?)', [Uuid::v4(), $t, $n, $hash, $role, $g]);
 $gA = $group($tA, 'Acme');
 $gA2 = $group($tA, 'Globex');
 $gB = $group($tB, 'B clients');

@@ -125,13 +125,18 @@ final class AuthController
         }
         $u = Auth::user();
         $tenant = Tenant::find(Tenant::id());
+        [$userUuid, $tenantUuid] = Tenant::system(static fn (): array => [
+            Database::scalar('SELECT uuid FROM users WHERE id = ?', [$u['id']]),
+            Database::scalar('SELECT uuid FROM tenants WHERE id = ?', [Tenant::id()]),
+        ]);
         Http::json([
             'id'             => $u['id'],
+            'uuid'           => $userUuid,
             'username'       => $u['username'],
             'role'           => $u['role'],
             'group_id'       => $u['group_id'],
             'is_super_admin' => Auth::isSuperAdmin(),
-            'tenant'         => $tenant !== null ? ['id' => $tenant['id'], 'slug' => $tenant['slug'], 'name' => $tenant['name']] : null,
+            'tenant'         => $tenant !== null ? ['id' => $tenant['id'], 'uuid' => $tenantUuid, 'slug' => $tenant['slug'], 'name' => $tenant['name']] : null,
             'home_tenant_id' => Auth::homeTenantId(),
             'auth'           => Auth::viaApiKey() ? 'api_key' : 'session',
         ]);

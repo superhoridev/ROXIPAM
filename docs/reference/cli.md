@@ -289,6 +289,7 @@ Creates or upgrades the database schema. The app does the same automatically on 
 ```bash
 php database/migrate.php                 # create database if allowed, apply schema, seed defaults
 php database/migrate.php --schema-only   # schema without seeding
+php database/migrate.php --down 17       # reverse schema version 18 -> 17 (UUIDs of tenants and users)
 php database/migrate.php --down 16       # reverse schema version 17 -> 16 (single sign-on)
 php database/migrate.php --down 15       # reverse schema version 16 -> 15 (daemon heartbeats, retention index and settings)
 php database/migrate.php --down 14       # reverse schema version 15 -> 14 (notification delivery)
@@ -312,6 +313,7 @@ php database/migrate.php --help
 |---|---|
 | (none) | Creates the database if it is missing and the database user may, applies `database/schema.sql` and every column/index change, seeds default settings, tags and sensitive-port rules, records the schema version. Safe to re-run. It never creates a user. |
 | `--schema-only` | Applies the schema without seeding. The version is not recorded, so the app finishes the seeding itself later. |
+| `--down 17` | Reverses schema version 18: drops the `uuid` columns of `tenants` and `users`. Nothing else changes; migrating up again gives every tenant and user a new UUID. |
 | `--down 16` | Reverses schema version 17 (single sign-on): drops every organisation's providers, the account links and the password sign-in setting. Accounts stay; those without a password cannot sign in until an admin sets one. |
 | `--down 15` | Reverses schema version 16 (Health and ping history retention): drops the `daemon_heartbeats` table, the `ping_history (tenant_id, checked_at)` index and the ping history retention and health threshold settings (defaults apply again). |
 | `--down 14` | Reverses schema version 15 (notification delivery): drops what still waits to go out, the delivery log and every tenant's delivery settings. Notifications stay in the app. |
@@ -330,7 +332,7 @@ php database/migrate.php --help
 | `--down 1` | Reverses to version 1 (also undoes version 2, tenants). **Refused while any tenant other than the default owns rows.** |
 | `-h`, `--help` | Usage. |
 
-The current schema version is **17**. `--down 16` to `--down 1` are accepted ([what each one removes](../developers/migrations.md#going-back-down---down-n)); a lower target also reverses every version above it. Before a downgrade:
+The current schema version is **18**. `--down 17` to `--down 1` are accepted ([what each one removes](../developers/migrations.md#going-back-down---down-n)); a lower target also reverses every version above it. Before a downgrade:
 
 1. Stop the web server, the worker and the ping monitor (otherwise the next request or daemon start migrates up again).
 2. Take a backup (see [Backups](../operations/backups.md)).

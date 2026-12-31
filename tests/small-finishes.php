@@ -37,6 +37,7 @@ use App\Support\Health;
 use App\Support\Migrator;
 use App\Support\Tenant;
 use App\Support\Tenants;
+use App\Support\Uuid;
 
 const PASSWORD = 'small-finishes-pass-1';
 
@@ -110,7 +111,7 @@ Tenant::run($tB, static fn () => Tenants::seed());
 $uidA = (int) $one("SELECT id FROM users WHERE username = 'sf-admin'");
 $hash = password_hash(PASSWORD, PASSWORD_BCRYPT);
 $addUser = static function (int $tid, string $name, string $role, int $super = 0, ?int $group = null) use ($last, $hash): int {
-    return $last('INSERT INTO users (tenant_id, username, password_hash, role, is_super_admin, group_id) VALUES (?, ?, ?, ?, ?, ?)', [$tid, $name, $hash, $role, $super, $group]);
+    return $last('INSERT INTO users (uuid, tenant_id, username, password_hash, role, is_super_admin, group_id) VALUES (?, ?, ?, ?, ?, ?, ?)', [Uuid::v4(), $tid, $name, $hash, $role, $super, $group]);
 };
 $groupA = $last("INSERT INTO ip_groups (tenant_id, name, color) VALUES (?, 'SF Clients', '#22c55e')", [$tA]);
 $adminAId = $addUser($tA, 'sf-admin2', 'admin');

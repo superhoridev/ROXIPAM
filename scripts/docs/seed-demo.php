@@ -85,6 +85,7 @@ use App\Support\Notifications;
 use App\Support\Settings;
 use App\Support\Tenant;
 use App\Support\Tenants;
+use App\Support\Uuid;
 use App\Virtualizor\Client;
 use App\Virtualizor\Servers;
 
@@ -213,8 +214,8 @@ foreach ($tenantIds as $slug => $tid) {
 
         foreach ($world['users'][$slug] as [$username, $role, $email, $group]) {
             Database::run(
-                'INSERT INTO users (tenant_id, username, password_hash, role, email, group_id, last_login_at) VALUES (@tenant, ?, ?, ?, ?, ?, UTC_TIMESTAMP())',
-                [$username, password_hash($world['password'], PASSWORD_BCRYPT), $role, $email, $group !== null ? $groupIds[$group] : null]
+                'INSERT INTO users (tenant_id, username, password_hash, role, email, group_id, uuid, last_login_at) VALUES (@tenant, ?, ?, ?, ?, ?, ?, UTC_TIMESTAMP())',
+                [$username, password_hash($world['password'], PASSWORD_BCRYPT), $role, $email, $group !== null ? $groupIds[$group] : null, Uuid::v4()]
             );
             Audit::log($actor[0], $actor[1], 'user.create', $username, ['role' => $role]);
         }

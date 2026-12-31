@@ -45,6 +45,7 @@ use App\Support\Database;
 use App\Support\Tenant;
 use App\Support\Tenants;
 use App\Support\Totp;
+use App\Support\Uuid;
 
 $failures = [];
 $checks = 0;
@@ -134,7 +135,7 @@ Tenant::system(static fn () => Database::run('INSERT INTO domains (tenant_id, do
 $q('UPDATE tenants SET scan_any_target = 1 WHERE id = ?', [$tA]);
 $hash = password_hash(PASSWORD, PASSWORD_BCRYPT);
 $addUser = static fn (int $t, string $name, string $role) => (int) Tenant::run($t, static fn () => Database::run(
-    'INSERT INTO users (tenant_id, username, password_hash, role) VALUES (@tenant, ?, ?, ?)', [$name, $hash, $role]
+    'INSERT INTO users (uuid, tenant_id, username, password_hash, role) VALUES (?, @tenant, ?, ?, ?)', [Uuid::v4(), $name, $hash, $role]
 )->lastInsertRowid);
 $alice = $addUser($tA, 'alice', 'operator');
 $addUser($tB, 'badmin', 'admin');

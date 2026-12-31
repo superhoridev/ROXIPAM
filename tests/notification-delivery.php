@@ -55,6 +55,7 @@ use App\Support\Notifications;
 use App\Support\Settings;
 use App\Support\Tenant;
 use App\Support\Tenants;
+use App\Support\Uuid;
 
 const PASSWORD = 'notify-check-pass-1';
 const HOOK_TOKEN = 'T0kenInThePath-9f3kQz';
@@ -182,7 +183,7 @@ $tB = Tenant::system(static fn () => Tenants::create('Tenant B', false, false));
 Tenant::run($tB, static fn () => Tenants::seed());
 $hash = password_hash(PASSWORD, PASSWORD_BCRYPT);
 $addUser = static fn (int $t, string $name, string $role, ?string $email, bool $verified) => (int) Tenant::run($t, static fn () => Database::run(
-    'INSERT INTO users (tenant_id, username, password_hash, role, email, email_verified_at) VALUES (@tenant, ?, ?, ?, ?, ?)', [$name, $hash, $role, $email, $verified ? '2026-01-01 00:00:00' : null]
+    'INSERT INTO users (uuid, tenant_id, username, password_hash, role, email, email_verified_at) VALUES (?, @tenant, ?, ?, ?, ?, ?)', [Uuid::v4(), $name, $hash, $role, $email, $verified ? '2026-01-01 00:00:00' : null]
 )->lastInsertRowid);
 $addUser($tA, 'nd-admin', 'admin', 'admin@a.example.com', true);
 $addUser($tA, 'nd-admin2', 'admin', 'unverified@a.example.com', false);

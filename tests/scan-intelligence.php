@@ -46,6 +46,7 @@ use App\Support\Notifications;
 use App\Support\Settings;
 use App\Support\Tenant;
 use App\Support\Tenants;
+use App\Support\Uuid;
 
 const PASSWORD = 'scan-intel-pass-1';
 
@@ -473,7 +474,7 @@ $as = static function (string $user, string $method, string $path, mixed $body =
 $group = (int) $in(static fn () => Database::run("INSERT INTO ip_groups (tenant_id, name) VALUES (@tenant, 'COLO-1')")->lastInsertRowid);
 $in(static fn () => Database::run('INSERT INTO ip_group_members (tenant_id, group_id, ip_id) VALUES (@tenant, ?, ?)', [$group, $ipId('192.0.2.50')]));
 foreach (['si-viewer' => 'viewer', 'si-client' => 'client'] as $user => $role) {
-    $in(static fn () => Database::run('INSERT INTO users (tenant_id, username, password_hash, role, group_id) VALUES (@tenant, ?, ?, ?, ?)', [$user, password_hash(PASSWORD, PASSWORD_BCRYPT), $role, $role === 'client' ? $group : null]));
+    $in(static fn () => Database::run('INSERT INTO users (uuid, tenant_id, username, password_hash, role, group_id) VALUES (?, @tenant, ?, ?, ?, ?)', [Uuid::v4(), $user, password_hash(PASSWORD, PASSWORD_BCRYPT), $role, $role === 'client' ? $group : null]));
 }
 foreach (['si-admin', 'si-viewer', 'si-client'] as $user) {
     $login($user);

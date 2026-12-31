@@ -276,7 +276,7 @@ final class TenantController
     private static function listTenants(): array
     {
         $rows = Tenant::system(static fn () => Database::all(
-            "SELECT t.id, t.slug, t.name, t.is_default, t.status, t.scan_any_target, t.created_at,
+            "SELECT t.id, t.uuid, t.slug, t.name, t.is_default, t.status, t.scan_any_target, t.created_at,
                     (SELECT COUNT(*) FROM users u WHERE u.tenant_id = t.id) AS users,
                     (SELECT COUNT(*) FROM subnets s WHERE s.tenant_id = t.id) AS subnets,
                     (SELECT COUNT(*) FROM ip_addresses ia WHERE ia.tenant_id = t.id) AS ips,
@@ -285,7 +285,7 @@ final class TenantController
              FROM tenants t ORDER BY t.is_default DESC, t.name"
         ));
         return array_map(static fn (array $r): array => [
-            'id' => (int) $r['id'], 'slug' => $r['slug'], 'name' => $r['name'], 'is_default' => (int) $r['is_default'] === 1,
+            'id' => (int) $r['id'], 'uuid' => $r['uuid'], 'slug' => $r['slug'], 'name' => $r['name'], 'is_default' => (int) $r['is_default'] === 1,
             'status' => $r['status'], 'scan_any_target' => (int) $r['scan_any_target'] === 1, 'created_at' => $r['created_at'],
             'users' => (int) $r['users'], 'subnets' => (int) $r['subnets'], 'ips' => (int) $r['ips'],
             'nodes' => (int) $r['nodes'], 'domains' => $r['domains'] !== null ? explode(',', (string) $r['domains']) : [],

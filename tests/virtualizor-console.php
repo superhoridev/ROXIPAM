@@ -39,6 +39,7 @@ require __DIR__ . '/lib/ws-client.php';
 
 use App\Console\WebSocket;
 use App\Support\TenantGuard;
+use App\Support\Uuid;
 
 const PASSWORD = 'vz-console-pass-1';
 const API_KEY = 'VZKEYaaaaaaaaaaaaaaaaaaaaaaaaaa1';
@@ -119,7 +120,7 @@ $ok($code === 0, "create-admin exited {$code}: " . trim($out)) || exit(1);
 $tid = (int) $q('SELECT id FROM tenants ORDER BY id LIMIT 1')->fetchColumn();
 $hash = password_hash(PASSWORD, PASSWORD_DEFAULT);
 foreach (['vz-admin2' => 'admin', 'vz-admin3' => 'admin', 'vz-operator' => 'operator', 'vz-viewer' => 'viewer'] as $u => $role) {
-    $q('INSERT INTO users (tenant_id, username, password_hash, role) VALUES (?, ?, ?, ?)', [$tid, $u, $hash, $role]);
+    $q('INSERT INTO users (uuid, tenant_id, username, password_hash, role) VALUES (?, ?, ?, ?, ?)', [Uuid::v4(), $tid, $u, $hash, $role]);
 }
 $q("INSERT INTO role_permissions (tenant_id, role, resource, action, allowed) VALUES (?, 'operator', 'virtualizor', 'read', 1), (?, 'operator', 'virtualizor', 'execute', 1)", [$tid, $tid]);
 $q("INSERT INTO settings (`key`, value) VALUES ('virtualizor_verify_tls', 'false') ON DUPLICATE KEY UPDATE value = VALUES(value)");
@@ -135,7 +136,7 @@ $vps = static function (string $vpsid, string $virt, string $name, ?int $server 
 $vm = $vps('101', 'kvm', 'web-<b>1</b>');
 $ct = $vps('201', 'openvz', 'ct-1');
 $vzk = $vps('301', 'vzk', 'vzk-1');
-$q("INSERT INTO tenants (slug, name, status) VALUES ('tenant-b', 'Tenant B', 'active')");
+$q("INSERT INTO tenants (uuid, slug, name, status) VALUES (?, 'tenant-b', 'Tenant B', 'active')", [Uuid::v4()]);
 $tidB = (int) $pdo->lastInsertId();
 $q("INSERT INTO virtualizor_servers (tenant_id, source, provider, name, host, console_enabled) VALUES (?, 'ui', 'virtualizor', 'vz-b', '127.0.0.1', 1)", [$tidB]);
 $sidB = (int) $pdo->lastInsertId();

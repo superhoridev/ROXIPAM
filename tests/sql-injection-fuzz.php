@@ -36,6 +36,7 @@ require $root . '/bootstrap.php';
 use App\Support\Audit;
 use App\Support\Tenant;
 use App\Support\TenantGuard;
+use App\Support\Uuid;
 
 const MARK_A = 'FUZZA-5e1b';
 const MARK_B = 'FUZZB-9c4d';
@@ -162,7 +163,7 @@ $seed = static function (int $tid, string $mark) use ($ins, $q): array {
             continue;
         }
         $t['users'][$role] = $ins('users', [
-            'tenant_id' => $tid, 'username' => "{$low}-{$role}", 'password_hash' => $hash,
+            'uuid' => Uuid::v4(), 'tenant_id' => $tid, 'username' => "{$low}-{$role}", 'password_hash' => $hash,
             'role' => in_array($role, ['spare', 'pw'], true) ? 'viewer' : $role, 'email' => "{$role}@{$low}.example.com",
             'group_id' => $role === 'client' ? $t['group'] : null,
         ]);
@@ -175,7 +176,7 @@ $seed = static function (int $tid, string $mark) use ($ins, $q): array {
     $t['key_id'] = $ins('api_keys', ['tenant_id' => $tid, 'name' => "key {$mark}", 'key_hash' => hash('sha256', $raw), 'prefix' => substr($raw, 0, 12) . '...', 'user_id' => $t['users']['admin']]);
     $t['key_spare'] = $ins('api_keys', ['tenant_id' => $tid, 'name' => "spare {$mark}", 'key_hash' => hash('sha256', $raw . 'x'), 'prefix' => 'roxy_spare..', 'user_id' => $t['users']['admin']]);
     $t['mfa_secret'] = App\Support\Totp::generateSecret();
-    $t['mfa_user'] = $ins('users', ['tenant_id' => $tid, 'username' => "{$low}-mfa", 'password_hash' => $hash, 'role' => 'viewer']);
+    $t['mfa_user'] = $ins('users', ['uuid' => Uuid::v4(), 'tenant_id' => $tid, 'username' => "{$low}-mfa", 'password_hash' => $hash, 'role' => 'viewer']);
     $t['usernames']['mfa'] = "{$low}-mfa";
     $ins('user_totp', ['tenant_id' => $tid, 'user_id' => $t['mfa_user'], 'secret_enc' => App\Support\AppKey::seal($t['mfa_secret'], 'totp:' . $t['mfa_user']), 'enabled_at' => gmdate('Y-m-d H:i:s')]);
     $ins('user_recovery_codes', ['tenant_id' => $tid, 'user_id' => $t['mfa_user'], 'code_hash' => hash('sha256', "{$low}recovery1")]);

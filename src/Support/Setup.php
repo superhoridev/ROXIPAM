@@ -148,8 +148,8 @@ final class Setup
                 Tenants::bootstrap($tenantId, true);
                 return Tenant::run($tenantId, static function () use ($username, $hash, $email): array {
                     $id = Database::run(
-                        "INSERT INTO users (tenant_id, username, password_hash, role, email, is_super_admin) VALUES (@tenant, ?, ?, 'admin', ?, 1)",
-                        [$username, $hash, $email !== null && $email !== '' ? $email : null]
+                        "INSERT INTO users (tenant_id, username, password_hash, role, email, is_super_admin, uuid) VALUES (@tenant, ?, ?, 'admin', ?, 1, ?)",
+                        [$username, $hash, $email !== null && $email !== '' ? $email : null, Uuid::v4()]
                     )->lastInsertRowid;
                     return Database::get('SELECT * FROM users WHERE id = ? AND tenant_id = @tenant', [$id]) ?? [];
                 });

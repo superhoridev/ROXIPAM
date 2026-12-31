@@ -37,6 +37,7 @@ require $root . '/bootstrap.php';
 
 use App\Hypervisor\Sealer;
 use App\Support\TenantGuard;
+use App\Support\Uuid;
 
 const PASSWORD = 'hv-security-pass-1';
 const SECRET = '11111111-2222-4333-8444-555555555555';
@@ -241,12 +242,12 @@ $ok($code === 0, "create-admin exited {$code}: " . trim($out)) || exit(1);
 $tid = (int) $q('SELECT id FROM tenants ORDER BY id LIMIT 1')->fetchColumn();
 $hash = password_hash(PASSWORD, PASSWORD_DEFAULT);
 foreach (['hv-viewer' => 'viewer', 'hv-operator' => 'operator', 'hv-client' => 'client', 'hv-admin2' => 'admin', 'hv-admin3' => 'admin', 'hv-admin4' => 'admin', 'hv-admin5' => 'admin'] as $u => $role) {
-    $q('INSERT INTO users (tenant_id, username, password_hash, role) VALUES (?, ?, ?, ?)', [$tid, $u, $hash, $role]);
+    $q('INSERT INTO users (uuid, tenant_id, username, password_hash, role) VALUES (?, ?, ?, ?, ?)', [Uuid::v4(), $tid, $u, $hash, $role]);
 }
 $q("INSERT INTO subnets (tenant_id, cidr, name) VALUES (?, '192.0.2.0/24', 'TEST-NET-1')", [$tid]);
 $q("INSERT INTO tenant_settings (tenant_id, `key`, value) VALUES (?, 'virtualizor_sync_interval', '0') ON DUPLICATE KEY UPDATE value = '0'", [$tid]);
 $q("INSERT INTO settings (`key`, value) VALUES ('virtualizor_verify_tls', 'false') ON DUPLICATE KEY UPDATE value = VALUES(value)");
-$q("INSERT INTO tenants (slug, name, status) VALUES ('tenant-b', 'Tenant B', 'active')");
+$q("INSERT INTO tenants (uuid, slug, name, status) VALUES (?, 'tenant-b', 'Tenant B', 'active')", [Uuid::v4()]);
 $tidB = (int) $pdo->lastInsertId();
 $q("INSERT INTO virtualizor_servers (tenant_id, source, provider, name, host, token_name, verify_tls) VALUES (?, 'ui', 'proxmox', 'pve-b', 'pve-shared.example.com', 'b@pve!sync', 0)", [$tidB]);
 $sidB = (int) $pdo->lastInsertId();

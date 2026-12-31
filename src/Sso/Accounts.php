@@ -7,6 +7,7 @@ namespace App\Sso;
 use App\Support\Audit;
 use App\Support\Database;
 use App\Support\Http;
+use App\Support\Uuid;
 
 /**
  * Which local account an identity signs in to, in the current tenant.
@@ -126,8 +127,8 @@ final class Accounts
         return Database::transaction(static function () use ($provider, $identity, $verified): array {
             $username = self::freeUsername($identity, $provider);
             $id = (int) Database::run(
-                'INSERT INTO users (tenant_id, username, password_hash, role, email, email_verified_at) VALUES (@tenant, ?, ?, ?, ?, IF(? = 1, UTC_TIMESTAMP(), NULL))',
-                [$username, self::noPassword(), $provider['default_role'], $identity->email, $verified ? 1 : 0]
+                'INSERT INTO users (tenant_id, username, password_hash, role, email, email_verified_at, uuid) VALUES (@tenant, ?, ?, ?, ?, IF(? = 1, UTC_TIMESTAMP(), NULL), ?)',
+                [$username, self::noPassword(), $provider['default_role'], $identity->email, $verified ? 1 : 0, Uuid::v4()]
             )->lastInsertRowid;
             $user = (array) Database::get('SELECT * FROM users WHERE id = ? AND tenant_id = @tenant', [$id]);
             $link = self::insertLink($provider, $identity, $user, 'provision');

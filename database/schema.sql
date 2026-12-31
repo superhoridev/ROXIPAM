@@ -10,7 +10,9 @@ CREATE TABLE IF NOT EXISTS tenants (
     scan_any_target TINYINT(1)   NOT NULL DEFAULT 0,
     created_by      INT          NULL,
     created_at      DATETIME     NOT NULL DEFAULT CURRENT_TIMESTAMP,
-    UNIQUE KEY uniq_tenant_slug (slug)
+    uuid            CHAR(36)     NOT NULL,
+    UNIQUE KEY uniq_tenant_slug (slug),
+    UNIQUE KEY uniq_tenants_uuid (uuid)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
 CREATE TABLE IF NOT EXISTS tenant_settings (
@@ -49,7 +51,9 @@ CREATE TABLE IF NOT EXISTS users (
     email_verified_at DATETIME NULL,
     email_2fa     TINYINT(1) NOT NULL DEFAULT 0,
     sessions_revoked_at DATETIME NULL,
+    uuid          CHAR(36) NOT NULL,
     UNIQUE KEY uniq_users_tenant_id (tenant_id, id),
+    UNIQUE KEY uniq_users_uuid (uuid),
     CONSTRAINT fk_users_tenant FOREIGN KEY (tenant_id)
         REFERENCES tenants(id),
     CONSTRAINT fk_users_group FOREIGN KEY (group_id)

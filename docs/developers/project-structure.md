@@ -54,6 +54,7 @@ roxipam/
 │   │   ├── TenancyMigration.php    schema version 2: adds tenants to an older database, and reverses it
 │   │   ├── TenantMover.php         moves users, nodes, groups, subnets between tenants (bin/tenant.php)
 │   │   ├── Tenants.php             creating and seeding tenants
+│   │   ├── Uuid.php                the version 4 UUIDs of tenants and users
 │   │   ├── Settings.php            per-tenant settings (tenant_settings)
 │   │   ├── SystemSettings.php      install-wide settings (settings)
 │   │   ├── Branding.php            names, colours, logos, per-domain branding, moving legacy uploads out of public/

@@ -8,7 +8,7 @@ use App\Support\Setup;
 
 if (in_array('--help', $argv, true) || in_array('-h', $argv, true)) {
     fwrite(STDOUT, <<<TXT
-    Usage: php database/migrate.php [--schema-only | --down 16 | --down 15 | --down 14 | --down 13 | --down 12 | --down 11 | --down 10 | --down 9 | --down 8 | --down 7 | --down 6 | --down 5 | --down 4 | --down 3 | --down 2 | --down 1]
+    Usage: php database/migrate.php [--schema-only | --down 17 | --down 16 | --down 15 | --down 14 | --down 13 | --down 12 | --down 11 | --down 10 | --down 9 | --down 8 | --down 7 | --down 6 | --down 5 | --down 4 | --down 3 | --down 2 | --down 1]
 
     Creates the database when it is missing (if the DB user may), applies
     database/schema.sql and every column/index change, then seeds the default
@@ -23,6 +23,9 @@ if (in_array('--help', $argv, true) || in_array('-h', $argv, true)) {
 
       --schema-only   apply the schema without seeding; the version is not
                       recorded, so the app still completes the seeding itself.
+      --down 17       reverse schema version 18 (UUIDs of tenants and users) back to
+                      version 17: drops both uuid columns. Migrating up again
+                      gives every tenant and user a new UUID.
       --down 16       reverse schema version 17 (single sign-on) back to
                       version 16: drops every organisation's providers, the
                       account links and the password sign-in setting.

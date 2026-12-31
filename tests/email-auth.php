@@ -45,6 +45,7 @@ use App\Support\Migrator;
 use App\Support\Tenant;
 use App\Support\Tenants;
 use App\Support\Totp;
+use App\Support\Uuid;
 
 const PASSWORD = 'email-auth-pass-1';
 const RELAY_USER = 'relay@example.com';
@@ -123,7 +124,7 @@ Tenant::run($tB, static fn () => Tenants::seed());
 Tenant::system(static fn () => Database::run('INSERT INTO domains (tenant_id, domain, is_primary) VALUES (?, ?, 1)', [$tB, 'b.example.net']));
 $hash = password_hash(PASSWORD, PASSWORD_BCRYPT);
 $addUser = static fn (int $t, string $name, string $role = 'viewer') => (int) Tenant::run($t, static fn () => Database::run(
-    'INSERT INTO users (tenant_id, username, password_hash, role) VALUES (@tenant, ?, ?, ?)', [$name, $hash, $role]
+    'INSERT INTO users (uuid, tenant_id, username, password_hash, role) VALUES (?, @tenant, ?, ?, ?)', [Uuid::v4(), $name, $hash, $role]
 )->lastInsertRowid);
 $alice = $addUser($tA, 'alice');
 $carol = $addUser($tA, 'carol');

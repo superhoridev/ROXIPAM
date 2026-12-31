@@ -36,6 +36,7 @@ use App\Console\RfbFilter;
 use App\Console\VncAuth;
 use App\Console\WebSocket;
 use App\Support\TenantGuard;
+use App\Support\Uuid;
 
 require __DIR__ . '/lib/ws-client.php';
 
@@ -121,7 +122,7 @@ $ok($code === 0, "create-admin exited {$code}: " . trim($out)) || exit(1);
 $tid = (int) $q('SELECT id FROM tenants ORDER BY id LIMIT 1')->fetchColumn();
 $hash = password_hash(PASSWORD, PASSWORD_DEFAULT);
 foreach (['con-admin2' => 'admin', 'con-admin3' => 'admin', 'con-operator' => 'operator', 'con-viewer' => 'viewer'] as $u => $role) {
-    $q('INSERT INTO users (tenant_id, username, password_hash, role) VALUES (?, ?, ?, ?)', [$tid, $u, $hash, $role]);
+    $q('INSERT INTO users (uuid, tenant_id, username, password_hash, role) VALUES (?, ?, ?, ?, ?)', [Uuid::v4(), $tid, $u, $hash, $role]);
 }
 $q("INSERT INTO role_permissions (tenant_id, role, resource, action, allowed) VALUES (?, 'operator', 'proxmox', 'read', 1), (?, 'operator', 'proxmox', 'execute', 1)", [$tid, $tid]);
 [$code, $out] = $sh('-r ' . escapeshellarg('require "bootstrap.php"; App\Support\Tenant::set(' . $tid . '); echo App\Proxmox\Servers::create("pve-stub", "127.0.0.1", ' . $stubPort . ', false, "' . TOKEN_ID . '", "' . SECRET . '", null);'));
@@ -136,7 +137,7 @@ $guest = static function (string $vmid, string $virt, string $name, ?int $server
 $vm = $guest('100', 'qemu', 'web-<b>1</b>');
 $vm2 = $guest('101', 'qemu', 'db-1');
 $ct = $guest('200', 'lxc', 'ct-1');
-$q("INSERT INTO tenants (slug, name, status) VALUES ('tenant-b', 'Tenant B', 'active')");
+$q("INSERT INTO tenants (uuid, slug, name, status) VALUES (?, 'tenant-b', 'Tenant B', 'active')", [Uuid::v4()]);
 $tidB = (int) $pdo->lastInsertId();
 $q("INSERT INTO virtualizor_servers (tenant_id, source, provider, name, host, api_port, token_name, verify_tls, console_enabled) VALUES (?, 'ui', 'proxmox', 'pve-b', '127.0.0.1', ?, 'b@pve!x', 0, 1)", [$tidB, $stubPort]);
 $sidB = (int) $pdo->lastInsertId();

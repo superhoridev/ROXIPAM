@@ -86,7 +86,8 @@
   });
 
   function rename(t) {
-    const m = Modal.open('Rename tenant', `<div class="field"><label>Name</label><input class="input" id="rn-name" maxlength="191" value="${esc(t.name)}"><small>The slug <span class="mono">${esc(t.slug)}</span> stays; scripts and plans keep working.</small></div>`,
+    const m = Modal.open('Rename tenant', `<div class="field"><label>Name</label><input class="input" id="rn-name" maxlength="191" value="${esc(t.name)}"><small>The slug <span class="mono">${esc(t.slug)}</span> stays; scripts and plans keep working.</small></div>
+      <div class="field"><label for="rn-uuid">UUID</label><input class="input mono" id="rn-uuid" value="${esc(t.uuid)}" readonly><small>Identifies this tenant for good, whatever else changes. It cannot be edited.</small></div>`,
       '<button class="btn btn-ghost" id="rn-cancel">Cancel</button><button class="btn btn-primary" id="rn-save">Save</button>');
     m.querySelector('#rn-cancel').onclick = () => Modal.close();
     m.querySelector('#rn-save').onclick = async () => {

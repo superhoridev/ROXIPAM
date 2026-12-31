@@ -9,7 +9,7 @@ If you are upgrading an install rather than writing code, see [Upgrading](../ope
 ROXIPAM sets up and maintains its own database. There is no import step and, in normal operation, no manual migration step.
 
 - **The database.** If the database named in `DB_DATABASE` does not exist and the database user may create it, it is created (`utf8mb4`, `utf8mb4_unicode_ci`). If the user may not, or the login is refused, every page shows a setup page with the exact SQL to run as the MySQL root user (`CREATE DATABASE`, `CREATE USER`, `GRANT`), and API routes answer `503` with the same SQL in JSON. The password is never shown.
-- **The schema version.** The code carries a schema version, `App\Support\Migrator::VERSION` (currently **17**). The database stores the version it was last migrated to in the `schema_meta` table (row `name = 'version'`). A missing table counts as version 0.
+- **The schema version.** The code carries a schema version, `App\Support\Migrator::VERSION` (currently **18**). The database stores the version it was last migrated to in the `schema_meta` table (row `name = 'version'`). A missing table counts as version 0.
 - **Who migrates.** When the stored version is missing or lower than the code's, the first web request, or `bin/worker.php` or `bin/ping-monitor.php` starting up, runs the same idempotent steps as `php database/migrate.php` (listed [below](#what-a-migration-run-does)). When the version is current, this costs one small query per request.
 - **Only one at a time.** A MySQL named lock (`GET_LOCK`) makes sure exactly one process migrates. The others wait up to **10 seconds** (web requests) or **5 minutes** (daemons and `migrate.php`). A web request still waiting after that gets a `503` "upgrading" page, or JSON on `/api/*`, with a `Retry-After: 5` header. A daemon that gives up exits with status 1 and is restarted by systemd or Docker. Once a process gets the lock it checks the version again, so the processes that waited do not migrate a second time.
 - **The log.** Every run is written to `storage/logs/schema.log`, one timestamped line per step:
@@ -55,6 +55,7 @@ ROXIPAM sets up and maintains its own database. There is no import step and, in 
 | 15 | Notification delivery: `notification_outbox` (notifications waiting to go out, one row per channel) and `notification_deliveries` (the delivery log). A `discord_webhook` value that is an allowed URL becomes the sealed webhook URL, turned off | `Migrator::V15_TABLES`, `Notify\DeliveryConfig::adoptDiscordWebhook()` | `--down 14` |
 | 16 | Health daemon heartbeats (`daemon_heartbeats` global table) and the `ping_history (tenant_id, checked_at)` index for retention pruning; adds the retention and health threshold settings as code defaults (not seeded) | `Migrator::V16_TABLES`, index in `Migrator::apply()` | `--down 15` |
 | 17 | Single sign-on: tables `oidc_providers` (an organisation's providers, client secret sealed) and `user_identities` (which account a provider's subject signs in to) | `Migrator::V17_TABLES` (tables in `database/schema.sql`) | `--down 16` |
+| 18 | A stable identifier: `tenants.uuid` and `users.uuid` (`CHAR(36) NOT NULL`, unique, a version 4 UUID made by `App\Support\Uuid::v4()`). Existing rows are given one in place; ids and every other column stay as they are | `Migrator::V18_TABLES`, `Migrator::upUuid()` | `--down 17` |
 
 Smaller column and index additions listed in `Migrator::COLUMNS` and `Migrator::INDEXES` have no version number of their own: every run applies whichever are missing (see below).
 
@@ -76,7 +77,7 @@ There are two descriptions of the schema, and they must always agree:
 3. **Add missing indexes** from `Migrator::INDEXES`.
 4. **`TenancyMigration::up()`**: the version 2 conversion (a no-op once done).
 5. **Add the deferred foreign keys** from step 1.
-6. **Data backfills**: notification groups (`Notifications::backfill()`), Virtualizor server ids (`Virtualizor\Migration::apply()`).
+6. **Data backfills**: notification groups (`Notifications::backfill()`), Virtualizor server ids (`Virtualizor\Migration::apply()`), and the UUIDs of users without one (`Migrator::upUuid()`; the tenants' come before step 4, which may insert the default tenant).
 7. **Seeds** (skipped with `--schema-only`): missing install-wide settings (`SystemSettings::DEFAULTS`, `INSERT IGNORE`), and for each tenant its missing default settings, tags and sensitive-port rules, plus the `local` scanner node for the default tenant.
 8. **Stamp** `schema_meta.version = Migrator::VERSION`. Only a complete run with seeds stamps the version.
 
@@ -93,6 +94,8 @@ There are two descriptions of the schema, and they must always agree:
 
 **Bump `Migrator::VERSION` with every change to `database/schema.sql` or to the migration code.** Existing installs only migrate when their stored version is lower than the code's; without the bump they never pick your change up. Keep the line exactly `public const VERSION = N;`, because `Migrator::diskVersion()` reads it with a regular expression.
 
+**Inserting a tenant or a user.** `tenants.uuid` and `users.uuid` have no default, so every `INSERT` into those tables, tests included, must set `uuid` to `Uuid::v4()`; without it MariaDB refuses the row. Never update a `uuid` and never read one from a request. `scripts/check-tenant-user-uuid.sh` checks both.
+
 New tenant tables also need everything on the [tenant guard checklist](tenant-guard.md#checklist): `tenant_id`, composite foreign keys, an entry in `TenantGuard::TABLES`.
 
 ## Running migrations by hand
@@ -100,6 +103,7 @@ New tenant tables also need everything on the [tenant guard checklist](tenant-gu
 ```bash
 php database/migrate.php                # create the database if allowed, migrate, seed
 php database/migrate.php --schema-only  # migrate without seeding; the version is not stamped
+php database/migrate.php --down 17      # reverse version 18 (UUIDs of tenants and users)
 php database/migrate.php --down 16      # reverse version 17 (single sign-on)
 php database/migrate.php --down 15      # reverse version 16 (daemon heartbeats, retention index and settings)
 php database/migrate.php --down 14      # reverse version 15 (notification delivery)
@@ -134,6 +138,7 @@ How to use it:
 
 What exists today:
 
+- **`--down 17`** removes version 18: the `uuid` columns of `tenants` and `users` with their indexes, nothing else. The UUIDs are lost: migrating up again gives every tenant and user a new one, so anything outside ROXIPAM that stored them no longer matches. Run it before going back to a version 17 release, whose code does not set `uuid` and so could not create users or tenants.
 - **`--down 16`** removes version 17 (single sign-on): the `user_identities` and `oidc_providers` tables with their sealed secrets, and every tenant's `sso_password_login` setting, so passwords and passkeys work everywhere again. It prints how many accounts have no password: they stay, but cannot sign in until an admin sets one.
 - **`--down 15`** removes version 16: the `daemon_heartbeats` table, the `ping_history (tenant_id, checked_at)` index and every tenant's ping history retention and health threshold settings (the code defaults apply again). A version 15 release then keeps its old fixed 7-day pruning in the ping monitor.
 - **`--down 14`** removes version 15 (notification delivery), after version 16 if present: the `notification_outbox` and `notification_deliveries` tables (what still waited to go out, and the delivery log) and every tenant's `notify_delivery*` settings. A webhook URL in Discord format goes back to `discord_webhook`, in clear, as it was before. Notifications themselves stay.
