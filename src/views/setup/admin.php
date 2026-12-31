@@ -12,10 +12,8 @@ $logoUrl = $payload['logo_url'];
     <meta name="robots" content="noindex">
     <link rel="icon" href="<?= e($payload['favicon_url']) ?>">
     <meta name="theme-color" content="<?= e($primary) ?>">
-    <link rel="preconnect" href="https://fonts.googleapis.com">
-    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-    <link href="https://fonts.googleapis.com/css2?family=Michroma&family=Rajdhani:wght@500;600;700&family=Share+Tech+Mono&family=Titillium+Web:wght@300;400;600&display=swap" rel="stylesheet">
-    <link href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.7.2/css/all.min.css" rel="stylesheet" integrity="sha512-Evv84Mr4kqVGRNSgIGL/F/aIDqQb7xQ2vcrdIwxfjThSH8CSR7PBEakCr51Ck+w+/U6swU2Im1vVX0SVk9ABhg==" crossorigin="anonymous" referrerpolicy="no-referrer">
+    <link rel="stylesheet" href="<?= e(\App\Support\Pwa::asset('vendor/fonts/fonts.css')) ?>">
+    <link rel="stylesheet" href="<?= e(\App\Support\Pwa::asset('vendor/fontawesome/css/all.min.css')) ?>">
     <link rel="stylesheet" href="/assets/app.css?v=<?= (int) @filemtime(__DIR__ . '/../../../public/assets/app.css') ?>">
     <style>
         :root { <?= \App\Support\Branding::cssVars() ?> }

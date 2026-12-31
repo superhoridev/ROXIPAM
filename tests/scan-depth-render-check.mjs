@@ -3,7 +3,7 @@
 // script output and a manual OS carrying <script>, <img onerror> and <svg onload>), and asserts that
 // none of it becomes markup: window.__xss stays unset, no injected element exists, and the hostile
 // text is visible as text. It also renders the badge of every OS key and checks that its icon is a
-// Font Awesome 6.7.2 Free icon (the class is in the CDN's fontawesome.min.css or brands.min.css, the
+// Font Awesome 6.7.2 Free icon (the class is in the core or brands part of the vendored all.min.css, the
 // glyph resolves in the Brands or Free font) and that the badge carries a title and aria-label.
 // Run by scripts/check-scan-depth.sh:
 //
@@ -84,12 +84,10 @@ await shot('dashboard');
 await visit('/history', 'History', ['opened 5432/tcp postgresql PostgreSQL DB 16.1']);
 
 console.log('== Render check: OS badges and Font Awesome 6.7.2 Free icons');
-const cdn = 'https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.7.2/css/';
-let css = null;
-try {
-  css = { solid: await (await fetch(cdn + 'fontawesome.min.css')).text(), brands: await (await fetch(cdn + 'brands.min.css')).text() };
-} catch (e) { css = null; }
-ok(css && css.solid.length > 10000 && css.brands.length > 10000, 'the Font Awesome 6.7.2 stylesheets download from cdnjs');
+const sheetText = await (await fetch(state.base + '/assets/vendor/fontawesome/css/all.min.css')).text().catch(() => '');
+const brandsAt = sheetText.indexOf(':host,:root{--fa-style-family-brands');
+const css = brandsAt > 0 ? { solid: sheetText.slice(0, brandsAt), brands: sheetText.slice(brandsAt) } : null;
+ok(css && /Font Awesome Free 6\.7\.2 /.test(sheetText) && css.solid.length > 10000 && css.brands.length > 10000, 'the panel serves the Font Awesome 6.7.2 stylesheet');
 await page.goto(state.base + '/', { waitUntil: 'networkidle' });
 const badges = await page.evaluate(keys => {
   const host = document.createElement('div');
@@ -114,7 +112,7 @@ for (const b of badges) {
   ok(want.style === 'brands' ? /Font Awesome 6 Brands/.test(b.font) : /Font Awesome 6 Free/.test(b.font) && Number(b.weight) === 900, `${b.key}: the glyph comes from the ${want.style === 'brands' ? 'Brands' : 'Free Solid'} font (${b.font}, ${b.weight})`);
   if (css) {
     const sheet = want.style === 'brands' ? css.brands : css.solid;
-    ok(new RegExp(`\\.fa-${want.icon}[,{]`).test(sheet), `${b.key}: .fa-${want.icon} is defined in Font Awesome 6.7.2 ${want.style === 'brands' ? 'brands.min.css' : 'fontawesome.min.css'}`);
+    ok(new RegExp(`\\.fa-${want.icon}[,{]`).test(sheet), `${b.key}: .fa-${want.icon} is defined in Font Awesome 6.7.2 ${want.style === 'brands' ? '(brands part)' : '(core part)'}`);
     if (want.style === 'solid') ok(!new RegExp(`\\.fa-${want.icon}[,{]`).test(css.brands), `${b.key}: fa-${want.icon} is not a brands-only icon`);
   }
 }

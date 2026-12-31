@@ -27,7 +27,7 @@ async function open(cookie, width) {
   const ctx = await browser.newContext({ viewport: { width, height: 900 }, serviceWorkers: 'block', hasTouch: width < 600 });
   const [name, ...v] = cookie.split('=');
   await ctx.addCookies([{ name, value: v.join('='), url: state.base }]);
-  await ctx.route((u) => !u.href.startsWith(state.base), (r) => (/fontawesome|font-awesome|googleapis|gstatic/.test(r.request().url()) ? r.continue() : r.abort()));
+  await ctx.route((u) => !u.href.startsWith(state.base), (r) => r.abort());
   const page = await ctx.newPage();
   const problems = [];
   page.on('pageerror', (e) => problems.push(e.message));

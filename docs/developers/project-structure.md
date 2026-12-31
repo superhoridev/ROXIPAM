@@ -18,7 +18,11 @@ roxipam/
 │   │   ├── pwa.js                  every page: registers the service worker, clears its caches at logout, the offline notice
 │   │   ├── brand/                  default logo.png, logo.gif and favicon.ico; mark-512.png, the source of the app icons
 │   │   ├── pages/                  one script per page (dashboard.js, subnets.js, scan.js, exposure.js, help.js, ...)
-│   │   └── vendor/mermaid/         pinned Mermaid build for diagrams in /help
+│   │   └── vendor/                 pinned third-party files, each with its licence and a README; nothing loads from a CDN
+│   │       ├── fontawesome/        Font Awesome Free: the icons
+│   │       ├── fonts/              the web fonts (Michroma, Rajdhani, Share Tech Mono, Titillium Web)
+│   │       ├── mermaid/            Mermaid, for diagrams in /help
+│   │       └── novnc/              noVNC, for the guest consoles
 │   └── uploads/branding/           where older versions kept uploaded logos; never served, emptied into storage/ on boot
 ├── src/                            PHP code, namespace App\
 │   ├── routes.php                  the route table: every URL, mapped to Controller@method
@@ -185,6 +189,7 @@ roxipam/
 │   ├── browser-security-render-check.mjs  hostile stored and reflected values, forged requests, framing, caches, in Chromium
 │   ├── agent-bundle-check.php      the agent bundle needs no mbstring or other optional extension; the deploy's package step (no database)
 │   ├── xss-sink-lint.php           no script in markup: on*= handlers, javascript: URLs, inline <script> (no database)
+│   ├── vendored-assets-lint.php    nothing loads from another host; the vendored fonts and icons are complete (no database)
 │   ├── provision-helper-check.sh   run by check-server-security.sh in a container: the root helper attacked as www-data
 │   ├── server-security.php         run by check-server-security.sh: uploads, agent input, nmap temp files, install command, errors
 │   ├── server-security-render-check.mjs  branding image URLs opened as pages in Chromium

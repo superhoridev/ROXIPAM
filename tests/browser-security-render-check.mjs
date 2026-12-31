@@ -9,6 +9,7 @@
 //    fired (each is run in a sandbox where every other name is inert), no javascript: URL;
 //  - reflected XSS: hostile next=, token=, tab=, filter=, id= and path values, the same way;
 //  - the Content-Security-Policy breaks nothing: no violation report and no page error on any page;
+//  - no page contacts another host, and every vendored font face and icon font loads;
 //  - forged requests from the attacker's pages (auto-submitted text/plain and urlencoded forms,
 //    no-cors fetches, fetches with X-Requested-With, a logout form) change nothing and sign nobody
 //    out, from the same site and from another site;
@@ -87,15 +88,17 @@ async function openContext(opts = {}) {
   const ran = [];
   const csp = [];
   const errors = [];
+  const outside = [];
   let where = '';
   page.on('console', (m) => {
     const t = m.text();
     if (t.startsWith('XSS-RAN ')) ran.push(`${name(t.slice(8))} @ ${where}`);
     if (t.startsWith('CSP-VIOLATION ')) csp.push(`${t.slice(14)} @ ${where}`);
   });
+  page.on('request', (r) => { if (/^(https?|wss?):/.test(r.url()) && new URL(r.url()).origin !== new URL(state.base).origin) outside.push(`${r.url().slice(0, 120)} @ ${where}`); });
   page.on('pageerror', (e) => errors.push(`${where}: ${e.message.slice(0, 160)}`));
   page.on('dialog', (d) => d.dismiss().catch(() => {}));
-  return { ctx, page, ran, csp, errors, at: (w) => { where = w; } };
+  return { ctx, page, ran, csp, errors, outside, at: (w) => { where = w; } };
 }
 
 const started = Date.now();
@@ -159,6 +162,18 @@ try {
 
   ok(s.ran.length === 0, `no payload ran (${s.ran.length}): ${[...new Set(s.ran)].slice(0, 12).join('; ')}`);
   ok(s.csp.length === 0, `the Content-Security-Policy blocked nothing the app needs: ${[...new Set(s.csp)].slice(0, 8).join('; ')}`);
+  ok(s.outside.length === 0, `no page contacts another host (fonts and icons are vendored): ${[...new Set(s.outside)].slice(0, 8).join('; ')}`);
+  const faces = await s.page.evaluate(async () => {
+    const want = ['400 16px "Michroma"', '500 16px "Rajdhani"', '600 16px "Rajdhani"', '700 16px "Rajdhani"', '400 16px "Share Tech Mono"', '300 16px "Titillium Web"', '400 16px "Titillium Web"', '600 16px "Titillium Web"'];
+    const icons = [['900 16px "Font Awesome 6 Free"', '\uf015'], ['400 16px "Font Awesome 6 Free"', '\uf0f3'], ['400 16px "Font Awesome 6 Brands"', '\uf17c']];
+    const missing = [];
+    for (const [font, text] of [...want.map((f) => [f, 'A']), ...want.filter((f) => !f.includes('Share Tech Mono')).map((f) => [f, '\u0151']), ...icons]) {
+      const got = await document.fonts.load(font, text).catch(() => []);
+      if (!got.length || got.some((f) => f.status !== 'loaded')) missing.push(`${font} ${text}`);
+    }
+    return missing;
+  });
+  ok(faces.length === 0, `every web font and icon font loads from this origin: ${faces.join('; ')}`);
   ok(s.errors.length === 0, `no page errors: ${[...new Set(s.errors)].slice(0, 8).join('; ')}`);
 
   step('Forged requests from an attacker page, same site and another site');
