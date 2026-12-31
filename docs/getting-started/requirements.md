@@ -25,6 +25,8 @@ The installer takes care of everything else. The rest of this page lists what it
 
 PHP versions by distribution, as the installer picks them: 8.1 on Ubuntu 22.04, 8.2 on Debian 12, 8.3 on Ubuntu 24.04. A newer `phpX.Y-fpm` you already installed (for example from the ondrej PPA) is used instead.
 
+The app switches the JIT of PHP's opcache off for itself, because one of its modes crashes PHP 8.1 to 8.3 on this code. You do not have to configure anything.
+
 ## Network
 
 - **Inbound:** ports 80 and 443 for the web interface (80 is also needed for Let's Encrypt).

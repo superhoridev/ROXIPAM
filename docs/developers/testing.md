@@ -13,6 +13,7 @@ ROXIPAM has no unit-test framework. Its tests are end-to-end checks: each one bu
 | `scripts/check-sql-injection.sh` | No route can be made to run SQL: every input fuzzed with SQL meta-characters | Docker, PHP, `composer install` | about 70 s |
 | `php tests/agent-bundle-check.php` | The scanner agent bundle needs no PHP extension a node may lack: no shipped file calls mbstring, iconv, ctype, intl and the like, curl/sockets/posix/pcntl only behind `function_exists()`; the shipped files alone pass the agent self-test with those functions disabled; the deploy script installs `php-mbstring` and `php-curl` (apt and dnf, the node's PHP version) and fails only on a required extension | PHP | about 1 s |
 | `php tests/ignored-ranges.php` | The ignored-address CIDR matcher and the setting's validation (boundaries, `/0`, `/32`, `/128`, IPv4-mapped, hostile input) | PHP, `composer install` | under 1 s |
+| `php tests/opcache-jit-guard.php` | `bootstrap.php` switches PHP's opcache JIT off before the app loads, and every entry point requires it | PHP, `composer install` | under 1 s |
 | `scripts/check-fresh-install.sh` | A new install starts empty; the first admin creates exactly one tenant and its defaults | Docker, PHP, `composer install` | 7-10 s |
 | `scripts/check-tenancy-migration.sh` | Schema upgrades and downgrades are lossless and repeatable; `schema.sql` matches the migrated schema | same | 22-25 s |
 | `scripts/check-tenancy-migration.sh --scale=live` | The same at production size, with timings | same | about 27 s |
@@ -502,6 +503,16 @@ No database, no network. **What it proves:** the CIDR matcher behind **Settings 
 
 **Time.** Under a second. **Success** ends with `N checks, 0 failed.`
 
+## Opcache JIT guard
+
+```bash
+php tests/opcache-jit-guard.php
+```
+
+No database, no network. **What it proves:** `bootstrap.php` switches the JIT of PHP's opcache off (`@ini_set('opcache.jit', 'off')`) before it loads the autoloader, every entry point (the web app, the daemons and the CLI tools) requires `bootstrap.php`, and a PHP process started with `opcache.jit=1235` and a 64 MB JIT buffer ends with the JIT off once `bootstrap.php` has run. PHP 8.1 to 8.3 crash in the JIT's function mode on code this app runs (`App\Sso\Providers::hydrate()` among it); the runtime half is skipped, with a note, when the PHP running the check has no opcache or no JIT.
+
+**Time.** Under a second. **Success** ends with `OK: N checks, 0 failed.`
+
 ## Hypervisor security check
 
 ```bash
@@ -667,7 +678,8 @@ The lint reads `public/assets/` and `src/views/`. Neither may contain an event h
 | Anything in the agent bundle (`AgentController::bundle()`), `RemoteScript`, `Utf8` | `php tests/agent-bundle-check.php`, plus the rows below for the same files |
 | `bin/provision-domain.sh`, `deploy/ipam-provision.sudoers`, `Provisioner`, `Scanner`, `ScanProfile`, `bin/agent.php`, `RemoteScript`, `ServerUrl`, branding uploads, `Audit` | Server-side security check, plus `shellcheck` for shell files |
 | `Scanner`, `ServiceDetails`, `UdpScanner`, `OsCatalog`, `Consensus`, `FanOut`, the agent API, OS handling in the Virtualizor or Proxmox sync, the IP, subnet or dashboard pages | Scan depth check, server-side security check, tenant isolation suite |
-| `Throttle`, `Login`, `Auth`, `Reauth`, `SecurityController`, `ApiKeyController`, `Csv` or an export, `IpUtils`, `SmtpEgress`, `SmtpTransport`, `helpers.php`, `bootstrap.php` | Security sweep check, plus the checks above for the same files |
+| `bootstrap.php` | `php tests/opcache-jit-guard.php`, security sweep check |
+| `Throttle`, `Login`, `Auth`, `Reauth`, `SecurityController`, `ApiKeyController`, `Csv` or an export, `IpUtils`, `SmtpEgress`, `SmtpTransport`, `helpers.php` | Security sweep check, plus the checks above for the same files |
 | Only `public/assets/*.js` | `node --check`, `php tests/xss-sink-lint.php`, then the browser security check |
 | Only docs | Nothing, but check your links |
 
@@ -676,6 +688,7 @@ When in doubt, run all of them: together they take about three minutes.
 ```bash
 php tests/tenant-sql-lint.php \
   && php tests/sql-injection-lint.php \
+  && php tests/opcache-jit-guard.php \
   && php tests/agent-bundle-check.php \
   && scripts/check-fresh-install.sh \
   && scripts/check-tenancy-migration.sh \
