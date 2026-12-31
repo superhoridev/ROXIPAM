@@ -19,8 +19,8 @@ final class Tenants
     public static function create(string $name, bool $isDefault, bool $scanAnyTarget, ?int $createdBy = null, ?string $slug = null): int
     {
         return Tenant::system(static fn () => Database::run(
-            'INSERT INTO tenants (slug, name, is_default, scan_any_target, created_by) VALUES (?, ?, ?, ?, ?)',
-            [$slug ?? self::slugFor($name), $name, $isDefault ? 1 : 0, $scanAnyTarget ? 1 : 0, $createdBy]
+            'INSERT INTO tenants (slug, name, is_default, scan_any_target, created_by, uuid) VALUES (?, ?, ?, ?, ?, ?)',
+            [$slug ?? self::slugFor($name), $name, $isDefault ? 1 : 0, $scanAnyTarget ? 1 : 0, $createdBy, Uuid::v4()]
         )->lastInsertRowid);
     }
 

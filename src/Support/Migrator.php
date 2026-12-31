@@ -18,7 +18,7 @@ use RuntimeException;
  */
 final class Migrator
 {
-    public const VERSION = 17;
+    public const VERSION = 18;
 
     /** Tables added by schema version 4 (sign-in factors), dropped by --down 3. */
     public const V4_TABLES = ['webauthn_credentials', 'user_recovery_codes', 'user_totp', 'auth_throttle'];
@@ -152,6 +152,12 @@ final class Migrator
     /** Tables added by schema version 17 (single sign-on), created from database/schema.sql and dropped by --down 16. */
     public const V17_TABLES = ['user_identities', 'oidc_providers'];
 
+    /**
+     * Schema version 18 adds a unique, immutable `uuid` (a version 4 UUID, set by the code on every
+     * insert) to these tables, dropped by --down 17.
+     */
+    public const V18_TABLES = ['tenants', 'users'];
+
     private const COLUMNS = [
         ['scan_jobs', 'scan_params', 'TEXT NULL'],
         ['scan_jobs', 'result_summary', 'MEDIUMTEXT NULL'],
@@ -257,6 +263,7 @@ final class Migrator
                 $say("  added index {$table}.{$index}");
             }
         }
+        self::upUuid('tenants', $say);
         TenancyMigration::up($say);
         if (!Database::get(
             "SELECT INDEX_NAME FROM INFORMATION_SCHEMA.STATISTICS WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'ping_history' AND INDEX_NAME = 'idx_pinghist_tenant_time'"
@@ -313,6 +320,7 @@ final class Migrator
             Database::exec(self::V13_ROLE);
             $say('  widened users.role to 64 characters (custom role names)');
         }
+        self::upUuid('users', $say);
 
         if (!$seed) {
             $say('✓ Schema ready (seeding skipped).');
@@ -349,7 +357,8 @@ final class Migrator
     }
 
     /**
-     * Reverses the schema to $target: 17 -> 16 drops the single sign-on providers and account links,
+     * Reverses the schema to $target: 18 -> 17 drops the UUIDs of tenants and users (migrating up again
+     * gives them new ones), 17 -> 16 drops the single sign-on providers and account links,
      * 16 -> 15 drops daemon heartbeats, the ping history retention
      * index and its settings, 15 -> 14 drops notification delivery (what still waits, the delivery log
      * and the tenants' delivery settings), 14 -> 13 drops reservation expiry dates, client address
@@ -374,8 +383,8 @@ final class Migrator
      */
     public static function down(callable $say, int $target): void
     {
-        if (!in_array($target, [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16], true)) {
-            throw new RuntimeException("Only --down 16, --down 15, --down 14, --down 13, --down 12, --down 11, --down 10, --down 9, --down 8, --down 7, --down 6, --down 5, --down 4, --down 3, --down 2 or --down 1 is supported (schema version {$target} requested)");
+        if (!in_array($target, [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17], true)) {
+            throw new RuntimeException("Only --down 17, --down 16, --down 15, --down 14, --down 13, --down 12, --down 11, --down 10, --down 9, --down 8, --down 7, --down 6, --down 5, --down 4, --down 3, --down 2 or --down 1 is supported (schema version {$target} requested)");
         }
         Tenant::system(static function () use ($say, $target): void {
             if ($target <= 4 && self::columnExists('virtualizor_servers', 'provider')) {
@@ -386,6 +395,14 @@ final class Migrator
             }
             if ($target <= 12) {
                 self::assertV13Reversible();
+            }
+            if (self::downV18($say)) {
+                self::stamp(17);
+                $say('✓ Schema is at version 17.');
+            }
+            if ($target === 17) {
+                $say("Check out a release of schema version {$target} now.");
+                return;
             }
             if (self::downV17($say)) {
                 self::stamp(16);
@@ -580,6 +597,56 @@ final class Migrator
             $rows = (int) Database::scalar("SELECT COUNT(*) FROM `{$table}`");
             Database::exec("DROP TABLE `{$table}`");
             $say("  dropped table {$table} ({$rows} row(s))");
+        }
+        return true;
+    }
+
+    /**
+     * Gives every row of $table a UUID: the column is added nullable, filled for the rows without one,
+     * and only then made NOT NULL and unique, so a run that stopped half way finishes on the next one
+     * and a UUID a row already has is never replaced. For `tenants` this runs before
+     * TenancyMigration::up(), which may insert the default tenant.
+     */
+    private static function upUuid(string $table, callable $say): void
+    {
+        if (!self::columnExists($table, 'uuid')) {
+            Database::exec("ALTER TABLE {$table} ADD COLUMN uuid CHAR(36) NULL");
+            $say("  added column {$table}.uuid");
+        }
+        $ids = array_column(Database::all("SELECT id FROM {$table} WHERE uuid IS NULL OR uuid = '' ORDER BY id"), 'id');
+        if ($ids) {
+            Database::transaction(static function () use ($table, $ids): void {
+                foreach ($ids as $id) {
+                    Database::run("UPDATE {$table} SET uuid = ? WHERE id = ? AND (uuid IS NULL OR uuid = '')", [Uuid::v4(), $id]);
+                }
+            });
+            $say('  gave ' . count($ids) . " row(s) of {$table} a UUID");
+        }
+        $nullable = Database::scalar(
+            "SELECT IS_NULLABLE FROM INFORMATION_SCHEMA.COLUMNS WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = ? AND COLUMN_NAME = 'uuid'",
+            [$table]
+        ) === 'YES';
+        if ($nullable) {
+            Database::exec("ALTER TABLE {$table} MODIFY COLUMN uuid CHAR(36) NOT NULL");
+        }
+        if (!self::indexExists($table, "uniq_{$table}_uuid")) {
+            Database::exec("ALTER TABLE {$table} ADD UNIQUE KEY uniq_{$table}_uuid (uuid)");
+            $say("  added index {$table}.uniq_{$table}_uuid");
+        }
+    }
+
+    /** 18 -> 17: the UUIDs of tenants and users, with their indexes. False when nothing to reverse. */
+    private static function downV18(callable $say): bool
+    {
+        $tables = array_values(array_filter(self::V18_TABLES, static fn (string $t): bool => self::columnExists($t, 'uuid')));
+        if (!$tables) {
+            return self::storedVersion() > 17;
+        }
+        $say('→ Reversing schema version 18 (UUIDs of tenants and users)...');
+        foreach ($tables as $table) {
+            $rows = (int) Database::scalar("SELECT COUNT(*) FROM {$table}");
+            Database::exec("ALTER TABLE {$table} DROP COLUMN uuid");
+            $say("  dropped column {$table}.uuid ({$rows} row(s)); migrating up again gives them new UUIDs");
         }
         return true;
     }

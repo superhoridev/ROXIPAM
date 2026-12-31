@@ -9,7 +9,7 @@ declare(strict_types=1);
  * then drives the real app (php -S with public/index.php) as every tenant-A role, by session
  * and by API key, against every route in src/routes.php with tenant B's ids, and checks:
  *   - no response is a 5xx (an unscoped statement is a TenantScopeError, which is a 500);
- *   - no response contains a tenant-B marker;
+ *   - no response contains a tenant-B marker or the UUID of tenant B or one of its users;
  *   - every route given B's ids answers 403 or 404 (400 when the id travels in the body);
  *   - a checksum of every tenant-B row is identical before and after each write route.
  * Then: a classic scan, a multi-node scan with an agent and the ping monitor run in A with stub
@@ -55,6 +55,7 @@ use App\Support\TwoFactor;
 use App\Support\Tenant;
 use App\Support\TenantGuard;
 use App\Support\TenantScopeError;
+use App\Support\Uuid;
 
 const MARK_A = 'TENANTA-1c2d';
 const MARK_B = 'TENANTB-7f3a';
@@ -167,7 +168,7 @@ $seed = static function (int $tid, string $mark, string $side) use ($ins, $q): a
         }
         $name = "{$low}-{$role}";
         $t['users'][$role] = $ins('users', [
-            'tenant_id' => $tid, 'username' => $name, 'password_hash' => $hash, 'role' => $role,
+            'uuid' => Uuid::v4(), 'tenant_id' => $tid, 'username' => $name, 'password_hash' => $hash, 'role' => $role,
             'email' => "{$role}@{$low}.example.test", 'group_id' => $role === 'client' ? $t['group'] : null,
         ]);
     }
@@ -187,7 +188,7 @@ $seed = static function (int $tid, string $mark, string $side) use ($ins, $q): a
 
     // A user with every sign-in factor: TOTP on, recovery codes and a passkey on the tenant's host.
     $t['mfa_secret'] = Totp::generateSecret();
-    $t['mfa_user'] = $ins('users', ['tenant_id' => $tid, 'username' => "{$low}-mfa", 'password_hash' => $hash, 'role' => 'viewer']);
+    $t['mfa_user'] = $ins('users', ['uuid' => Uuid::v4(), 'tenant_id' => $tid, 'username' => "{$low}-mfa", 'password_hash' => $hash, 'role' => 'viewer']);
     $ins('user_totp', ['tenant_id' => $tid, 'user_id' => $t['mfa_user'], 'secret_enc' => AppKey::seal($t['mfa_secret'], 'totp:' . $t['mfa_user']), 'enabled_at' => gmdate('Y-m-d H:i:s')]);
     foreach (range(1, 3) as $n) {
         $ins('user_recovery_codes', ['tenant_id' => $tid, 'user_id' => $t['mfa_user'], 'code_hash' => hash('sha256', "{$low}recovery{$n}")]);
@@ -317,7 +318,7 @@ $B = $seed($tidB, MARK_B, 'b');
 $rootName = 'platform-root';
 [$code, $out] = $sh('bin/tenant.php super-admin remove ' . escapeshellarg($A['usernames']['admin']));
 $ok($code === 1 && str_contains($out, 'last super-admin'), 'super-admin remove refuses the last super-admin: ' . trim($out));
-$rootId = $ins('users', ['tenant_id' => $tidA, 'username' => $rootName, 'password_hash' => password_hash(PASSWORD, PASSWORD_BCRYPT), 'role' => 'viewer']);
+$rootId = $ins('users', ['uuid' => Uuid::v4(), 'tenant_id' => $tidA, 'username' => $rootName, 'password_hash' => password_hash(PASSWORD, PASSWORD_BCRYPT), 'role' => 'viewer']);
 $rootKey = 'roxy_' . bin2hex(random_bytes(24));
 $ins('api_keys', ['tenant_id' => $tidA, 'name' => 'root key', 'key_hash' => hash('sha256', $rootKey), 'prefix' => substr($rootKey, 0, 12) . '...', 'user_id' => $rootId]);
 [$code, $out] = $sh('bin/tenant.php super-admin add ' . escapeshellarg($rootName) . ' --dry-run');
@@ -350,7 +351,7 @@ $checksum = static function (int $tid) use ($q, $tenantTables, $columns): array 
         $row = $q("SELECT COUNT(*) AS n, COALESCE(SUM(CRC32({$expr})), 0) AS s, COALESCE(BIT_XOR(CRC32(MD5({$expr}))), 0) AS x FROM `{$table}` WHERE tenant_id = ?", [$tid])->fetch();
         $out[$table] = "{$row['n']}:{$row['s']}:{$row['x']}";
     }
-    $out['tenants'] = (string) $q('SELECT CONCAT_WS(\'|\', id, slug, name, is_default, status, scan_any_target) FROM tenants WHERE id = ?', [$tid])->fetchColumn();
+    $out['tenants'] = (string) $q('SELECT CONCAT_WS(\'|\', id, uuid, slug, name, is_default, status, scan_any_target) FROM tenants WHERE id = ?', [$tid])->fetchColumn();
     return $out;
 };
 $diff = static function (array $before, array $after): string {
@@ -476,8 +477,9 @@ $bHost = $B['domain_name'];
 $bAdmin = ['session' => (string) $login($B['usernames']['admin'], $bHost), 'host' => $bHost];
 $ok($bAdmin['session'] !== '', 'tenant-B admin logs in at its own host ' . $bHost);
 
-$leak = static function (string $body): ?string {
-    foreach ([MARK_B, strtolower(MARK_B), 'ripe-' . strtolower(MARK_B)] as $needle) {
+$uuidsB = [(string) $q('SELECT uuid FROM tenants WHERE id = ?', [$tidB])->fetchColumn(), ...$q('SELECT uuid FROM users WHERE tenant_id = ?', [$tidB])->fetchAll(PDO::FETCH_COLUMN)];
+$leak = static function (string $body) use ($uuidsB): ?string {
+    foreach ([...$uuidsB, MARK_B, strtolower(MARK_B), 'ripe-' . strtolower(MARK_B)] as $needle) {
         if (stripos($body, $needle) !== false) {
             return $needle;
         }

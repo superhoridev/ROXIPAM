@@ -22,6 +22,7 @@ use App\Support\Migrator;
 use App\Support\Setup;
 use App\Support\Sessions;
 use App\Support\Tenant;
+use App\Support\Uuid;
 
 $orgName = 'Default';
 $positional = [];
@@ -82,8 +83,8 @@ try {
         $user = Setup::createFirstAdmin($username, $hash, $email, $orgName);
         if ($user === null) {
             Tenant::run(Tenant::defaultId(), static fn () => Database::run(
-                "INSERT INTO users (tenant_id, username, password_hash, role, email, is_super_admin) VALUES (@tenant, ?, ?, 'admin', ?, 1)",
-                [$username, $hash, $email]
+                "INSERT INTO users (tenant_id, username, password_hash, role, email, is_super_admin, uuid) VALUES (@tenant, ?, ?, 'admin', ?, 1, ?)",
+                [$username, $hash, $email, Uuid::v4()]
             ));
             echo "added admin '{$username}' to the default tenant\n";
         } elseif (isset($user['taken'])) {

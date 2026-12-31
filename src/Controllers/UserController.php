@@ -12,6 +12,7 @@ use App\Support\Scoped;
 use App\Support\Sessions;
 use App\Support\SignInPolicy;
 use App\Support\Tenant;
+use App\Support\Uuid;
 
 final class UserController
 {
@@ -19,14 +20,14 @@ final class UserController
     {
         Acl::require('users', 'read');
         $rows = Database::all(
-            'SELECT u.id, u.username, u.role, u.group_id, u.created_at, u.last_login_at, u.is_super_admin, g.name AS group_name,
+            'SELECT u.id, u.uuid, u.username, u.role, u.group_id, u.created_at, u.last_login_at, u.is_super_admin, g.name AS group_name,
                     u.email, u.email_verified_at, u.email_2fa, (t.enabled_at IS NOT NULL) AS totp, COUNT(w.id) AS passkeys
              FROM users u
              LEFT JOIN ip_groups g ON g.id = u.group_id AND g.tenant_id = u.tenant_id
              LEFT JOIN user_totp t ON t.user_id = u.id AND t.tenant_id = u.tenant_id
              LEFT JOIN webauthn_credentials w ON w.user_id = u.id AND w.tenant_id = u.tenant_id
              WHERE u.tenant_id = @tenant
-             GROUP BY u.id, u.username, u.role, u.group_id, u.created_at, u.last_login_at, u.is_super_admin, g.name, u.email, u.email_verified_at, u.email_2fa, t.enabled_at
+             GROUP BY u.id, u.uuid, u.username, u.role, u.group_id, u.created_at, u.last_login_at, u.is_super_admin, g.name, u.email, u.email_verified_at, u.email_2fa, t.enabled_at
              ORDER BY u.id ASC'
         );
         $super = Auth::isSuperAdmin();
@@ -76,13 +77,14 @@ final class UserController
         $email = self::emailInput();
 
         $hash = password_hash($password, PASSWORD_BCRYPT);
+        $uuid = Uuid::v4();
         $res = Database::run(
-            'INSERT INTO users (tenant_id, username, password_hash, role, group_id, email) VALUES (@tenant, ?, ?, ?, ?, ?)',
-            [$username, $hash, $role ?: 'viewer', $groupId ?: null, $email ?: null]
+            'INSERT INTO users (tenant_id, username, password_hash, role, group_id, email, uuid) VALUES (@tenant, ?, ?, ?, ?, ?, ?)',
+            [$username, $hash, $role ?: 'viewer', $groupId ?: null, $email ?: null, $uuid]
         );
         Audit::log(Auth::id(), Auth::username(), 'user.create', $username, ['role' => $role ?: 'viewer'] + ($email ? ['email' => $email] : []));
         $verification = $email ? self::sendVerification((int) $res->lastInsertRowid, (string) $username) : null;
-        Http::json(['id' => $res->lastInsertRowid, 'username' => $username, 'role' => $role ?: 'viewer', 'email' => $email ?: null, 'email_verified' => false, 'verification' => $verification], 201);
+        Http::json(['id' => $res->lastInsertRowid, 'uuid' => $uuid, 'username' => $username, 'role' => $role ?: 'viewer', 'email' => $email ?: null, 'email_verified' => false, 'verification' => $verification], 201);
     }
 
     public function update(string $id): void

@@ -138,7 +138,7 @@ if ($command === 'list' || ($command === 'super-admin' && ($args[1] ?? '') === '
         exit(0);
     }
     $rows = Tenant::system(static fn () => Database::all(
-        "SELECT t.id, t.slug, t.name, t.is_default, t.status, t.scan_any_target, t.created_at,
+        "SELECT t.id, t.uuid, t.slug, t.name, t.is_default, t.status, t.scan_any_target, t.created_at,
                 (SELECT COUNT(*) FROM users u WHERE u.tenant_id = t.id) AS users,
                 (SELECT COUNT(*) FROM subnets s WHERE s.tenant_id = t.id) AS subnets,
                 (SELECT COUNT(*) FROM ip_addresses ia WHERE ia.tenant_id = t.id) AS ips,

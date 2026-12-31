@@ -46,6 +46,7 @@ use App\Support\Tenant;
 use App\Support\Tenants;
 use App\Support\Totp;
 use App\Support\TwoFactor;
+use App\Support\Uuid;
 
 const PASSWORD = 'oidc-sso-pass-1';
 const CLIENT = 'ipam-client';
@@ -133,7 +134,7 @@ Tenant::run($tB, static fn () => Tenants::seed());
 $q('INSERT INTO domains (tenant_id, domain, is_primary) VALUES (?, ?, 1)', [$tB, 'b.example.net']);
 $hash = password_hash(PASSWORD, PASSWORD_BCRYPT);
 $addUser = static function (int $t, string $name, string $role = 'viewer', ?string $email = null, bool $verified = true) use ($q, $pdo, $hash): int {
-    $q('INSERT INTO users (tenant_id, username, password_hash, role, email, email_verified_at) VALUES (?, ?, ?, ?, ?, ?)', [$t, $name, $hash, $role, $email, $email !== null && $verified ? gmdate('Y-m-d H:i:s') : null]);
+    $q('INSERT INTO users (uuid, tenant_id, username, password_hash, role, email, email_verified_at) VALUES (?, ?, ?, ?, ?, ?, ?)', [Uuid::v4(), $t, $name, $hash, $role, $email, $email !== null && $verified ? gmdate('Y-m-d H:i:s') : null]);
     return (int) $pdo->lastInsertId();
 };
 $rootId = (int) $q("SELECT id FROM users WHERE username = 'root'")->fetchColumn();
@@ -142,6 +143,7 @@ $adm = $addUser($tA, 'adm', 'admin', 'adm@example.com');
 $alice = $addUser($tA, 'alice', 'operator', 'alice@example.com');
 $carol = $addUser($tA, 'carol', 'viewer', 'carol@example.com', false);
 $dave = $addUser($tA, 'dave', 'viewer', 'dave@example.com');
+$uuidsBefore = $q('SELECT id, uuid FROM users')->fetchAll(PDO::FETCH_KEY_PAIR);
 $addUser($tA, 'setter', 'manager');
 $q("INSERT INTO roles (tenant_id, name, label) VALUES (?, 'manager', 'Manager')", [$tA]);
 foreach (['read', 'write', 'execute'] as $action) {
@@ -615,6 +617,7 @@ $c = $try($person('new-1', 'new@example.com'));
 $n1 = $userNamed('new@example.com');
 $ok($c->me() === 'new@example.com' && $n1['role'] === 'operator' && $n1['email_verified_at'] !== null && (int) $n1['is_super_admin'] === 0, 'a new account with the default role and a verified address');
 $ok(str_contains($audit('auth.sso_provisioned', $tA)['details'], '"role":"operator"'), 'audited');
+$ok(preg_match('/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/', (string) $n1['uuid']) === 1, "with a version 4 UUID of its own: {$n1['uuid']}");
 $ok($client()->login('new@example.com', '')['location'] !== '/' && $client()->login('new@example.com', (string) $n1['password_hash'])['location'] !== '/', 'it has no password to sign in with');
 $ok(password_get_info($n1['password_hash'])['algo'] === null, 'and no password hash');
 $taken = $addUser($tB, 'taken@example.com');
@@ -983,6 +986,9 @@ if ($renderState !== null) {
     clearstatcache();
     $ok(!is_file($renderState) || filesize($renderState) === 0, 'the render check finished within 3 minutes');
 }
+
+$uuidsNow = $q('SELECT id, uuid FROM users')->fetchAll(PDO::FETCH_KEY_PAIR);
+$ok(array_intersect_key($uuidsBefore, $uuidsNow) === array_intersect_key($uuidsNow, $uuidsBefore) && isset($uuidsNow[$alice], $uuidsNow[$dave]), 'linking, single sign-on and unlinking left every UUID as it was');
 
 $errors = array_filter(file("{$tmp}/app.log") ?: [], static fn ($l) => preg_match('/PHP (Fatal|Warning|Notice|Deprecated)|TenantScopeError|\[500\]/', $l));
 $ok($errors === [], 'no PHP error, 500 or tenant guard error in the app log: ' . implode(' | ', array_slice($errors, 0, 3)));

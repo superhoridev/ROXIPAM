@@ -124,6 +124,11 @@ $expectFirstAdmin = static function (string $label, string $schema, string $user
     if (($u['username'] ?? '') !== $username || $u['role'] !== 'admin' || (int) $u['is_super_admin'] !== 1 || (int) $u['tenant_id'] !== $tid) {
         $fail("{$label}: the first user should be {$username}, admin, super-admin, in tenant {$tid}: " . json_encode($u));
     }
+    foreach (['tenant' => $t[0]['uuid'] ?? null, 'user' => $u['uuid'] ?? null] as $what => $uuid) {
+        if (preg_match('/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/', (string) $uuid) !== 1) {
+            $fail("{$label}: the first {$what} has no version 4 UUID: " . var_export($uuid, true));
+        }
+    }
     $settings = [];
     foreach ($q("SELECT `key`, value FROM `{$schema}`.tenant_settings WHERE tenant_id = ?", [$tid])->fetchAll() as $s) {
         $settings[$s['key']] = $s['value'];

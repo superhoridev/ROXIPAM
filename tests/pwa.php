@@ -43,6 +43,7 @@ use App\Support\Pwa;
 use App\Support\Settings;
 use App\Support\Tenant;
 use App\Support\Tenants;
+use App\Support\Uuid;
 
 const PASSWORD = 'pwa-check-pass-1';
 const HOSTS = ['alpha' => 'alpha.localhost', 'alpha2' => 'alpha2.localhost', 'beta' => 'beta.localhost'];
@@ -193,7 +194,7 @@ $tA = (int) $q('SELECT id FROM tenants ORDER BY id LIMIT 1')->fetchColumn();
 $tB = Tenant::system(static fn () => Tenants::create('Beta Org', false, false));
 Tenant::run($tB, static fn () => Tenants::seed());
 $q('INSERT INTO domains (tenant_id, domain, is_primary) VALUES (?, ?, 1), (?, ?, 0), (?, ?, 1)', [$tA, HOSTS['alpha'], $tA, HOSTS['alpha2'], $tB, HOSTS['beta']]);
-Tenant::run($tB, static fn () => Database::run("INSERT INTO users (tenant_id, username, password_hash, role) VALUES (@tenant, 'beta-admin', ?, 'admin')", [password_hash(PASSWORD, PASSWORD_DEFAULT)]));
+Tenant::run($tB, static fn () => Database::run("INSERT INTO users (uuid, tenant_id, username, password_hash, role) VALUES (?, @tenant, 'beta-admin', ?, 'admin')", [Uuid::v4(), password_hash(PASSWORD, PASSWORD_DEFAULT)]));
 
 $brand = static function (int $t, array $values): void {
     Tenant::run($t, static function () use ($values): void {

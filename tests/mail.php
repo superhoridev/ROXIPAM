@@ -44,6 +44,7 @@ use App\Support\Database;
 use App\Support\Settings;
 use App\Support\Tenant;
 use App\Support\Tenants;
+use App\Support\Uuid;
 
 const PASSWORD = 'mail-check-pass-1';
 const RELAY_USER = 'relay-user@example.com';
@@ -134,7 +135,7 @@ $tB = Tenant::system(static fn () => Tenants::create('Tenant B', false, false));
 Tenant::run($tB, static fn () => Tenants::seed());
 $hash = password_hash(PASSWORD, PASSWORD_BCRYPT);
 $addUser = static fn (int $t, string $name, string $role) => (int) Tenant::run($t, static fn () => Database::run(
-    'INSERT INTO users (tenant_id, username, password_hash, role) VALUES (@tenant, ?, ?, ?)', [$name, $hash, $role]
+    'INSERT INTO users (uuid, tenant_id, username, password_hash, role) VALUES (?, @tenant, ?, ?, ?)', [Uuid::v4(), $name, $hash, $role]
 )->lastInsertRowid);
 $addUser($tA, 'mail-viewer', 'viewer');
 $addUser($tA, 'mail-operator', 'operator');

@@ -114,7 +114,8 @@
       <div class="field"><label>Email</label><input class="input mono" type="email" id="u-email" value="${esc(u.email || '')}" autocomplete="off" spellcheck="false" autocapitalize="none" maxlength="191"><small>A new address starts unverified and turns their email sign-in codes off until they confirm it.</small></div>
       ${roleField(u.role)}
       <div class="field"><label>Group</label><select class="select" id="u-group">${groupOpts(u.group_id)}</select><small>Assigns which IP group this user can see (used for client accounts).</small></div>
-      <div class="field"><label>New Password</label><input class="input" type="password" id="u-pass" name="new-user-password" autocomplete="new-password" placeholder="Leave blank to keep current"></div>`,
+      <div class="field"><label>New Password</label><input class="input" type="password" id="u-pass" name="new-user-password" autocomplete="new-password" placeholder="Leave blank to keep current"></div>
+      <div class="field"><label for="u-uuid">UUID</label><input class="input mono" id="u-uuid" value="${esc(u.uuid)}" readonly><small>Identifies this account for good, whatever else changes. It cannot be edited.</small></div>`,
       '<button class="btn btn-ghost" data-action="closeModal">Cancel</button><button class="btn btn-primary" id="u-save">Save</button>');
     wireRole();
     document.getElementById('u-save').onclick = async () => {

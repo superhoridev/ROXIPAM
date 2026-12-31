@@ -46,6 +46,12 @@ diff <(grep -o '^[A-Z_0-9]*=' .env.example | sort) <(grep -o '^[A-Z_0-9]*=' .env
 
 See the [configuration reference](../reference/configuration.md) for what each one does.
 
+## UUIDs after upgrading to schema version 18
+
+Schema version 18 gives every tenant and user a permanent `uuid` (see the [API reference](../reference/api.md#uuids)). There is nothing to do: existing rows get theirs during the migration, and ids, sign-ins, sessions, API keys and API paths stay as they were.
+
+To go back to a version 17 release, run `php database/migrate.php --down 17` first. Its code does not know the column, so on a version 18 database it could not create users or tenants. This drops the UUIDs; upgrading again makes new ones.
+
 ## Health and ping history retention after upgrading to schema version 16
 
 Schema version 16 adds the global `daemon_heartbeats` table (the scan worker's and ping monitor's last run for the [Health](../guides/health.md) page) and the `ping_history (tenant_id, checked_at)` index used by retention pruning. It also introduces per-organisation ping history retention and health stale thresholds. Nothing else needs changing, but two things are worth knowing:

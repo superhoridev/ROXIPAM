@@ -3,7 +3,7 @@
 declare(strict_types=1);
 
 /*
- * Tenancy migration check (schema version 1 -> 16 -> 15 -> 16 -> 14 -> 16 -> 13 -> 16 -> 12 -> 16 -> 11 -> 16 -> 10 -> 16 -> ... -> 1 -> 16) on the synthetic v1 fixture.
+ * Tenancy migration check (schema version 1 -> 18 -> 17 -> 18 -> 16 -> 18 -> ... -> 1 -> 18) on the synthetic v1 fixture.
  *
  * DB_DATABASE must already hold tests/fixtures/v1-sample.sql (scripts/check-tenancy-migration.sh
  * loads it into a throwaway MariaDB). The check snapshots every table (SHOW CREATE TABLE, row
@@ -14,6 +14,10 @@ declare(strict_types=1);
  *           the .env-era Virtualizor server (env_slot 1) becomes a server without credentials and
  *           env_slot is gone, while the UI-added one keeps credentials that still open
  *   re-run  no change at all
+ *   uuids   every tenant and user has its own version 4 UUID, NOT NULL and unique; the re-run keeps them;
+ *           UUIDs are left out of the row checksums, because every up after a down makes new ones
+ *   down 17 (`--down 17`) drops only the version 18 columns and indexes (UUIDs); a migration that stopped
+ *           half way finishes without replacing a UUID already given
  *   down 16 (`--down 16`) drops only the version 17 tables (single sign-on) and the password sign-in
  *           setting, saying how many accounts have no password; up again equals the first up
  *   down 15 (`--down 15`) drops only the version 16 table (daemon heartbeats), the ping history
@@ -117,7 +121,7 @@ $snapshot = static function (?array $columns = null) use ($q, $db, $tables): arr
             'SELECT COLUMN_NAME AS c FROM information_schema.COLUMNS WHERE TABLE_SCHEMA = ? AND TABLE_NAME = ? ORDER BY ORDINAL_POSITION',
             [$db, $t]
         )->fetchAll(), 'c');
-        $skip = ['schema_meta' => ['updated_at'], 'tenants' => ['created_at']][$t] ?? [];
+        $skip = ['schema_meta' => ['updated_at'], 'tenants' => ['created_at', 'uuid'], 'users' => ['uuid']][$t] ?? [];
         $cols = array_values(array_diff($cols, $skip));
         $list = implode(', ', array_map(static fn ($c) => "`{$c}`", $cols));
         $order = implode(', ', array_map(static fn ($c) => "`{$c}`", $pk ?: $cols));
@@ -310,6 +314,23 @@ $checkV6 = static function (string $label) use ($q, $db, $fail, $v1Servers, $pdo
 };
 $checkV6('up');
 
+$uuids = static fn (): array => array_map(
+    static fn (string $t): array => $q("SELECT id, uuid FROM {$t} ORDER BY id")->fetchAll(PDO::FETCH_KEY_PAIR),
+    array_combine(Migrator::V18_TABLES, Migrator::V18_TABLES)
+);
+$uuidRows = static fn (): int => count(array_merge(...array_values($uuids())));
+$checkUuids = static function (string $label) use ($q, $db, $uuids, $fail): void {
+    $all = array_merge(...array_values($uuids()));
+    $bad = array_filter($all, static fn (?string $u): bool => preg_match('/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/', (string) $u) !== 1);
+    $shape = $q("SELECT CONCAT(c.TABLE_NAME, ' ', c.COLUMN_TYPE, ' ', c.IS_NULLABLE, ' ', s.NON_UNIQUE) AS x FROM information_schema.COLUMNS c JOIN information_schema.STATISTICS s
+        ON s.TABLE_SCHEMA = c.TABLE_SCHEMA AND s.TABLE_NAME = c.TABLE_NAME AND s.COLUMN_NAME = c.COLUMN_NAME
+        WHERE c.TABLE_SCHEMA = ? AND c.COLUMN_NAME = 'uuid' ORDER BY c.TABLE_NAME", [$db])->fetchAll(PDO::FETCH_COLUMN);
+    $bad || count(array_unique($all)) !== count($all) || $shape !== ['tenants char(36) NO 0', 'users char(36) NO 0']
+        ? $fail("{$label}: UUIDs " . json_encode($uuids()) . ', columns ' . json_encode($shape))
+        : print("  ok   {$label}: " . count($all) . " tenants and users each have their own version 4 UUID, NOT NULL and unique\n");
+};
+$checkUuids('up');
+
 $owned = 0;
 foreach (array_merge(array_keys(TenancyMigration::TABLES), ['tenant_settings']) as $t) {
     $ids = array_map('intval', array_column($q("SELECT DISTINCT tenant_id AS t FROM `{$t}`")->fetchAll(), 't'));
@@ -416,9 +437,37 @@ foreach ($created as $name) {
 }
 
 echo "\n== 2. re-run: php database/migrate.php\n";
+$firstUuids = $uuids();
 [$rc, $out] = $migrate($db);
 $rc !== 0 ? $fail("re-run exited with {$rc}:\n{$out}") : null;
 $compare('re-run vs first up', $s1, $snapshot());
+$uuids() === $firstUuids ? print("  ok   the re-run kept every UUID\n") : $fail('the re-run changed UUIDs');
+
+echo "\n== 2-----------. down to version 17 (UUIDs), then up\n";
+$rows18 = $uuidRows();
+[$rc, $out] = $migrate($db, '--down 17');
+$left = (int) $q("SELECT COUNT(*) FROM information_schema.COLUMNS WHERE TABLE_SCHEMA = ? AND TABLE_NAME IN ('tenants', 'users') AND COLUMN_NAME = 'uuid'", [$db])->fetchColumn();
+$indexes = (int) $q("SELECT COUNT(*) FROM information_schema.STATISTICS WHERE TABLE_SCHEMA = ? AND INDEX_NAME LIKE 'uniq%uuid'", [$db])->fetchColumn();
+if ($rc !== 0 || $left || $indexes || (int) $q("SELECT value FROM schema_meta WHERE name = 'version'")->fetchColumn() !== 17 || array_diff(Migrator::V17_TABLES, $tables($db))) {
+    $fail("--down 17 (exit {$rc}) did not drop exactly the version 18 columns and indexes at version 17:\n{$out}");
+} else {
+    echo "  ok   --down 17 dropped both uuid columns and their indexes, version 17, the version 17 tables kept\n";
+}
+$diff17 = array_keys(array_filter($snapshot(), static fn (array $x, string $t) => $x['sum'] !== ($s1[$t]['sum'] ?? '') && $t !== 'schema_meta', ARRAY_FILTER_USE_BOTH));
+$diff17 ? $fail('--down 17 changed other data: ' . implode(', ', $diff17)) : print("  ok   --down 17 changed no other column of any table\n");
+[$rc, $out] = $migrate($db, '--down 17');
+($rc !== 0 || str_contains($out, 'Reversing schema version 18')) ? $fail("a second --down 17 was not a no-op (exit {$rc}):\n{$out}") : print("  ok   a further --down 17 changes nothing\n");
+// The state an up leaves when it stops in the middle of the backfill (DDL commits at once).
+$kept = '11111111-2222-4333-8444-555555555555';
+$firstUser = (int) $q('SELECT MIN(id) FROM users')->fetchColumn();
+$q('ALTER TABLE users ADD COLUMN uuid CHAR(36) NULL');
+$q('UPDATE users SET uuid = ? WHERE id = ?', [$kept, $firstUser]);
+[$rc, $out] = $migrate($db);
+$rc !== 0 ? $fail("up after an interrupted version 18 exited with {$rc}:\n{$out}") : null;
+$q('SELECT uuid FROM users WHERE id = ?', [$firstUser])->fetchColumn() === $kept && $uuidRows() === $rows18
+    ? print("  ok   an interrupted up finishes and keeps the UUID already given\n") : $fail("the resumed up replaced a UUID already given:\n{$out}");
+$checkUuids('down 17 + up');
+$compare('down 17 + up vs first up', $s1, $snapshot());
 
 echo "\n== 2----------. down to version 16 (single sign-on), then up\n";
 $uid17 = (int) $q('SELECT id FROM users ORDER BY id LIMIT 1')->fetchColumn();
@@ -831,7 +880,7 @@ $rc !== 0 ? $fail("up after --down 2 exited with {$rc}:\n{$out}") : null;
 $compare('down 2 + up vs first up', $s1, $snapshot());
 
 echo "\n== 3. down refuses while another tenant owns rows\n";
-$q("INSERT INTO tenants (slug, name) VALUES ('other', 'Other')");
+$q("INSERT INTO tenants (slug, name, uuid) VALUES ('other', 'Other', UUID())");
 $other = (int) $pdo->lastInsertId();
 $q("INSERT INTO tags (tenant_id, name, color) VALUES (?, 'other-tag', '#000000')", [$other]);
 [$rc, $out] = $migrate($db, '--down 1');
@@ -858,10 +907,11 @@ echo "\n== 5. up again\n";
 [$rc, $out, $secs] = $migrate($db);
 $rc !== 0 ? $fail("second up exited with {$rc}:\n{$out}") : printf("  migration took %.2fs\n", $secs);
 $compare('second up vs first up', $s1, $snapshot());
+$checkUuids('second up');
 
 echo "\n";
 if ($failures) {
     echo 'FAIL: ' . count($failures) . " check(s) failed\n";
     exit(1);
 }
-echo "PASS: v1 -> v17 -> re-run -> v16 -> v17 -> v15 -> v17 -> v14 -> v17 -> v13 -> v17 -> v12 -> v17 -> v11 -> v17 -> v10 -> v17 -> v9 -> v17 -> v8 -> v17 -> v7 -> v17 -> v6 -> v17 -> v5 -> v17 -> v4 -> v17 -> v3 -> v17 -> v2 -> v17 -> v1 -> v17 on MariaDB {$v1Version}" . ($scaleLive ? ' (live-size fixture)' : '') . "\n";
+echo "PASS: v1 -> v18 -> re-run -> v17 -> v18 -> v16 -> v18 -> v15 -> v18 -> v14 -> v18 -> v13 -> v18 -> v12 -> v18 -> v11 -> v18 -> v10 -> v18 -> v9 -> v18 -> v8 -> v18 -> v7 -> v18 -> v6 -> v18 -> v5 -> v18 -> v4 -> v18 -> v3 -> v18 -> v2 -> v18 -> v1 -> v18 on MariaDB {$v1Version}" . ($scaleLive ? ' (live-size fixture)' : '') . "\n";

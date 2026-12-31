@@ -35,6 +35,7 @@ ROXIPAM has no unit-test framework. Its tests are end-to-end checks: each one bu
 | `scripts/check-email-auth.sh` | Email verification and email sign-in codes (through the organisation's own SMTP when set, the owner's too, else the Main SMTP, never a silent fallback): links only the signed-in owner can use, once, for the address they were sent to; codes mailed only after the password, single use, bound to the sign-in, expiring, burned after 5 tries, rate-limited; email codes refused or switched off with an authenticator app or passkey; no account enumeration; driven in Chromium | same as the mail check | about 40 s |
 | `scripts/check-oidc-sso.sh` | Single sign-on against a fake identity provider (never a real one): who may set it up, secrets sealed to their tenant, internal issuers refused; PKCE, state and nonce, forged, replayed and misaddressed answers refused; linking only by addresses verified on both sides, never a super-admin; provisioning, domains, second factor, single sign-on only, sessions ended with the link; driven in Chromium | same as the mail check, plus Playwright | about 1 min |
 | `scripts/check-account-access.sh` | Custom roles on accounts, API keys, the sign-in policy and the session list, over HTTP and in Chromium (see [Account and access](#account-and-access)) | same as the mail check | about 1.5 min |
+| `scripts/check-tenant-user-uuid.sh` | The immutable UUID of every tenant and user: set on every way to create one, never taken from a request, shown read-only and never across tenants, unchanged by updates, moves and sign-ins, refused by the database when missing or duplicate; a version 17 database with users signed in upgrades on the first request with sessions, API keys and second steps working, and so does one made by the real version 17 release | Docker, PHP 8.1+ with `pdo_mysql` and `sodium`, `composer install`; git history for the version 17 release (skipped with a note without it) | about 10 s |
 | `php tests/xss-sink-lint.php` | No event handler attribute, `javascript:` URL or inline `<script>` in the page scripts or views, and every `data-action` has a handler | PHP | under 1 s |
 | `php tests/vendored-assets-lint.php` | No view, script or stylesheet loads anything from another host, the Content-Security-Policy names none, and the vendored fonts and Font Awesome are complete, unmodified and licensed | PHP, `composer install` | under 1 s |
 | `scripts/check-browser-security.sh` | CSRF on every state-changing route, session flags, ids, rotation, lifetime and invalidation, delegated privileges, API keys, redirects, security headers, the sign-in lock and email header injection; then stored and reflected payloads in every free-text column on every page, forged cross-site requests, framing, the service worker's caches and the emails, in Chromium (see [Browser and identity security](security.md)) | same as the mail check, plus Playwright from `scripts/docs` | 4-6 min |
@@ -174,8 +175,9 @@ Loads `tests/fixtures/v1-sample.sql`, a synthetic database at schema version 1 (
 
 | Step | Expectation |
 |---|---|
-| up (1 -> 16) | Row counts and all original columns unchanged; every row now belongs to the one default tenant; settings split into install-wide keys and per-tenant `tenant_settings`; the fixture's `.env`-era Virtualizor server keeps its id without credentials, `env_slot` is gone, `source` only takes `'ui'`, and the UI-added server's sealed credentials still open |
+| up (1 -> 18) | Row counts and all original columns unchanged; every tenant and user has its own version 4 UUID; every row now belongs to the one default tenant; settings split into install-wide keys and per-tenant `tenant_settings`; the fixture's `.env`-era Virtualizor server keeps its id without credentials, `env_slot` is gone, `source` only takes `'ui'`, and the UI-added server's sealed credentials still open |
 | re-run | Nothing changes at all |
+| `--down 17` | Only version 18 (UUIDs) is removed: both columns and their indexes; a migration that stopped in the middle finishes and keeps the UUIDs already given; going up again equals the first up but for the new UUIDs |
 | `--down 16` | Only version 17 (single sign-on) is removed: the two tables and the password sign-in setting, saying how many accounts have no password; going up again equals the first up |
 | `--down 15` | Version 17 objects are removed first if present, then only version 16: `daemon_heartbeats`, the `ping_history (tenant_id, checked_at)` index and the retention and health threshold settings; the version 15, 14, 13 and 12 objects stay; going up again equals the first up |
 | `--down 14` | Version 16 objects are removed first if present, then only version 15 (notification delivery) tables and settings; going up again equals the first up |
@@ -704,6 +706,7 @@ php tests/tenant-sql-lint.php \
   && scripts/check-email-auth.sh \
   && scripts/check-oidc-sso.sh \
   && scripts/check-account-access.sh \
+  && scripts/check-tenant-user-uuid.sh \
   && php tests/xss-sink-lint.php \
   && php tests/vendored-assets-lint.php \
   && scripts/check-browser-security.sh \
