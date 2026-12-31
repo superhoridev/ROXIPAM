@@ -21,7 +21,7 @@ declare(strict_types=1);
  *              way, and that release runs on it again after --down 17.
  *
  *   scripts/check-tenant-user-uuid.sh   (throwaway MariaDB in Docker, MARIADB_IMAGE)
- *   php tests/tenant-user-uuid.php      (DB_* must point at a missing or empty database)
+ *   php tests/tenant-user-uuid.php      (DB_DATABASE and <DB_DATABASE>_v17 must be missing or empty)
  *
  * Exit status 0 when every check passes, 1 otherwise.
  */
@@ -63,10 +63,13 @@ $pdo = new PDO(
     (string) env('DB_PASSWORD', ''),
     [PDO::ATTR_ERRMODE => PDO::ERRMODE_EXCEPTION, PDO::ATTR_DEFAULT_FETCH_MODE => PDO::FETCH_ASSOC]
 );
-$existing = (int) $pdo->query('SELECT COUNT(*) FROM information_schema.TABLES WHERE TABLE_SCHEMA = ' . $pdo->quote($dbName))->fetchColumn();
-if ($existing > 0) {
-    fwrite(STDERR, "Refusing to run: database `{$dbName}` already has {$existing} tables. Point DB_DATABASE at a missing or empty database.\n");
-    exit(1);
+$oldDb = $dbName . '_v17';
+foreach ([$dbName, $oldDb] as $schema) {
+    $existing = (int) $pdo->query('SELECT COUNT(*) FROM information_schema.TABLES WHERE TABLE_SCHEMA = ' . $pdo->quote($schema))->fetchColumn();
+    if ($existing > 0) {
+        fwrite(STDERR, "Refusing to run: database `{$schema}` already has {$existing} tables. Point DB_DATABASE at a name where it and `<name>_v17` are missing or empty.\n");
+        exit(1);
+    }
 }
 $q = static function (string $sql, array $params = []) use ($pdo, $dbName): PDOStatement {
     $pdo->exec('USE `' . $dbName . '`');
@@ -383,22 +386,21 @@ if (!is_file("{$release}/database/migrate.php")) {
     echo '  skip commit ' . V17_COMMIT . " is not in this checkout\n";
 } else {
     exec('cp -r ' . escapeshellarg("{$root}/vendor") . ' ' . escapeshellarg($release));
-    $old = $dbName . '_v17';
-    $php = static function (string $dir, string $command, string $stdin = '') use ($old): array {
-        exec('cd ' . escapeshellarg($dir) . ' && printf %s ' . escapeshellarg($stdin) . ' | DB_DATABASE=' . escapeshellarg($old) . ' ' . escapeshellarg(PHP_BINARY) . " {$command} 2>&1", $lines, $code);
+    $php = static function (string $dir, string $command, string $stdin = '') use ($oldDb): array {
+        exec('cd ' . escapeshellarg($dir) . ' && printf %s ' . escapeshellarg($stdin) . ' | DB_DATABASE=' . escapeshellarg($oldDb) . ' ' . escapeshellarg(PHP_BINARY) . " {$command} 2>&1", $lines, $code);
         return [$code, implode("\n", $lines)];
     };
     [$code, $out] = $php($release, 'database/migrate.php');
     $ok($code === 0 && str_contains($out, 'schema version 17'), "the version 17 release sets up its database: {$out}");
-    $ok($columnsOf($old) === $v17Columns, '--down 17 leaves exactly the columns version 17 has: ' . json_encode([array_values(array_diff($columnsOf($old), $v17Columns)), array_values(array_diff($v17Columns, $columnsOf($old)))]));
+    $ok($columnsOf($oldDb) === $v17Columns, '--down 17 leaves exactly the columns version 17 has: ' . json_encode([array_values(array_diff($columnsOf($oldDb), $v17Columns)), array_values(array_diff($v17Columns, $columnsOf($oldDb)))]));
     [$code, $out] = $php($release, 'bin/create-admin.php old-root', PASSWORD . "\n");
     $ok($code === 0, "its first admin: {$out}");
     foreach (['four', 'nine'] as $slug) {
         [$code, $out] = $php($release, "bin/tenant.php create {$slug} {$slug}");
         $ok($code === 0, "its tenant {$slug}: {$out}");
     }
-    $q("INSERT INTO `{$old}`.users (id, tenant_id, username, password_hash) SELECT 100 + 3 * seq, (SELECT id FROM `{$old}`.tenants ORDER BY id LIMIT 1), CONCAT('user', seq), SHA2(seq, 256) FROM seq_1_to_500");
-    $read = static fn (string $t): array => $q("SELECT * FROM `{$old}`.`{$t}` ORDER BY id")->fetchAll();
+    $q("INSERT INTO `{$oldDb}`.users (id, tenant_id, username, password_hash) SELECT 100 + 3 * seq, (SELECT id FROM `{$oldDb}`.tenants ORDER BY id LIMIT 1), CONCAT('user', seq), SHA2(seq, 256) FROM seq_1_to_500");
+    $read = static fn (string $t): array => $q("SELECT * FROM `{$oldDb}`.`{$t}` ORDER BY id")->fetchAll();
     $was = ['tenants' => $read('tenants'), 'users' => $read('users')];
     $ok(count($was['tenants']) === 3 && count($was['users']) === 501 && !isset($was['users'][0]['uuid']), 'three tenants and 501 users without a UUID');
     [$code, $out] = $php($root, 'database/migrate.php');
@@ -406,11 +408,11 @@ if (!is_file("{$release}/database/migrate.php")) {
     $strip = static fn (array $rows): array => array_map(static fn (array $r): array => array_diff_key($r, ['uuid' => 1]), $rows);
     $ok($code === 0 && array_map($strip, $now) === $was, "all keep their ids and every column (exit {$code}): " . substr($out, -200));
     $ok($allV4(array_map(static fn (array $rows): array => array_column($rows, 'uuid'), $now)), 'and each has its own version 4 UUID');
-    $ok($columnsOf($old) === $columnsOf($dbName), 'the result has the columns of a fresh install');
+    $ok($columnsOf($oldDb) === $columnsOf($dbName), 'the result has the columns of a fresh install');
     [$code, $out] = $php($root, 'database/migrate.php --down 17');
     [$oldCode, $oldOut] = $php($release, 'bin/create-admin.php old-second', PASSWORD . "\n");
     $ok($code === 0 && $oldCode === 0 && array_slice($read('users'), 0, 501) === $was['users'], "after --down 17 the version 17 release works on it again: {$out} {$oldOut}");
-    $pdo->exec("DROP DATABASE `{$old}`");
+    $pdo->exec("DROP DATABASE `{$oldDb}`");
 }
 
 $errors = array_filter(file("{$tmp}/app.log") ?: [], static fn ($l) => preg_match('/PHP (Fatal|Warning|Notice|Deprecated)|TenantScopeError|\[500\]/', $l));
